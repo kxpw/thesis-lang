@@ -28,6 +28,20 @@ int main(int argc, char **argv) {
       ++failures; std::printf("FAIL %s (%d)\n%s%s\n", name, r.code, r.stdoutText.c_str(), r.stderrText.c_str());
     }
   };
+  test("user trait Int static dispatch", R"THS(trait Measure
+  fn measure(self: Self) -> Int
+impl Measure for Int
+  fn measure(self: Int) -> Int
+    intent "measure an integer"
+    otherwise → self + 1
+fn measured<T: Measure>(x: T) -> Int
+  intent "dispatch a constrained method"
+  otherwise → Measure.measure(x)
+fn value() -> Int
+  intent "instantiate a user trait"
+  example value() => 42
+  otherwise → measured(41)
+)THS", "value() => 42");
   const std::string identity = "fn identity<T>(x: T) -> T\n  intent \"return the input\"\n  otherwise → x\n";
   test("identity inference", identity +
        "fn value() -> Int\n  intent \"infer a type\"\n  example value() => 42\n  otherwise → identity(42)\n", "value() => 42");
