@@ -87,6 +87,10 @@ struct Impl {
   std::map<std::string, size_t> genericFns, genericEnums;
   std::map<std::string, size_t> instances;
   ConstraintCheck constraints;
+  std::map<std::string, size_t> traits;
+  std::map<std::pair<std::string, std::string>, std::map<std::string, std::string>> traitMethods;
+  void prepareTraits();
+  void checkConstraint(const TypeParameter &parameter, const TypeRef &argument);
   std::map<std::string, Ty> enumTypes;
   size_t typeDepth = 0;
 
@@ -140,6 +144,7 @@ struct Impl {
   /// 规范身份用枚举**名字**而不是下标:声明 `-> S` 和写法 `S.A` 必须能对上。
   Ty resolve(const TypeRef &t) {
     typeKey(t);
+    if (traits.count(t.name)) throw err(DiagCode::UnknownType, "dynamic trait objects are not supported: " + t.name, t.line);
     if (genericEnums.count(t.name)) {
       const size_t i = instantiate(t.name, t.args, true);
       return enumTypes.at(program.decls[i].en.name);
@@ -217,6 +222,68 @@ struct Impl {
 };
 
 #include "thesis/generics_impl.inc"
+
+void Impl::checkConstraint(const TypeParameter &parameter, const TypeRef &argument) {
+  for (const auto &constraint : parameter.constraints) {
+    if (!traits.count(constraint.name) || !constraint.args.empty() || !constraint.ret.empty())
+      throw err(DiagCode::UnknownType, "unknown trait constraint: " + constraint.name, constraint.line);
+    if (!traitMethods.count({constraint.name, typeKey(argument)}))
+      throw err(DiagCode::ArgTypeMismatch, "unsatisfied trait constraint: " + constraint.name + " for " + formatType(argument), constraint.line);
+  }
+}
+
+void Impl::prepareTraits() {
+  for (const auto &entry : traits) {
+    const auto &trait = program.decls[entry.second].tr;
+    std::set<std::string> names;
+    for (const auto &method : trait.methods) {
+      if (!names.insert(method.name).second) throw err(DiagCode::DuplicateName, "duplicate trait method: " + method.name, method.line);
+      if (method.params.empty() || typeKey(method.params[0].ty) != typeKey(TypeRef{"Self"}))
+        throw err(DiagCode::ArgTypeMismatch, "trait method requires first parameter self: Self", method.line);
+      for (const auto &p : method.params) if (p.hasDefault)
+        throw err(DiagCode::ArgTypeMismatch, "trait method defaults are not supported", p.line);
+    }
+  }
+  const size_t count = program.decls.size();
+  for (size_t i = 0; i < count; ++i) {
+    const auto &d = program.decls[i];
+    if (d.kind != Decl::Implementation) continue;
+    const auto &im = d.implementation;
+    if (!traits.count(im.trait.name) || !im.trait.args.empty() || !im.trait.ret.empty())
+      throw err(DiagCode::UnknownType, "impl requires a non-generic trait: " + im.trait.name, im.line);
+    const TypeRef target = typeRef(resolve(im.target));
+    if (target.name == "Unit") throw err(DiagCode::ArgTypeMismatch, "Unit cannot implement a receiver trait", im.line);
+    const auto key = std::make_pair(im.trait.name, typeKey(target));
+    if (traitMethods.count(key)) throw err(DiagCode::DuplicateName, "duplicate or overlapping trait impl: " + im.trait.name, im.line);
+    auto &methods = traitMethods[key];
+    const auto &trait = program.decls[traits.at(im.trait.name)].tr;
+    const TypeBindings binding{{"Self", target}};
+    std::set<std::string> provided;
+    for (const auto &method : im.methods) {
+      if (!provided.insert(method.name).second) throw err(DiagCode::DuplicateName, "duplicate impl method: " + method.name, method.line);
+      const FnDecl *signature = nullptr;
+      for (const auto &candidate : trait.methods) if (candidate.name == method.name) signature = &candidate;
+      if (!signature) throw err(DiagCode::UnknownFunction, "unknown impl method: " + method.name, method.line);
+      if (!method.typeParams.empty() || !method.hasRet || method.params.size() != signature->params.size())
+        throw err(DiagCode::ArgTypeMismatch, "trait method signature mismatch: " + method.name, method.line);
+      if (resolve(method.ret) != resolve(substituteType(signature->ret, binding)))
+        throw err(DiagCode::ArgTypeMismatch, "trait method return type mismatch: " + method.name, method.line);
+      for (size_t p = 0; p < method.params.size(); ++p)
+        if (method.params[p].hasDefault || resolve(method.params[p].ty) != resolve(substituteType(signature->params[p].ty, binding)))
+          throw err(DiagCode::ArgTypeMismatch, "trait method parameter type mismatch: " + method.name, method.line);
+      const std::string symbol = "$trait$" + specializationName(im.trait.name + "." + method.name, {typeIdentity(program, target)});
+      methods[method.name] = symbol;
+      bool exists = false;
+      for (const auto &f : program.decls) if (f.kind == Decl::Fn && f.fn.name == symbol) exists = true;
+      if (!exists) {
+        Decl f; f.fn = method; f.fn.sourceName = method.name; f.fn.name = symbol;
+        program.decls.push_back(std::move(f));
+      }
+    }
+    for (const auto &method : trait.methods) if (!methods.count(method.name))
+      throw err(DiagCode::UnknownFunction, "missing trait method: " + method.name, im.line);
+  }
+}
 
 bool dependsOnGeneric(Impl &impl, Expr &e, const Scope &known) {
   bool dependent = !e.typeArgs.empty() || e.kind == ExprKind::Closure || e.kind == ExprKind::Match ||
@@ -889,6 +956,23 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
     case ExprKind::Call: {
       Expr &callee = e.callee();
       if (callee.kind == ExprKind::Field && callee.childAt(0).kind == ExprKind::Ident &&
+          impl.traits.count(callee.childAt(0).text)) {
+        const std::string trait = callee.childAt(0).text;
+        if (!callee.typeArgs.empty() || !callee.childAt(0).typeArgs.empty())
+          throw impl.err(DiagCode::ArgTypeMismatch, "trait methods do not take type arguments", e.line);
+        if (e.argCount() == 0) throw impl.err(DiagCode::WrongArgCount, "trait method requires a receiver", e.line);
+        const auto receiver = impl.typeRef(implInfer(impl, e.argAt(0), scope));
+        const auto found = impl.traitMethods.find({trait, typeKey(receiver)});
+        if (found == impl.traitMethods.end())
+          throw impl.err(DiagCode::ArgTypeMismatch, "unsatisfied trait constraint: " + trait + " for " + formatType(receiver), e.line);
+        const auto method = found->second.find(callee.text);
+        if (method == found->second.end()) throw impl.err(DiagCode::UnknownFunction, "unknown trait method: " + callee.text, e.line);
+        const auto symbol = method->second;
+        const auto spelling = formatType(TypeRef{trait}) + "." + callee.text;
+        callee = mkIdent(symbol, callee.line);
+        callee.sourceText = spelling;
+      }
+      if (callee.kind == ExprKind::Field && callee.childAt(0).kind == ExprKind::Ident &&
           impl.genericEnums.count(callee.childAt(0).text)) {
         auto &target = callee.childAt(0);
         std::vector<TypeRef> args = target.typeArgs.empty() ? callee.typeArgs : target.typeArgs;
@@ -1446,7 +1530,12 @@ bool thesis::resultTagOf(const Expr &e, bool &isOk) {
 /// 因为后面的每一步都会引用前面那一步建好的表。
 Typed thesis::inferTypes(Program &program, bool requireExhaustive, const ConstraintCheck &constraints) {
   Impl impl(program, requireExhaustive);
-  impl.constraints = constraints;
+  impl.constraints = [&](const TypeParameter &p, const TypeRef &a) {
+    // An explicit checker remains an integration override, preserving the generic core API.
+    if (constraints) constraints(p, a); else impl.checkConstraint(p, a);
+  };
+  for (size_t i = 0; i < program.decls.size(); ++i)
+    if (program.decls[i].kind == Decl::Trait) impl.traits[program.decls[i].tr.name] = i;
   Typed typed;
   for (size_t i = 0; i < program.decls.size(); ++i) {
     const auto &d = program.decls[i];
@@ -1462,6 +1551,8 @@ Typed thesis::inferTypes(Program &program, bool requireExhaustive, const Constra
     impl.enumNames.insert({d.en.name, i});
     for (const VariantDecl &v : d.en.variants) impl.variants.intern(d.en.name, v.name);
   }
+
+  impl.prepareTraits();
 
   // 2. 枚举变体的形状(带不带字段、字段什么类型)要在检查前就位。
   for (const Decl &d : program.decls) {

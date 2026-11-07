@@ -379,14 +379,31 @@ struct ImportDecl {
   size_t line = 0;
 };
 
+struct TraitDecl {
+  std::string name;
+  std::string canonicalIdentity;
+  std::vector<FnDecl> methods;
+  size_t line = 0;
+};
+
+struct TraitImpl {
+  std::string name;
+  TypeRef trait;
+  TypeRef target;
+  std::vector<FnDecl> methods;
+  size_t line = 0;
+};
+
 struct Decl {
-  enum Kind { Fn, Enum, Const, Import };
+  enum Kind { Fn, Enum, Const, Import, Trait, Implementation };
   Kind kind = Fn;
   bool isPublic = false;
   FnDecl fn;
   EnumDecl en;
   ConstDecl co;
   ImportDecl im;
+  TraitDecl tr;
+  TraitImpl implementation;
 
   const std::string &name() const {
     switch (kind) {
@@ -394,6 +411,8 @@ struct Decl {
       case Enum: return en.name;
       case Const: return co.name;
       case Import: return im.path;
+      case Trait: return tr.name;
+      case Implementation: return implementation.name;
     }
     return fn.name;
   }
@@ -403,6 +422,8 @@ struct Decl {
       case Enum: return en.line;
       case Const: return co.line;
       case Import: return im.line;
+      case Trait: return tr.line;
+      case Implementation: return implementation.line;
     }
     return fn.line;
   }
@@ -412,6 +433,8 @@ struct Decl {
       case Enum: return "enum";
       case Const: return "const";
       case Import: return "import";
+      case Trait: return "trait";
+      case Implementation: return "impl";
     }
     return "fn";
   }

@@ -16,7 +16,7 @@ namespace {
                                    "enum",   "true",   "false",   "and",    "or",
                                    "let",    "const",  "match",   "not",    "import",
                                    "as",     "while",  "for",     "in",     "break",
-                                   "continue", "pub"};
+                                   "continue", "pub", "trait", "impl"};
 
 /// 顺序重要:长的放前面("=>" 要在 "=" 之前,"->" 要在 "-" 之前)。
 /// 每一项同时备好码点形式,匹配时按码点比。

@@ -93,10 +93,47 @@ Program Parser::parseProgram() {
     if (atKw("pub")) {
       nextTok();
       d.isPublic = true;
-      if (!atKw("fn") && !atKw("enum") && !atKw("const"))
+      if (!atKw("fn") && !atKw("enum") && !atKw("const") && !atKw("trait") && !atKw("impl"))
         throw fail(DiagCode::DeclExpected, "pub 后面只能声明 fn、enum 或 const", "");
     }
-    if (atKw("import")) {
+    if (atKw("trait")) {
+      d.kind = Decl::Trait;
+      d.tr.line = nextTok().line;
+      d.tr.name = expect(TokenKind::Ident, nullptr).text();
+      expect(TokenKind::Newline, nullptr);
+      expect(TokenKind::Indent, nullptr);
+      skipNewlines();
+      while (!at(TokenKind::Dedent, nullptr)) {
+        FnDecl method;
+        method.line = expect(TokenKind::Kw, "fn").line;
+        method.name = expect(TokenKind::Ident, nullptr).text();
+        expect(TokenKind::Op, "(");
+        method.params = parseParams();
+        expect(TokenKind::Op, "->");
+        method.hasRet = true;
+        method.ret = parseType();
+        expect(TokenKind::Newline, nullptr);
+        d.tr.methods.push_back(std::move(method));
+        skipNewlines();
+      }
+      expect(TokenKind::Dedent, nullptr);
+    } else if (atKw("impl")) {
+      d.kind = Decl::Implementation;
+      auto &im = d.implementation;
+      im.line = nextTok().line;
+      im.trait = parseType();
+      expect(TokenKind::Kw, "for");
+      im.target = parseType();
+      im.name = "__impl_" + std::to_string(im.line);
+      expect(TokenKind::Newline, nullptr);
+      expect(TokenKind::Indent, nullptr);
+      skipNewlines();
+      while (!at(TokenKind::Dedent, nullptr)) {
+        im.methods.push_back(parseFn());
+        skipNewlines();
+      }
+      expect(TokenKind::Dedent, nullptr);
+    } else if (atKw("import")) {
       d.kind = Decl::Import;
       d.im = parseImport();
     } else if (atKw("fn")) {
@@ -442,6 +479,11 @@ std::vector<TypeParameter> Parser::parseTypeParameters() {
   do {
     if (!params.empty()) expect(TokenKind::Op, ",");
     params.push_back({expect(TokenKind::Ident, nullptr).text(), {}});
+    if (atOp(":")) {
+      nextTok();
+      params.back().constraints.push_back(parseType());
+      while (atOp("+")) { nextTok(); params.back().constraints.push_back(parseType()); }
+    }
   } while (atOp(","));
   expect(TokenKind::Op, ">");
   return params;

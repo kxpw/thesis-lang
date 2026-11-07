@@ -102,7 +102,7 @@ struct Resolver {
       }
       if (base == "Option" && !names.count(base)) return;
       Symbol s = lookup(base, e.line, DiagCode::UnknownTypeName);
-      if (s.kind != Decl::Enum && s.kind != Decl::Const)
+      if (s.kind != Decl::Enum && s.kind != Decl::Const && s.kind != Decl::Trait)
         throw error(DiagCode::UnknownTypeName, "没有定义的类型名 " + base, e.line, file);
       e.children[0].sourceText = base;
       e.children[0].text = s.name;
@@ -157,9 +157,36 @@ struct Resolver {
 
   void decl(Decl &d) const {
     typeParameters.clear();
+    if (d.kind == Decl::Trait) {
+      typeParameters.insert("Self");
+      for (auto &m : d.tr.methods) {
+        for (auto &p : m.params) type(p.ty);
+        type(m.ret);
+      }
+      return;
+    }
+    if (d.kind == Decl::Implementation) {
+      auto &im = d.implementation;
+      const auto symbol = lookup(im.trait.name, im.line, DiagCode::UnknownType);
+      if (symbol.kind != Decl::Trait || !im.trait.args.empty())
+        throw ThesisError("impl requires a non-generic trait");
+      im.trait.name = symbol.name;
+      type(im.target);
+      for (auto &m : im.methods) {
+        Decl method; method.fn = m; decl(method); m = std::move(method.fn);
+      }
+      return;
+    }
     const auto &params = d.kind == Decl::Fn ? d.fn.typeParams : d.en.typeParams;
     for (const auto &p : params) {
       if (!typeParameters.insert(p.name).second) throw ThesisError("duplicate type parameter: " + p.name);
+    }
+    auto &binders = d.kind == Decl::Fn ? d.fn.typeParams : d.en.typeParams;
+    for (auto &p : binders) for (auto &c : p.constraints) {
+      const auto s = lookup(c.name, c.line, DiagCode::UnknownType);
+      if (s.kind != Decl::Trait || !c.args.empty() || !c.ret.empty())
+        throw ThesisError("constraint requires a non-generic trait");
+      c.name = s.name;
     }
     if (d.kind == Decl::Enum) {
       for (auto &v : d.en.variants) for (auto &p : v.params) {
@@ -278,6 +305,8 @@ struct Loader {
       resolver.decl(d);
       if (d.kind == Decl::Fn) { d.fn.sourceName = d.fn.name; d.fn.name = s.name; }
       else if (d.kind == Decl::Enum) d.en.name = s.name;
+      else if (d.kind == Decl::Trait) { d.tr.canonicalIdentity = identity; d.tr.name = s.name; }
+      else if (d.kind == Decl::Implementation) d.implementation.name = s.name;
       else d.co.name = s.name;
       program.decls.push_back(std::move(d));
     }
