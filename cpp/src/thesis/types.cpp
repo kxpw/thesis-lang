@@ -90,6 +90,8 @@ struct Impl {
   ConstraintCheck constraints;
   std::map<std::string, size_t> traits;
   std::map<std::pair<std::string, std::string>, std::map<std::string, std::string>> traitMethods;
+  bool preparingTraits = false;
+  std::vector<std::pair<TypeParameter, TypeRef>> traitObligations;
   void prepareTraits();
   void checkConstraint(const TypeParameter &parameter, const TypeRef &argument);
   std::map<std::string, Ty> enumTypes;
@@ -225,6 +227,7 @@ struct Impl {
 #include "thesis/generics_impl.inc"
 
 void Impl::checkConstraint(const TypeParameter &parameter, const TypeRef &argument) {
+  if (preparingTraits) { traitObligations.emplace_back(parameter, argument); return; }
   for (const auto &constraint : parameter.constraints) {
     if (!traits.count(constraint.name) || !constraint.args.empty() || !constraint.ret.empty())
       throw err(DiagCode::UnknownType, "unknown trait constraint: " + constraint.name, constraint.line);
@@ -234,6 +237,7 @@ void Impl::checkConstraint(const TypeParameter &parameter, const TypeRef &argume
 }
 
 void Impl::prepareTraits() {
+  preparingTraits = true;
   for (const auto &entry : traits) {
     const auto &trait = program.decls[entry.second].tr;
     std::set<std::string> names;
@@ -315,6 +319,9 @@ void Impl::prepareTraits() {
     for (const auto &method : trait.methods) if (!methods.count(method.name))
       throw err(DiagCode::UnknownFunction, "missing trait method: " + method.name, im.line);
   }
+  preparingTraits = false;
+  for (const auto &obligation : traitObligations) checkConstraint(obligation.first, obligation.second);
+  traitObligations.clear();
 }
 
 bool dependsOnGeneric(Impl &impl, Expr &e, const Scope &known) {
