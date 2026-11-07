@@ -46,7 +46,7 @@ fn value() -> Int
   const std::string intImpl = "impl Measure for Int\n  fn measure(self: Int) -> Int\n    intent \"measure\"\n    otherwise → self + 1\n";
   const std::string constrained = "fn measured<T: Measure>(x: T) -> Int\n  intent \"measure generically\"\n  otherwise → Measure.measure(x)\n";
   test("enum payload user trait", trait +
-      "enum Number\n  Value(value: Int)\nimpl Measure for Number\n  fn measure(self: Number) -> Int\n    intent \"measure enum\"\n    otherwise → self.value\n" + constrained +
+      "enum Number\n  Value(value: Int)\nimpl Measure for Number\n  fn measure(self: Number) -> Int\n    intent \"measure enum\"\n    otherwise → match self\n      Number.Value(value) → value\n" + constrained +
       "fn value() -> Int\n  intent \"enum dispatch\"\n  example value() => 42\n  otherwise → measured(Number.Value(42))\n", "value() => 42");
   test("missing trait method", trait + "impl Measure for Int\n  fn other(self: Int) -> Int\n    intent \"extra\"\n    otherwise → self\n", "unknown impl method", false);
   test("missing one of several methods", trait + "  fn second(self: Self) -> Int\n" + intImpl, "missing trait method", false);

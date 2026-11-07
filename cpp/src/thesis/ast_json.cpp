@@ -440,6 +440,18 @@ void decl(Out &o, const Decl &d) {
       o.field(&first, "value");
       expr(o, c.value);
       lineField(o, &first, c.line);
+    } else if (d.kind == Decl::Trait || d.kind == Decl::Implementation) {
+      o.field(&first, "name"); o.text(d.name());
+      if (d.kind == Decl::Implementation) {
+        o.field(&first, "trait"); typeRef(o, d.implementation.trait);
+        o.field(&first, "target"); typeRef(o, d.implementation.target);
+      }
+      o.field(&first, "methods");
+      const auto &methods = d.kind == Decl::Trait ? d.tr.methods : d.implementation.methods;
+      o.arr(methods, [&](Out &out, const FnDecl &method) {
+        Decl f; f.fn = method; decl(out, f);
+      });
+      lineField(o, &first, d.line());
     } else {
       const EnumDecl &e = d.en;
       o.field(&first, "name");

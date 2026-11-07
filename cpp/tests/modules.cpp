@@ -44,7 +44,8 @@ pub enum Number
 impl Measure for Number
   fn measure(self: Number) -> Int
     intent "measure a nominal enum"
-    otherwise → self.value
+    otherwise → match self
+      Number.Value(value) → value
 pub fn measured<T: Measure>(x: T) -> Int
   intent "dispatch inside the defining module"
   otherwise → Measure.measure(x)

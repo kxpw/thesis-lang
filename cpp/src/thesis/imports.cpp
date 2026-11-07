@@ -74,6 +74,7 @@ struct Resolver {
       throw ThesisError("primitive type has type arguments");
     if (names.count(t.name) || (!builtins.count(t.name) && !Ty::isCollectionName(t.name))) {
       Symbol s = lookup(t.name, t.line, DiagCode::UnknownType);
+      if (s.kind == Decl::Trait) throw error(DiagCode::UnknownType, "dynamic trait objects are not supported: " + t.name, t.line, file);
       if (s.kind != Decl::Enum) throw error(DiagCode::UnknownType, "不认识的类型 " + t.name, t.line, file);
       t.name = s.name;
     }
@@ -151,7 +152,8 @@ struct Resolver {
     // m.E.V initially parses as Proj(Field(m,E),V); E resolves to a canonical Ident.
     if (e.kind == ExprKind::Proj && e.children[0].kind == ExprKind::Ident &&
         !e.children[0].sourceText.empty() &&
-        lookup(e.children[0].sourceText, e.line, DiagCode::UnknownTypeName).kind == Decl::Enum)
+        (lookup(e.children[0].sourceText, e.line, DiagCode::UnknownTypeName).kind == Decl::Enum ||
+         lookup(e.children[0].sourceText, e.line, DiagCode::UnknownTypeName).kind == Decl::Trait))
       e.kind = ExprKind::Field;
   }
 
@@ -246,7 +248,7 @@ struct Loader {
     for (auto &d : self.program.decls) {
       if (d.kind == Decl::Import) continue;
       const std::string name = d.name();
-      const bool exported = !explicitExports || d.isPublic;
+      const bool exported = d.kind != Decl::Implementation && (!explicitExports || d.isPublic);
       // ponytail: keep package-entry exports' legacy LLVM names; local imports use canonical IDs.
       const Symbol s{packageEntry && exported ? name : prefix + name, d.kind, moduleId};
       bind(visible, name, s, d.line(), file.string());

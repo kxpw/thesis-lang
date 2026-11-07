@@ -1,5 +1,6 @@
 #include "thesis/types.h"
 #include "thesis/generics.h"
+#include "thesis/checker.h"
 #include <filesystem>
 #include "thesis/collections.h"
 
@@ -242,6 +243,34 @@ void Impl::prepareTraits() {
         throw err(DiagCode::ArgTypeMismatch, "trait method requires first parameter self: Self", method.line);
       for (const auto &p : method.params) if (p.hasDefault)
         throw err(DiagCode::ArgTypeMismatch, "trait method defaults are not supported", p.line);
+      std::function<void(const TypeRef &)> validate = [&](const TypeRef &t) {
+        typeKey(t);
+        if (t.name == "Self") {
+          if (!t.args.empty() || !t.ret.empty()) throw err(DiagCode::ArgTypeMismatch, "Self cannot take type arguments", t.line);
+          return;
+        }
+        std::function<bool(const TypeRef &)> containsSelf = [&](const TypeRef &v) {
+          if (v.name == "Self") return true;
+          for (const auto &a : v.args) if (containsSelf(a)) return true;
+          for (const auto &r : v.ret) if (containsSelf(r)) return true;
+          return false;
+        };
+        if (!containsSelf(t)) { resolve(t); return; }
+        if (t.name == "List" || t.name == "Option") {
+          if (t.args.size() != 1 || !t.ret.empty()) throw err(DiagCode::ArgTypeMismatch, "trait signature type arity mismatch", t.line);
+        } else if (t.name == "Result") {
+          if (t.args.size() != 2 || !t.ret.empty()) throw err(DiagCode::ArgTypeMismatch, "trait signature type arity mismatch", t.line);
+        } else if (t.name == "Fn") {
+          if (t.ret.size() != 1) throw err(DiagCode::ArgTypeMismatch, "trait signature type arity mismatch", t.line);
+        } else if (genericEnums.count(t.name)) {
+          if (program.decls[genericEnums.at(t.name)].en.typeParams.size() != t.args.size())
+            throw err(DiagCode::ArgTypeMismatch, "trait signature type arity mismatch", t.line);
+        } else throw err(DiagCode::UnknownType, "unknown trait signature type: " + t.name, t.line);
+        for (const auto &a : t.args) validate(a);
+        for (const auto &r : t.ret) validate(r);
+      };
+      for (const auto &p : method.params) validate(p.ty);
+      validate(method.ret);
     }
   }
   const size_t count = program.decls.size();
@@ -249,6 +278,9 @@ void Impl::prepareTraits() {
     const auto &d = program.decls[i];
     if (d.kind != Decl::Implementation) continue;
     const auto &im = d.implementation;
+    Program checkedMethods;
+    for (const auto &method : im.methods) { Decl f; f.fn = method; checkedMethods.decls.push_back(std::move(f)); }
+    check(checkedMethods, Source{program.file, {}});
     if (!traits.count(im.trait.name) || !im.trait.args.empty() || !im.trait.ret.empty())
       throw err(DiagCode::UnknownType, "impl requires a non-generic trait: " + im.trait.name, im.line);
     const TypeRef target = typeRef(resolve(im.target));

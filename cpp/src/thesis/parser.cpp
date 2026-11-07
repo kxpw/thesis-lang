@@ -100,10 +100,13 @@ Program Parser::parseProgram() {
       d.kind = Decl::Trait;
       d.tr.line = nextTok().line;
       d.tr.name = expect(TokenKind::Ident, nullptr).text();
+      if (atOp("<")) throw fail(DiagCode::ArgTypeMismatch, "generic traits are not supported", "");
       expect(TokenKind::Newline, nullptr);
       expect(TokenKind::Indent, nullptr);
       skipNewlines();
       while (!at(TokenKind::Dedent, nullptr)) {
+        if (at(TokenKind::Ident, nullptr) && peek(0).text() == "type")
+          throw fail(DiagCode::ArgTypeMismatch, "associated types are not supported", "");
         FnDecl method;
         method.line = expect(TokenKind::Kw, "fn").line;
         method.name = expect(TokenKind::Ident, nullptr).text();
@@ -121,6 +124,7 @@ Program Parser::parseProgram() {
       d.kind = Decl::Implementation;
       auto &im = d.implementation;
       im.line = nextTok().line;
+      if (atOp("<")) throw fail(DiagCode::ArgTypeMismatch, "generic or blanket impls are not supported", "");
       im.trait = parseType();
       expect(TokenKind::Kw, "for");
       im.target = parseType();
@@ -491,6 +495,7 @@ std::vector<TypeParameter> Parser::parseTypeParameters() {
 
 TypeRef Parser::parseType() {
   const Token name = expect(TokenKind::Ident, nullptr);
+  if (name.text() == "dyn") throw failAt(DiagCode::UnknownType, "dynamic trait objects are not supported", "", name);
   TypeRef t;
   t.name = name.text();
   while (atOp(".")) {
