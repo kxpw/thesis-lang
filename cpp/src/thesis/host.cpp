@@ -659,10 +659,11 @@ JitRunResult runInHost(const std::string &exePathHint, llvm::Module &module) {
       result.code = 1;
       return result;
     }
-    // 宿主起来要一点时间(LLVM 目标初始化 + 建管道实例)。给它一秒半,
-    // 连上就把连接直接拿走——不再连第二次。
-    if (!waitForHost(selfPid(), 1500, ch)) {
-      result.error = "JIT 宿主没有在规定时间里连上";
+    // 宿主起来要一点时间:LLVM 目标初始化在冷启动时能吃掉一秒多,
+    // 然后才建管道实例。给足 10 秒——这是「第一次 run」的一次性成本,
+    // 之后复用宿主时这条路径根本不会走。
+    if (!waitForHost(selfPid(), 10000, ch)) {
+      result.error = "JIT 宿主没有在规定时间里连上(" + exe + ")";
       result.code = 1;
       return result;
     }
