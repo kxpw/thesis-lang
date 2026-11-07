@@ -34,6 +34,7 @@ set(THESIS_FRONTEND_SOURCES
   src/thesis/emit.cpp
   src/thesis/error.cpp
   src/thesis/format.cpp
+  src/thesis/source_format.cpp
   src/thesis/host.cpp
   src/thesis/jit.cpp
   src/thesis/lexer.cpp
@@ -112,7 +113,11 @@ target_link_libraries(cli_tests PRIVATE thesis_lib)
 add_executable(golden_tests tests/golden.cpp)
 target_link_libraries(golden_tests PRIVATE thesis_lib)
 
+add_executable(formatter_tests tests/formatter.cpp)
+target_link_libraries(formatter_tests PRIVATE thesis_lib)
+
 enable_testing()
+add_test(NAME formatter COMMAND formatter_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME collections_runtime COMMAND collections_runtime_tests)
 # 三个可执行文件都要在项目根目录跑:fixtures/ 和 tests/diagnostics.golden.json
 # 里的路径是相对的,诊断文本里的文件名也因此和快照一致。

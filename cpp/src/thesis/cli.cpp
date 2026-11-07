@@ -13,6 +13,7 @@
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
+#include <fcntl.h>
 #include <io.h>
 #include <process.h>
 #include <windows.h>
@@ -28,6 +29,7 @@
 #include "thesis/out.h"
 #include "thesis/package.h"
 #include "thesis/run.h"
+#include "thesis/source_format.h"
 #include "thesis/toolchain.h"
 #include "thesis/types.h"
 #include "thesis/utf8.h"
@@ -587,6 +589,39 @@ int cmdExplain(const std::string &id, std::ostream &out) {
   return 0;
 }
 
+/* ---------- format ---------- */
+
+int cmdFormat(const std::vector<std::string> &args, std::ostream &out) {
+  const bool check = !args.empty() && args[0] == "--check";
+  if (args.size() != (check ? 2u : 1u) || args.back() == "--check")
+    throw ThesisError("用法: thesis format [--check] <文件>");
+  const std::string &file = args.back();
+  std::error_code ec;
+  if (!fs::is_regular_file(fs::path(file), ec))
+    throw ThesisError("不是可读的普通文件: " + file).withFile(file);
+  std::ifstream in(fs::path(file), std::ios::binary);
+  if (!in) throw ThesisError("读不了 " + file).withFile(file);
+  std::ostringstream buf;
+  buf << in.rdbuf();
+  if (in.bad()) throw ThesisError("读取失败: " + file).withFile(file);
+  const std::string source = buf.str();
+  const std::string formatted = formatSource(source, file);
+  if (check) return formatted == source ? 0 : 1;
+#ifdef _WIN32
+  // Prevent CRT newline translation from changing CRLF inside raw literals.
+  out.flush();
+  const int mode = _setmode(_fileno(stdout), _O_BINARY);
+  if (mode == -1) throw ThesisError("无法设置 formatter 输出模式");
+#endif
+  out.write(formatted.data(), static_cast<std::streamsize>(formatted.size()));
+  out.flush();
+#ifdef _WIN32
+  _setmode(_fileno(stdout), mode);
+#endif
+  if (!out) throw ThesisError("formatter 输出失败");
+  return 0;
+}
+
 /* ---------- 诊断输出格式 ---------- */
 
 /// 从 argv 里摘掉选项，返回剩下的位置参数。
@@ -612,7 +647,8 @@ std::vector<std::string> stripFlags(const std::vector<std::string> &argv, ErrorF
       rest.push_back(a);
       continue;
     }
-    if (a.rfind("--", 0) == 0 && a != "--help") {
+    if (a.rfind("--", 0) == 0 && a != "--help" &&
+        !(a == "--check" && !rest.empty() && rest[0] == "format")) {
       throw ThesisError("未知选项 " + a).withHint("thesis --help 看全部选项");
     }
     rest.push_back(a);
@@ -643,6 +679,7 @@ const char *const kUsage =
     "  emit     打印生成的 LLVM IR\n"
     "  tokens   打印 token 流（调试）\n"
     "  ast      打印 AST（调试）\n"
+    "  format   格式化单个文件到 stdout（--check 只检查）\n"
     "  codes    列出全部诊断码\n"
     "  explain  讲清一条诊断码（thesis explain T0101）\n"
     "\n"
@@ -678,6 +715,7 @@ int runCli(const std::vector<std::string> &argv, std::ostream &out, ErrorFormat 
     return 1;
   }
 
+  if (cmd == "format") return cmdFormat(args, out);
   if (cmd == "check") return cmdCheck(args, st, out, errorFormat);
   if (cmd == "test") return cmdTest(args, st, out);
   if (cmd == "build") return cmdBuild(args[0], st, out);
