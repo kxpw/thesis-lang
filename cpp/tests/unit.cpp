@@ -1319,6 +1319,28 @@ void division_and_remainder_emit_defined_runtime_guards() {
   }
 }
 
+void repeated_frontend_builds_are_byte_stable() {
+  g_case = "run: repeated_frontend_builds_are_byte_stable";
+  const std::string source = "fn stable(n: Int) -> Int\n"
+                            "  intent \"stable\"\n"
+                            "  otherwise → n + 1\n";
+  Compiled first = compileFrontend(source, "stable.ths");
+  Compiled second = compileFrontend(source, "stable.ths");
+  REQUIRE_EQ(programToJson(first.program), programToJson(second.program));
+  REQUIRE_EQ(compileIR(first), compileIR(second));
+
+  Caught firstError = captureError([] {
+    compileFrontend("fn broken() -> Int\n  otherwise → 1\n", "broken.ths");
+  });
+  Caught secondError = captureError([] {
+    compileFrontend("fn broken() -> Int\n  otherwise → 1\n", "broken.ths");
+  });
+  REQUIRE(firstError.threw);
+  REQUIRE_EQ(firstError.message, secondError.message);
+  REQUIRE_EQ(firstError.line, secondError.line);
+  REQUIRE_EQ(firstError.code, secondError.code);
+}
+
 void reports_the_first_compile_error() {
   g_case = "run: reports_the_first_compile_error";
   Caught c = captureError([] { compileFrontend("fn f() -> Int\n  otherwise → 1\n", "t.ths"); });
@@ -1521,6 +1543,7 @@ const Case kCases[] = {
 
     {"compiles_a_tiny_program_to_ir", compiles_a_tiny_program_to_ir},
     {"division_and_remainder_emit_defined_runtime_guards", division_and_remainder_emit_defined_runtime_guards},
+    {"repeated_frontend_builds_are_byte_stable", repeated_frontend_builds_are_byte_stable},
     {"reports_the_first_compile_error", reports_the_first_compile_error},
 
     {"code_table_is_a_contract", code_table_is_a_contract},
