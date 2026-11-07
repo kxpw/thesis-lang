@@ -69,6 +69,18 @@ fn value() -> Int
       "enum Box<T: Measure>\n  Value(value: T)\nfn value() -> Int\n  intent \"enum constraint\"\n  example value() => 42\n  otherwise → match Box::<Int>.Value(41)\n    Box.Value(x) → Measure.measure(x)\n", "value() => 42");
   test("constrained enum rejects missing impl", trait +
       "enum Box<T: Measure>\n  Value(value: T)\nfn value(x: Box<Int>) -> Int\n  intent \"enum constraint\"\n  otherwise → 1\n", "unsatisfied trait constraint", false);
+  test("concrete generic enum impl", trait +
+      "enum Box<T>\n  Value(value: T)\nimpl Measure for Box<Int>\n  fn measure(self: Box<Int>) -> Int\n    intent \"measure concrete box\"\n    otherwise → match self\n      Box.Value(value) → value\n" + constrained +
+      "fn value() -> Int\n  intent \"concrete generic enum\"\n  example value() => 42\n  otherwise → measured(Box::<Int>.Value(42))\n", "value() => 42");
+  test("impl order independent constrained target", trait +
+      "enum Box<T: Measure>\n  Value(value: T)\ntrait Read\n  fn read(self: Self) -> Int\nimpl Read for Box<Int>\n  fn read(self: Box<Int>) -> Int\n    intent \"read constrained box\"\n    otherwise → match self\n      Box.Value(value) → value\n" + intImpl +
+      "fn value() -> Int\n  intent \"impl ordering\"\n  example value() => 42\n  otherwise → Read.read(Box::<Int>.Value(42))\n", "value() => 42");
+  test("substituted Result ABI rejected", "trait Make\n  fn make(self: Self) -> Result<Self, Int>\nenum Payload\n  Value(value: Int)\nimpl Make for Payload\n  fn make(self: Payload) -> Result<Payload, Int>\n    intent \"invalid ABI\"\n    otherwise → Ok(self)\n", "Result ABI", false);
+  test("impl Option and propagation", "trait Next\n  fn next(self: Self) -> Option<Int>\nimpl Next for Int\n  fn next(self: Int) -> Option<Int>\n    intent \"optional successor\"\n    otherwise → Some(self + 1)\nfn next<T: Next>(x: T) -> Option<Int>\n  intent \"propagate trait result\"\n  otherwise → Some(Next.next(x)?)\nfn value() -> Option<Int>\n  intent \"generic optional method\"\n  example value() => Some(42)\n  otherwise → next(41)\n", "Some(42)");
+  test("impl scalar Result preserved", "trait Next\n  fn next(self: Self) -> Result<Int, Bool>\nimpl Next for Int\n  fn next(self: Int) -> Result<Int, Bool>\n    intent \"result successor\"\n    otherwise → Ok(self + 1)\nfn value<T: Next>(x: T) -> Result<Int, Bool>\n  intent \"propagate trait Result\"\n  example value(41) => Ok(42)\n  otherwise → Ok(Next.next(x)?)\n", "Ok(42)");
+  test("trait duplicate methods", trait + "  fn measure(self: Self) -> Int\n", "duplicate trait method", false);
+  test("generic impl rejected", trait + "impl<T> Measure for T\n  fn measure(self: T) -> Int\n    intent \"blanket\"\n    otherwise → 0\n", "generic or blanket impls", false);
+  test("dynamic trait explicit rejected", trait + "fn value(x: dyn Measure) -> Int\n  intent \"dynamic\"\n  otherwise → 0\n", "dynamic trait objects", false);
   const std::string identity = "fn identity<T>(x: T) -> T\n  intent \"return the input\"\n  otherwise → x\n";
   test("identity inference", identity +
        "fn value() -> Int\n  intent \"infer a type\"\n  example value() => 42\n  otherwise → identity(42)\n", "value() => 42");
