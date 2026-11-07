@@ -128,6 +128,8 @@ struct Impl {
     if (t.name == "Int") return Ty(Ty::Int);
     if (t.name == "Bool") return Ty(Ty::Bool);
     if (t.name == "Text") return Ty(Ty::Text);
+    if (t.name == "Path") return Ty(Ty::Path);
+
     if (t.name == "Result") {
       if (t.args.size() < 2) {
         throw err(DiagCode::ResultArity, "Result 需要两个类型参数", t.line);
@@ -147,7 +149,8 @@ struct Impl {
       std::vector<Ty> args;
       for (const auto &a : t.args) {
         Ty value = resolve(a);
-        if (value.kind != Ty::Int && value.kind != Ty::Bool && value.kind != Ty::Text)
+        if (value.kind != Ty::Int && value.kind != Ty::Bool && value.kind != Ty::Text && value.kind != Ty::Path)
+
           throw err(DiagCode::ArgTypeMismatch, "集合目前仅支持 Int、Bool、Text", t.line);
         args.push_back(value);
       }
@@ -841,6 +844,18 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope) {  Ty result(Ty::Unit);
       }
       const std::string &name = callee.text;
 
+      if (name == "path_join" || name == "path_name" || name == "env_get") {
+        const size_t expected = name == "path_join" ? 2 : 1 + (name == "env_get");
+        if (argc != expected)
+          throw impl.err(DiagCode::WrongArgCount, name + " 参数数量错误", e.line);
+        for (size_t i = 0; i < argc; ++i) {
+          Ty arg = implInfer(impl, e.argAt(i), scope);
+          if (arg.kind != Ty::Text && arg.kind != Ty::Path)
+            throw impl.err(DiagCode::ArgTypeMismatch, name + " 参数需要 Text 或 Path", e.line);
+        }
+        result = name == "path_join" ? Ty(Ty::Path) : Ty(Ty::Text);
+        break;
+      }
       if (name == "len" || name == "list_get" || name == "list_append") {
         const size_t expected = name == "len" ? 1 : name == "list_get" ? 3 : 2;
         if (argc != expected)

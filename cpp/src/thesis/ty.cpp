@@ -162,7 +162,9 @@ const char *Ty::llvmName() const {
     case Int: return "i64";
     case Bool: return "i1";
     case Text: return "ptr";
+    case Path: return "ptr";
     case Collection: return "ptr";
+
     case Variant: return "i64";
     // Result 的表示由两个分支决定,不印成固定字符串 —— 见 emit.cpp。
     case Result: return resultRep() == SAME ? ok->llvmName() : "…";
@@ -179,7 +181,9 @@ std::string Ty::displayName() const {
     case Int: return "Int";
     case Bool: return "Bool";
     case Text: return "Text";
+    case Path: return "Path";
     case Variant: return enumName + "." + variantName;
+
     case Result:
       return "Result<" + (ok ? ok->displayName() : std::string("Unit")) + ", " +
              (err ? err->displayName() : std::string("Unit")) + ">";

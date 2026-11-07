@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <filesystem>
 #include <iterator>
 #include <limits>
 #include <list>
@@ -21,6 +22,24 @@ extern "C" const char *thesis_concat(const char *a, const char *b) noexcept {
   values.back() += b;
   return values.back().c_str();
 }
+extern "C" const char *thesis_env_get(const char *name, const char *fallback) noexcept {
+  if (!name || !fallback) std::abort();
+  const char *value = std::getenv(name);
+  return value ? value : fallback;
+}
+extern "C" const char *thesis_path_join(const char *base, const char *child) noexcept {
+  if (!base || !child) std::abort();
+  static std::deque<std::string> values;
+  values.push_back((std::filesystem::path(base) / std::filesystem::path(child)).generic_string());
+  return values.back().c_str();
+}
+extern "C" const char *thesis_path_name(const char *path) noexcept {
+  if (!path) std::abort();
+  static std::deque<std::string> values;
+  values.push_back(std::filesystem::path(path).filename().generic_string());
+  return values.back().c_str();
+}
+
 extern "C" int64_t thesis_text_equal(const char *a, const char *b) noexcept {
   if (!a || !b) std::abort();
   return std::strcmp(a, b) == 0;

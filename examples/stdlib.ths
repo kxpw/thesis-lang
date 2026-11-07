@@ -1,0 +1,9 @@
+fn stdlib() -> Text
+  intent "Path 操作和环境变量读取使用显式 Text fallback。"
+  example stdlib() => "build/app.txt|fallback"
+  let path = path_join("build", "app.txt")
+  otherwise → path_name(path) + "|" + env_get("THESIS_MISSING_STAGE2", "fallback")
+
+fn main()
+  intent "演示第二阶段最小标准库。"
+  otherwise → println(stdlib())
