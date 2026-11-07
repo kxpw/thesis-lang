@@ -42,6 +42,33 @@ fn value() -> Int
   example value() => 42
   otherwise → measured(41)
 )THS", "value() => 42");
+  const std::string trait = "trait Measure\n  fn measure(self: Self) -> Int\n";
+  const std::string intImpl = "impl Measure for Int\n  fn measure(self: Int) -> Int\n    intent \"measure\"\n    otherwise → self + 1\n";
+  const std::string constrained = "fn measured<T: Measure>(x: T) -> Int\n  intent \"measure generically\"\n  otherwise → Measure.measure(x)\n";
+  test("enum payload user trait", trait +
+      "enum Number\n  Value(value: Int)\nimpl Measure for Number\n  fn measure(self: Number) -> Int\n    intent \"measure enum\"\n    otherwise → self.value\n" + constrained +
+      "fn value() -> Int\n  intent \"enum dispatch\"\n  example value() => 42\n  otherwise → measured(Number.Value(42))\n", "value() => 42");
+  test("missing trait method", trait + "impl Measure for Int\n  fn other(self: Int) -> Int\n    intent \"extra\"\n    otherwise → self\n", "unknown impl method", false);
+  test("missing one of several methods", trait + "  fn second(self: Self) -> Int\n" + intImpl, "missing trait method", false);
+  test("wrong impl receiver", trait + "impl Measure for Int\n  fn measure(self: Bool) -> Int\n    intent \"wrong\"\n    otherwise → 1\n", "parameter type mismatch", false);
+  test("wrong impl argument count", trait + "impl Measure for Int\n  fn measure(self: Int, extra: Int) -> Int\n    intent \"wrong\"\n    otherwise → self\n", "signature mismatch", false);
+  test("wrong impl return", trait + "impl Measure for Int\n  fn measure(self: Int) -> Bool\n    intent \"wrong\"\n    otherwise → true\n", "return type mismatch", false);
+  test("duplicate impl", trait + intImpl + intImpl, "duplicate or overlapping", false);
+  test("unsatisfied generic constraint", trait + intImpl + constrained + "fn value() -> Int\n  intent \"unsatisfied\"\n  otherwise → measured(true)\n", "unsatisfied trait constraint", false);
+  test("unknown unused constraint", "fn unused<T: Missing>(x: T) -> T\n  intent \"unused\"\n  otherwise → x\n", "Missing", false);
+  test("trait value rejected", trait + "fn value(x: Measure) -> Int\n  intent \"dynamic forbidden\"\n  otherwise → 1\n", "dynamic trait objects", false);
+  test("associated type rejected", "trait Measure\n  type Item\n", "associated types", false);
+  test("generic trait rejected", "trait Measure<T>\n  fn measure(self: Self) -> Int\n", "generic traits", false);
+  test("impl method intent checked", trait + "impl Measure for Int\n  fn measure(self: Int) -> Int\n    otherwise → self\n", "intent", false);
+  test("impl method final clause checked", trait + "impl Measure for Int\n  fn measure(self: Int) -> Int\n    intent \"incomplete\"\n    when true → self\n", "otherwise", false);
+  test("trait signature unknown type", "trait Measure\n  fn measure(self: Self, x: Unknown) -> Int\n", "Unknown", false);
+  test("trait signature Result ABI rejected", "enum Payload\n  Value(value: Int)\ntrait Measure\n  fn measure(self: Self) -> Result<Payload, Int>\n", "Result ABI", false);
+  test("multiple trait constraints", trait + intImpl +
+      "trait Copy\n  fn copy(self: Self) -> Self\nimpl Copy for Int\n  fn copy(self: Int) -> Int\n    intent \"copy\"\n    otherwise → self\nfn value<T: Measure + Copy>(x: T) -> Int\n  intent \"combine constraints\"\n  example value(41) => 42\n  otherwise → Measure.measure(Copy.copy(x))\n", "value(41) => 42");
+  test("constrained enum declaration", trait + intImpl +
+      "enum Box<T: Measure>\n  Value(value: T)\nfn value() -> Int\n  intent \"enum constraint\"\n  example value() => 42\n  otherwise → match Box::<Int>.Value(41)\n    Box.Value(x) → Measure.measure(x)\n", "value() => 42");
+  test("constrained enum rejects missing impl", trait +
+      "enum Box<T: Measure>\n  Value(value: T)\nfn value(x: Box<Int>) -> Int\n  intent \"enum constraint\"\n  otherwise → 1\n", "unsatisfied trait constraint", false);
   const std::string identity = "fn identity<T>(x: T) -> T\n  intent \"return the input\"\n  otherwise → x\n";
   test("identity inference", identity +
        "fn value() -> Int\n  intent \"infer a type\"\n  example value() => 42\n  otherwise → identity(42)\n", "value() => 42");

@@ -37,6 +37,30 @@ int main(int argc, char **argv) {
       std::printf("FAIL %s (%d)\n%s%s\n", label, r.code, r.stdoutText.c_str(), r.stderrText.c_str());
     }
   };
+  const std::string traitSource = R"THS(pub trait Measure
+  fn measure(self: Self) -> Int
+pub enum Number
+  Value(value: Int)
+impl Measure for Number
+  fn measure(self: Number) -> Int
+    intent "measure a nominal enum"
+    otherwise → self.value
+pub fn measured<T: Measure>(x: T) -> Int
+  intent "dispatch inside the defining module"
+  otherwise → Measure.measure(x)
+)THS";
+  put("traits.ths", traitSource);
+  put("othertraits.ths", traitSource);
+  const std::string traitValue = "fn value() -> Int\n  intent \"module trait dispatch\"\n  example value() => 42\n  otherwise → a.measured(a.Number.Value(42))\n";
+  check("trait exported generic and enum", "import traits as a\n" + traitValue, "", "test", "value() => 42");
+  check("trait selected import retains implementation", "import traits (measured, Number) as a\n" + traitValue, "", "test", "value() => 42");
+  check("trait repeated aliases share impl identity", "import traits as a\nimport traits as b\n" + traitValue, "", "test", "value() => 42");
+  check("trait qualified direct dispatch", "import traits as a\n" + fn("value", "a.Measure.measure(a.Number.Value(42))"));
+  check("trait alias constraint and method", "import traits as a\nfn local<T: a.Measure>(x: T) -> Int\n  intent \"alias constraint\"\n  otherwise → a.Measure.measure(x)\nfn value() -> Int\n  intent \"alias dispatch\"\n  example value() => 42\n  otherwise → local(a.Number.Value(42))\n", "", "test", "value() => 42");
+  check("trait nominal receiver distinct", "import traits as a\nimport othertraits as b\n" + fn("value", "a.measured(b.Number.Value(1))"), "unsatisfied trait constraint");
+  check("duplicate impl through aliases", "import traits as a\nimport traits as b\nimpl b.Measure for a.Number\n  fn measure(self: a.Number) -> Int\n    intent \"duplicate\"\n    otherwise → 0\n", "duplicate or overlapping");
+  put("private_trait.ths", "trait Hidden\n  fn value(self: Self) -> Int\npub " + fn("visible", "1"));
+  check("private trait alias inaccessible", "import private_trait as a\nfn local<T: a.Hidden>(x: T) -> Int\n  intent \"private\"\n  otherwise → 0\n", "没有导出的名字");
   put("a.ths", "const SECRET = 10\n" + fn("helper", "SECRET") +
       "pub const VALUE = 2\npub enum Kind\n  One\n  Two\npub enum Box\n  Item(value: Int)\n" +
       "pub " + fn("value", "helper() + VALUE") +
