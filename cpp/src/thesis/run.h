@@ -31,8 +31,14 @@ Compiled compileFrontend(const std::string &source, const std::string &file);
 std::string compileIR(Compiled &compiled);
 
 /// 类型推断 + IR 生成 + 优化 + 出 `.obj`,再交给 clang 链成可执行文件。
-/// 返回可执行文件的路径。
+/// 返回可执行文件的路径。**`build` 用**;`run` 不再走这条路(见 runInJit)。
 std::string buildExecutable(Compiled &compiled);
+
+/// 类型推断 + IR 生成,然后把模块交给常驻 JIT 宿主执行。
+/// 返回程序的退出码;宿主回的 stdout 已经原样写回终端了。
+///
+/// `arg0` 是 thesis.exe 自己的路径:宿主是同一个二进制的 `--jit-host` 模式。
+int runInJit(Compiled &compiled, const std::string &arg0);
 
 /// 跑完之后的清理:成功就把临时目录删掉,非 0 退出留着当现场。
 void discardBuild(const std::string &exePath, int exitCode);

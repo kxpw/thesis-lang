@@ -1,5 +1,6 @@
 #include "thesis/run.h"
 
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -12,6 +13,8 @@
 #include "thesis/checker.h"
 #include "thesis/codegen.h"
 #include "thesis/emit.h"
+#include "thesis/host.h"
+#include "thesis/out.h"
 #include "thesis/parser.h"
 #include "thesis/toolchain.h"
 #include "thesis/types.h"
@@ -198,5 +201,24 @@ void discardBuild(const std::string &exePath, int exitCode) {
 }
 
 void requireToolchain() { Toolchain::find(); }
+
+int runInJit(Compiled &compiled, const std::string &arg0) {
+  static const std::vector<const Expr *> noCalls;
+  // 不需要 Toolchain::find():这条路上没有 clang、没有链接器、没有 CRT。
+  std::unique_ptr<Unit> unit = buildModule(compiled, noCalls);
+
+  JitRunResult r = runInHost(arg0, *unit->mod);
+  if (!r.error.empty()) {
+    throw ThesisError(r.error);
+  }
+  // 宿主的 stdout 已经抓回来了:原样写出去。先 flush 自己的缓冲,顺序才对。
+  stdoutText().flush();
+  stdoutText().write(r.stdoutText);
+  if (!r.stderrText.empty()) {
+    std::fwrite(r.stderrText.data(), 1, r.stderrText.size(), stderr);
+    std::fflush(stderr);
+  }
+  return r.code;
+}
 
 }  // namespace thesis

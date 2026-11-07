@@ -24,6 +24,7 @@
 #include "thesis/ast_json.h"
 #include "thesis/codes.h"
 #include "thesis/format.h"
+#include "thesis/host.h"
 #include "thesis/out.h"
 #include "thesis/run.h"
 #include "thesis/toolchain.h"
@@ -425,20 +426,17 @@ int cmdTest(const std::vector<std::string> &targets, const Style &st, std::ostre
 
 /* ---------- run ---------- */
 
-int cmdRun(const std::string &file, const Style &st, std::ostream &out) {
-  // 同 cmdTest：环境问题要在动任何东西之前说清楚。
-  requireToolchain();
+int cmdRun(const std::string &file, const Style &st, std::ostream &out, const std::string &arg0) {
+  // `run` 走常驻 JIT 宿主:不链接、不需要 clang。所以这里**不** requireToolchain。
+  // 环境问题(宿主起不来)由 runInJit 自己说清楚。
   Compiled compiled = load(fs::path(file));
   for (const std::string &w : compiled.warnings) {
     out << st.dim("warning:") << " " << w << "\n";
   }
-  // 编译成原生程序再执行。子进程直接写自己的 stdout，
-  // 所以先 flush，否则我们自己缓冲的内容会跑到它后面去。
+  // 程序的输出从宿主抓回来再写出去,所以先 flush,
+  // 否则我们自己缓冲的内容会跑到它后面去。
   out.flush();
-  const std::string exe = buildExecutable(compiled);
-  const int code = inheritProcess(exe, {});
-  discardBuild(exe, code);
-  return code;
+  return runInJit(compiled, arg0);
 }
 
 /* ---------- 调试 ---------- */
@@ -527,6 +525,11 @@ std::vector<std::string> stripFlags(const std::vector<std::string> &argv, ErrorF
             .withHint("例子：thesis check --error-format=json a.ths");
       continue;
     }
+    // `--jit-host` 是命令本身,不是选项:它必须原样留着给 runCli 分派到宿主模式。
+    if (a == kJitHostCommand) {
+      rest.push_back(a);
+      continue;
+    }
     if (a.rfind("--", 0) == 0 && a != "--help") {
       throw ThesisError("未知选项 " + a).withHint("thesis --help 看全部选项");
     }
@@ -569,7 +572,8 @@ const char *const kUsage =
     "  thesis emit examples/greet.ths\n"
     "  thesis check --error-format=json examples/bad.ths";
 
-int runCli(const std::vector<std::string> &argv, std::ostream &out, ErrorFormat errorFormat) {
+int runCli(const std::vector<std::string> &argv, std::ostream &out, ErrorFormat errorFormat,
+           const std::string &arg0) {
   Style st = Style::detect();
 
   if (argv.empty()) {
@@ -577,6 +581,8 @@ int runCli(const std::vector<std::string> &argv, std::ostream &out, ErrorFormat 
     return 0;
   }
   const std::string &cmd = argv[0];
+  // 宿主模式:同一个二进制,另一条入口。它不解析任何命令行选项。
+  if (cmd == kJitHostCommand) return runJitHost({});
   if (cmd == "-h" || cmd == "--help") {
     out << kUsage << "\n";
     return 0;
@@ -591,7 +597,7 @@ int runCli(const std::vector<std::string> &argv, std::ostream &out, ErrorFormat 
 
   if (cmd == "check") return cmdCheck(args, st, out, errorFormat);
   if (cmd == "test") return cmdTest(args, st, out);
-  if (cmd == "run") return cmdRun(args[0], st, out);
+  if (cmd == "run") return cmdRun(args[0], st, out, arg0);
   if (cmd == "tokens") return cmdTokens(args[0], st, out);
   if (cmd == "ast") return cmdAst(args[0], out);
   if (cmd == "emit") return cmdEmit(args[0], out);
@@ -610,7 +616,7 @@ int mainCli(const std::vector<std::string> &argv) {
   std::ostream &out = std::cout;
   ErrorFormat format = ErrorFormat::Human;
   try {
-    int code = runCli(stripFlags(argv, format), out, format);
+    int code = runCli(stripFlags(argv, format), out, format, argv.empty() ? "" : argv[0]);
     out.flush();
     stdoutText().flush();
     return code;

@@ -49,6 +49,9 @@ llvm_map_components_to_libnames(llvm_libs
   core support target passes analysis transformutils ipo instcombine
   aggressiveinstcombine scalaropts vectorize objcarcopts coroutines
   option mc mcparser
+  # `run` 的常驻 JIT:orcjit = ExecutionEngine + ORC + RuntimeDyld + JITLink。
+  # 代码生成那部分和上面共用,所以这里只是多一个执行面,不是第二套后端。
+  executionengine orcjit native bitreader bitwriter
   x86desc x86info x86codegen x86asmparser
   aarch64desc aarch64info aarch64codegen aarch64asmparser aarch64utils
   armdesc arminfo armcodegen armasmparser armutils
