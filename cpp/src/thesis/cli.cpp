@@ -612,6 +612,14 @@ int runCli(const std::vector<std::string> &argv, std::ostream &out, ErrorFormat 
 /* ---------- 入口 ---------- */
 
 int mainCli(const std::vector<std::string> &argv) {
+  // 宿主模式要在 attach 之前就把 stdout 挪开:attach 会看「fd 1 是不是控制台」
+  // 决定装哪个缓冲,装错了(装成 ConsoleStdoutBuf)之后就没法再改回来——
+  // 那个缓冲缓存的是控制台句柄,StdioCapture 换 fd 也不管用。
+  std::vector<std::string> positional = argv;
+  if (!positional.empty() && positional[0] == kJitHostCommand) {
+    prepareJitHostStdio();
+  }
+
   stdoutText().attach(std::cout);
   std::ostream &out = std::cout;
   ErrorFormat format = ErrorFormat::Human;

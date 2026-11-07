@@ -8,20 +8,19 @@ thesis 源码
 AST + 每个节点的类型
     ↓  emit：IRBuilder 往 llvm::Module 里塞指令
 llvm::Module
-    ↓  codegen：verifyModule → NewPM 默认 O2 管线 → TargetMachine 出 .obj
-目标文件
-    ↓  toolchain：clang 链接
-可执行文件
+    ├─ run   → jit：常驻宿主里的 ORC JIT，直接执行（不链接、不需要 clang）
+    ├─ test  → codegen：.obj + clang 链接 → 子进程跑（要隔离和抓取 stdout）
+    └─ build → 同上，产物是要分发的 exe
 ```
 
-没有手写 IR 文本，没有 `llc` 子进程。整条链只有一个外部依赖：链接用的 `clang`。
+没有手写 IR 文本，没有 `llc` 子进程。**`run` 完全不需要外部工具**；只有要生成可执行文件时才用 `clang` 链接。
 
 ```bash
 cd F:\thesis-lang\cpp
 
 build.cmd                              # 库 + thesis + 三个测试
 ctest --test-dir build                 # 或者用 CTest 跑全部三层
-./build/thesis.exe test ../examples/   # 8 个例子通过
+./build/thesis.exe test ../examples/   # 74 个例子通过
 ./build/thesis.exe run  ../examples/main.ths
 ./build/thesis.exe emit ../examples/greet.ths   # 打印 IR（不需要 LLVM）
 ./build/thesis.exe codes                        # 诊断码表；explain T0101 看某一条
@@ -572,8 +571,8 @@ thesis explain T0101    # 某一条的说明和改法
 ## 10. 性能
 
 和 Rust 版比：少了一次 `llc` 冷启动、少了一次写 `.ll` 再读回来，IR 直接住在内存里。
-剩下的固定开销是 clang 链接，`test` / `run` 每次都要付；`check` / `emit` / `tokens` / `ast`
-完全不碰工具链。
+`run` 走常驻 JIT，**完全不碰外部工具**；`test` 和 `build` 才需要 `clang` 链接。
+`check` / `emit` / `tokens` / `ast` 连 LLVM 后端都不碰。
 
 ### 10.1 链接性这一组是实测的
 
@@ -597,12 +596,42 @@ thesis explain T0101    # 某一条的说明和改法
 
 | 命令 | 真实耗时 | 里面有什么 |
 |---|---|---|
-| `check` | 0.10 s | 进程启动 + 前端三段，不碰 LLVM |
-| `emit` | 0.10 s | 再加上建模块，仍然不优化、不出码 |
-| `run` | 0.56 s | O2 管线 + 指令选择 + 起 `clang` 链接 + 执行 |
+| `check` | 0.05 s | 进程启动 + 前端三段，不碰 LLVM |
+| `emit` | 0.04 s | 再加上建模块，仍然不优化、不出码 |
+| `run`（第一次，起宿主） | ~1.0 s | 宿主进程启动 + LLVM 目标初始化 + JIT 编译 + 执行 |
+| `run`（之后，复用宿主） | **~0.04 s** | 写 bitcode + 跨管道 + JIT 编译 + 执行 |
 
-也就是说 `thesis run` 的固定成本约 0.46 s，其中大头是 spawn `clang`。
-要再往下压，方向是链接（直接调 LLVM 的链接器，或者把 `clang` 换成 `lld`），
-不是优化管线——管线那部分对 178 条指令根本没花多少时间。
+`run` 原来每次都要付「clang 驱动 + 链接器」两次进程启动（约 0.46 s）。现在这条路上
+**没有链接器**：IR 直接交给常驻宿主里的 ORC JIT。冷启动约 1.0 s 只付第一次，
+之后每次 `run` 比原来的 `check` 还快——因为连目标文件的读回都省了。
+
+宿主按「可执行文件路径 + 用户」做标识（`THESIS_JIT_ID` 可覆盖），所以：
+同一份 `thesis.exe` 的多次 `run` 复用同一个宿主；换一份构建就自然是另一个宿主。
+空闲 120 秒后宿主自己退出，下一次 `run` 会重新起一个。
+
+### 10.3 `run` 为什么走 JIT，以及它的代价
+
+这条路的理由是**链接对 `run` 没有语义价值**：用户函数全是 `InternalLinkage`，模块里
+唯一的外部符号是 `@main`、`printf` 和 `thesis_*`，链接器几乎没有符号要解析，它只是
+把一个 `.obj` 包进 PE 外壳、贴上 CRT 启动代码。
+
+代价必须写清楚，这些是设计的一部分：
+
+1. **`test` 不走这条路。** JIT 代码和宿主同进程，程序崩溃会把宿主一起带走；
+   一个死循环的 `example` 不能把测试器挂掉。`test` 继续用 exe 子进程（要隔离，
+   也要抓 stdout）。
+2. **宿主是同一个 `thesis.exe` 的 `--jit-host` 模式**，发布物仍然只有一个二进制。
+   地址是 `thesis-jit-<id>`（Windows 命名管道 / Unix domain socket），`id` 由
+   「可执行文件路径 + 用户」哈希而来——**不能用 pid**，因为每次 `run` 都是新进程，
+   pid 永远不同，复用就不会发生。
+3. **宿主不继承客户端的句柄**（`bInheritHandles=FALSE`）。否则被 PowerShell / CI
+   用管道拉起来的客户端退出后，上游还要等宿主释放那根管道才能收尾。
+4. **运行时符号要显式注册。** `thesis.exe` 是 /MT 静态链接，`printf` 和 `thesis_*`
+   只在它自己的符号表里、不在 DLL 导出表里，`DynamicLibrarySearchGenerator` 找不到。
+   `jit.cpp` 的 `runtimeSymbols` 就是把链接器当年做的那件事重新写了一遍。
+5. **stdout 要抓回来**，而且宿主的 fd 1/2 要在 `attach` **之前**换成 NUL：
+   `attach` 会看 fd 1 是不是控制台来决定装哪个缓冲，装成 `ConsoleStdoutBuf`
+   之后它缓存的是控制台句柄，`StdioCapture` 再换 fd 也不管用——两边争同一个
+   控制台，单次 `run` 会变成两分钟。
 
 没有 benchmark 套件，上面是手工测的一两个样本，够用来判断方向，不够当结论。

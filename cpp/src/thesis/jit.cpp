@@ -1,12 +1,19 @@
 #include "thesis/jit.h"
 
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <string>
 
+#include "llvm/ADT/StringMap.h"
 #include "llvm/Bitcode/BitcodeReader.h"
 #include "llvm/Bitcode/BitcodeWriter.h"
+#include "llvm/ExecutionEngine/Orc/AbsoluteSymbols.h"
+#include "llvm/ExecutionEngine/Orc/Core.h"
 #include "llvm/ExecutionEngine/Orc/ExecutionUtils.h"
 #include "llvm/ExecutionEngine/Orc/LLJIT.h"
 #include "llvm/ExecutionEngine/Orc/ThreadSafeModule.h"
+#include "llvm/ExecutionEngine/JITSymbol.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Verifier.h"
 #include "llvm/Support/Error.h"
@@ -15,6 +22,22 @@
 
 #include "thesis/codegen.h"
 #include "thesis/error.h"
+
+// 运行时函数住在 thesis.exe 自己的静态库里(runtime/collections.cpp)。
+// 它们不是 DLL 导出,所以 DynamicLibrarySearchGenerator 看不到——
+// 必须把地址显式注册给 JIT。这就是「宿主是 exe,所以它自己带着运行时」的落地。
+extern "C" {
+const char *thesis_concat(const char *, const char *);
+int64_t thesis_text_equal(const char *, const char *);
+int64_t thesis_text_compare(const char *, const char *);
+void *thesis_list_allocate(int64_t, int64_t);
+void *thesis_collection_new(int64_t, int64_t, int64_t);
+int64_t thesis_collection_size(void *);
+void thesis_collection_write(void *, int64_t, int64_t, const char *, int64_t, const char *);
+int64_t thesis_collection_read_int(void *, int64_t, int64_t, const char *, int64_t);
+const char *thesis_collection_read_text(void *, int64_t, int64_t, const char *, const char *);
+int64_t thesis_collection_query(void *, int64_t, int64_t, const char *, int64_t, const char *);
+}
 
 namespace thesis {
 namespace {
@@ -32,6 +55,44 @@ std::string takeMessage(llvm::Error err) {
 /// 名字必须是 C 的 `@main`:emit.cpp 的 emitCFunctions 已经把入口发成它
 /// (用户写的 `fn main` 叫 `@thesis_main`,被 `@main` 转调)。
 using MainFn = int (*)();
+
+/// 把宿主进程里的运行时函数按名字注册进 JIT。
+///
+/// 为什么必须这一步:程序里的 `printf` / `thesis_concat` / `thesis_collection_*`
+/// 在 IR 里是外部声明,JIT 要在宿主的符号空间里找。而 thesis.exe 是 /MT 静态
+/// 链接的可执行文件,这些符号只在它自己的符号表里,**不在 DLL 导出表里**,
+/// 所以 DynamicLibrarySearchGenerator 一个也找不到(实测 thesis.exe 只导出
+/// `__jit_debug_descriptor` 和 `__jit_debug_register_code` 两个 JIT 自己的符号)。
+///
+/// 以前这一步是链接器干的;现在链接器不在了,这份名单就是链接器当年做的事。
+llvm::orc::SymbolMap runtimeSymbols(llvm::orc::ExecutionSession &es,
+                                    const llvm::DataLayout &dl) {
+  llvm::orc::MangleAndInterner mangle(es, dl);
+  llvm::orc::SymbolMap symbols;
+
+  auto add = [&](const char *name, void *addr) {
+    symbols[mangle(name)] = llvm::orc::ExecutorSymbolDef(
+        llvm::orc::ExecutorAddr::fromPtr(addr),
+        llvm::JITSymbolFlags(llvm::JITSymbolFlags::Exported | llvm::JITSymbolFlags::Callable));
+  };
+
+  // C 标准库:程序用它打印。宿主自己也是静态 CRT,所以这就是那份实现。
+  add("printf", reinterpret_cast<void *>(&std::printf));
+
+  // thesis 运行时(runtime/collections.cpp)。
+  add("thesis_concat", reinterpret_cast<void *>(&thesis_concat));
+  add("thesis_text_equal", reinterpret_cast<void *>(&thesis_text_equal));
+  add("thesis_text_compare", reinterpret_cast<void *>(&thesis_text_compare));
+  add("thesis_list_allocate", reinterpret_cast<void *>(&thesis_list_allocate));
+  add("thesis_collection_new", reinterpret_cast<void *>(&thesis_collection_new));
+  add("thesis_collection_size", reinterpret_cast<void *>(&thesis_collection_size));
+  add("thesis_collection_write", reinterpret_cast<void *>(&thesis_collection_write));
+  add("thesis_collection_read_int", reinterpret_cast<void *>(&thesis_collection_read_int));
+  add("thesis_collection_read_text", reinterpret_cast<void *>(&thesis_collection_read_text));
+  add("thesis_collection_query", reinterpret_cast<void *>(&thesis_collection_query));
+
+  return symbols;
+}
 
 }  // namespace
 
@@ -68,12 +129,18 @@ int JitSession::runModule(std::unique_ptr<llvm::LLVMContext> ctx,
     }
     impl_->jit = std::move(*built);
 
-    // 程序里调用的 printf / thesis_concat / thesis_collection_* 都住在宿主进程里:
-    // 让 JIT 从当前进程的符号表里解析它们,而不是指望链接器。
-    // 这就是「宿主是 exe 所以它自己带着运行时」的落地方式。
+    // 程序里调用的 printf / thesis_concat / thesis_collection_* 都住在宿主进程里。
+    // 先试 DLL 导出(宿主将来可能变成 DLL 时有用),再把静态链接进来的运行时
+    // 显式注册一遍——后者才是现在这条路真正起作用的那一步。
     llvm::orc::JITDylib &jd = impl_->jit->getMainJITDylib();
     jd.addGenerator(llvm::cantFail(llvm::orc::DynamicLibrarySearchGenerator::GetForCurrentProcess(
         impl_->jit->getDataLayout().getGlobalPrefix())));
+
+    if (auto err = jd.define(llvm::orc::absoluteSymbols(
+            runtimeSymbols(impl_->jit->getExecutionSession(), impl_->jit->getDataLayout())))) {
+      lastError_ = takeMessage(std::move(err));
+      throw ThesisError("注册运行时符号失败:\n" + lastError_);
+    }
   }
 
   llvm::orc::ThreadSafeModule tsm(std::move(module), std::move(ctx));

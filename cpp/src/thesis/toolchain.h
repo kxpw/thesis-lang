@@ -1,8 +1,12 @@
-// 剩下的那一步外部工具:链接。
+// 外部工具:只有「要可执行文件」时才需要。
 //
-// 代码生成已经搬进进程里(LLVM C++ API),只剩「把 .obj 和 CRT 链成可执行文件」
-// 这一步还得靠外部链接器。选 `clang` 而不是 `link.exe`:它有 LLVM 发行版就自带,
-// 三个平台同一套调用,不用探测 MSVC / Xcode / ld 各自的路径。
+// 分工(`run` 不在这里):
+//   run    → jit.cpp / host.cpp:常驻宿主里的 ORC JIT,不链接、不需要 clang
+//   test   → 本文件 + run.cpp:出 exe 再起子进程(要隔离崩溃、要抓 stdout)
+//   build  → 本文件:产物是要分发的 exe
+//
+// 选 `clang` 而不是 `link.exe` / `ld`:它有 LLVM 发行版就自带,三个平台同一套
+// 调用,不用探测 MSVC / Xcode / ld 各自的路径。
 //
 // 查找顺序:
 //   1. 环境变量 `THESIS_LLVM_BIN`(指向 bin 目录,优先级最高,方便测试多版本)

@@ -55,4 +55,12 @@ JitRunResult runInHost(const std::string &exePath, llvm::Module &module);
 /// 宿主模式:在进程内跑 JIT 服务循环,返回进程退出码。
 int runJitHost(const std::vector<std::string> &args);
 
+/// 宿主模式的前置:把 fd 1 / 2 指到 NUL。
+///
+/// **必须在 `stdoutText().attach()` 之前调用**。attach 会看「fd 1 是不是控制台」
+/// 决定装哪个缓冲;装成 ConsoleStdoutBuf 之后,StdioCapture 换 fd 也没用,
+/// 因为那个缓冲缓存的是控制台句柄。宿主继承了客户端的控制台时,就会两边
+/// 争同一个控制台,单次 run 变成两分钟。
+void prepareJitHostStdio();
+
 }  // namespace thesis

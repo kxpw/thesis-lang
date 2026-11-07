@@ -40,6 +40,11 @@ target_link_libraries(collections_runtime_tests PRIVATE thesis_collections)
 
 add_library(thesis_lib STATIC ${THESIS_FRONTEND_SOURCES} ${THESIS_COMPAT_SOURCES})
 add_dependencies(thesis_lib thesis_collections)
+# 运行时(.lib)同时以两种身份存在:
+#   1. 链接期给**产物**用的路径(THESIS_COLLECTIONS_RUNTIME,给 toolchain 的 clang 链接);
+#   2. 链进 thesis_lib 本身 —— jit.cpp 要拿运行时函数的地址注册给 JIT,
+#      这一步必须在链接期就有符号,而不是靠外部链接器事后挂上去。
+target_link_libraries(thesis_lib PUBLIC thesis_collections)
 target_compile_definitions(thesis_lib PRIVATE THESIS_COLLECTIONS_RUNTIME="$<TARGET_FILE:thesis_collections>")
 target_include_directories(thesis_lib PUBLIC src ${LLVM_INCLUDE_DIRS})
 target_compile_definitions(thesis_lib PUBLIC ${LLVM_DEFINITIONS_LIST})

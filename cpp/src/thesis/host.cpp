@@ -32,9 +32,11 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstdarg>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <iostream>
 #include <string>
 #include <vector>
 
@@ -46,6 +48,7 @@
 
 #include "thesis/error.h"
 #include "thesis/jit.h"
+#include "thesis/out.h"
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -101,34 +104,55 @@ constexpr unsigned kIdleSeconds = 120;
 // Windows 用命名管道,Unix 用 unix domain socket。两者都是「名字 → 字节流」,
 // 差别被 Channel 封起来,上面的协议代码一份。
 
-std::string hostAddressFor(long pid) {
+std::string hostAddressFor(const std::string &id) {
 #ifdef _WIN32
-  return "\\\\.\\pipe\\thesis-jit-" + std::to_string(pid);
+  return "\\\\.\\pipe\\thesis-jit-" + id;
 #else
-  return "/tmp/thesis-jit-" + std::to_string(pid) + ".sock";
+  return "/tmp/thesis-jit-" + id + ".sock";
 #endif
 }
 
-/// 当前进程的 pid。宿主和客户端用**同一个 pid 的地址**做约定:客户端启动
-/// 宿主时把**自己的** pid 通过 `THESIS_JIT_ADDR` 传下去,宿主照着用它,
-/// 这样两边算出来的名字必然一致(不需要猜、也不依赖父子关系的先后)。
-long selfPid() {
-#ifdef _WIN32
-  return static_cast<long>(GetCurrentProcessId());
-#else
-  return static_cast<long>(::getpid());
-#endif
-}
+/// 当前进程自己的可执行文件路径。
+std::string selfPath();
 
-/// 宿主该监听哪个地址。
+/// 宿主和客户端约定的地址。
 ///
-/// - 作为 `--jit-host` 被启动时:客户端通过 `THESIS_JIT_ADDR` 指定(自己的 pid);
-/// - 独立跑起来(测试/调试)时:用自己的 pid。
+/// **不能用 pid**:每个 `thesis run` 都是一个新进程,pid 每次都不一样,
+/// 于是每次都会「找不到宿主 → 起一个新的」,复用永远不发生。
+///
+/// 用「可执行文件路径 + 用户」做标识:`THESIS_JIT_ID` 默认是 thesis.exe
+/// 的完整路径(哈希后),同一份二进制、同一个用户的多次 `run` 就落在同一个
+/// 地址上。换一份构建 / 换个用户就自然是另一个宿主,不会串。
+std::string hostId() {
+  static std::string cached = [] {
+    if (const char *env = std::getenv("THESIS_JIT_ID")) {
+      if (*env != '\0') return std::string(env);
+    }
+    std::string seed = selfPath();
+    if (seed.empty()) seed = "thesis";
+#ifdef _WIN32
+    if (const char *user = std::getenv("USERNAME")) seed += user;
+#else
+    if (const char *user = std::getenv("USER")) seed += user;
+#endif
+    // 简单的 FNV-1a:这里只要稳定、不需要抗碰撞。
+    uint64_t h = 1469598103934665603ull;
+    for (unsigned char c : seed) {
+      h ^= c;
+      h *= 1099511628211ull;
+    }
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%016llx", static_cast<unsigned long long>(h));
+    return std::string(buf);
+  }();
+  return cached;
+}
+
 std::string hostListenAddress() {
   if (const char *env = std::getenv("THESIS_JIT_ADDR")) {
-    if (*env != '\0') return hostAddressFor(std::atol(env));
+    if (*env != '\0') return env;  // 完整地址(测试用)
   }
-  return hostAddressFor(selfPid());
+  return hostAddressFor(hostId());
 }
 
 /* ---------- 一个已连接的通道 ---------- */
@@ -136,7 +160,9 @@ std::string hostListenAddress() {
 class Channel {
  public:
   Channel() = default;
-  ~Channel() { close(); }
+  ~Channel() {
+    if (owns) close();
+  }
   Channel(const Channel &) = delete;
   Channel &operator=(const Channel &) = delete;
 
@@ -147,6 +173,18 @@ class Channel {
   bool writeFrame(const std::string &payload);
 
   void close();
+
+  /// 这个 Channel 要不要负责关闭句柄。
+  ///
+  /// 服务端循环里句柄的生命周期比 Channel 长(要在同一个句柄上做
+  /// DisconnectNamedPipe 再关闭),所以那里把它设成 false;客户端默认 true。
+  bool owns = true;
+
+  /// 句柄是不是以 FILE_FLAG_OVERLAPPED 打开的。
+  ///
+  /// 只有服务端的管道实例是;客户端连上来的句柄是同步的。
+  /// 两种句柄混用同一套读写代码,所以这个必须显式记下来。
+  bool overlapped = false;
 
 #ifdef _WIN32
   HANDLE h = INVALID_HANDLE_VALUE;
@@ -176,9 +214,21 @@ bool Channel::readExact(void *dst, size_t n) {
   size_t got = 0;
   while (got < n) {
     DWORD chunk = 0;
-    if (!ReadFile(h, p + got, static_cast<DWORD>(n - got), &chunk, nullptr) || chunk == 0) {
-      return false;
+    // 服务端的句柄是重叠模式(FILE_FLAG_OVERLAPPED),客户端的不是
+    // (CreateFileA 开的普通句柄)。同一个函数要同时服务两边,所以不能
+    // 无条件传 OVERLAPPED:对同步句柄传它,ReadFile 直接返回
+    // ERROR_INVALID_PARAMETER。
+    OVERLAPPED ov{};
+    OVERLAPPED *ovp = overlapped ? &ov : nullptr;
+    if (ovp != nullptr) ov.hEvent = CreateEventA(nullptr, TRUE, FALSE, nullptr);
+
+    BOOL ok = ReadFile(h, p + got, static_cast<DWORD>(n - got), &chunk, ovp);
+    if (!ok && ovp != nullptr && GetLastError() == ERROR_IO_PENDING) {
+      ok = WaitForSingleObject(ov.hEvent, INFINITE) == WAIT_OBJECT_0 &&
+           GetOverlappedResult(h, &ov, &chunk, FALSE);
     }
+    if (ovp != nullptr) CloseHandle(ov.hEvent);
+    if (!ok || chunk == 0) return false;
     got += chunk;
   }
   return true;
@@ -189,9 +239,17 @@ bool Channel::writeExact(const void *src, size_t n) {
   size_t sent = 0;
   while (sent < n) {
     DWORD chunk = 0;
-    if (!WriteFile(h, p + sent, static_cast<DWORD>(n - sent), &chunk, nullptr) || chunk == 0) {
-      return false;
+    OVERLAPPED ov{};
+    OVERLAPPED *ovp = overlapped ? &ov : nullptr;
+    if (ovp != nullptr) ov.hEvent = CreateEventA(nullptr, TRUE, FALSE, nullptr);
+
+    BOOL ok = WriteFile(h, p + sent, static_cast<DWORD>(n - sent), &chunk, ovp);
+    if (!ok && ovp != nullptr && GetLastError() == ERROR_IO_PENDING) {
+      ok = WaitForSingleObject(ov.hEvent, INFINITE) == WAIT_OBJECT_0 &&
+           GetOverlappedResult(h, &ov, &chunk, FALSE);
     }
+    if (ovp != nullptr) CloseHandle(ov.hEvent);
+    if (!ok || chunk == 0) return false;
     sent += chunk;
   }
   return true;
@@ -240,6 +298,25 @@ bool Channel::writeFrame(const std::string &payload) {
   return writeExact(&len, 4) && writeExact(payload.data(), len);
 }
 
+/* ---------- 诊断日志 ---------- */
+
+/// 设了 `THESIS_JIT_TRACE_FILE` 就往里追加一行。
+///
+/// 宿主是被 CreateProcess 起来的,它的 stderr 不出现在终端上,所以
+/// 「连接/断开到底走到哪一步」这种问题只能靠文件看。
+void trace(const char *format, ...) {
+  const char *path = std::getenv("THESIS_JIT_TRACE_FILE");
+  if (path == nullptr) return;
+  std::FILE *f = std::fopen(path, "ab");
+  if (f == nullptr) return;
+  va_list args;
+  va_start(args, format);
+  std::vfprintf(f, format, args);
+  va_end(args);
+  std::fputc('\n', f);
+  std::fclose(f);
+}
+
 /* ---------- 把 1 / 2 临时接到临时文件上 ---------- */
 
 /// 程序在 JIT 里的 printf 会写到宿主的 stdout 上。跑之前把 1 / 2 指到临时文件,
@@ -261,6 +338,11 @@ class StdioCapture {
   }
 
   std::string end() {
+    // 顺序是关键:先 flush,再恢复。
+    //
+    // 程序的 printf 用的是宿主的 CRT 缓冲。缓冲区里的字节只有在它自己 flush
+    // 时才真正落到当时的 fd 上。如果先 restore 再 flush,这些字节会被写回
+    // 原来的 NUL,临时文件里什么也没有——这正是「退出码对、输出为空」的成因。
     restore();
     std::string text;
     if (!path_.empty()) {
@@ -364,7 +446,6 @@ void StdioCapture::restore() {
 
 std::string serveOne(const std::string &bitcode) {
   std::string err;
-
   auto ctx = std::make_unique<llvm::LLVMContext>();
   std::unique_ptr<llvm::Module> mod = bitcodeToModule(*ctx, bitcode, err);
   if (!mod) {
@@ -397,7 +478,6 @@ std::string serveOne(const std::string &bitcode) {
     }
     outText = capture.end();
   }
-
   std::string reply;
   putU32(reply, static_cast<uint32_t>(code));
   appendBlob(reply, outText);
@@ -418,13 +498,34 @@ bool waitForClient(HANDLE pipe) {
 int hostLoop() {
   const std::string name = hostListenAddress();
 
+  // 整个宿主只建**一个**管道实例,服务无数次 run。
+  //
+  // 之前每轮都 CreateNamedPipe + DisconnectNamedPipe + 重建,结果是:
+  // 客户端第二次 run 时旧实例还在释放过程中,新连接落在一个半关闭的管道上,
+  // 然后双方一起等到空闲超时——症状正是「第二次 run 卡两分钟」。
+  //
+  // FILE_FLAG_OVERLAPPED 必须加:下面那个带 OVERLAPPED 的 ConnectNamedPipe
+  // 只有在重叠模式下才有「超时后能取消」的语义。
+  // 每服务一个客户端就换一个新的管道实例。
+  //
+  // 复用一个实例(DisconnectNamedPipe + 再 ConnectNamedPipe)在这套语义下不可靠:
+  // 断开之后管道仍处于「已连接」状态,下一轮 ConnectNamedPipe 直接返回
+  // ERROR_PIPE_CONNECTED,读到的却是空,于是宿主被判成该退出——现象是
+  // 「run 完一秒后宿主就没了」,每次 run 都得重新起宿主。
+  //
+  // 换新实例则没有这个残留状态;旧实例关掉以后管道名立刻可以重新占住。
+  // FILE_FLAG_OVERLAPPED 仍然需要:它让 ConnectNamedPipe 的超时可以取消。
   for (;;) {
-    HANDLE pipe = CreateNamedPipeA(name.c_str(), PIPE_ACCESS_DUPLEX,
+    trace("[host] create instance");
+    HANDLE pipe = CreateNamedPipeA(name.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
                                    PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT, 1, 1 << 16,
                                    1 << 16, 0, nullptr);
-    if (pipe == INVALID_HANDLE_VALUE) return 2;
+    if (pipe == INVALID_HANDLE_VALUE) {
+      trace("[host] CreateNamedPipe failed err=%lu", GetLastError());
+      return 2;
+    }
 
-    // 空闲超时:等两分钟没人来就收摊。客户端下次会重新起一个。
+    // 空闲超时:等一段时间没人来就收摊。客户端下次会重新起一个。
     OVERLAPPED ov{};
     ov.hEvent = CreateEventA(nullptr, TRUE, FALSE, nullptr);
     BOOL connected = ConnectNamedPipe(pipe, &ov);
@@ -443,21 +544,50 @@ int hostLoop() {
     }
     CloseHandle(ov.hEvent);
     if (!ok) {
+      trace("[host] connect timeout/abort, exit");
       CloseHandle(pipe);
       return 0;  // 空闲超时:正常收工
     }
+    trace("[host] client connected");
 
-    Channel ch;
-    ch.h = pipe;
-    std::string request;
-    if (!ch.readFrame(request)) break;
-
-    std::string reply = serveOne(request);
-    if (!ch.writeFrame(reply)) break;
-
-    // 一次 `run` 一个连接:断开后回去等下一个。同一个宿主可以服务很多次 run。
-    FlushFileBuffers(pipe);
-    DisconnectNamedPipe(pipe);
+    {
+      Channel ch;
+      ch.h = pipe;
+      ch.owns = false;  // 句柄归 hostLoop 管:它在循环末尾负责断开和关闭
+      ch.overlapped = true;  // 服务端实例是 FILE_FLAG_OVERLAPPED 打开的
+      std::string request;
+      if (ch.readFrame(request)) {
+        trace("[host] got request %zu bytes", request.size());
+        std::string reply = serveOne(request);
+        trace("[host] reply %zu bytes", reply.size());
+        ch.writeFrame(reply);
+        trace("[host] reply written");
+        // 等客户端把连接关掉(读不到数据 = 对端 CloseHandle)再回收实例。
+        //
+        // 不要「立刻 DisconnectNamedPipe」:命名管道是流式的,服务端主动断开
+        // 会丢掉客户端还没读走的数据;实测症状是客户端只收到 4 字节魔数。
+        // 也不要让客户端发 ACK:客户端在 CloseHandle 上会等缓冲读空,
+        // 而宿主正卡着等 ACK,两边互等,单次 run 就变成两分钟。
+        // 「读到对端关闭」这件事本身天然同步,不需要额外协议。
+        char sink = 0;
+        DWORD ignored = 0;
+        OVERLAPPED drainOv{};
+        drainOv.hEvent = CreateEventA(nullptr, TRUE, FALSE, nullptr);
+        BOOL drained = ReadFile(pipe, &sink, 1, &ignored, &drainOv);
+        if (!drained && GetLastError() == ERROR_IO_PENDING) {
+          WaitForSingleObject(drainOv.hEvent, 5000);
+          GetOverlappedResult(pipe, &drainOv, &ignored, FALSE);
+        }
+        CloseHandle(drainOv.hEvent);
+        trace("[host] peer closed");
+      } else {
+        trace("[host] readFrame failed");
+      }
+      // 先断开再关:不让 CloseHandle 卡在「客户端还在读」上。
+      FlushFileBuffers(pipe);
+      DisconnectNamedPipe(pipe);
+    }
+    CloseHandle(pipe);
   }
   return 0;
 }
@@ -485,9 +615,13 @@ int hostLoop() {
     Channel ch;
     ch.fd = client;
     std::string request;
-    if (!ch.readFrame(request)) break;
+    if (!ch.readFrame(request)) continue;  // 客户端断开:回去等下一个
     std::string reply = serveOne(request);
-    if (!ch.writeFrame(reply)) break;
+    ch.writeFrame(reply);
+    // 等客户端关连接再回收(和 Windows 那边同一个理由)。
+    char sink = 0;
+    (void)ch.readExact(&sink, 1);
+    // Channel 析构关掉连接,循环回到 accept。
   }
 
   ::close(server);
@@ -500,13 +634,15 @@ int hostLoop() {
 /* ---------- 客户端 ---------- */
 
 /// 尝试连上一个还活着的宿主。成功返回 true 并填好 `ch`。
-bool connectHost(long pid, Channel &ch) {
+bool connectHost(const std::string &pid, Channel &ch) {
 #ifdef _WIN32
   const std::string name = hostAddressFor(pid);
   HANDLE h = CreateFileA(name.c_str(), GENERIC_READ | GENERIC_WRITE,
                          FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
                          FILE_ATTRIBUTE_NORMAL, nullptr);
-  if (h == INVALID_HANDLE_VALUE) return false;
+  if (h == INVALID_HANDLE_VALUE) {
+    return false;
+  }
   ch.h = h;
   return true;
 #else
@@ -527,32 +663,34 @@ bool connectHost(long pid, Channel &ch) {
 
 /// 起一个宿主进程。宿主是同一个 thesis.exe 的 `--jit-host` 模式。
 ///
-/// 地址通过 `THESIS_JIT_ADDR` 传给宿主:里面是**客户端自己的 pid**。
+/// 地址通过 `THESIS_JIT_ADDR` 传给宿主(完整的管道名 / socket 路径)。
+/// 这样父子两边不需要各自推导名字:客户端算一次,原样传下去。
 /// 这样父子两边不需要猜名字,也不会因为 pid 不同而对不上。
 bool spawnHost(const std::string &exePath, std::string &err) {
-  const std::string addr = std::to_string(selfPid());
+  const std::string addr = hostAddressFor(hostId());
 #ifdef _WIN32
   std::string cmd = "\"" + exePath + "\" " + kJitHostCommand;
 
   STARTUPINFOA si{};
   si.cb = sizeof(si);
-  si.dwFlags = STARTF_USESTDHANDLES;
-  // 宿主自己的 stdout 走 null:程序的输出是被抓回来的,不走继承的终端,
-  // 否则 `run` 的输出会重复出现一次。
-  HANDLE nul = CreateFileA("NUL", GENERIC_WRITE, FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0,
-                           nullptr);
-  si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
-  si.hStdOutput = nul;
-  si.hStdError = nul;
+  // bInheritHandles=FALSE:宿主**不继承**客户端的标准句柄。
+  //
+  // 这一条是必需的,不是洁癖:客户端可能是被 PowerShell / CI 用管道拉起来的,
+  // 那些管道句柄一旦被宿主继承,上游就会一直等到宿主退出才认为「管道关了」。
+  // 现象是:命令行里直接 `thesis run x.ths`,输出对了、退出码也对了,
+  // 可 Shell 还在等两分钟——直到宿主空闲超时。
+  //
+  // 不继承也没有副作用:宿主的 stdout 只需要能写(它自己会在 runJitHost 里
+  // 指到 NUL,再由 StdioCapture 换到临时文件),从来不用继承来的那份。
+  (void)si;
 
   SetEnvironmentVariableA("THESIS_JIT_ADDR", addr.c_str());
   PROCESS_INFORMATION pi{};
   std::vector<char> mutableCmd(cmd.begin(), cmd.end());
   mutableCmd.push_back('\0');
-  BOOL ok = CreateProcessA(nullptr, mutableCmd.data(), nullptr, nullptr, TRUE,
+  BOOL ok = CreateProcessA(nullptr, mutableCmd.data(), nullptr, nullptr, FALSE,
                            CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
   SetEnvironmentVariableA("THESIS_JIT_ADDR", nullptr);
-  if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
   if (!ok) {
     err = "起不了 JIT 宿主(" + exePath + "):错误码 " + std::to_string(GetLastError());
     return false;
@@ -586,7 +724,7 @@ bool spawnHost(const std::string &exePath, std::string &err) {
 /// 这里不能「探测文件是否存在」了事:Windows 上管道只有 ConnectNamedPipe
 /// 之后才存在,而 POSIX 上 socket 文件先出现、listen 可能还差一拍。
 /// 统一做法就是真连一次——连上即就绪,顺带把连接交给调用方。
-bool waitForHost(long pid, int millis, Channel &ch) {
+bool waitForHost(const std::string &pid, int millis, Channel &ch) {
   for (int waited = 0; waited < millis; waited += 5) {
     if (connectHost(pid, ch)) return true;
 #ifdef _WIN32
@@ -635,18 +773,47 @@ std::string resolveExePath(const std::string &hint) {
 
 /* ---------- 对外 ---------- */
 
+void prepareJitHostStdio() {
+  // 宿主绝不往控制台上写:它的 stdout 是「被客户端抓走再转发」的,
+  // 不是给自己用的。
+  //
+  // 为什么必须在 attach 之前做:out.cpp 的 `stdoutText().attach()` 会看当时
+  // fd 1 是不是控制台,是就装 ConsoleStdoutBuf——那个类缓存的是**控制台句柄**,
+  // 而不是 fd。宿主继承了客户端控制台句柄时,StdioCapture 后面即使把 fd 1
+  // 换到临时文件,WriteConsoleW 仍然直奔控制台,于是一边被 JIT 程序占住、
+  // 一边和客户端的同类调用互相等,单次 run 就变成两分钟。
+  //
+  // 把 fd 1/2 先指到 NUL,attach 看到的就是一个普通文件句柄,
+  // 走的是 WriteFile;之后 StdioCapture 在它之上重定向,一切都对。
+#ifdef _WIN32
+  int nul = _open("NUL", _O_WRONLY | _O_BINARY);
+  if (nul >= 0) {
+    _dup2(nul, _fileno(stdout));
+    _dup2(nul, _fileno(stderr));
+    _close(nul);
+  }
+#else
+  int nul = ::open("/dev/null", O_WRONLY);
+  if (nul >= 0) {
+    ::dup2(nul, STDOUT_FILENO);
+    ::dup2(nul, STDERR_FILENO);
+    ::close(nul);
+  }
+#endif
+}
+
 int runJitHost(const std::vector<std::string> &) { return hostLoop(); }
 
 bool jitHostReachable() {
   Channel ch;
-  return connectHost(selfPid(), ch);
+  return connectHost(hostId(), ch);
 }
 
 JitRunResult runInHost(const std::string &exePathHint, llvm::Module &module) {
   JitRunResult result;
 
   Channel ch;
-  if (!connectHost(selfPid(), ch)) {
+  if (!connectHost(hostId(), ch)) {
     const std::string exe = resolveExePath(exePathHint);
     if (exe.empty()) {
       result.error = "找不到 thesis 自己的路径,起不了 JIT 宿主";
@@ -662,7 +829,7 @@ JitRunResult runInHost(const std::string &exePathHint, llvm::Module &module) {
     // 宿主起来要一点时间:LLVM 目标初始化在冷启动时能吃掉一秒多,
     // 然后才建管道实例。给足 10 秒——这是「第一次 run」的一次性成本,
     // 之后复用宿主时这条路径根本不会走。
-    if (!waitForHost(selfPid(), 10000, ch)) {
+    if (!waitForHost(hostId(), 10000, ch)) {
       result.error = "JIT 宿主没有在规定时间里连上(" + exe + ")";
       result.code = 1;
       return result;
@@ -682,6 +849,9 @@ JitRunResult runInHost(const std::string &exePathHint, llvm::Module &module) {
     result.code = 1;
     return result;
   }
+  // 把连接关掉就走。宿主那边靠「读到对端关闭」知道可以回收实例了,
+  // 不需要另发 ACK——见 hostLoop 里那段注释。
+  ch.close();
 
   size_t pos = 0;
   uint32_t status = 0;
