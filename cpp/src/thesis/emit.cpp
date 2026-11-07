@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -114,13 +115,20 @@ class Emitter {
   void collectEnums();
   void emitGlobalConsts();
   void collectFunctions();
+  size_t functionIndex(const std::string &name) const;
   void emitFunction(const FnDecl &fn);
   void emitTestDriver(const std::vector<const Expr *> &calls);
+  void emitListTestValue(llvm::Value *list, const Ty &listTy, const std::string &prefix);
   void emitCFunctions();
 
   /* ---------- 类型 ---------- */
 
   llvm::Type *llvmType(const Ty &t);
+  /// `TypeRef` → `Ty`。发射层只认内建类型和本文件声明的枚举;
+  /// 其余组合(Result / Fn / List)按名字和类型参数展开。
+  Ty resolveTypeRef(const TypeRef &t);
+  /// 合成一个 `Ident` 节点,给「捕获可写名字时重新读一次栈槽」这类场合用。
+  static Expr makeIdent(const std::string &name, size_t line);
   llvm::Type *payloadType(const std::vector<Ty> &fields);
   const EnumLayout &layoutOf(const std::string &enumName);
   /// 一个 `{ i64 tag, 负载 }` 里负载槽的类型。
@@ -140,6 +148,7 @@ class Emitter {
   llvm::Value *emitBinary(const Expr &e);
   llvm::Value *emitUnary(const Expr &e);
   llvm::Value *emitCall(const Expr &e);
+  llvm::Value *emitFunctionCall(const Expr &e, llvm::Function *fn);
   llvm::Value *emitBuiltin(const Expr &e, const std::string &name);
   llvm::Value *emitCtor(const Expr &e, bool isOk);
   llvm::Value *emitField(const Expr &e);
@@ -225,11 +234,20 @@ class Emitter {
   std::map<std::string, llvm::Value *> slots_;
   std::map<std::string, Ty> slotTy_;
   std::set<std::string> writable_;
+  /// 发射期作用域的保存栈。循环体和闭包 thunk 都靠它成套保存/恢复四个 map。
+  struct SavedScope {
+    std::map<std::string, llvm::Value *> scope;
+    std::map<std::string, llvm::Value *> slots;
+    std::map<std::string, Ty> slotTy;
+    std::set<std::string> writable;
+  };
+  std::vector<SavedScope> scopeStack_;
   std::vector<llvm::BasicBlock *> breakStack_;
   std::vector<llvm::BasicBlock *> continueStack_;
   std::vector<std::string> labelStack_;
   size_t labelCounter_ = 0;
   size_t closureCounter_ = 0;
+  size_t stringCounter_ = 0;
   const CtorIntended *intended_ = nullptr;
   llvm::AllocaInst *resultSlot_ = nullptr;
   llvm::Type *resultTy_ = nullptr;
@@ -287,6 +305,36 @@ llvm::Type *Emitter::slotType(const std::string &enumName) {
   }
   slotCache_[enumName] = best;
   return best;
+}
+
+Ty Emitter::resolveTypeRef(const TypeRef &t) {
+  if (t.name == "Unit") return Ty(Ty::Unit);
+  if (t.name == "Int") return Ty(Ty::Int);
+  if (t.name == "Bool") return Ty(Ty::Bool);
+  if (t.name == "Text") return Ty(Ty::Text);
+  if (t.name == "Result" && t.args.size() >= 2)
+    return Ty::result(resolveTypeRef(t.args[0]), resolveTypeRef(t.args[1]));
+  if (t.name == "List" && !t.args.empty()) return Ty::list(resolveTypeRef(t.args[0]));
+  const char *collectionNames[] = {"Map", "Set", "Stack", "Queue", "Deque", "LinkedList", "Tree", "Graph"};
+  for (const char *name : collectionNames) {
+    if (t.name == name) {
+      std::vector<Ty> args;
+      for (const TypeRef &arg : t.args) args.push_back(resolveTypeRef(arg));
+      return Ty::collection(t.name, std::move(args));
+    }
+  }
+  if (t.name == "Fn") {
+    std::vector<Ty> params;
+    for (const TypeRef &p : t.args) params.push_back(resolveTypeRef(p));
+    Ty ret = t.ret.empty() ? Ty(Ty::Unit) : resolveTypeRef(t.ret[0]);
+    return Ty::closure(std::move(params), std::move(ret));
+  }
+  for (const auto &en : enums_) if (en.first == t.name) return Ty::variant(t.name, "");
+  return Ty(Ty::Unit);
+}
+
+Expr Emitter::makeIdent(const std::string &name, size_t line) {
+  Expr e; e.kind = ExprKind::Ident; e.text = name; e.line = line; return e;
 }
 
 llvm::Type *Emitter::llvmType(const Ty &t) {
@@ -426,7 +474,7 @@ llvm::Constant *Emitter::stringConstant(const std::string &text) {
   if (it != stringPool_.end()) return it->second;
   llvm::Constant *c = llvm::ConstantDataArray::getString(ctx_, text, true);
   auto *gv = new llvm::GlobalVariable(mod_, c->getType(), true,
-                                      llvm::GlobalValue::PrivateLinkage, c, ".str");
+                                      llvm::GlobalValue::PrivateLinkage, c, ".str." + std::to_string(stringCounter_++));
   gv->setAlignment(llvm::Align(1));
   stringPool_[text] = gv;
   return llvm::ConstantExpr::getInBoundsGetElementPtr(
@@ -519,14 +567,22 @@ void Emitter::collectEnums() {
   }
 }
 
+size_t Emitter::functionIndex(const std::string &name) const {
+  for (size_t i = 0; i < program_.decls.size(); ++i) {
+    const Decl &d = program_.decls[i];
+    if (d.kind == Decl::Fn && d.fn.name == name) return i;
+  }
+  return program_.decls.size();
+}
+
 void Emitter::collectFunctions() {
   for (const Decl &d : program_.decls) {
     if (d.kind != Decl::Fn) continue;
     std::vector<llvm::Type *> params;
     for (const Param &p : d.fn.params) params.push_back(llvmType(resolveTypeRef(p.ty)));
     // 返回 Unit 的函数返回 void —— Unit 不进调用约定。
-    const Ty ret = typed_.fnRet.count(d.fn.line) ? typed_.fnRet.at(d.fn.line)
-                                                 : Ty(Ty::Unit);
+    const size_t index = functionIndex(d.fn.name);
+    const Ty ret = typed_.fnRet.count(index) ? typed_.fnRet.at(index) : Ty(Ty::Unit);
     llvm::Type *rt = ret.isUnit() ? voidTy_ : llvmType(ret);
     llvm::FunctionType *ft = llvm::FunctionType::get(rt, params, false);
     // 用户函数一律 internal:一个 .ths 是一个翻译单元,模块里唯一的外部符号
@@ -672,6 +728,10 @@ llvm::Value *Emitter::emitBinary(const Expr &e) {
     }
     llvm::Value *li = asInt(l, lt);
     llvm::Value *ri = asInt(r, e.childAt(1).ty);
+    if (li->getType() != ri->getType()) {
+      if (li->getType() == i1_) ri = builder_.CreateICmpNE(ri, llvm::ConstantInt::get(i64_, 0));
+      else if (ri->getType() == i1_) li = builder_.CreateICmpNE(li, llvm::ConstantInt::get(i64_, 0));
+    }
     llvm::CmpInst::Predicate p = eq ? llvm::CmpInst::ICMP_EQ : llvm::CmpInst::ICMP_NE;
     return builder_.CreateICmp(p, li, ri, eq ? "eq" : "ne");
   }
@@ -762,68 +822,65 @@ llvm::Value *Emitter::emitList(const Expr &e) {
 }
 
 llvm::Value *Emitter::emitTemplate(const Expr &e) {
-  // 插值不走运行时:它就是几次 `thesis_concat` 的链,和手写字符串拼接同形。
-  // 没有格式串解析,没有反射 —— 插值里只放 Text(T0437),所以每步都是 ptr 拼 ptr。
+  // 按 TemplatePart 的原始顺序拼接:文本段和表达式段不能分开两趟处理。
   llvm::Value *acc = nullptr;
-  for (size_t i = 0; i < e.parts.size(); ++i) {
-    if (e.parts[i].isExpr) continue;
-    llvm::Value *piece = stringConstant(e.parts[i].text);
-    acc = acc == nullptr ? piece : builder_.CreateCall(mod_.getFunction("thesis_concat"),
-                                                     {acc, piece}, "concat");
-  }
   size_t exprIdx = 0;
-  for (const TemplatePart &p : e.parts) {
-    if (!p.isExpr) continue;
-    llvm::Value *piece = emitExpr(e.childAt(exprIdx++));
-    acc = acc == nullptr ? piece : builder_.CreateCall(mod_.getFunction("thesis_concat"),
-                                                      {acc, piece}, "concat");
+  for (const TemplatePart &part : e.parts) {
+    llvm::Value *piece = part.isExpr ? emitExpr(e.childAt(exprIdx++))
+                                     : stringConstant(part.text);
+    acc = acc == nullptr ? piece
+                         : builder_.CreateCall(mod_.getFunction("thesis_concat"),
+                                               {acc, piece}, "concat");
   }
-  if (acc == nullptr) return stringConstant("");
-  return acc;
+  return acc == nullptr ? stringConstant("") : acc;
 }
 
 llvm::Value *Emitter::emitWhen(const Expr &e) {
-  // 分支链展开成基本块:条件 br 到命中块或下一块,otherwise 直接算。
-  // 每支各自算出值,最后用 phi 归一 —— 这就是「表达式位置的 when」。
   const Ty ty = e.hasTy ? e.ty : Ty(Ty::Unit);
   llvm::Function *fn = builder_.GetInsertBlock()->getParent();
   llvm::BasicBlock *end = llvm::BasicBlock::Create(ctx_, nextLabel("when.end"), fn);
-  llvm::PHINode *phi = ty.isUnit() ? nullptr : llvm::PHINode::Create(llvmType(ty), 0, "when");
-  if (phi != nullptr) phi->insertInto(end, end->end());
+  struct Incoming { llvm::Value *value; llvm::BasicBlock *block; Ty type; };
+  std::vector<Incoming> incoming;
+  llvm::BasicBlock *current = builder_.GetInsertBlock();
 
-  std::vector<llvm::BasicBlock *> incoming;
   for (size_t i = 0; i < e.whenArms.size(); ++i) {
     const Expr::WhenArm &arm = e.whenArms[i];
     llvm::BasicBlock *hit = llvm::BasicBlock::Create(ctx_, nextLabel("when.hit"), fn);
-    llvm::BasicBlock *next =
-        arm.isOtherwise ? nullptr : llvm::BasicBlock::Create(ctx_, nextLabel("when.next"), fn);
     if (arm.isOtherwise) {
-      // 兜底支:直接落进来。
-      builder_.CreateBr(hit);
-    } else {
-      llvm::Value *cond = emitExpr(e.childAt(2 * i));
-      // 条件求值可能自己开块(短路 and/or 会插 rhs 和 join),插入点因此
-      // 不在原块上 —— 必须重新钉一次,否则 br 会写进那个 join 块。
-      builder_.SetInsertPoint(hit->getPrevNode() != nullptr
-                                  ? llvm::cast<llvm::BasicBlock>(hit->getPrevNode())
-                                  : hit);
-      builder_.SetInsertPoint(cond == nullptr ? hit : hit->getPrevNode());
-      builder_.CreateCondBr(cond, hit, next);
+      if (current->getTerminatorOrNull() == nullptr) {
+        builder_.SetInsertPoint(current);
+        builder_.CreateBr(hit);
+      }
+      builder_.SetInsertPoint(hit);
+      llvm::Value *value = emitExpr(e.childAt(2 * i + 1));
+      llvm::BasicBlock *valueEnd = builder_.GetInsertBlock();
+      if (valueEnd->getTerminatorOrNull() == nullptr) builder_.CreateBr(end);
+      if (!ty.isUnit() && value != nullptr) incoming.push_back({value, valueEnd, e.childAt(2 * i + 1).ty});
+      current = end;
+      break;
     }
+
+    llvm::BasicBlock *next = llvm::BasicBlock::Create(ctx_, nextLabel("when.next"), fn);
+    builder_.SetInsertPoint(current);
+    llvm::Value *condition = emitExpr(e.childAt(2 * i));
+    llvm::BasicBlock *conditionEnd = builder_.GetInsertBlock();
+    if (conditionEnd->getTerminatorOrNull() == nullptr)
+      builder_.CreateCondBr(condition, hit, next);
     builder_.SetInsertPoint(hit);
-    llvm::Value *v = emitExpr(e.childAt(2 * i + 1));
-    llvm::BasicBlock *hitEnd = builder_.GetInsertBlock();
-    if (hitEnd->getTerminatorOrNull() == nullptr) builder_.CreateBr(end);
-    if (phi != nullptr && v != nullptr) {
-      phi->addIncoming(coerceSlot(v, e.childAt(2 * i + 1).ty, ty), hitEnd);
-    }
-    incoming.push_back(hitEnd);
-    if (next != nullptr) builder_.SetInsertPoint(next);
+    llvm::Value *value = emitExpr(e.childAt(2 * i + 1));
+    llvm::BasicBlock *valueEnd = builder_.GetInsertBlock();
+    if (valueEnd->getTerminatorOrNull() == nullptr) builder_.CreateBr(end);
+    if (!ty.isUnit() && value != nullptr) incoming.push_back({value, valueEnd, e.childAt(2 * i + 1).ty});
+    current = next;
   }
-  if (builder_.GetInsertBlock()->getTerminatorOrNull() == nullptr) {
-    builder_.CreateBr(end);
-  }
+
+  // Type checking guarantees an otherwise arm. Keep malformed ASTs verifiable too.
+  if (current != end && current->getTerminatorOrNull() == nullptr) builder_.SetInsertPoint(current), builder_.CreateBr(end);
   builder_.SetInsertPoint(end);
+  if (ty.isUnit()) return nullptr;
+  llvm::PHINode *phi = builder_.CreatePHI(llvmType(ty), incoming.size(), "when");
+  for (const auto &entry : incoming)
+    phi->addIncoming(coerceSlot(entry.value, entry.type, ty), entry.block);
   return phi;
 }
 
@@ -858,7 +915,7 @@ llvm::Value *Emitter::emitMatch(const Expr &e) {
                               ? otherwise
                               : llvm::BasicBlock::Create(ctx_, nextLabel("match.miss"), fn);
   llvm::SwitchInst *sw = builder_.CreateSwitch(tag, miss, cases.size());
-  for (const auto &c : cases) sw->addCase(llvm::ConstantInt::get(i64_, c.second), c.first);
+  for (const auto &c : cases) sw->addCase(llvm::cast<llvm::ConstantInt>(llvm::ConstantInt::get(i64_, c.second)), c.first);
   if (otherwise == nullptr) {
     builder_.SetInsertPoint(miss);
     builder_.CreateUnreachable();
@@ -906,8 +963,6 @@ llvm::Value *Emitter::emitClosure(const Expr &e) {
     Ty t = slotTy_.count(name) ? slotTy_[name] : Ty(Ty::Int);
     captureTys.push_back(llvmType(t));
   }
-  llvm::Value *captured[64];
-  (void)captured;
   std::vector<llvm::Value *> capturedValues;
   std::vector<Ty> capturedTypes;
   capturedValues.reserve(e.captures.size());
@@ -923,12 +978,11 @@ llvm::Value *Emitter::emitClosure(const Expr &e) {
   llvm::Value *env = nullptr;
   if (!e.captures.empty()) {
     std::vector<llvm::Type *> parts;
-    parts.push_back(i64_);  // 占位,避免空结构体
     for (llvm::Type *t : captureTys) parts.push_back(t);
     envTy = llvm::StructType::get(ctx_, parts);
     env = createEntryAlloca(envTy, "closure.env");
     for (size_t i = 0; i < capturedValues.size(); ++i) {
-      llvm::Value *at = builder_.CreateStructGEP(envTy, env, static_cast<unsigned>(i) + 1,
+      llvm::Value *at = builder_.CreateStructGEP(envTy, env, static_cast<unsigned>(i),
                                                  e.captures[i] + ".slot");
       builder_.CreateStore(capturedValues[i], at);
     }
@@ -987,16 +1041,15 @@ llvm::Function *Emitter::thunkFor(const Expr &closure) {
 
   /* ---- 环境:bitcast 回自己的结构体,再按捕获清单填进名字 ---- */
   std::vector<llvm::Type *> envParts;
-  envParts.push_back(i64_);
   for (const std::string &cap : closure.captures) {
     envParts.push_back(llvmType(savedSlotTy.count(cap) ? savedSlotTy[cap] : Ty(Ty::Int)));
   }
   if (!closure.captures.empty()) {
     llvm::StructType *envTy = llvm::StructType::get(ctx_, envParts);
-    llvm::Value *env = builder_.CreateBitCast(thunk->arg_begin(), envTy, "env");
+    llvm::Value *env = thunk->arg_begin();
     for (size_t i = 0; i < closure.captures.size(); ++i) {
       const std::string &cap = closure.captures[i];
-      llvm::Value *at = builder_.CreateStructGEP(envTy, env, static_cast<unsigned>(i) + 1,
+      llvm::Value *at = builder_.CreateStructGEP(envTy, env, static_cast<unsigned>(i),
                                                  cap + ".p");
       const Ty ct = savedSlotTy.count(cap) ? savedSlotTy[cap] : Ty(Ty::Int);
       scope_[cap] = builder_.CreateLoad(llvmType(ct), at, cap);
@@ -1050,13 +1103,57 @@ llvm::Value *Emitter::emitCtor(const Expr &e, bool isOk) {
   llvm::Value *out = llvm::UndefValue::get(st);
   out = builder_.CreateInsertValue(out, llvm::ConstantInt::get(i8_, isOk ? 1 : 0), 0, "tag");
   const Ty branch = isOk ? *target.ok : *target.err;
-  out = builder_.CreateInsertValue(out, coerceSlot(v, inner, branch), 1, "payload");
+  llvm::Value *payload = nullptr;
+  if (branch.kind == Ty::Variant || branch.kind == Ty::Payload) {
+    payload = builder_.CreateExtractValue(v, 0, "result.variant");
+  } else if (branch.kind == Ty::Bool) {
+    payload = builder_.CreateZExt(v, i64_, "result.bool");
+  } else {
+    payload = v;
+  }
+  out = builder_.CreateInsertValue(out, payload, 1, "payload");
   // tag 1 = Ok,0 = Err。
   return out;
 }
 
 llvm::Value *Emitter::emitCall(const Expr &e) {
   const Expr &callee = e.callee();
+  if (callee.kind == ExprKind::Field) {
+    const Expr &enumNode = callee.childAt(0);
+    if (enumNode.kind != ExprKind::Ident) bug("枚举构造器的左边不是类型名");
+    const EnumLayout &layout = layoutOf(enumNode.text);
+    auto tag = layout.tags.find(callee.text);
+    if (tag == layout.tags.end()) bug("没有编号的变体 " + enumNode.text + "." + callee.text);
+    const std::vector<Ty> &fields = layout.fields.at(callee.text);
+    if (fields.size() != e.argCount()) bug("枚举构造器字段数与声明不一致");
+    llvm::Value *payload = llvm::UndefValue::get(payloadType(fields));
+    payload = builder_.CreateInsertValue(payload, llvm::ConstantInt::get(i64_, tag->second), 0,
+                                         "variant.tag");
+    for (size_t i = 0; i < fields.size(); ++i) {
+      payload = builder_.CreateInsertValue(payload, emitExpr(e.argAt(i)),
+                                           static_cast<unsigned>(i) + 1, "variant.field");
+    }
+    llvm::Value *out = llvm::UndefValue::get(layout.type);
+    out = builder_.CreateInsertValue(out, llvm::ConstantInt::get(i64_, tag->second), 0,
+                                     "variant.tag");
+    llvm::Value *slot = payload;
+    if (slot->getType() != slotType(enumNode.text)) {
+      if (slot->getType()->isStructTy() && slotType(enumNode.text)->isStructTy()) {
+        // 枚举统一负载槽的字段类型按最大分支布局;较小分支用零初始化再填充公共字段。
+        llvm::Value *wide = llvm::Constant::getNullValue(slotType(enumNode.text));
+        for (size_t i = 0; i < fields.size(); ++i)
+          wide = builder_.CreateInsertValue(wide,
+              builder_.CreateExtractValue(payload, static_cast<unsigned>(i) + 1),
+              static_cast<unsigned>(i) + 1);
+        slot = wide;
+      } else {
+        slot = coerceSlot(payload, Ty::payload(enumNode.text, callee.text, fields),
+                          Ty::variant(enumNode.text, ""));
+      }
+    }
+    out = builder_.CreateInsertValue(out, slot, 1, "variant.payload");
+    return out;
+  }
   if (callee.kind == ExprKind::Ident) {
     const std::string &name = callee.text;
     if (name == "Ok" || name == "Err") return emitCtor(e, name == "Ok");
@@ -1090,8 +1187,9 @@ llvm::Value *Emitter::emitCall(const Expr &e) {
     // 调用作用域里的闭包值:`extractvalue; extractvalue; call` 三条,
     // 不需要知道这个闭包捕获了什么。
     auto closureIt = scope_.find(name);
-    if (closureIt != scope_.end() && e.callee().ty.kind == Ty::Closure) {
-      llvm::Value *calleeValue = closureIt->second;
+    const bool closureInSlot = slots_.find(name) != slots_.end();
+    if ((closureIt != scope_.end() || closureInSlot) && e.callee().ty.kind == Ty::Closure) {
+      llvm::Value *calleeValue = closureInSlot ? emitIdentValue(callee) : closureIt->second;
       llvm::Value *fnPtr = builder_.CreateExtractValue(calleeValue, 0, "closure.call.fn");
       llvm::Value *envPtr = builder_.CreateExtractValue(calleeValue, 1, "closure.call.env");
       std::vector<llvm::Value *> args;
@@ -1241,11 +1339,7 @@ llvm::Value *Emitter::emitBuiltin(const Expr &e, const std::string &name) {
   if (b == nullptr) bug("没有处理的内置函数 " + name);
   std::vector<Ty> argTys;
   for (size_t i = 0; i < e.argCount(); ++i) argTys.push_back(e.argAt(i).ty);
-  auto tagOf = [](const Ty &t) -> llvm::Value * {
-    return llvm::ConstantInt::get(llvm::Type::getInt64Ty(t.kind == Ty::Text ? nullptr : nullptr),
-                                  t.kind == Ty::Text ? 2 : t.kind == Ty::Bool ? 1 : 0);
-  };
-  (void)tagOf;
+
   auto i64c = [&](long long v) { return llvm::ConstantInt::get(i64_, v); };
   auto tyTag = [](const Ty &t) -> long long {
     return t.kind == Ty::Text ? 2 : t.kind == Ty::Bool ? 1 : 0;
@@ -1254,8 +1348,28 @@ llvm::Value *Emitter::emitBuiltin(const Expr &e, const std::string &name) {
     llvm::Value *keyTag = i64c(b->kind == 0 ? tyTag(argTys[0])
                                             : tyTag(argTys.back()));
     llvm::Value *valueTag = i64c(tyTag(argTys.back()));
-    return builder_.CreateCall(mod_.getFunction("thesis_collection_new"),
-                               {i64c(b->kind), keyTag, valueTag}, "coll");
+    llvm::Value *handle = builder_.CreateCall(mod_.getFunction("thesis_collection_new"),
+                                              {i64c(b->kind), keyTag, valueTag}, "coll");
+    // `*_new(sample)` 创建并插入样本；`*_empty(sample)` 只读取样本来确定类型。
+    if (b->action == 'n') {
+      llvm::Value *first = emitExpr(e.argAt(0));
+      auto number = [&](llvm::Value *v, const Ty &t) -> llvm::Value * {
+        if (t.kind == Ty::Text) return i64c(0);
+        return t.kind == Ty::Bool ? builder_.CreateZExt(v, i64_, "new.bool") : v;
+      };
+      llvm::Value *a0 = number(first, argTys[0]);
+      llvm::Value *at0 = argTys[0].kind == Ty::Text ? first : llvm::Constant::getNullValue(ptr_);
+      llvm::Value *b0 = i64c(0);
+      llvm::Value *bt0 = llvm::Constant::getNullValue(ptr_);
+      if (b->kind == 0) {
+        llvm::Value *second = emitExpr(e.argAt(1));
+        b0 = number(second, argTys[1]);
+        bt0 = argTys[1].kind == Ty::Text ? second : bt0;
+      }
+      builder_.CreateCall(mod_.getFunction("thesis_collection_write"),
+                          {handle, i64c(0), a0, at0, b0, bt0});
+    }
+    return handle;
   }
   llvm::Value *handle = emitExpr(e.argAt(0));
   // 第一个参数之后的都按「(a, at, b, bt)」摊平:运行时的签名是这样,
@@ -1264,24 +1378,17 @@ llvm::Value *Emitter::emitBuiltin(const Expr &e, const std::string &name) {
   llvm::Value *at = llvm::Constant::getNullValue(ptr_);
   llvm::Value *bv = i64c(0);
   llvm::Value *bt = llvm::Constant::getNullValue(ptr_);
-  for (size_t i = 1; i < e.argCount(); ++i) {
-    const Ty &t = argTys[i];
-    llvm::Value *v = emitExpr(e.argAt(i));
-    if (t.kind == Ty::Text) {
-      if (i == 1 || (i == 2 && b->action != 'w')) {
-        at = v;
-      } else {
-        bt = v;
-      }
+  auto setRuntimeValue = [&](size_t index, llvm::Value *value, const Ty &type) {
+    llvm::Value *number = value;
+    if (type.kind == Ty::Bool) number = builder_.CreateZExt(value, i64_, "bool.value");
+    if (index == 1) {
+      if (type.kind == Ty::Text) at = value; else a = number;
     } else {
-      llvm::Value *wrapped = t.kind == Ty::Bool ? builder_.CreateZExt(v, i64_) : v;
-      if (i == 1) {
-        a = wrapped;
-      } else {
-        bv = wrapped;
-      }
+      if (type.kind == Ty::Text) bt = value; else bv = number;
     }
-  }
+  };
+  for (size_t i = 1; i < e.argCount(); ++i)
+    setRuntimeValue(i, emitExpr(e.argAt(i)), argTys[i]);
   if (b->action == 'r') {
     const Ty valueTy = argTys.back();
     if (valueTy.kind == Ty::Text) {
@@ -1291,6 +1398,7 @@ llvm::Value *Emitter::emitBuiltin(const Expr &e, const std::string &name) {
                                  {handle, i64c(b->op), a, at, fb}, "read.text");
     }
     llvm::Value *fb = emitExpr(e.argAt(e.argCount() - 1));
+    if (valueTy.kind == Ty::Bool) fb = builder_.CreateZExt(fb, i64_, "fallback.bool");
     llvm::Value *raw = builder_.CreateCall(mod_.getFunction("thesis_collection_read_int"),
                                            {handle, i64c(b->op), a, at, fb}, "read.int");
     if (valueTy.kind == Ty::Bool) return builder_.CreateICmpNE(raw, i64c(0), "read.bool");
@@ -1302,13 +1410,11 @@ llvm::Value *Emitter::emitBuiltin(const Expr &e, const std::string &name) {
     return builder_.CreateICmpNE(raw, i64c(0), "query.bool");
   }
   if (b->kind == 0 || b->kind == 1 || b->kind == 5 || b->kind == 6 || b->kind == 7) {
-    llvm::Value *res = builder_.CreateCall(mod_.getFunction("thesis_collection_write"),
-                                           {handle, i64c(b->op), a, at, bv, bt}, "write");
-    (void)res;
+    builder_.CreateCall(mod_.getFunction("thesis_collection_write"),
+                        {handle, i64c(b->op), a, at, bv, bt});
   } else {
-    llvm::Value *res = builder_.CreateCall(mod_.getFunction("thesis_collection_write"),
-                                           {handle, i64c(b->op), a, at, bv, bt}, "write");
-    (void)res;
+    builder_.CreateCall(mod_.getFunction("thesis_collection_write"),
+                        {handle, i64c(b->op), a, at, bv, bt});
   }
   return nullptr;
 }
@@ -1406,31 +1512,52 @@ void Emitter::emitWhile(const Expr &e) {
 }
 
 void Emitter::emitFor(const Expr &e) {
-  // `for i in a..b`:两端只求值一次 —— 体里改上界不会让循环多走一轮。
   const std::string &name = e.text;
-  llvm::Value *from = emitExpr(e.childAt(0));
-  llvm::Value *to = emitExpr(e.childAt(1));
+  const bool listLoop = e.boolValue;
+  llvm::Value *source = emitExpr(e.childAt(0));
+  llvm::Value *from = llvm::ConstantInt::get(i64_, 0);
+  llvm::Value *to = nullptr;
+  llvm::Value *listData = nullptr;
+  Ty itemTy(Ty::Int);
+  if (listLoop) {
+    if (e.childAt(0).ty.kind != Ty::List || !e.childAt(0).ty.element)
+      bug("列表循环缺少元素类型");
+    itemTy = *e.childAt(0).ty.element;
+    to = builder_.CreateExtractValue(source, 0, "for.list.len");
+    listData = builder_.CreateExtractValue(source, 1, "for.list.data");
+  } else {
+    from = source;
+    to = emitExpr(e.childAt(1));
+  }
+
   llvm::Function *fn = builder_.GetInsertBlock()->getParent();
   llvm::BasicBlock *cond = llvm::BasicBlock::Create(ctx_, nextLabel("for.cond"), fn);
   llvm::BasicBlock *body = llvm::BasicBlock::Create(ctx_, nextLabel("for.body"), fn);
   llvm::BasicBlock *step = llvm::BasicBlock::Create(ctx_, nextLabel("for.step"), fn);
   llvm::BasicBlock *after = llvm::BasicBlock::Create(ctx_, nextLabel("for.end"), fn);
-  // 循环变量是这一轮的值,但它在栈上 —— 体里每次读都取最新的那一轮。
-  llvm::Value *iv = createEntryAlloca(i64_, name);
+  llvm::Value *iv = createEntryAlloca(i64_, name + ".index");
+  llvm::Value *itemSlot = createEntryAlloca(llvmType(itemTy), name);
   builder_.CreateStore(from, iv);
   builder_.CreateBr(cond);
 
   builder_.SetInsertPoint(cond);
-  llvm::Value *cur = builder_.CreateLoad(i64_, iv, name + ".v");
-  builder_.CreateCondBr(builder_.CreateICmpSLT(cur, to, "for.more"), body, after);
+  llvm::Value *cur = builder_.CreateLoad(i64_, iv, name + ".index.v");
+  llvm::Value *more = listLoop ? builder_.CreateICmpULT(cur, to, "for.more")
+                               : builder_.CreateICmpSLT(cur, to, "for.more");
+  builder_.CreateCondBr(more, body, after);
 
   pushScope();
-  slots_[name] = iv;
-  slotTy_[name] = Ty(Ty::Int);
+  slots_[name] = itemSlot;
+  slotTy_[name] = itemTy;
   breakStack_.push_back(after);
-  // `continue` 跳到 step 而不是 cond:否则循环变量永远不动,变成死循环。
   continueStack_.push_back(step);
   builder_.SetInsertPoint(body);
+  if (listLoop) {
+    llvm::Value *itemPtr = builder_.CreateGEP(llvmType(itemTy), listData, cur, "for.item.ptr");
+    builder_.CreateStore(builder_.CreateLoad(llvmType(itemTy), itemPtr, "for.item"), itemSlot);
+  } else {
+    builder_.CreateStore(cur, itemSlot);
+  }
   emitBlock(e.loopBody());
   breakStack_.pop_back();
   continueStack_.pop_back();
@@ -1449,7 +1576,9 @@ void Emitter::emitFor(const Expr &e) {
 /* ==================================================================== */
 
 void Emitter::emitBody(const FnDecl &fn, llvm::Function *fnLLVM, const CtorIntended &intended) {
-  const Ty retTy = typed_.fnRet.count(fn.line) ? typed_.fnRet.at(fn.line) : Ty(Ty::Unit);
+  const Ty retTy = typed_.fnRet.count(functionIndex(fn.name))
+                       ? typed_.fnRet.at(functionIndex(fn.name))
+                       : Ty(Ty::Unit);
   resultTy_ = retTy.isUnit() ? nullptr : llvmType(retTy);
   if (resultTy_ != nullptr) {
     // 分支各自算出值,统一存进一个栈槽,出口块读一次 —— 这就是 phi 的
@@ -1552,32 +1681,31 @@ void Emitter::emitFunction(const FnDecl &fn) {
 
   /* ---- Ok / Err:先扫一遍函数体,把签名上的 Result 记进目标类型表 ---- */
   CtorIntended intended;
-  const Ty ret = typed_.fnRet.count(fn.line) ? typed_.fnRet.at(fn.line) : Ty(Ty::Unit);
-  auto noteIntended = [&](const Expr &root, const Ty &target) {
-    if (target.kind != Ty::Result) return;
-    struct Walker {
-      const Ty &intended;
-      std::map<const Expr *, Ty> &map;
-      void visit(const Expr &e) {
-        if (e.kind == ExprKind::Call && e.resultTag != 0) map.insert({&e, intended});
-        for (const Expr &c : e.children) visit(c);
-        for (const Clause &cl : (void)0, std::vector<Clause>()){ (void)cl; }
-      }
+  const Ty ret = typed_.fnRet.count(functionIndex(fn.name))
+                     ? typed_.fnRet.at(functionIndex(fn.name))
+                     : Ty(Ty::Unit);
+  if (ret.kind == Ty::Result) {
+    std::function<void(const Expr &)> visit = [&](const Expr &e) {
+      if (e.kind == ExprKind::Call && e.resultTag != 0) intended[&e] = ret;
+      for (const Expr &child : e.children) visit(child);
+      for (const TemplatePart &part : e.parts) (void)part;
     };
-    Walker w{target, intended};
-    w.visit(root);
-  };
-  (void)noteIntended;
-
+    for (const Stmt &st : fn.prelude) visit(st.expr);
+    for (const Clause &cl : fn.clauses) {
+      visit(cl.cond);
+      visit(cl.body);
+    }
+  }
   intended_ = &intended;
 
   /* ---- prelude ---- */
   for (const Stmt &s : fn.prelude) {
     Expr asExpr = stmtToExpr(s);
     if (s.kind == Stmt::Let || s.kind == Stmt::Const) {
-      // `let` 分两轮:先 alloca(在入口块),再该赋值的时候 store。
-      llvm::Value *v = emitExpr(asExpr.childAt(0));
-      const Ty ty = asExpr.hasTy ? asExpr.ty : asExpr.childAt(0).ty;
+      // 函数体顶层的 Stmt 保留初值在 `s.expr`；`stmtToExpr` 在非块上下文
+      // 会有意只返回初值，不能再从它取 childAt(0)。
+      llvm::Value *v = emitExpr(s.expr);
+      const Ty ty = s.expr.hasTy ? s.expr.ty : s.expr.ty;
       llvm::Type *lt = llvmType(ty);
       if (lt == voidTy_) continue;
       llvm::Value *slot = createEntryAlloca(lt, s.name);
@@ -1609,7 +1737,18 @@ void Emitter::emitFunction(const FnDecl &fn) {
       builder_.SetInsertPoint(hit);
       llvm::Value *v = emitExpr(c.body);
       if (builder_.GetInsertBlock()->getTerminatorOrNull() == nullptr) {
-        if (!unitRet) builder_.CreateStore(coerceSlot(v, c.body.ty, ret), resSlot);
+        if (!unitRet) {
+          llvm::Value *stored = nullptr;
+          if (ret.kind == Ty::Result && c.body.ty.kind != Ty::Result) {
+            stored = llvm::UndefValue::get(llvmType(ret));
+            stored = builder_.CreateInsertValue(stored, llvm::ConstantInt::get(i8_, 0), 0);
+            stored = builder_.CreateInsertValue(stored,
+                coerceSlot(v, c.body.ty, *ret.err), 1);
+          } else {
+            stored = coerceSlot(v, c.body.ty, ret);
+          }
+          builder_.CreateStore(stored, resSlot);
+        }
         builder_.CreateBr(end);
       }
       builder_.SetInsertPoint(next);
@@ -1648,6 +1787,44 @@ void Emitter::emitFunction(const FnDecl &fn) {
 /* 测试驱动                                                            */
 /* ==================================================================== */
 
+void Emitter::emitListTestValue(llvm::Value *list, const Ty &listTy,
+                                  const std::string &prefix) {
+  const Ty elem = (listTy.element && !listTy.elementUnknown) ? *listTy.element : Ty(Ty::Int);
+  llvm::Function *fn = builder_.GetInsertBlock()->getParent();
+  llvm::Function *printfFn = mod_.getFunction("printf");
+  builder_.CreateCall(printfFn, {stringConstant(prefix + "[")});
+  llvm::Value *count = builder_.CreateExtractValue(list, 0, "list.print.len");
+  llvm::Value *data = builder_.CreateExtractValue(list, 1, "list.print.data");
+  llvm::Value *i = createEntryAlloca(i64_, "list.print.i");
+  builder_.CreateStore(llvm::ConstantInt::get(i64_, 0), i);
+  llvm::BasicBlock *cond = llvm::BasicBlock::Create(ctx_, nextLabel("list.print.cond"), fn);
+  llvm::BasicBlock *body = llvm::BasicBlock::Create(ctx_, nextLabel("list.print.body"), fn);
+  llvm::BasicBlock *end = llvm::BasicBlock::Create(ctx_, nextLabel("list.print.end"), fn);
+  builder_.CreateBr(cond);
+  builder_.SetInsertPoint(cond);
+  llvm::Value *iv = builder_.CreateLoad(i64_, i, "list.print.index");
+  builder_.CreateCondBr(builder_.CreateICmpULT(iv, count), body, end);
+  builder_.SetInsertPoint(body);
+  llvm::Value *at = builder_.CreateGEP(llvmType(elem), data, iv, "list.print.at");
+  llvm::Value *v = builder_.CreateLoad(llvmType(elem), at, "list.print.value");
+  llvm::Value *sep = builder_.CreateSelect(builder_.CreateICmpEQ(iv, llvm::ConstantInt::get(i64_, 0)),
+                                           stringConstant(""), stringConstant(", "));
+  builder_.CreateCall(printfFn, {stringConstant("%s"), sep});
+  if (elem.kind == Ty::Text) {
+    builder_.CreateCall(printfFn, {stringConstant("%s"), v});
+  } else if (elem.kind == Ty::Bool) {
+    builder_.CreateCall(printfFn, {stringConstant("%s"), builder_.CreateSelect(v, stringConstant("true"), stringConstant("false"))});
+  } else {
+    llvm::Value *n = v;
+    if (elem.kind == Ty::Variant || elem.kind == Ty::Payload) n = builder_.CreateExtractValue(v, 0);
+    builder_.CreateCall(printfFn, {stringConstant("%lld"), n});
+  }
+  builder_.CreateStore(builder_.CreateAdd(iv, llvm::ConstantInt::get(i64_, 1)), i);
+  builder_.CreateBr(cond);
+  builder_.SetInsertPoint(end);
+  builder_.CreateCall(printfFn, {stringConstant("]\n")});
+}
+
 void Emitter::emitTestDriver(const std::vector<const Expr *> &calls) {
   // `thesis test` 不能逐条求值 —— 程序只能整体编译、整体运行一次。
   // 做法是往同一个 Module 里多发一个驱动:每条 example 生成
@@ -1675,6 +1852,8 @@ void Emitter::emitTestDriver(const std::vector<const Expr *> &calls) {
     } else if (ty.kind == Ty::Text) {
       fmt += "%s\n";
       builder_.CreateCall(printfFn, {stringConstant(fmt), v});
+    } else if (ty.kind == Ty::List) {
+      emitListTestValue(v, ty, fmt);
     } else if (ty.kind == Ty::Result && ty.resultRep() == Ty::PAIR) {
       // `Ok(2)` / `Err(0)`:标签在运行期真的存在,所以打印要带上。
       fmt += "%s(%lld)\n";
@@ -1711,18 +1890,71 @@ void Emitter::emitCFunctions() {
 }
 
 void Emitter::emitGlobalConsts() {
+  std::function<llvm::Constant *(const Expr &)> constant = [&](const Expr &e) -> llvm::Constant * {
+    switch (e.kind) {
+      case ExprKind::Int:
+        return llvm::ConstantInt::get(i64_, static_cast<uint64_t>(e.intValue), true);
+      case ExprKind::Bool:
+        return llvm::ConstantInt::get(i1_, e.boolValue ? 1 : 0);
+      case ExprKind::Text:
+        return llvm::cast<llvm::Constant>(stringConstant(e.text));
+      case ExprKind::Ident: {
+        auto it = globals_.find(e.text);
+        if (it != globals_.end()) {
+          if (auto *initializer = it->second->getInitializer()) return initializer;
+          bug("顶层 const 引用了无初值的常量 " + e.text);
+        }
+        bug("顶层 const 引用了尚未定义的常量 " + e.text);
+      }
+      case ExprKind::Unary: {
+        llvm::Constant *v = constant(e.childAt(0));
+        if (auto *ci = llvm::dyn_cast<llvm::ConstantInt>(v)) {
+          if (e.text == "-") return llvm::ConstantInt::get(v->getType(), static_cast<uint64_t>(-ci->getSExtValue()), true);
+          if (e.text == "not") return llvm::ConstantInt::get(v->getType(), !ci->isZero());
+        }
+        break;
+      }
+      case ExprKind::Binary: {
+        llvm::Constant *l = constant(e.childAt(0));
+        llvm::Constant *r = constant(e.childAt(1));
+        auto *li = llvm::dyn_cast<llvm::ConstantInt>(l);
+        auto *ri = llvm::dyn_cast<llvm::ConstantInt>(r);
+        if (li != nullptr && ri != nullptr) {
+          const int64_t a = li->getSExtValue(), b = ri->getSExtValue();
+          if (e.text == "+") return llvm::ConstantInt::get(i64_, static_cast<uint64_t>(a + b), true);
+          if (e.text == "-") return llvm::ConstantInt::get(i64_, static_cast<uint64_t>(a - b), true);
+          if (e.text == "*") return llvm::ConstantInt::get(i64_, static_cast<uint64_t>(a * b), true);
+          if (e.text == "/" && b != 0) return llvm::ConstantInt::get(i64_, static_cast<uint64_t>(a / b), true);
+          if (e.text == "%" && b != 0) return llvm::ConstantInt::get(i64_, static_cast<uint64_t>(a % b), true);
+          if (e.text == "==") return llvm::ConstantInt::get(i1_, a == b);
+          if (e.text == "!=") return llvm::ConstantInt::get(i1_, a != b);
+          if (e.text == "<") return llvm::ConstantInt::get(i1_, a < b);
+          if (e.text == "<=") return llvm::ConstantInt::get(i1_, a <= b);
+          if (e.text == ">") return llvm::ConstantInt::get(i1_, a > b);
+          if (e.text == ">=") return llvm::ConstantInt::get(i1_, a >= b);
+        }
+        break;
+      }
+      case ExprKind::List: {
+        if (e.children.empty()) {
+          return llvm::ConstantStruct::get(listTy_, {llvm::ConstantInt::get(i64_, 0),
+                                                    llvm::Constant::getNullValue(ptr_)});
+        }
+        bug("顶层 const 列表需要静态缓冲区；请在函数内定义");
+      }
+      default:
+        break;
+    }
+    bug("顶层 const 的初值不是支持的常量表达式");
+  };
+
   for (const Decl &d : program_.decls) {
     if (d.kind != Decl::Const) continue;
-    // 顶层 `const` 是 `@NAME = internal constant <类型> <值>`,每次引用走一次 load,
-    // 不塌成字面量:`thesis emit` 打的是优化前的 IR,塌掉之后读的人就分不清
-    // 源码写的是 MAX 还是被优化过的 10。
-    llvm::Value *v = emitExpr(d.co.value);
     llvm::Type *t = llvmType(d.co.value.ty);
     if (t == voidTy_) continue;
-    auto *c = llvm::dyn_cast<llvm::Constant>(v);
-    if (c == nullptr) bug("顶层 const 的初值不是常量:" + d.co.name);
-    auto *gv = new llvm::GlobalVariable(mod_, t, true, llvm::GlobalValue::InternalLinkage, c,
-                                        d.co.name);
+    llvm::Constant *c = constant(d.co.value);
+    auto *gv = new llvm::GlobalVariable(mod_, t, true, llvm::GlobalValue::InternalLinkage,
+                                        c, d.co.name);
     gv->setAlignment(llvm::Align(mod_.getDataLayout().getTypeAllocSize(t)));
     globals_[d.co.name] = gv;
   }

@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <deque>
 #include <iterator>
 #include <limits>
@@ -12,6 +13,22 @@
 #include <string>
 #include <variant>
 #include <vector>
+
+extern "C" const char *thesis_concat(const char *a, const char *b) noexcept {
+  static std::deque<std::string> values;
+  if (!a || !b) std::abort();
+  values.emplace_back(a);
+  values.back() += b;
+  return values.back().c_str();
+}
+extern "C" int64_t thesis_text_equal(const char *a, const char *b) noexcept {
+  if (!a || !b) std::abort();
+  return std::strcmp(a, b) == 0;
+}
+extern "C" int64_t thesis_text_compare(const char *a, const char *b) noexcept {
+  if (!a || !b) std::abort();
+  return std::strcmp(a, b);
+}
 
 namespace {
 using Value = std::variant<int64_t, std::string>;

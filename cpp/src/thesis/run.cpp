@@ -86,6 +86,7 @@ void toExecutable(Unit &unit, const std::filesystem::path &dir, const std::strin
   exeOut = exePathFor(dir, stem);
 
     try {
+    emitObjectFile(*unit.mod, objPath.string());
     tc.link(objPath.string(), exeOut.string());
   } catch (ThesisError &e) {
     const std::string irText = moduleToIR(*unit.mod);

@@ -100,7 +100,8 @@ void emitObjectFile(llvm::Module &module, const std::string &objPath) {
     mpm.run(module, mam);
   }
 
-  if (irText != nullptr) *irText = moduleToIR(module);
+  // 成功路径不再序列化 IR：那份文本只在出错时才有用（verify 失败、链接失败），
+  // 每次编译都打印一遍纯属浪费。
 
   // 出码这一层还是 legacy PassManager:TargetMachine 的 addPassesToEmitFile
   // 只认 legacy。这不是历史包袱,是 LLVM 自己的 API 现状。
