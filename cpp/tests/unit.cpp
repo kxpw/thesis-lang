@@ -1385,6 +1385,15 @@ void the_first_code_keeps_its_id() {
   REQUIRE_EQ(codeFromId("T0307"), DiagCode::ExampleArity);
 }
 
+void diagnostic_paths_use_snapshot_separators() {
+  g_case = "diagnostics: paths use snapshot separators";
+  ThesisError err("bad path");
+  err.withFile("fixtures\\err-tab-indent.ths").at(4, 1);
+  REQUIRE_EQ(err.format(), std::string("fixtures/err-tab-indent.ths:4:1: bad path"));
+  REQUIRE(err.formatJson().find("\"rendered\":\"fixtures/err-tab-indent.ths:4:1: bad path\"") !=
+          std::string::npos);
+}
+
 /// 码只出现在机器读的两种渲染里。人读的那一份一个字节都不能变——
 /// 14 条快照能一直当护栏,靠的就是这一点。
 void code_does_not_touch_the_human_rendering() {
@@ -1548,6 +1557,7 @@ const Case kCases[] = {
 
     {"code_table_is_a_contract", code_table_is_a_contract},
     {"the_first_code_keeps_its_id", the_first_code_keeps_its_id},
+    {"diagnostic_paths_use_snapshot_separators", diagnostic_paths_use_snapshot_separators},
     {"code_does_not_touch_the_human_rendering", code_does_not_touch_the_human_rendering},
     {"each_stage_carries_its_code", each_stage_carries_its_code},
 };

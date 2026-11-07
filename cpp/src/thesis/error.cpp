@@ -1,5 +1,6 @@
 #include "thesis/error.h"
 
+#include <algorithm>
 #include <string>
 
 #include "thesis/format.h"
@@ -7,6 +8,13 @@
 namespace thesis {
 
 namespace {
+
+/// Diagnostic paths use snapshot-stable separators on every host.
+std::string diagnosticFile(const std::string &file) {
+  std::string out = file;
+  std::replace(out.begin(), out.end(), '\\', '/');
+  return out;
+}
 
 /// 位置字段的 JSON 写法:0 是「不知道位置」,所以是 null 而不是 0。
 std::string num(size_t v) { return v == 0 ? std::string("null") : std::to_string(v); }
@@ -28,10 +36,10 @@ std::string ThesisError::format() const {
   std::string out;
 
   if (line > 0) {
-    out += file + ":" + std::to_string(line);
+    out += diagnosticFile(file) + ":" + std::to_string(line);
     if (col > 0) out += ":" + std::to_string(col);
   } else {
-    out += file;
+    out += diagnosticFile(file);
   }
   out += ": " + message + "\n";
 
@@ -58,10 +66,10 @@ std::string ThesisError::format() const {
 std::string ThesisError::formatShort() const {
   std::string out;
   if (line > 0) {
-    out += file + ":" + std::to_string(line);
+    out += diagnosticFile(file) + ":" + std::to_string(line);
     if (col > 0) out += ":" + std::to_string(col);
   } else {
-    out += file;
+    out += diagnosticFile(file);
   }
   out += ": error";
   // 没有码 = 这不是语言的一部分,那就没什么可引用的;空括号是噪音。
