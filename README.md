@@ -88,7 +88,7 @@ fn total(n: Int) -> Int
 ```
 
 文本可以直接插值，不用 `+` 拼；列表写起来就是方括号；跨行的表达式只要待在括号里；
-`when` 也能出现在值的位置上；`import` 把同目录的另一个文件摊平进来：
+`when` 也能出现在值的位置上；`import` 导入相对路径的另一个文件：
 
 ```thesis
 import lib/math
@@ -108,12 +108,12 @@ fn shout(name: Text) -> List<Text>
 `Result`（`Ok`、`Err`，独立类型）/ 闭包 `|x: Int| → …` 与函数类型 `Fn<…> -> R` /
 可赋值绑定 `let` / `const` 常量（顶层与函数体）/ 默认参数 / 三引号 `intent` /
 字符串插值 `"{name}"`（`\{` `\}` 转义字面花括号）/ 跨行表达式（括号里换行是空白）/
-列表字面量 `[1, 2, 3]` 与 `List<T>` / `import`（同目录、路径字面量、声明扁平合并）/
+列表字面量 `[1, 2, 3]` 与 `List<T>` / `import`（相对文件、选择导入、`as` 命名空间）与 `pub fn` / `pub enum` / `pub const`/
 `while` / `for … in` / `break` / `continue` / 基本表达式 / 内置 `println`。
 
 集合支持：`List<T>` 的 `len` / `list_get` / `list_append`，以及 `Map`、`Set`、栈、队列、双端队列、链表、有序搜索树、有向图的构造与基本操作，详见 [集合 API](cpp/docs/collections.md) 和 [可运行样例](examples/collections.ths)。
 
-还不支持：模块的可见性与向上引用；`match` 里写条件支；`pub` / `namespace`；`Option` 与 `?` 传播；源代码 formatter；远程 registry。当前包支持 `thesis.toml`、默认 `src/main.ths`、本地 `[dependencies]` 和依赖拓扑排序，但不解析远程依赖。`Path`、`for item in items` 列表遍历已经支持。完整清单和顺序见 [INTERPRETER.md](INTERPRETER.md) §5。
+还不支持：模块向上引用与独立 `namespace` 声明；`match` 里写条件支；`Option` 与 `?` 传播；源代码 formatter；远程 registry。当前包支持 `thesis.toml`、默认 `src/main.ths`、本地 `[dependencies]` 和依赖拓扑排序，但不解析远程依赖。`Path`、`for item in items` 列表遍历已经支持。完整清单和顺序见 [INTERPRETER.md](INTERPRETER.md) §5。
 
 ## 实现
 

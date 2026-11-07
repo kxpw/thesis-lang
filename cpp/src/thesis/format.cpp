@@ -94,7 +94,7 @@ std::string formatExpr(const Expr &e) {
       return "[" + join(parts, ", ") + "]";
     }
     case ExprKind::Ident:
-      return e.text;
+      return e.sourceText.empty() ? e.text : e.sourceText;
     case ExprKind::Unary:
       return "(" + e.text + formatExpr(e.childAt(0)) + ")";
     case ExprKind::Binary:

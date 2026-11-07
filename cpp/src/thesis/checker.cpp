@@ -62,6 +62,7 @@ Checked check(const Program &program, const Source &src) {
   /* ---- 1. 名字唯一 ---- */
   std::set<std::string> seen;
   for (const Decl &d : program.decls) {
+    if (d.kind == Decl::Import) continue;
     if (!seen.insert(d.name()).second) {
       throw err(DiagCode::DuplicateName, "名字 " + d.name() + " 重复定义", "一个文件里只能声明一次",
                 d.line(), src);
