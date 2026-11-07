@@ -1,6 +1,5 @@
 #include "thesis/types.h"
 #include "thesis/generics.h"
-#include "thesis/checker.h"
 #include <filesystem>
 #include "thesis/collections.h"
 
@@ -93,6 +92,7 @@ struct Impl {
   bool preparingTraits = false;
   std::vector<std::pair<TypeParameter, TypeRef>> traitObligations;
   void prepareTraits();
+  void validateTraitCalls(FnDecl &function);
   void checkConstraint(const TypeParameter &parameter, const TypeRef &argument);
   std::map<std::string, Ty> enumTypes;
   size_t typeDepth = 0;
@@ -281,10 +281,7 @@ void Impl::prepareTraits() {
   for (size_t i = 0; i < count; ++i) {
     const auto &d = program.decls[i];
     if (d.kind != Decl::Implementation) continue;
-    const auto &im = d.implementation;
-    Program checkedMethods;
-    for (const auto &method : im.methods) { Decl f; f.fn = method; checkedMethods.decls.push_back(std::move(f)); }
-    check(checkedMethods, Source{program.file, {}});
+    auto &im = program.decls[i].implementation;
     if (!traits.count(im.trait.name) || !im.trait.args.empty() || !im.trait.ret.empty())
       throw err(DiagCode::UnknownType, "impl requires a non-generic trait: " + im.trait.name, im.line);
     const TypeRef target = typeRef(resolve(im.target));
@@ -295,7 +292,7 @@ void Impl::prepareTraits() {
     const auto &trait = program.decls[traits.at(im.trait.name)].tr;
     const TypeBindings binding{{"Self", target}};
     std::set<std::string> provided;
-    for (const auto &method : im.methods) {
+    for (auto &method : im.methods) {
       if (!provided.insert(method.name).second) throw err(DiagCode::DuplicateName, "duplicate impl method: " + method.name, method.line);
       const FnDecl *signature = nullptr;
       for (const auto &candidate : trait.methods) if (candidate.name == method.name) signature = &candidate;
@@ -307,13 +304,19 @@ void Impl::prepareTraits() {
       for (size_t p = 0; p < method.params.size(); ++p)
         if (method.params[p].hasDefault || resolve(method.params[p].ty) != resolve(substituteType(signature->params[p].ty, binding)))
           throw err(DiagCode::ArgTypeMismatch, "trait method parameter type mismatch: " + method.name, method.line);
-      const std::string symbol = "$trait$" + specializationName(im.trait.name + "." + method.name, {typeIdentity(program, target)});
+      const auto &identity = trait.canonicalIdentity.empty() ? im.trait.name : trait.canonicalIdentity;
+      const std::string symbol = "$trait$" + specializationName(identity + "." + method.name, {typeIdentity(program, target)});
       methods[method.name] = symbol;
       bool exists = false;
       for (const auto &f : program.decls) if (f.kind == Decl::Fn && f.fn.name == symbol) exists = true;
       if (!exists) {
         Decl f; f.fn = method; f.fn.sourceName = method.name; f.fn.name = symbol;
+        f.fn.examples.clear();
         program.decls.push_back(std::move(f));
+      }
+      for (auto &example : method.examples) {
+        example.call.callee().text = symbol;
+        example.call.callee().sourceText = method.name;
       }
     }
     for (const auto &method : trait.methods) if (!methods.count(method.name))
@@ -322,6 +325,45 @@ void Impl::prepareTraits() {
   preparingTraits = false;
   for (const auto &obligation : traitObligations) checkConstraint(obligation.first, obligation.second);
   traitObligations.clear();
+}
+
+void Impl::validateTraitCalls(FnDecl &function) {
+  std::map<std::string, TypeRef> locals;
+  for (const auto &p : function.params) locals[p.name] = p.ty;
+  std::function<std::optional<TypeRef>(Expr &)> visit = [&](Expr &e) -> std::optional<TypeRef> {
+    std::vector<std::optional<TypeRef>> children;
+    for (auto &child : e.children) children.push_back(visit(child));
+    if (e.kind == ExprKind::Ident) {
+      auto it = locals.find(e.text);
+      if (it != locals.end()) return it->second;
+    }
+    if (e.kind != ExprKind::Call || e.callee().kind != ExprKind::Field ||
+        e.callee().childAt(0).kind != ExprKind::Ident) return std::nullopt;
+    const auto &callee = e.callee();
+    auto found = traits.find(callee.childAt(0).text);
+    if (found == traits.end()) return std::nullopt;
+    const FnDecl *signature = nullptr;
+    for (const auto &m : program.decls[found->second].tr.methods) if (m.name == callee.text) signature = &m;
+    if (!signature) throw err(DiagCode::UnknownFunction, "unknown trait method: " + callee.text, e.line);
+    if (e.argCount() != signature->params.size())
+      throw err(DiagCode::WrongArgCount, "trait method argument count mismatch: " + callee.text, e.line);
+    if (!children[1]) return std::nullopt;
+    const auto &receiver = *children[1];
+    for (const auto &p : function.typeParams) if (receiver.name == p.name) {
+      bool bounded = false;
+      for (const auto &c : p.constraints) if (c.name == found->first) bounded = true;
+      if (!bounded) throw err(DiagCode::ArgTypeMismatch, "dependent method requires trait bound: " + p.name + ": " + found->first, e.line);
+    }
+    return substituteType(signature->ret, TypeBindings{{"Self", receiver}});
+  };
+  for (auto &s : function.prelude) {
+    const auto type = visit(s.expr);
+    if (s.isBinding()) {
+      if (s.hasAnno) locals[s.name] = s.anno;
+      else if (type) locals[s.name] = *type;
+    }
+  }
+  for (auto &c : function.clauses) { visit(c.cond); visit(c.body); }
 }
 
 bool dependsOnGeneric(Impl &impl, Expr &e, const Scope &known) {
@@ -1007,7 +1049,8 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
         const auto method = found->second.find(callee.text);
         if (method == found->second.end()) throw impl.err(DiagCode::UnknownFunction, "unknown trait method: " + callee.text, e.line);
         const auto symbol = method->second;
-        const auto spelling = formatType(TypeRef{trait}) + "." + callee.text;
+        const auto &target = callee.childAt(0);
+        const auto spelling = (target.sourceText.empty() ? trait : target.sourceText) + "." + callee.text;
         callee = mkIdent(symbol, callee.line);
         callee.sourceText = spelling;
       }
@@ -1570,8 +1613,12 @@ bool thesis::resultTagOf(const Expr &e, bool &isOk) {
 Typed thesis::inferTypes(Program &program, bool requireExhaustive, const ConstraintCheck &constraints) {
   Impl impl(program, requireExhaustive);
   impl.constraints = [&](const TypeParameter &p, const TypeRef &a) {
-    // An explicit checker remains an integration override, preserving the generic core API.
-    if (constraints) constraints(p, a); else impl.checkConstraint(p, a);
+    // Existing hook-only constraints remain supported; declared traits are always enforced.
+    TypeParameter declared{p.name, {}};
+    for (const auto &c : p.constraints)
+      if (!constraints || impl.traits.count(c.name)) declared.constraints.push_back(c);
+    impl.checkConstraint(declared, a);
+    if (constraints) constraints(p, a);
   };
   for (size_t i = 0; i < program.decls.size(); ++i)
     if (program.decls[i].kind == Decl::Trait) impl.traits[program.decls[i].tr.name] = i;
@@ -1663,8 +1710,16 @@ Typed thesis::inferTypes(Program &program, bool requireExhaustive, const Constra
   // 4. 函数体(需要非 const 才能把类型写回节点)
   for (size_t i = 0; i < program.decls.size(); ++i) {
     auto &d = program.decls[i];
+    if (d.kind == Decl::Implementation) {
+      for (auto &method : d.implementation.methods) for (auto &example : method.examples) {
+        impl.infer(example.call, impl.globals);
+        implInfer(impl, example.expected, impl.globals, &example.call.ty);
+      }
+      continue;
+    }
     if (d.kind != Decl::Fn) continue;
     if (!d.fn.typeParams.empty()) {
+      impl.validateTraitCalls(d.fn);
       Scope independent = impl.globals;
       std::function<void(Expr &)> validate = [&](Expr &e) {
         if (!dependsOnGeneric(impl, e, independent)) { implInfer(impl, e, independent); return; }

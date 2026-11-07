@@ -18,6 +18,6 @@ Existing Result representation restrictions remain in force. Generic substitutio
 
 `TypeParameter { name, constraints }` and declaration `typeParams` represent binders. `Expr.typeArgs` holds explicit syntax. `generics.h/.cpp` supplies strict type-key encoding, canonical identities, type substitution and deterministic specialization names. `generics_impl.inc` implements `Impl::instantiate`, registers concrete signatures and caches them before recursive use.
 
-`inferTypes(program, exhaustive, ConstraintCheck)` invokes a constraint checker once for each new instance. A nonempty constraint without an installed checker is rejected. This is a typed integration hook, not a shipped trait language; the trait/constraint stage must provide syntax, implementation validation and static dispatch.
+`inferTypes(program, exhaustive, ConstraintCheck)` invokes constraint checking once for each new instance. The default checker validates declared user traits and concrete implementations; see `cpp/docs/traits.md` for syntax and static dispatch. The existing explicit hook remains available for integrations and hook-only constraints. Declared user trait obligations are enforced even when a hook is supplied.
 
 Dynamic dispatch, generic trait objects, associated types, variadic generics, arbitrary recursive-by-value types and a registry are outside this core. See `cpp/tests/generics.cpp` and `examples/generics.ths` for executable behavior.

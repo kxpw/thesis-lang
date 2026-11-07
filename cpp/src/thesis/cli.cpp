@@ -215,17 +215,21 @@ struct ExampleCase {
 
 std::vector<ExampleCase> collectExamples(const Compiled &compiled, const Variants &variants) {
   std::vector<ExampleCase> out;
-  for (const Decl &d : compiled.program.decls) {
-    if (d.kind != Decl::Fn) continue;
-    for (const Example &ex : d.fn.examples) {
+  const auto append = [&](const FnDecl &function) {
+    for (const Example &ex : function.examples) {
       ExampleCase c;
-      c.fnName = d.fn.sourceName.empty() ? d.fn.name : d.fn.sourceName;
+      c.fnName = function.sourceName.empty() ? function.name : function.sourceName;
       c.callText = formatExpr(ex.call);
       c.expectedText = describeExpr(ex.expected, variants);
       c.isText = ex.expected.kind == ExprKind::Text;
       c.call = &ex.call;
       out.push_back(std::move(c));
     }
+  };
+  for (const Decl &d : compiled.program.decls) {
+    if (d.kind == Decl::Fn) append(d.fn);
+    if (d.kind == Decl::Implementation)
+      for (const auto &method : d.implementation.methods) append(method);
   }
   return out;
 }

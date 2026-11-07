@@ -128,7 +128,7 @@ Program Parser::parseProgram() {
       im.trait = parseType();
       expect(TokenKind::Kw, "for");
       im.target = parseType();
-      im.name = "__impl_" + std::to_string(im.line);
+      im.name = "$impl$" + std::to_string(im.line);
       expect(TokenKind::Newline, nullptr);
       expect(TokenKind::Indent, nullptr);
       skipNewlines();

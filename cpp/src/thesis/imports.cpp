@@ -175,7 +175,13 @@ struct Resolver {
       im.trait.name = symbol.name;
       type(im.target);
       for (auto &m : im.methods) {
+        auto examples = std::move(m.examples);
         Decl method; method.fn = m; decl(method); m = std::move(method.fn);
+        for (auto &example : examples) {
+          for (size_t i = 0; i < example.call.argCount(); ++i) expr(example.call.argAt(i), {});
+          expr(example.expected, {});
+        }
+        m.examples = std::move(examples);
       }
       return;
     }

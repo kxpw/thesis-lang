@@ -58,6 +58,15 @@ const char *const kEmDash2 = "\xE2\x80\x94\xE2\x80\x94";
 
 Checked check(const Program &program, const Source &src) {
   Checked out;
+  for (const auto &d : program.decls) {
+    if (d.kind != Decl::Implementation) continue;
+    Program methods;
+    for (const auto &method : d.implementation.methods) {
+      Decl f; f.fn = method; methods.decls.push_back(std::move(f));
+    }
+    auto checked = check(methods, src);
+    out.warnings.insert(out.warnings.end(), checked.warnings.begin(), checked.warnings.end());
+  }
 
   /* ---- 1. 名字唯一 ---- */
   std::set<std::string> seen;
