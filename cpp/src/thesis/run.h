@@ -31,9 +31,10 @@ Compiled compileFrontend(const std::string &source, const std::string &file);
 std::string compileIR(Compiled &compiled);
 
 /// 类型推断 + IR 生成 + 优化 + 出 `.obj`,再交给 clang 链成可执行文件。
-/// 返回可执行文件的路径。**`build` 用**;`run` 不再走这条路(见 runInJit)。
+/// 返回可执行文件的路径。`build` 和默认的 `run` 都走这条原生路径。
 std::string buildExecutable(Compiled &compiled);
 
+/// 实验性 JIT 实现；CLI 已禁用宿主入口，完成 IPC 身份校验和输出契约后再启用。
 /// 类型推断 + IR 生成,然后把模块交给常驻 JIT 宿主执行。
 /// 返回程序的退出码;宿主回的 stdout 已经原样写回终端了。
 ///

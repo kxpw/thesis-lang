@@ -5,7 +5,7 @@
 v0 是一个**编译器**：前端纯 C++17（MSVC，零第三方依赖），后端直接调 LLVM 的 C++ API。
 `thesis run` 把程序编译成原生 exe 再执行，没有树遍历求值这一步，也没有手写 IR 文本。
 
-`thesis.toml` 定义一个本地项目：入口默认是 `src/main.ths`，可选 `[package] entry = "..."` 覆盖；`[dependencies]` 中的值是相对 manifest 的本地包目录。`thesis run`、`check`、`emit` 接受项目目录或 manifest；`thesis build` 将原生程序写入项目的 `build/`。循环依赖和逃出包根目录的入口会报错。旧式 `thesis run file.ths` 保持不变。
+`thesis.toml` 定义一个本地项目：入口默认是 `src/main.ths`，可选 `[package] entry = "..."` 覆盖；`[dependencies]` 中的值是相对 manifest 的本地包目录。`thesis run`、`check`、`emit` 接受项目目录或 manifest；`thesis build` 将原生程序写入项目的 `build/`。依赖图支持递归解析、循环检测和入口边界检查。工作区边界固定为顶层包目录的父目录，允许 `../math` 这样的兄弟包；规范化后的依赖及 manifest 必须留在该边界内，入口必须留在各自包根目录内。拒绝绝对路径、重复键、未知段和越界符号链接；路径使用 `/`，manifest 最大 64 KiB，依赖深度最多 64、包数最多 256。远程 registry、版本约束和 `pub` / `namespace` 仍未完成。旧式 `thesis run file.ths` 保持不变。
 
 ```toml
 [package]
@@ -50,7 +50,7 @@ v0.1 相对 v0 的三处结构性变化：**`Result` 是独立类型**（不是�
 **变体可以带字段**（语言里第一个需要内存布局的类型）、**有了局部绑定 `let`**
 （第一个需要栈上地址的构造）。前者两条落在 §2.4，`let` 落在 §2.2 和 §2.4。
 
-能跑（见 §5）：`match`、模块导入、字符串插值、括号内跨行表达式。文档里更早的“不能跑”状态已过时。
+能跑（见 §5）：`match`、模块导入、字符串插值、括号内跨行表达式、`while`、整数区间 `for`、列表 `for ... in`、Path API 和本地包。文档里更早的“不能跑”状态已过时。
 
 ---
 
@@ -74,7 +74,7 @@ v0.1 相对 v0 的三处结构性变化：**`Result` 是独立类型**（不是�
 | 语法 | token[] | AST | `parser.cpp` + `ast.h` | 递归下降 + Pratt 表达式 |
 | 检查 | AST | `Checked { fns, enums, warnings }` | `checker.cpp` | 六条规则里能静态判定的那部分 |
 | 推断 | AST | 节点上的 `ty` | `ty.h` + `types.cpp` | 每个节点的类型、枚举变体编号 |
-| 发射 | AST + 类型 | `llvm::Module` | `emit.cpp` | IRBuilder 建指令，`Ok`/`Err` 擦除，短路求值 |
+| 发射 | AST + 类型 | `llvm::Module` | `emit.cpp` | IRBuilder 建指令，保留 `Result` 标签，短路求值 |
 | 落地 | `Module` | `.obj` | `codegen.cpp` | 校验、优化管线、目标三元组、出码 |
 | 工具链 | `.obj` | exe | `toolchain.cpp` | 找 `clang`、起子进程、抓 stdout |
 | 串联 | — | — | `run.cpp` | CLI 和测试共用同一条路径 |
@@ -467,18 +467,18 @@ Rust 那边得靠 `llvm-sys` / `inkwell` 这类绑定贴着一份特定版本走
 | 2.5 | ~~`let` 可赋值~~ | 已完成（v0.3）：prelude 按书写顺序执行，可写名字的权威值只在栈槽里、每次读重新 `load`；赋值只改已存在的 `let`（`T0425`）、类型不变（`T0426`）、形参和捕获值不可赋值（`T0427`）、裸表达式独占一行报 `T0428`。做法见 §2.4 |
 | 2.6 | ~~`const`~~ | 已完成（v0.3）：顶层与函数体两个位置共用一套语义，`const` 一次绑定、不能赋值（`T0429`）、只能写在分支之前（`T0430`）。局部 `const` 的 IR 与 `let` 同形，顶层发成 `internal constant` |
 | 3 | ~~`check` 也要跑类型检查~~ | 已完成（v0.1）：`check` 现在对每个文件跑 `inferTypes(..., requireExhaustive=true)`，诊断走同一套 `render` |
-| 4 | ~~`match` 让 `Ok`/`Err` 可观测~~ | v0.1 只做了一半：`Result` 已经是独立类型、带标签，`test` 会打印 `Ok(…)`/`Err(…)`；但 `match` 还没写，所以带字段的变体仍只能传不能解构 |
+| 4 | ~~`match` 让 `Ok`/`Err` 可观测~~ | 已完成（v0.4）：`match` 支持带字段变体的全名分支、绑定和穷尽性检查；`Result` 的 match / 传播尚未实现；现有 `match` 只支持枚举带字段变体。`match` 分支条件仍未完成 |
 | 5 | ~~`Result` 的穷尽性~~ | 已完成（v0.1，`T0419`）；只在 `check` 路径打开，`test`/`run` 为兼容旧样例默认不查 |
 | 5.5 | ~~`match` 解构~~ | 已完成（v0.4）：每一支写全名 `Enum.Variant(bind…)`，`_` 表示不要这个字段；漏一支报 `T0431`、同一支写两次报 `T0432`、绑定名个数不符报 `T0433`。`otherwise` 只在每支都点名时可以省。取字段由 `slotValue` 还原槽里的值（§2.4） |
 | 5.6 | ~~`when` 表达式~~ | 已完成（v0.4）：`when c1 → v1 when c2 → v2 otherwise → v3` 是一个值，能写在 `let` 右边。条件必须是 `Bool`（`T0406`），各支类型要合并得掉（`T0445`） |
 | 5.7 | ~~字符串插值~~ | 已完成（v0.4）：词法层发 `STR_START` / `STR_MID` / `STR_END`，表达式段递归跑一遍词法；`\{` `\}` 转义，三引号不插值。插值里只放 `Text`（`T0437`） |
 | 5.8 | ~~跨行表达式~~ | 已完成（v0.4）：`(` `[` 在词法层关掉缩进计数，`)` `]` 再打开。括号不配对报 `T0109`，不再掉到一句看不懂的「应该是 NEWLINE」 |
 | 5.9 | ~~列表字面量~~ | 已完成（v0.4）：`[1, 2, 3]`，元素同构（`T0436` 是活着的诊断码）；IR 是 `{ i64, ptr }`，元素在堆上连续存放 |
-| 6 | ~~模块与导入~~ | 已完成（v0.4）：`import lib/math` 读同目录的 `lib/math.ths`，声明扁平合并；`(a, b)` 挑名字、`as m` 起别名；环报 `T0443`、名字不存在报 `T0441`、文件不存在报 `T0440` |
-| 6.5 | 模块的下一步 | 可见性（`pub`）、向上引用（`../`）、同名冲突除了报错还有没有出路——见 LANGUAGE.md §9 |
-| 6.5 | ~~循环~~ | 已完成（v0.6）：函数体变成「先语句、后分支表」；`while` 条件必须是 `Bool`（`T0448`），`for i in a..b` 两端必须是 `Int`（`T0449`）且**起点含、终点不含**；`break` / `continue` 只管最近一层，`break` 不带值，写在循环外报 `T0447`；循环当值用报 `T0446`。体是新作用域，体里的 `let` 发成 `Bind` 而不是 `Assign`。做法见 §2.4，取舍见 [cpp/docs/loop-design.md](cpp/docs/loop-design.md) |
-| 7 | ~~列表基础操作与遍历~~ | 已完成：`len`、安全索引 `list_get`、不可变追加 `list_append`，以及 `for item in items`；越界、负索引和空列表通过 fallback 安全返回。列表元素必须同构，缓冲区只分配不回收（见 `memory-design.md`） |
-| 8 | 优化 | 链接性已经改对了（用户函数发成 `internal`，模块里只有 C 的 `main` 是外部符号），40 函数的样本从优化后 83 条指令降到 2 条；剩下的两处不在管线里：`Text` 和列表缓冲区都只 `malloc` 不回收（回收方案见 [memory-design.md](memory-design.md)）；`run` 每次要 spawn 一次 `clang`，实测约 0.46 s 固定开销 |
+| 6 | ~~模块与导入~~ | 已完成（v0.4）：`import lib/math` 读同目录的 `lib/math.ths`，声明扁平合并；`(a, b)` 挑名字；重名报 `T0301`，`as` alias 尚未实现并明确拒绝；环报 `T0443`、名字不存在报 `T0441`、文件不存在报 `T0440` |
+| 6.5 | 模块的下一步 | 可见性（`pub`）、`namespace`、向上引用（`../`）、同名冲突除了报错还有没有出路——见 LANGUAGE.md §9 |
+| 6.5 | ~~循环~~ | 已完成（v0.6）：函数体变成「先语句、后分支表」；`while` 条件必须是 `Bool`（`T0448`），`for i in a..b` 两端必须是 `Int`（`T0449`）且**起点含、终点不含**；`break` / `continue` 只管最近一层，`break` 不带值，写在循环外报 `T0447`；循环当值用报 `T0446`。体是新作用域，体里的 `let` 发成 `Bind` 而不是 `Assign`。做法见 §2.4，取舍见 [loop-design.md](loop-design.md) |
+| 7 | ~~列表基础操作与遍历~~ | 已完成：`len`、安全索引 `list_get`、不可变追加 `list_append`，以及 `for item in items`；越界、负索引和空列表通过 fallback 安全返回。列表缓冲区只分配不回收（见 `memory-design.md`） |
+| 8 | 优化 | 链接性已经改对了（用户函数发成 `internal`，模块里只有 C 的 `main` 是外部符号），40 函数的样本从优化后 83 条指令降到 2 条；剩下的两处不在管线里：`Text` 和列表缓冲区都只 `malloc` 不回收（回收方案见 [memory-design.md](memory-design.md)）。`run` / `test` / `build` 均需 `clang` 链接；常驻 ORC JIT 暂时禁用，须先完成 IPC 身份校验、运行时符号注册和 stdout/stderr 契约验证 |
 | 8.5 | 编译时间预算 | **待落地**：把「`test` 一个 40 函数的样本 < 0.5 s（含 `clang`）」写进 CI 并在超预算时报错。理由：Rust 2024 调查把编译慢列为限制生产力的首要因素，而这一类问题只会以渗漏的方式恶化，必须钉成数字。取舍与证据见 [design-rulings.md](design-rulings.md) §3 |
 | 8.6 | 诊断引用 `intent` | **待落地**：LANGUAGE.md §6 已承诺「诊断信息引用 `intent`」，实现里还没有。先做 `T0431`（match 漏支）与 `T0406`（when 非 Bool）两处作为样板，这是 thesis 独有原料的第一次兑现，见 [design-rulings.md](design-rulings.md) §5 |
 | 9 | 自举 | 用 thesis 写 thesis 的编译器——远期，但值得写在墙上 |

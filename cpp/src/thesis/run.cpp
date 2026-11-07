@@ -1,10 +1,12 @@
 #include "thesis/run.h"
 
-#include <atomic>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <mutex>
+#include <random>
+#include <set>
 #include <string>
 #include <utility>
 
@@ -106,9 +108,42 @@ void toExecutable(Unit &unit, const std::filesystem::path &dir, const std::strin
 /// 只在**成功**时删：编译或运行失败留下的那个目录是现场——里面能直接重新跑
 /// 那个 exe，或者把 `.ll` 喂给 `opt` / `llc` 复现。这条和 `toExecutable`
 /// 出错时把 IR 落到磁盘是同一个立场。
+std::mutex buildDirsMutex;
+std::set<std::filesystem::path> buildDirs;
+
+std::filesystem::path makeBuildDir(const std::string &prefix) {
+  // ponytail: Windows inherits the user's TEMP ACL; explicit ACLs are required before supporting shared writable temp roots.
+  std::random_device random;
+  for (int attempt = 0; attempt < 32; ++attempt) {
+    const auto dir = std::filesystem::temp_directory_path() /
+        (prefix + std::to_string(random()) + "-" + std::to_string(random()));
+    std::error_code ec;
+    if (!std::filesystem::create_directory(dir, ec)) {
+      if (ec && ec != std::errc::file_exists)
+        throw ThesisError("无法创建临时目录: " + ec.message());
+      continue;
+    }
+#ifndef _WIN32
+    std::filesystem::permissions(dir, std::filesystem::perms::owner_all,
+                                 std::filesystem::perm_options::replace, ec);
+    if (ec) {
+      std::filesystem::remove(dir);
+      throw ThesisError("无法设置临时目录权限: " + ec.message());
+    }
+#endif
+    const std::lock_guard<std::mutex> lock(buildDirsMutex);
+    buildDirs.insert(dir);
+    return dir;
+  }
+  throw ThesisError("无法创建独占临时目录");
+}
+
 void discardBuildDir(const std::filesystem::path &dir) {
+  const std::lock_guard<std::mutex> lock(buildDirsMutex);
+  if (!buildDirs.count(dir)) return;
   std::error_code ec;
   std::filesystem::remove_all(dir, ec);
+  if (!ec) buildDirs.erase(dir);
 }
 
 /// 空字符串切出来的行,和 Rust 的 `"".lines()` 一样是**零行**。
@@ -153,15 +188,7 @@ std::string buildExecutable(Compiled &compiled) {
 
   std::string stem = std::filesystem::path(compiled.file).stem().string();
   if (stem.empty()) stem = "out";
-  static std::atomic<unsigned long long> nextBuild{0};
-  std::filesystem::path dir = std::filesystem::temp_directory_path() /
-                              ("thesis-build-" + std::to_string(currentProcessId()) + "-" +
-                               std::to_string(nextBuild.fetch_add(1)));
-  std::error_code ec;
-  std::filesystem::create_directories(dir, ec);
-  if (ec) {
-    throw ThesisError("无法创建临时目录 " + dir.string() + ":" + ec.message());
-  }
+  const std::filesystem::path dir = makeBuildDir("thesis-build-");
 
   std::filesystem::path exe;
   toExecutable(*unit, dir, stem, exe);
@@ -172,14 +199,7 @@ std::vector<std::string> runExamples(Compiled &compiled,
                                      const std::vector<const Expr *> &calls) {
   std::unique_ptr<Unit> unit = buildModule(compiled, calls);
 
-  std::filesystem::path dir = std::filesystem::temp_directory_path() /
-                              ("thesis-test-" + std::to_string(currentProcessId()) + "-" +
-                               std::to_string(compiled.file.size()));
-  std::error_code ec;
-  std::filesystem::create_directories(dir, ec);
-  if (ec) {
-    throw ThesisError("无法创建临时目录 " + dir.string() + ":" + ec.message());
-  }
+  const std::filesystem::path dir = makeBuildDir("thesis-test-");
 
   std::filesystem::path exe;
   toExecutable(*unit, dir, "prog", exe);

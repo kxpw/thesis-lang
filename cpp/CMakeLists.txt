@@ -39,6 +39,7 @@ set(THESIS_FRONTEND_SOURCES
   src/thesis/lexer.cpp
   src/thesis/out.cpp
   src/thesis/parser.cpp
+  src/thesis/package.cpp
   src/thesis/run.cpp
   src/thesis/toolchain.cpp
   src/thesis/ty.cpp

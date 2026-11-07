@@ -11,10 +11,14 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <future>
+#include <random>
 #include <string>
 #include <vector>
 
 #include "thesis/toolchain.h"
+
+namespace fs = std::filesystem;
 
 namespace {
 
@@ -391,8 +395,8 @@ void package_manifest_resolves_local_graph() {
   g_case = "package_manifest_resolves_local_graph";
   Run r = run({"emit", "fixtures/packages/app"});
   if (r.code != 0) report("退出码 " + std::to_string(r.code) + ",stderr: " + r.stderrText);
-  if (!contains(r.stdoutText, "define internal ptr @main")) report("stdout:\n" + r.stdoutText);
-  if (!contains(r.stdoutText, "define internal ptr @shared_value")) report("缺少传递依赖:\n" + r.stdoutText);
+  if (!contains(r.stdoutText, "define internal i64 @thesis_main")) report("stdout:\n" + r.stdoutText);
+  if (!contains(r.stdoutText, "define internal i64 @shared_value")) report("缺少传递依赖:\n" + r.stdoutText);
 
   Run cycle = run({"emit", "fixtures/packages/cycle-a"});
   if (cycle.code == 0 || !contains(cycle.stderrText, "包依赖循环")) report("循环依赖未诊断:\n" + cycle.stderrText);
@@ -401,6 +405,131 @@ void package_manifest_resolves_local_graph() {
 }
 
 }  // namespace
+
+void package_and_import_boundaries_are_enforced() {
+  g_case = "package_and_import_boundaries_are_enforced";
+  const fs::path dir = fs::temp_directory_path() /
+      ("thesis-cli-boundaries-" + std::to_string(std::random_device{}()));
+  if (!fs::create_directory(dir)) { report("cannot create isolated fixture directory"); return; }
+  const auto put = [&](const fs::path &file, const std::string &text) {
+    fs::create_directories(file.parent_path());
+    std::ofstream out(file, std::ios::binary);
+    out << text;
+    if (!out.good()) report("cannot write fixture: " + file.string());
+  };
+  const auto rejects = [&](const fs::path &target, const std::string &reason) {
+    const Run r = run({"check", target.string()});
+    if (r.code == 0 || !contains(r.stderrText, reason)) report(reason + ": " + r.stderrText);
+  };
+  const fs::path app = dir / "workspace/app";
+  const fs::path outside = dir / "outside";
+  const std::string source = "fn value() -> Int\n  intent \"fixture\"\n  otherwise → 1\n";
+  put(app / "src/main.ths", source);
+  put(outside / "src/main.ths", source);
+  put(outside / "thesis.toml", "[package]\nname = \"outside\"\n");
+  const fs::path manifest = app / "thesis.toml";
+  const std::string base = "[package]\nname = \"app\"\n";
+  put(manifest, base + "entry = \"../app/src/main.ths\"\nentry = \"src/main.ths\"\n");
+  rejects(app, "重复");
+  put(manifest, "[unknown]\n");
+  rejects(app, "不支持");
+  put(manifest, base + "[dependencies]\noutside = \"../../outside\"\n");
+  rejects(app, "依赖越界");
+  put(manifest, base + "[dependencies]\noutside = \"" + outside.generic_string() + "\"\n");
+  rejects(app, "相对路径");
+  put(manifest, base + "entry = \"../../outside/src/main.ths\"\n");
+  rejects(app, "入口越界");
+  put(manifest, base + "entry = \"src/main.ths\"junk\n");
+  rejects(app, "双引号");
+  put(manifest, base);
+  const Run checked = run({"check", app.string()});
+  if (checked.code != 0) report("valid package check: " + checked.stderrText);
+  const Run emitted = run({"emit", manifest.string()});
+  if (emitted.code != 0) report("manifest emit: " + emitted.stderrText);
+  std::string bin;
+  if (llvmBin(bin)) {
+    const Run built = run({"build", app.string()});
+    if (built.code != 0) report("package build: " + built.stderrText);
+  }
+  put(app / "src/main.ths", "import lib\n" + source);
+  put(app / "src/lib.ths", source);
+  rejects(app, "重复定义");
+  std::error_code linkError;
+  fs::create_directory_symlink(outside, app / "linked", linkError);
+#ifdef _WIN32
+  if (linkError) {
+    fs::path junctionPath = app / "linked", junctionTarget = outside;
+    junctionPath.make_preferred();
+    junctionTarget.make_preferred();
+    const ProcResult junction = captureProcess("cmd.exe", {"/c", "mklink", "/J",
+        junctionPath.string(), junctionTarget.string()});
+    if (junction.code == 0) linkError.clear();
+    else std::printf("  junction fixture failed (%d): %s%s\n", junction.code,
+                     junction.stdoutText.c_str(), junction.stderrText.c_str());
+  }
+#endif
+  if (!linkError) {
+    put(manifest, base + "[dependencies]\noutside = \"linked\"\n");
+    rejects(app, "依赖越界");
+    put(manifest, base + "entry = \"linked/src/main.ths\"\n");
+    rejects(app, "入口越界");
+    put(manifest, base);
+    put(app / "src/main.ths", "import escape/src/main\n" + source);
+    fs::rename(app / "linked", app / "src/escape");
+    rejects(app, "导入路径越界");
+    fs::remove(outside / "thesis.toml");
+    const Run scanLink = run({"check", (app / "src/escape").string()});
+    if (scanLink.code == 0) report("directory scan accepted a reparse point");
+    fs::remove(app / "src/escape");
+  } else std::printf("  symlink cases unavailable: %s\n", linkError.message().c_str());
+  put(manifest, base);
+  put(app / "src/main.ths", "import lib as unused\n" + source);
+  put(app / "src/lib.ths", "fn helper() -> Int\n  intent \"helper\"\n  otherwise → 2\n");
+  rejects(app, "alias 尚未实现");
+  const fs::path scan = dir / "scan";
+  fs::path deepest = scan;
+  for (int i = 0; i < 65; ++i) deepest /= "d";
+  put(deepest / "main.ths", source);
+  rejects(scan, "目录扫描超过限制");
+  for (int i = 0; i < 66; ++i)
+    put(app / "src" / ("deep" + std::to_string(i) + ".ths"),
+        i == 65 ? source : "import deep" + std::to_string(i + 1) + "\n");
+  rejects(app / "src/deep0.ths", "导入超过限制");
+  std::string wide;
+  for (int i = 0; i < 257; ++i) {
+    const std::string name = "wide" + std::to_string(i);
+    wide += "import " + name + "\n";
+    put(app / "src" / (name + ".ths"), "# empty module\n");
+  }
+  put(app / "src/main.ths", wide);
+  rejects(app, "导入超过限制");
+  for (int i = 0; i < 66; ++i) {
+    const fs::path package = dir / "workspace" / ("dep" + std::to_string(i));
+    put(package / "src/main.ths", source);
+    put(package / "thesis.toml", base + (i == 65 ? "" :
+        "[dependencies]\nnext = \"../dep" + std::to_string(i + 1) + "\"\n"));
+  }
+  rejects(dir / "workspace/dep0", "包依赖超过限制");
+  const Run host = run({"--jit-host"});
+  if (host.code == 0 || !contains(host.stderrText, "JIT host disabled")) report("unsafe JIT host is reachable");
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+  if (ec) report("fixture cleanup: " + ec.message());
+}
+
+void concurrent_native_builds_keep_separate_artifacts() {
+  g_case = "concurrent_native_builds_keep_separate_artifacts";
+  std::string bin;
+  if (!llvmBin(bin)) return;
+  auto first = std::async(std::launch::async, [] { return run({"run", "fixtures/ok-main.ths"}); });
+  auto second = std::async(std::launch::async, [] { return run({"run", "fixtures/ok-main.ths"}); });
+  for (const Run &r : {first.get(), second.get()}) {
+    if (r.code != 0 || !contains(r.stdoutText, "hello, from fixture"))
+      report("concurrent run failed: " + r.stderrText + r.stdoutText);
+  }
+}
+
+int main(int argc, char **argv) {
   if (argc < 2) {
     std::printf("用法: cli_tests <thesis 可执行文件路径>\n");
     return 2;
@@ -426,6 +555,8 @@ void package_manifest_resolves_local_graph() {
   explain_command_prints_one_code();
   error_format_selects_the_renderer();
   package_manifest_resolves_local_graph();
+  package_and_import_boundaries_are_enforced();
+  concurrent_native_builds_keep_separate_artifacts();
 
   if (g_failures == 0) {
     std::printf("命令行集成测试通过\n");

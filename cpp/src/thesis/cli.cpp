@@ -76,21 +76,30 @@ struct Style {
 /* ---------- 工具 ---------- */
 
 /// 递归收集 `.ths` 文件，目录内容按名字排序。
-void filesIn(const fs::path &target, std::vector<fs::path> &out) {
+void filesIn(const fs::path &target, std::vector<fs::path> &out, size_t depth = 0) {
+  if (depth >= 64 || out.size() >= 4096) throw ThesisError("目录扫描超过限制（深度 64，文件数 4096）");
+#ifdef _WIN32
+  const DWORD attributes = GetFileAttributesW(target.c_str());
+  if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT))
+    throw ThesisError("目录扫描不接受重解析点: " + target.string());
+#endif
   std::error_code ec;
+  if (fs::is_symlink(target, ec)) throw ThesisError("目录扫描不接受符号链接: " + target.string());
+  ec.clear();
   bool isDir = fs::is_directory(target, ec);
   if (ec) throw ThesisError("读不了 " + target.string() + ": " + ec.message()).withFile(target.string());
   if (isDir) {
     std::vector<std::string> names;
     for (const fs::directory_entry &e : fs::directory_iterator(target, ec)) {
       if (ec) break;
+      if (names.size() >= 4096) throw ThesisError("目录条目超过限制 4096");
       names.push_back(e.path().filename().string());
     }
     if (ec) {
       throw ThesisError("读不了 " + target.string() + ": " + ec.message()).withFile(target.string());
     }
     std::sort(names.begin(), names.end());
-    for (const std::string &name : names) filesIn(target / name, out);
+    for (const std::string &name : names) filesIn(target / name, out, depth + 1);
   } else if (target.extension() == ".ths") {
     out.push_back(target);
   }
@@ -98,7 +107,14 @@ void filesIn(const fs::path &target, std::vector<fs::path> &out) {
 
 std::vector<fs::path> filesFor(const std::vector<std::string> &targets) {
   std::vector<fs::path> all;
-  for (const std::string &t : targets) filesIn(normalizedPath(fs::path(t)), all);
+  for (const std::string &t : targets) {
+    const fs::path path = normalizedPath(fs::path(t));
+    std::error_code ec;
+    if (path.filename() == "thesis.toml" ||
+        (fs::is_directory(path, ec) && fs::is_regular_file(path / "thesis.toml", ec)))
+      all.push_back(path);
+    else filesIn(path, all);
+  }
   return all;
 }
 
@@ -149,16 +165,18 @@ void expandImports(const fs::path &file, Program &out, std::vector<fs::path> &ch
                    std::set<fs::path> &loaded, std::vector<std::string> &warnings) {
   std::error_code ec;
   fs::path canon = fs::weakly_canonical(file, ec);
-  if (ec) canon = file;
+  if (ec) throw ThesisError("无法解析导入路径: " + file.string());
+  if (chain.size() > 64 || loaded.size() >= 256)
+    throw ThesisError("模块导入超过限制（深度 64，模块数 256）");
   loaded.insert(canon);
 
   std::ifstream in(file, std::ios::binary);
   if (!in) {
-    throw ThesisError("读不了文件:打开 " + file.string() + " 失败").withFile(file.string());
+    throw ThesisError("读不了文件:打开 " + file.string() + " 失败").withFile(file.generic_string());
   }
   std::ostringstream buf;
   buf << in.rdbuf();
-  Compiled self = compileFrontend(buf.str(), file.string());
+  Compiled self = compileFrontend(buf.str(), file.generic_string());
   for (const std::string &w : self.warnings) warnings.push_back(w);
 
   // 先把本文件的声明抄下来(顺序就是书写顺序),再把导入的接在后面。
@@ -171,6 +189,12 @@ void expandImports(const fs::path &file, Program &out, std::vector<fs::path> &ch
 
   for (const Decl *d : imports) {
     const ImportDecl &im = d->im;
+    if (!im.alias.empty())
+      throw ThesisError("import alias 尚未实现").at(im.line, 1).withFile(file.string());
+    const fs::path importPath(im.path);
+    if (importPath.has_root_path() || im.path.find(':') != std::string::npos ||
+        std::any_of(importPath.begin(), importPath.end(), [](const fs::path &part) { return part == ".."; }))
+      throw ThesisError("导入路径越界: " + im.path).at(im.line, 1).withFile(file.string());
     // 路径是字面量、相对当前文件:不做搜索路径。
     fs::path target = file.parent_path() / (im.path + ".ths");
     if (!fs::exists(target)) {
@@ -182,7 +206,10 @@ void expandImports(const fs::path &file, Program &out, std::vector<fs::path> &ch
     }
     std::error_code e2;
     fs::path tcanon = fs::weakly_canonical(target, e2);
-    if (e2) tcanon = target;
+    if (e2) throw ThesisError("无法解析导入路径: " + target.string());
+    const fs::path relative = tcanon.lexically_relative(canon.parent_path());
+    if (relative.empty() || relative.has_root_path() || relative.begin()->string() == "..")
+      throw ThesisError("导入路径越界: " + im.path).at(im.line, 1).withFile(file.string());
 
     if (std::find(chain.begin(), chain.end(), tcanon) != chain.end()) {
       throw ThesisError("模块循环导入:" + im.path)
@@ -254,7 +281,7 @@ Compiled loadSource(const fs::path &file) {
   // 就分不清「这一行是哪个文件写的」。
   std::ifstream in(file, std::ios::binary);
   if (!in) {
-    throw ThesisError("读不了文件:打开 " + file.string() + " 失败").withFile(file.string());
+    throw ThesisError("读不了文件:打开 " + file.string() + " 失败").withFile(file.generic_string());
   }
   std::ostringstream buf;
   buf << in.rdbuf();
@@ -284,6 +311,13 @@ Compiled load(const fs::path &target) {
   Compiled own = compileFrontend(buf.str(), graph.entry.string());
   result.lines = std::move(own.lines);
   result.tokens = std::move(own.tokens);
+  std::set<std::string> names;
+  for (const Decl &decl : result.program.decls) {
+    if (!names.insert(decl.name()).second)
+      throw ThesisError("名字 " + decl.name() + " 重复定义")
+          .withCode(DiagCode::DuplicateName).withFile(result.file).at(decl.line(), 1)
+          .withHint("函数、枚举和常量在包与导入展开后共用一个命名空间");
+  }
   return result;
 }
 
@@ -466,7 +500,7 @@ int cmdBuild(const std::string &target, const Style &st, std::ostream &out) {
 #endif
   fs::copy_file(built, output, fs::copy_options::overwrite_existing, ec);
   if (ec) throw ThesisError("无法写入构建产物 " + output.string() + ":" + ec.message());
-  discardBuild(built, 0);
+  discardBuild(built.string(), 0);
   out << st.green("built") << "    " << output.string() << "\n";
   return 0;
 }
@@ -474,16 +508,17 @@ int cmdBuild(const std::string &target, const Style &st, std::ostream &out) {
 /* ---------- run ---------- */
 
 int cmdRun(const std::string &file, const Style &st, std::ostream &out, const std::string &arg0) {
-  // `run` 走常驻 JIT 宿主:不链接、不需要 clang。所以这里**不** requireToolchain。
-  // 环境问题(宿主起不来)由 runInJit 自己说清楚。
+  // IPC authentication and JIT stream handling are not release-ready.
+  requireToolchain();
   Compiled compiled = load(fs::path(file));
   for (const std::string &w : compiled.warnings) {
     out << st.dim("warning:") << " " << w << "\n";
   }
-  // 程序的输出从宿主抓回来再写出去,所以先 flush,
-  // 否则我们自己缓冲的内容会跑到它后面去。
   out.flush();
-  return runInJit(compiled, arg0);
+  const std::string exe = buildExecutable(compiled);
+  const int code = inheritProcess(exe, {});
+  discardBuild(exe, code);
+  return code;
 }
 
 /* ---------- 调试 ---------- */
@@ -630,7 +665,7 @@ int runCli(const std::vector<std::string> &argv, std::ostream &out, ErrorFormat 
   }
   const std::string &cmd = argv[0];
   // 宿主模式:同一个二进制,另一条入口。它不解析任何命令行选项。
-  if (cmd == kJitHostCommand) return runJitHost({});
+  if (cmd == kJitHostCommand) throw ThesisError("JIT host disabled pending IPC authentication and stream fixes");
   if (cmd == "-h" || cmd == "--help") {
     out << kUsage << "\n";
     return 0;
@@ -661,14 +696,6 @@ int runCli(const std::vector<std::string> &argv, std::ostream &out, ErrorFormat 
 /* ---------- 入口 ---------- */
 
 int mainCli(const std::vector<std::string> &argv) {
-  // 宿主模式要在 attach 之前就把 stdout 挪开:attach 会看「fd 1 是不是控制台」
-  // 决定装哪个缓冲,装错了(装成 ConsoleStdoutBuf)之后就没法再改回来——
-  // 那个缓冲缓存的是控制台句柄,StdioCapture 换 fd 也不管用。
-  std::vector<std::string> positional = argv;
-  if (!positional.empty() && positional[0] == kJitHostCommand) {
-    prepareJitHostStdio();
-  }
-
   stdoutText().attach(std::cout);
   std::ostream &out = std::cout;
   ErrorFormat format = ErrorFormat::Human;

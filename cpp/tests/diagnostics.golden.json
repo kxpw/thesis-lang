@@ -133,7 +133,7 @@
       "command": "check",
       "diag_code": "T0443",
       "name": "err_import_cycle.ths",
-      "stderr": "fixtures\\err_import_cycle_b.ths:1:1: 模块循环导入:err_import_cycle\n  hint: 把两边共用的部分抽到第三个模块里，让它们都导入它\n",
+      "stderr": "fixtures/err_import_cycle_b.ths:1:1: 模块循环导入:err_import_cycle\n  hint: 把两边共用的部分抽到第三个模块里，让它们都导入它\n",
       "stdout": ""
     },
     {
@@ -141,7 +141,7 @@
       "command": "check",
       "diag_code": "T0443",
       "name": "err_import_cycle_b.ths",
-      "stderr": "fixtures\\err_import_cycle.ths:1:1: 模块循环导入:err_import_cycle_b\n  hint: 把两边共用的部分抽到第三个模块里，让它们都导入它\n",
+      "stderr": "fixtures/err_import_cycle.ths:1:1: 模块循环导入:err_import_cycle_b\n  hint: 把两边共用的部分抽到第三个模块里，让它们都导入它\n",
       "stdout": ""
     },
     {
