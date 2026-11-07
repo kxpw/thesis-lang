@@ -312,6 +312,8 @@ Ty Emitter::resolveTypeRef(const TypeRef &t) {
   if (t.name == "Int") return Ty(Ty::Int);
   if (t.name == "Bool") return Ty(Ty::Bool);
   if (t.name == "Text") return Ty(Ty::Text);
+  if (t.name == "Option" && t.args.size() == 1)
+    return Ty::option(resolveTypeRef(t.args[0]));
   if (t.name == "Result" && t.args.size() >= 2)
     return Ty::result(resolveTypeRef(t.args[0]), resolveTypeRef(t.args[1]));
   if (t.name == "List" && !t.args.empty()) return Ty::list(resolveTypeRef(t.args[0]));
@@ -359,6 +361,9 @@ llvm::Type *Emitter::llvmType(const Ty &t) {
       return listTy_;
     case Ty::Collection:
       return ptr_;
+    case Ty::Option:
+      if (t.elementUnknown || !t.element) bug("Option element type is unresolved");
+      return llvm::StructType::get(ctx_, {i1_, llvmType(*t.element)});
   }
   return voidTy_;
 }
@@ -652,6 +657,9 @@ llvm::Value *Emitter::emitExpr(const Expr &e) {
 }
 
 llvm::Value *Emitter::emitIdentValue(const Expr &e) {
+  if (e.ty.kind == Ty::Option && (e.text == "None" || e.text == "none") &&
+      !slots_.count(e.text) && !scope_.count(e.text))
+    return llvm::Constant::getNullValue(llvmType(e.ty));
   // 可写名字的权威值只在栈槽里:每条引用都发一条新的 load。
   // `scope_` 里那条是声明时拍下的快照,赋完值还指着旧值 —— 这就是「可赋值」
   // 引进之后最容易写错的一处。
@@ -888,7 +896,8 @@ llvm::Value *Emitter::emitMatch(const Expr &e) {
   // `match` 拆开带字段的变体:按 tag 走 switch,每支把字段绑到名字上,
   // 最后 phi 归一 —— 和 `when` 是同一套形状,只是条件换成编号。
   const Ty subjTy = e.childAt(0).ty;
-  const EnumLayout &layout = layoutOf(subjTy.enumName);
+  const bool option = subjTy.kind == Ty::Option;
+  const EnumLayout *layout = option ? nullptr : &layoutOf(subjTy.enumName);
   llvm::Value *subject = emitExpr(e.childAt(0));
   llvm::Value *tag = builder_.CreateExtractValue(subject, 0, "tag");
   // 带字段的值要能读字段,所以放一份到栈槽里,再按字段下标取。
@@ -908,14 +917,15 @@ llvm::Value *Emitter::emitMatch(const Expr &e) {
     if (arm.isOtherwise) {
       otherwise = bb;
     } else {
-      cases.push_back({bb, static_cast<int>(layout.tags.at(arm.variant))});
+      cases.push_back({bb, option ? (arm.variant == "Some" ? 1 : 0)
+                                 : static_cast<int>(layout->tags.at(arm.variant))});
     }
   }
   llvm::BasicBlock *miss = otherwise != nullptr
                               ? otherwise
                               : llvm::BasicBlock::Create(ctx_, nextLabel("match.miss"), fn);
   llvm::SwitchInst *sw = builder_.CreateSwitch(tag, miss, cases.size());
-  for (const auto &c : cases) sw->addCase(llvm::cast<llvm::ConstantInt>(llvm::ConstantInt::get(i64_, c.second)), c.first);
+  for (const auto &c : cases) sw->addCase(llvm::cast<llvm::ConstantInt>(llvm::ConstantInt::get(option ? i1_ : i64_, c.second)), c.first);
   if (otherwise == nullptr) {
     builder_.SetInsertPoint(miss);
     builder_.CreateUnreachable();
@@ -928,12 +938,14 @@ llvm::Value *Emitter::emitMatch(const Expr &e) {
     builder_.SetInsertPoint(arms[i]);
     if (!arm.isOtherwise) {
       // 先把要用的字段读出来,再绑定名字 —— 体里那些名字是值,不是栈槽。
-      const std::vector<Ty> &fields = layout.fields.at(arm.variant);
+      const std::vector<Ty> fields = option
+          ? (arm.variant == "Some" ? std::vector<Ty>{*subjTy.element} : std::vector<Ty>{})
+          : layout->fields.at(arm.variant);
       llvm::Value *payload = builder_.CreateLoad(llvmType(subjTy), subjSlot, "match.v");
       llvm::Value *pl = builder_.CreateExtractValue(payload, 1, "match.payload");
       for (size_t f = 0; f < arm.binders.size() && f < fields.size(); ++f) {
         if (arm.binders[f] == "_") continue;
-        llvm::Value *fv = builder_.CreateExtractValue(pl, static_cast<unsigned>(f) + 1, "field");
+        llvm::Value *fv = option ? pl : builder_.CreateExtractValue(pl, static_cast<unsigned>(f) + 1, "field");
         llvm::Value *slot = createEntryAlloca(llvmType(fields[f]), arm.binders[f]);
         builder_.CreateStore(fv, slot);
         slots_[arm.binders[f]] = slot;
@@ -1156,6 +1168,11 @@ llvm::Value *Emitter::emitCall(const Expr &e) {
   }
   if (callee.kind == ExprKind::Ident) {
     const std::string &name = callee.text;
+    if (name == "Some" && e.ty.kind == Ty::Option) {
+      llvm::Value *out = llvm::Constant::getNullValue(llvmType(e.ty));
+      out = builder_.CreateInsertValue(out, llvm::ConstantInt::getTrue(ctx_), 0, "option.present");
+      return builder_.CreateInsertValue(out, emitExpr(e.argAt(0)), 1, "option.value");
+    }
     if (name == "Ok" || name == "Err") return emitCtor(e, name == "Ok");
     if (name == "println") {
       for (size_t i = 0; i < e.argCount(); ++i) {

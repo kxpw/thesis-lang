@@ -742,6 +742,10 @@ Expr Parser::parseMatch(size_t line) {
       // `枚举.变体` 或者裸变体名(在 match 里裸名靠被匹配的值的类型确定,
       // 但「靠上下文猜名字」是这门语言不做的事,所以要求写全路径)。
       const Token first = expect(TokenKind::Ident, nullptr);
+      if (first.text() == "Some" || first.text() == "None" || first.text() == "none") {
+        arm.enumName = "Option";
+        arm.variant = first.text() == "Some" ? "Some" : "None";
+      } else {
       if (!atOp(".")) {
         throw failAt(DiagCode::VariantPathExpected,
                      "match 分支左边要写成「枚举.变体」，这里是 " + first.text(),
@@ -751,6 +755,7 @@ Expr Parser::parseMatch(size_t line) {
       const Token var = expect(TokenKind::Ident, nullptr);
       arm.enumName = first.text();
       arm.variant = var.text();
+      }
       arm.line = first.line;
       if (atOp("(")) {
         nextTok();

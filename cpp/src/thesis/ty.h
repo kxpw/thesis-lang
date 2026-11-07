@@ -32,6 +32,7 @@ struct Ty {
     Closure, ///< Fn<…> -> R,运行期是 { 函数指针, 环境指针 } 两个机器字
     List,    ///< List<T>,运行期是 { 长度, 元素指针 } —— 元素在堆上连续存放
     Collection, ///< 有类型参数的可变集合；运行期为受运行时管理的句柄
+    Option,  ///< Option<T>: { i1 present, T value }.
   };
 
   Kind kind = Unit;
@@ -66,6 +67,7 @@ struct Ty {
   Ty &operator=(Ty &&o) noexcept;
 
   bool isUnit() const { return kind == Unit; }
+  bool isNone() const { return kind == Option && elementUnknown; }
   // Collection reuses enumName for its name and fields for type arguments.
   static Ty collection(std::string name, std::vector<Ty> args);
   static bool isCollectionName(const std::string &name);
@@ -81,6 +83,8 @@ struct Ty {
   static Ty list(Ty elem);
   /// `[]` —— 还没有元素类型的空列表。
   static Ty emptyList();
+  static Ty option(Ty elem);
+  static Ty none();
 
   /// Result 的运行期表示:两者同表示时 `SAME`,否则 `PAIR`。
   enum ResultRep { SAME, PAIR };

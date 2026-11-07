@@ -88,6 +88,9 @@ namespace thesis {
   X(StatementNotValue, "T0446", "语句不能放在要值的位置", "循环、`break`、`continue` 推进的是名字和执行位置，自己不产生值。把它们放进一个需要值的地方（比如 `let` 的右边、函数的实参），那个位置就没有东西可拿。\n  改法：把循环写在分支之前，让它改那些由 `let` 建立的名字，再在分支里读结果。") \
   X(BreakOutsideLoop, "T0447", "break / continue 不在循环里", "这两个词只管**最近的一层循环**：`break` 跳出它，`continue` 跳过它这一轮的剩余部分。没有循环包着它们时，作用对象不存在——写在这里的人多半以为自己在写「提前返回」，而那是另一件事。\n  改法：把它们挪进 `while` / `for` 的循环体里；确实要提前结束整个函数，就把剩下的计算并进分支表的条件里。") \
   X(LoopCondNotBool, "T0448", "while 的条件不是 Bool", "和 `when` 的条件同一条规矩：循环条件必须是 `Bool`，数字不做真值。`while n` 读起来像「n 非零」，但「有值」和「为真」在不同业务里含义相反，而循环语义写错是最难在事后看出来的那类 bug。\n  改法：写成比较，例如 `while n > 0`；或者调用一个返回 `Bool` 的函数。") \
+  X(OptionArity, "T0450", "Option 类型参数数量错误", "Option<T> 需要且只需要一个元素类型。") \
+  X(OptionPayloadUnsupported, "T0451", "Option 元素类型尚不支持", "第一阶段支持 Int、Bool、Text；聚合元素等待布局测试。") \
+  X(OptionNeedsContext, "T0452", "None 缺少类型上下文", "为 None 提供 Option<T> 类型注解、参数或返回签名。") \
   X(LoopRangeNotInt, "T0449", "for 的范围两端不是 Int", "`for i in 起点..终点` 的循环变量是一个整数，两端也必须是整数：`0..10` 是十个整数。允许别的类型，就得先为「字符串的区间」「枚举的区间」各自定义一次语义，而那不是一条语法能顺手决定的事。\n  改法：两端都写成 `Int`；要遍历别的形状，用 `while` 配一个自己推进的下标。")
 
 enum class DiagCode : int {

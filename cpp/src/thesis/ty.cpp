@@ -135,6 +135,18 @@ Ty Ty::list(Ty elem) {
   return t;
 }
 
+Ty Ty::option(Ty elem) {
+  Ty t(Option);
+  t.element = std::make_shared<Ty>(std::move(elem));
+  return t;
+}
+
+Ty Ty::none() {
+  Ty t(Option);
+  t.elementUnknown = true;
+  return t;
+}
+
 Ty Ty::emptyList() {
   Ty t(List);
   t.elementUnknown = true;
@@ -169,6 +181,7 @@ const char *Ty::llvmName() const {
     case Payload: return "{ i64, … }";
     case Closure: return "{ ptr, ptr }";
     case List: return "{ i64, ptr }";
+    case Option: return "{ i1, … }";
   }
   return "void";
 }
@@ -207,6 +220,8 @@ std::string Ty::displayName() const {
       }
       return s + ">";
     }
+    case Option:
+      return "Option<" + (elementUnknown || !element ? std::string("?") : element->displayName()) + ">";
     case List:
       return "List<" + (elementUnknown || !element ? std::string("?")
                                                    : element->displayName()) +
@@ -231,6 +246,10 @@ bool Ty::operator==(const Ty &o) const {
     if (params != o.params) return false;
     if (!ret || !o.ret) return ret == o.ret;
     return *ret == *o.ret;
+  }
+  if (kind == Option) {
+    if (elementUnknown || o.elementUnknown) return elementUnknown == o.elementUnknown;
+    return element && o.element && *element == *o.element;
   }
   if (kind == List) {
     // 有一边是 `[]` 就先认下:空列表等着上下文补类型(见 `elementUnknown`)。

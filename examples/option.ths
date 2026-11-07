@@ -1,0 +1,13 @@
+fn pick(flag: Bool) -> Option<Int>
+  intent "返回一个可选整数。"
+  example pick(true) => Some(7)
+  example pick(false) => None
+  otherwise → Some(7)
+
+fn unwrap(value: Option<Int>) -> Int
+  intent "匹配 Option 并取出值。"
+  example unwrap(Some(7)) => 7
+  example unwrap(None) => 0
+  otherwise → match value
+    Some(x) → x
+    None → 0

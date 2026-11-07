@@ -128,6 +128,14 @@ struct Impl {
     if (t.name == "Int") return Ty(Ty::Int);
     if (t.name == "Bool") return Ty(Ty::Bool);
     if (t.name == "Text") return Ty(Ty::Text);
+    if (t.name == "Option") {
+      if (t.args.size() != 1)
+        throw err(DiagCode::OptionArity, "Option 需要一个类型参数：Option<Int>", t.line);
+      Ty inner = resolve(t.args[0]);
+      if (inner.kind != Ty::Int && inner.kind != Ty::Bool && inner.kind != Ty::Text)
+        throw err(DiagCode::OptionPayloadUnsupported, "Option 目前仅支持 Int、Bool、Text", t.line);
+      return Ty::option(std::move(inner));
+    }
     if (t.name == "Result") {
       if (t.args.size() < 2) {
         throw err(DiagCode::ResultArity, "Result 需要两个类型参数", t.line);
@@ -203,6 +211,10 @@ std::optional<Ty> mergeBranches(const Ty &a, const Ty &b) {
   if (resultCompatible(a, b)) {
     if (a.isPlaceholderResult() && b.kind == Ty::Result && !b.isPlaceholderResult()) return b;
     if (b.isPlaceholderResult() && a.kind == Ty::Result && !a.isPlaceholderResult()) return a;
+    if (a.kind == Ty::Option && b.kind == Ty::Option) {
+      if (a.elementUnknown) return b;
+      if (b.elementUnknown) return a;
+    }
     if (a.kind == Ty::List && b.kind == Ty::List) {
       if (a.elementUnknown && !b.elementUnknown) return b;
       if (b.elementUnknown && !a.elementUnknown) return a;
@@ -221,6 +233,21 @@ std::optional<Ty> mergeBranches(const Ty &a, const Ty &b) {
 /// 推断一个表达式并**把类型写回节点**(`e.ty` / `e.hasTy`)。
 /// 声明在这里而不是 §2 的开头:下面推 prelude 时要用它,而它的定义在更下面。
 Ty implInfer(Impl &impl, Expr &e, const Scope &scope);
+
+// Only value-producing children inherit the expected Option type.
+void contextualizeOption(Expr &e, const Ty &expected) {
+  if (expected.kind != Ty::Option || expected.elementUnknown) return;
+  if (e.ty.kind == Ty::Option && e.ty.elementUnknown) e.ty = expected;
+  if (e.kind == ExprKind::When) {
+    for (size_t i = 0; i < e.whenArms.size(); ++i)
+      contextualizeOption(e.childAt(2 * i + 1), expected);
+  } else if (e.kind == ExprKind::Match) {
+    for (size_t i = 0; i < e.matchArms.size(); ++i)
+      contextualizeOption(e.childAt(1 + i), expected);
+  } else if (e.kind == ExprKind::Call && e.callee().kind == ExprKind::Ident && e.callee().text == "Some" && e.argCount() == 1) {
+    contextualizeOption(e.argAt(0), *expected.element);
+  }
+}
 
 /// 一串语句的类型检查。`topLevel` 区分**函数体**和**循环体**,这不是细节:
 ///
@@ -254,7 +281,7 @@ void checkStmt(Impl &impl, Stmt &s, Scope &scope, LoopEnv &env, bool topLevel) {
                      "局部名字 " + s.name + " 和同作用域里已有的名字重复", s.line)
           .withHint("改一个名字:形参、let 和 const 在同一个作用域里共用一张名字表");
     }
-    const Ty vt = impl.infer(s.expr, scope);
+    Ty vt = impl.infer(s.expr, scope);
     if (vt.isUnit()) {
       throw impl.err(DiagCode::LetValueIsUnit,
                      (s.kind == Stmt::Const ? "const " : "let ") + s.name +
@@ -273,6 +300,12 @@ void checkStmt(Impl &impl, Stmt &s, Scope &scope, LoopEnv &env, bool topLevel) {
             .withHint("注解可以不写；写了就要和推断出来的类型一致");
       }
     }
+    if (s.hasAnno && vt.kind == Ty::Option) {
+      contextualizeOption(s.expr, impl.resolve(s.anno));
+      vt = s.expr.ty;
+    }
+    if (vt.kind == Ty::Option && vt.elementUnknown)
+      throw impl.err(DiagCode::OptionNeedsContext, "None 需要 Option<T> 类型上下文", s.line);
     scope[s.name] = vt;
     // 只有**函数体那一层**的 `let` 进全局可写集合:循环体里的名字出了那一层
     // 就没了,把它加进去会让后面的语句以为自己能改一个不存在的变量。
@@ -412,6 +445,7 @@ void implCheckFn(Impl &impl, FnDecl &f) {
   for (Example &ex : f.examples) {
     impl.infer(ex.expected, scope);
     impl.infer(ex.call, scope);
+    contextualizeOption(ex.expected, ret);
   }
 
   // 分支之前的语句,按书写顺序推 —— `let` / `const` / 循环 / 赋值走同一轮,
@@ -444,6 +478,7 @@ void implCheckFn(Impl &impl, FnDecl &f) {
                          bt.displayName(),
                      c.line);
     }
+    contextualizeOption(c.body, ret);
   }
 
   if (impl.requireExhaustive) checkResultExhaustive(impl, f, ret);
@@ -455,7 +490,6 @@ void Impl::checkFn(FnDecl &f) { implCheckFn(*this, f); }
 
 Ty implInfer(Impl &impl, Expr &e, const Scope &scope) {  Ty result(Ty::Unit);
   switch (e.kind) {
-    case ExprKind::Int:
       result = Ty(Ty::Int);
       break;
     case ExprKind::Text:
@@ -625,6 +659,10 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope) {  Ty result(Ty::Unit);
       auto it = scope.find(e.text);
       if (it != scope.end()) {
         result = it->second;
+        break;
+      }
+      if (e.text == "None" || e.text == "none") {
+        result = Ty::none();
         break;
       }
       auto fn = impl.fnSig.find(e.text);
@@ -902,6 +940,15 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope) {  Ty result(Ty::Unit);
         result = Ty(Ty::Unit);
         break;
       }
+      if (name == "Some") {
+        if (argc != 1)
+          throw impl.err(DiagCode::WrongArgCount, "Some 需要 1 个参数", e.line);
+        Ty elem = implInfer(impl, e.argAt(0), scope);
+        if (elem.kind != Ty::Int && elem.kind != Ty::Bool && elem.kind != Ty::Text)
+          throw impl.err(DiagCode::OptionPayloadUnsupported, "Some 目前仅支持 Int、Bool、Text", e.line);
+        result = Ty::option(std::move(elem));
+        break;
+      }
       // Ok / Err:Result 的构造。`Ok(3)` 的类型是「成功支是 Int,失败支还不知道」的
       // 半成品 —— 用 Result<Int, Int> 表示,靠 `resultTag` 区分是哪一支,
       // 真正的 B 由上下文(签名)去比。
@@ -937,6 +984,7 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope) {  Ty result(Ty::Unit);
                          e.line);
         }
       }
+      for (size_t i = 0; i < argc; ++i) contextualizeOption(e.argAt(i), params[i]);
       result = fn->second.ret;
       break;
     }
@@ -1003,17 +1051,22 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope) {  Ty result(Ty::Unit);
         }
         merged = *ok;
       }
+      for (size_t i = 0; i < e.whenArms.size(); ++i)
+        contextualizeOption(e.childAt(2 * i + 1), merged);
       result = merged;
       break;
     }
     case ExprKind::Match: {
       const Ty subjTy = implInfer(impl, e.childAt(0), scope);
-      if (subjTy.kind != Ty::Variant && subjTy.kind != Ty::Payload) {
+      if (subjTy.kind == Ty::Option && subjTy.elementUnknown)
+        throw impl.err(DiagCode::OptionNeedsContext, "match None 需要已知的 Option<T> 类型", e.line);
+      const bool option = subjTy.kind == Ty::Option;
+      if (!option && subjTy.kind != Ty::Variant && subjTy.kind != Ty::Payload) {
         throw impl.err(DiagCode::MatchNotEnum,
                        "match 的值是 " + subjTy.displayName() + "，不是枚举", e.line)
             .withHint("match 用来拆开枚举变体；比较标量请用 when x == 1 → …");
       }
-      const std::string &enumName = subjTy.enumName;
+      const std::string enumName = option ? "Option" : subjTy.enumName;
 
       // 分支的合法性:变体属于这个枚举、字段个数对得上、没有重复分支。
       std::set<std::string> seen;
@@ -1031,7 +1084,8 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope) {  Ty result(Ty::Unit);
                          arm.line)
               .withHint("分支左边的枚举名要和被匹配的值的类型一致");
         }
-        if (!impl.variants.contains(enumName, arm.variant)) {
+        if (option ? (arm.variant != "Some" && arm.variant != "None")
+                   : !impl.variants.contains(enumName, arm.variant)) {
           throw impl.err(DiagCode::UnknownVariant, enumName + " 没有变体 " + arm.variant,
                          arm.line);
         }
@@ -1041,7 +1095,8 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope) {  Ty result(Ty::Unit);
               .withHint("第二条永远走不到；删掉它，或者把两条的意图合并");
         }
         const auto vi = impl.variantInfo.find({enumName, arm.variant});
-        const size_t want = vi == impl.variantInfo.end() ? 0 : vi->second.fields.size();
+        const size_t want = option ? (arm.variant == "Some" ? 1 : 0)
+                                   : (vi == impl.variantInfo.end() ? 0 : vi->second.fields.size());
         if (arm.binders.size() != want) {
           throw impl.err(DiagCode::MatchBinderArity,
                          enumName + "." + arm.variant + " 有 " + std::to_string(want) +
@@ -1055,6 +1110,10 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope) {  Ty result(Ty::Unit);
       // 穷尽性:要么每一支都写,要么以 otherwise 收尾。
       if (!hasOtherwise) {
         std::string missing;
+        if (option) {
+          if (!seen.count("Some")) missing = "Some";
+          if (!seen.count("None")) missing += (missing.empty() ? "" : "、") + std::string("None");
+        }
         for (const VariantDecl &v : impl.enumVariants(enumName)) {
           if (seen.count(v.name)) continue;
           if (!missing.empty()) missing += "、";
@@ -1076,7 +1135,7 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope) {  Ty result(Ty::Unit);
         Scope inner = scope;
         if (!arm.isOtherwise) {
           const auto vi = impl.variantInfo.find({enumName, arm.variant});
-          if (vi != impl.variantInfo.end()) {
+          if (option || vi != impl.variantInfo.end()) {
             for (size_t i = 0; i < arm.binders.size(); ++i) {
               // `_` 是「这一位我不要」的写法:不建立任何名字,
               // 否则 `_` 会互相覆盖,而它本来就不该有身份。
@@ -1087,7 +1146,7 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope) {  Ty result(Ty::Unit);
                                arm.line)
                     .withHint("改一个名字：分支里的绑定和外面的 let、形参要求不重名");
               }
-              inner[arm.binders[i]] = vi->second.fields[i];
+              inner[arm.binders[i]] = option ? *subjTy.element : vi->second.fields[i];
             }
           }
         }
@@ -1107,6 +1166,8 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope) {  Ty result(Ty::Unit);
         }
         merged = *ok;
       }
+      for (size_t i = 0; i < e.matchArms.size(); ++i)
+        contextualizeOption(e.childAt(1 + i), merged);
       result = merged;
       break;
     }
@@ -1169,6 +1230,9 @@ std::optional<Ty> thesis::mergeResultBranches(const Ty &a, const Ty &b) {
 
 bool thesis::tyMatches(const Ty &a, const Ty &b) {
   if (a == b) return true;
+  if (a.kind == Ty::Option && b.kind == Ty::Option)
+    return a.elementUnknown || b.elementUnknown ||
+           (a.element && b.element && tyMatches(*a.element, *b.element));
   if (a.kind == Ty::Variant && b.kind == Ty::Variant) return a.enumName == b.enumName;
   if (a.kind == Ty::Payload && b.kind == Ty::Payload) {
     return a.enumName == b.enumName && a.variantName == b.variantName;
