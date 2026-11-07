@@ -1305,6 +1305,20 @@ void compiles_a_tiny_program_to_ir() {
   REQUIRE(ir.find("define internal void @thesis_main()") != std::string::npos);
 }
 
+void division_and_remainder_emit_defined_runtime_guards() {
+  g_case = "run: division_and_remainder_emit_defined_runtime_guards";
+  for (const char *op : {"/", "%"}) {
+    Compiled c = compileFrontend(std::string("fn divide(a: Int, b: Int) -> Int\n") +
+                                     "  intent \"Divide.\"\n  otherwise → a " + op + " b\n",
+                                 "division.ths");
+    const std::string ir = compileIR(c);
+    REQUIRE(ir.find("@llvm.trap") != std::string::npos);
+    REQUIRE(ir.find("div.safe") != std::string::npos);
+    REQUIRE(ir.find("div.overflow") != std::string::npos);
+    REQUIRE(ir.find(op[0] == '/' ? "sdiv i64" : "srem i64") != std::string::npos);
+  }
+}
+
 void reports_the_first_compile_error() {
   g_case = "run: reports_the_first_compile_error";
   Caught c = captureError([] { compileFrontend("fn f() -> Int\n  otherwise → 1\n", "t.ths"); });
@@ -1506,6 +1520,7 @@ const Case kCases[] = {
     {"a_bare_import_has_no_names_and_no_alias", a_bare_import_has_no_names_and_no_alias},
 
     {"compiles_a_tiny_program_to_ir", compiles_a_tiny_program_to_ir},
+    {"division_and_remainder_emit_defined_runtime_guards", division_and_remainder_emit_defined_runtime_guards},
     {"reports_the_first_compile_error", reports_the_first_compile_error},
 
     {"code_table_is_a_contract", code_table_is_a_contract},
