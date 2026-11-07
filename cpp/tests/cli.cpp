@@ -485,7 +485,8 @@ void package_and_import_boundaries_are_enforced() {
   put(manifest, base);
   put(app / "src/main.ths", "import lib as unused\n" + source);
   put(app / "src/lib.ths", "fn helper() -> Int\n  intent \"helper\"\n  otherwise → 2\n");
-  rejects(app, "alias 尚未实现");
+  const Run aliased = run({"check", app.string()});
+  if (aliased.code != 0) report("valid alias: " + aliased.stderrText);
   const fs::path scan = dir / "scan";
   fs::path deepest = scan;
   for (int i = 0; i < 65; ++i) deepest /= "d";

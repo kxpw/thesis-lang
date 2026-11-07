@@ -37,6 +37,7 @@ set(THESIS_FRONTEND_SOURCES
   src/thesis/source_format.cpp
   src/thesis/host.cpp
   src/thesis/jit.cpp
+  src/thesis/imports.cpp
   src/thesis/lexer.cpp
   src/thesis/out.cpp
   src/thesis/parser.cpp
@@ -107,6 +108,9 @@ target_link_libraries(unit_tests PRIVATE thesis_lib)
 
 # 这两个是「跑真可执行文件」的集成测试,只需要工具层(找 clang、起子进程),
 # 但共用 thesis_lib 里的实现,免得平台代码写两遍。
+add_executable(module_tests tests/modules.cpp)
+target_link_libraries(module_tests PRIVATE thesis_lib)
+
 add_executable(cli_tests tests/cli.cpp)
 target_link_libraries(cli_tests PRIVATE thesis_lib)
 
@@ -118,6 +122,7 @@ target_link_libraries(formatter_tests PRIVATE thesis_lib)
 
 enable_testing()
 add_test(NAME formatter COMMAND formatter_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+add_test(NAME modules COMMAND module_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME collections_runtime COMMAND collections_runtime_tests)
 # 三个可执行文件都要在项目根目录跑:fixtures/ 和 tests/diagnostics.golden.json
 # 里的路径是相对的,诊断文本里的文件名也因此和快照一致。

@@ -126,6 +126,8 @@ struct Expr {
   bool boolValue = false;
   /// Text 的内容 / Ident 的名字 / Field 的变体名 / 一元二元的运算符。
   std::string text;
+  // Source spelling survives namespace resolution for example output.
+  std::string sourceText;
   std::vector<Expr> children;
 
   /// 类型推断的结果;未推断时为 Unit 且 `hasTy == false`。
@@ -300,6 +302,7 @@ struct LetBinding {
 
 struct FnDecl {
   std::string name;
+  std::string sourceName;
   std::vector<Param> params;
   bool hasRet = false;
   TypeRef ret;
@@ -363,6 +366,7 @@ struct ImportDecl {
 struct Decl {
   enum Kind { Fn, Enum, Const, Import };
   Kind kind = Fn;
+  bool isPublic = false;
   FnDecl fn;
   EnumDecl en;
   ConstDecl co;

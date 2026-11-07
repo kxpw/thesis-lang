@@ -26,6 +26,7 @@
 #include "thesis/codes.h"
 #include "thesis/format.h"
 #include "thesis/host.h"
+#include "thesis/imports.h"
 #include "thesis/out.h"
 #include "thesis/package.h"
 #include "thesis/run.h"
@@ -150,177 +151,9 @@ std::string label(const fs::path &file) {
   return text;
 }
 
-/// 读一个文件并展开它的 `import`。
-///
-/// 导入的展开方式是**扁平**的:被导入模块的 `fn` / `enum` / `const` 直接
-/// 追加到同一个 `decls` 里,之后就当作同一个文件。理由写在 LANGUAGE.md:
-/// thesis 不做重载也不做命名空间,一个名字在顶层只有一个含义 —— 这让
-/// 「读这一行时有哪些名字」只取决于这一份展开后的声明表,而不取决于
-/// 谁先被导入。
-///
-/// `seen` 是当前这条导入链上的文件(规范化过的绝对路径)。链上再遇到同一个
-/// 文件就是环,报 `T0443`;而菱形导入(A 导入 B 和 C,B 和 C 都导入 D)
-/// 是合法的 —— 那时 D 已经在 `loaded` 里,直接跳过,不会重复展开。
-///
-/// 导入列表留空表示「全部导入」;非空时只把点名的那些声明搬过来。
-void expandImports(const fs::path &file, Program &out, std::vector<fs::path> &chain,
-                   std::set<fs::path> &loaded, std::vector<std::string> &warnings) {
-  std::error_code ec;
-  fs::path canon = fs::weakly_canonical(file, ec);
-  if (ec) throw ThesisError("无法解析导入路径: " + file.string());
-  if (chain.size() > 64 || loaded.size() >= 256)
-    throw ThesisError("模块导入超过限制（深度 64，模块数 256）");
-  loaded.insert(canon);
-
-  std::ifstream in(file, std::ios::binary);
-  if (!in) {
-    throw ThesisError("读不了文件:打开 " + file.string() + " 失败").withFile(file.generic_string());
-  }
-  std::ostringstream buf;
-  buf << in.rdbuf();
-  Compiled self = compileFrontend(buf.str(), file.generic_string());
-  for (const std::string &w : self.warnings) warnings.push_back(w);
-
-  // 先把本文件的声明抄下来(顺序就是书写顺序),再把导入的接在后面。
-  std::vector<const Decl *> own;
-  std::vector<const Decl *> imports;
-  for (const Decl &d : self.program.decls) {
-    (d.kind == Decl::Import ? imports : own).push_back(&d);
-  }
-  for (const Decl *d : own) out.decls.push_back(*d);
-
-  for (const Decl *d : imports) {
-    const ImportDecl &im = d->im;
-    if (!im.alias.empty())
-      throw ThesisError("import alias 尚未实现").at(im.line, 1).withFile(file.string());
-    const fs::path importPath(im.path);
-    if (importPath.has_root_path() || im.path.find(':') != std::string::npos ||
-        std::any_of(importPath.begin(), importPath.end(), [](const fs::path &part) { return part == ".."; }))
-      throw ThesisError("导入路径越界: " + im.path).at(im.line, 1).withFile(file.string());
-    // 路径是字面量、相对当前文件:不做搜索路径。
-    fs::path target = file.parent_path() / (im.path + ".ths");
-    if (!fs::exists(target)) {
-      throw ThesisError("导入的模块不存在:" + im.path)
-          .withCode(DiagCode::ImportNotFound)
-          .at(im.line, 1)
-          .withFile(file.string())
-          .withHint("`import build` 读的是同目录的 build.ths");
-    }
-    std::error_code e2;
-    fs::path tcanon = fs::weakly_canonical(target, e2);
-    if (e2) throw ThesisError("无法解析导入路径: " + target.string());
-    const fs::path relative = tcanon.lexically_relative(canon.parent_path());
-    if (relative.empty() || relative.has_root_path() || relative.begin()->string() == "..")
-      throw ThesisError("导入路径越界: " + im.path).at(im.line, 1).withFile(file.string());
-
-    if (std::find(chain.begin(), chain.end(), tcanon) != chain.end()) {
-      throw ThesisError("模块循环导入:" + im.path)
-          .withCode(DiagCode::ImportCycle)
-          .at(im.line, 1)
-          .withFile(file.string())
-          .withHint("把两边共用的部分抽到第三个模块里，让它们都导入它");
-    }
-    // 已经展开过(菱形导入):跳过,不重复搬声明。
-    if (loaded.count(tcanon)) continue;
-
-    chain.push_back(tcanon);
-    Program sub;
-    expandImports(target, sub, chain, loaded, warnings);
-    chain.pop_back();
-
-    // 导入列表:空 = 全部。非空时只挑点名的,而名字必须在那个模块里存在。
-    auto wanted = [&](const std::string &name) {
-      if (im.names.empty()) return true;
-      return std::find(im.names.begin(), im.names.end(), name) != im.names.end();
-    };
-    if (!im.names.empty()) {
-      for (const std::string &n : im.names) {
-        bool found = false;
-        for (const Decl &d : sub.decls) {
-          const std::string &dn =
-              d.kind == Decl::Fn ? d.fn.name : (d.kind == Decl::Enum ? d.en.name : d.co.name);
-          if (dn == n) {
-            found = true;
-            break;
-          }
-        }
-        if (!found) {
-          throw ThesisError("导入的名字不存在:" + n)
-              .withCode(DiagCode::ImportUnknownName)
-              .at(im.line, 1)
-              .withFile(file.string())
-              .withHint(im.path + ".ths 里没有声明 " + n);
-        }
-      }
-    }
-    for (const Decl &d : sub.decls) {
-      const std::string &dn =
-          d.kind == Decl::Fn ? d.fn.name : (d.kind == Decl::Enum ? d.en.name : d.co.name);
-      if (!wanted(dn)) continue;
-      out.decls.push_back(d);
-    }
-  }
-}
-
-Compiled loadSource(const fs::path &file) {
-  Program program;
-  std::vector<fs::path> chain;
-  std::set<fs::path> loaded;
-  std::vector<std::string> warnings;
-  std::error_code ec;
-  fs::path canon = fs::weakly_canonical(file, ec);
-  chain.push_back(ec ? file : canon);
-  expandImports(file, program, chain, loaded, warnings);
-  program.file = file.string();
-
-  Compiled result;
-  result.program = std::move(program);
-  result.warnings = std::move(warnings);
-  result.file = file.string();
-
-  // `tokens` 和 `ast` 只关心**命令行点名的那个文件**:导入进来的模块
-  // 不该出现在这两个视图里 —— 那是另外几份文件的词法和语法,混进来
-  // 就分不清「这一行是哪个文件写的」。
-  std::ifstream in(file, std::ios::binary);
-  if (!in) {
-    throw ThesisError("读不了文件:打开 " + file.string() + " 失败").withFile(file.generic_string());
-  }
-  std::ostringstream buf;
-  buf << in.rdbuf();
-  Compiled own = compileFrontend(buf.str(), file.string());
-  result.lines = std::move(own.lines);
-  result.tokens = std::move(own.tokens);
-  return result;
-}
-
 Compiled load(const fs::path &target) {
   PackageGraph graph = resolvePackage(target);
-  Program combined;
-  std::vector<std::string> warnings;
-  for (const fs::path &entry : graph.entries) {
-    Compiled part = loadSource(entry);
-    combined.decls.insert(combined.decls.end(), part.program.decls.begin(), part.program.decls.end());
-    warnings.insert(warnings.end(), part.warnings.begin(), part.warnings.end());
-  }
-  combined.file = graph.entry.string();
-  Compiled result;
-  result.file = graph.entry.string();
-  result.program = std::move(combined);
-  result.warnings = std::move(warnings);
-  std::ifstream in(graph.entry, std::ios::binary);
-  std::ostringstream buf;
-  buf << in.rdbuf();
-  Compiled own = compileFrontend(buf.str(), graph.entry.string());
-  result.lines = std::move(own.lines);
-  result.tokens = std::move(own.tokens);
-  std::set<std::string> names;
-  for (const Decl &decl : result.program.decls) {
-    if (!names.insert(decl.name()).second)
-      throw ThesisError("名字 " + decl.name() + " 重复定义")
-          .withCode(DiagCode::DuplicateName).withFile(result.file).at(decl.line(), 1)
-          .withHint("函数、枚举和常量在包与导入展开后共用一个命名空间");
-  }
-  return result;
+  return loadImports(graph.entries, graph.entry);
 }
 
 /* ---------- check ---------- */
@@ -386,7 +219,7 @@ std::vector<ExampleCase> collectExamples(const Compiled &compiled, const Variant
     if (d.kind != Decl::Fn) continue;
     for (const Example &ex : d.fn.examples) {
       ExampleCase c;
-      c.fnName = d.fn.name;
+      c.fnName = d.fn.sourceName.empty() ? d.fn.name : d.fn.sourceName;
       c.callText = formatExpr(ex.call);
       c.expectedText = describeExpr(ex.expected, variants);
       c.isText = ex.expected.kind == ExprKind::Text;

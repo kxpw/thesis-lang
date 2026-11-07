@@ -349,6 +349,7 @@ void decl(Out &o, const Decl &d) {
     bool first = true;
     o.field(&first, "kind");
     o.text(d.kindName());
+    if (d.isPublic) { o.field(&first, "public"); o.raw("true"); }
     if (d.kind == Decl::Fn) {
       const FnDecl &f = d.fn;
       o.field(&first, "name");

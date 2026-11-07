@@ -90,6 +90,12 @@ Program Parser::parseProgram() {
   skipNewlines();
   while (!at(TokenKind::Eof, nullptr)) {
     Decl d;
+    if (atKw("pub")) {
+      nextTok();
+      d.isPublic = true;
+      if (!atKw("fn") && !atKw("enum") && !atKw("const"))
+        throw fail(DiagCode::DeclExpected, "pub 后面只能声明 fn、enum 或 const", "");
+    }
     if (atKw("import")) {
       d.kind = Decl::Import;
       d.im = parseImport();
@@ -431,6 +437,10 @@ TypeRef Parser::parseType() {
   const Token name = expect(TokenKind::Ident, nullptr);
   TypeRef t;
   t.name = name.text();
+  while (atOp(".")) {
+    nextTok();
+    t.name += "." + expect(TokenKind::Ident, nullptr).text();
+  }
   t.line = name.line;
   if (atOp("<")) {
     nextTok();
@@ -751,6 +761,11 @@ Expr Parser::parseMatch(size_t line) {
       const Token var = expect(TokenKind::Ident, nullptr);
       arm.enumName = first.text();
       arm.variant = var.text();
+      while (atOp(".")) {
+        nextTok();
+        arm.enumName += "." + arm.variant;
+        arm.variant = expect(TokenKind::Ident, nullptr).text();
+      }
       arm.line = first.line;
       if (atOp("(")) {
         nextTok();

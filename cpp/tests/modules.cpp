@@ -1,0 +1,123 @@
+// File-local namespace and visibility regressions through the real native CLI.
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <random>
+#include <string>
+#include <vector>
+
+#include "thesis/toolchain.h"
+
+namespace fs = std::filesystem;
+int main(int argc, char **argv) {
+  if (argc != 2) return 2;
+  const fs::path dir = fs::temp_directory_path() /
+      ("thesis-modules-" + std::to_string(std::random_device{}()));
+  if (!fs::create_directory(dir)) return 2;
+  int failures = 0, cases = 0;
+  const auto put = [&](const std::string &file, const std::string &text) {
+    const fs::path path = dir / file;
+    fs::create_directories(path.parent_path());
+    std::ofstream out(path, std::ios::binary);
+    out << text;
+    if (!out.good()) { std::printf("cannot write %s\n", file.c_str()); ++failures; }
+  };
+  const auto fn = [](const std::string &name, const std::string &body) {
+    return "fn " + name + "() -> Int\n  intent \"module fixture\"\n  otherwise → " + body + "\n";
+  };
+  const auto check = [&](const char *label, const std::string &source,
+                         const std::string &reason = "", const std::string &command = "check",
+                         const std::string &expected = "") {
+    ++cases;
+    put("main.ths", source);
+    const auto r = thesis::captureProcess(argv[1], {command, (dir / "main.ths").string()});
+    if ((reason.empty() ? r.code != 0 : r.code == 0 || r.stderrText.find(reason) == std::string::npos) ||
+        (!expected.empty() && r.stdoutText.find(expected) == std::string::npos)) {
+      ++failures;
+      std::printf("FAIL %s (%d)\n%s%s\n", label, r.code, r.stdoutText.c_str(), r.stderrText.c_str());
+    }
+  };
+  put("a.ths", "const SECRET = 10\n" + fn("helper", "SECRET") +
+      "pub const VALUE = 2\npub enum Kind\n  One\n  Two\npub enum Box\n  Item(value: Int)\n" +
+      "pub " + fn("value", "helper() + VALUE") +
+      "pub fn choose(x: Kind) -> Kind\n  intent \"identity\"\n  otherwise → x\n" +
+      "pub fn box() -> Box\n  intent \"payload\"\n  otherwise → Box.Item(9)\n" +
+      "pub fn defaulted(n: Int = SECRET) -> Int\n  intent \"default\"\n  otherwise → n\n");
+  put("b.ths", "const SECRET = 20\n" + fn("helper", "SECRET") +
+      "pub const VALUE = 3\npub enum Kind\n  One\n  Two\n" + "pub " + fn("value", "helper() + VALUE"));
+  put("legacy.ths", "const BASE = 4\n" + fn("helper", "BASE") + fn("value", "helper()"));
+  const std::string example =
+      "fn result() -> Int\n  intent \"namespace execution\"\n  example result() => 47\n"
+      "  otherwise → a.value() + b.value() + a.VALUE + a.defaulted(10)\n";
+  check("aliases/private helpers native", "import a as a\nimport b as b\n" + example, "", "test", "result() => 47");
+  check("selected export retains private helper", "import a (value)\n" + fn("main", "value()"), "", "run");
+  check("legacy exports", "import legacy\n" + fn("result", "helper() + BASE + value()"));
+  check("legacy alias", "import legacy as m\n" + fn("result", "m.helper() + m.BASE"));
+  check("private function alias", "import a as m\n" + fn("result", "m.helper()"), "没有导出的名字");
+  check("private constant alias", "import a as m\n" + fn("result", "m.SECRET"), "没有导出的名字");
+  check("private function unqualified", "import a\n" + fn("result", "helper()"), "没有定义的函数 helper");
+  check("private constant unqualified", "import a\n" + fn("result", "SECRET"), "没有定义的名字 SECRET");
+  check("private selective", "import a (helper)\n", "导入的名字不存在");
+  check("alias excludes unqualified names", "import a as m\n" + fn("result", "value()"), "没有定义的函数 value");
+  check("selection restricts alias", "import a (value) as m\n" + fn("result", "m.VALUE"), "没有导出的名字");
+  check("different selections forward", "import a (value)\nimport a (VALUE)\n" + fn("result", "value() + VALUE"));
+  check("different selections reverse", "import a (VALUE)\nimport a (value)\n" + fn("result", "value() + VALUE"));
+  check("repeat identical import", "import a (value)\nimport a (value)\n" + fn("result", "value()"));
+  check("cached import validates selection", "import a (value)\nimport a (missing)\n", "导入的名字不存在");
+  check("two aliases one module", "import a as x\nimport a as y\n" + fn("result", "x.value() + y.value()"));
+  check("unqualified conflict", "import a\nimport b\n", "重复定义");
+  check("alias conflict", "import a as m\nimport b as m\n", "重复定义");
+  check("alias own declaration conflict", "import a as result\n" + fn("result", "1"), "重复定义");
+  check("parameter shadow", "import a as m\nfn result(m: Int) -> Int\n  intent \"shadow\"\n  example result(7) => 7\n  otherwise → m\n", "", "test", "result(7) => 7");
+  check("local const shadows imported name", "import a (VALUE)\nfn result() -> Int\n  intent \"shadow\"\n  example result() => 5\n  const VALUE = 5\n  otherwise → VALUE\n", "", "test", "result() => 5");
+  check("closure shadows imported function", "import a (value)\nfn result() -> Int\n  intent \"shadow\"\n  example result() => 8\n  let value = |x: Int| → x + 1\n  otherwise → value(7)\n", "", "test", "result() => 8");
+  check("qualified enum constructor signature match", "import a as m\nfn result(x: m.Kind) -> Int\n  intent \"match\"\n  example result(m.Kind.One) => 4\n  otherwise → match m.choose(x)\n    m.Kind.One → 4\n    m.Kind.Two → 5\n", "", "test", "result(m.Kind.One) => 4");
+  check("qualified enum payload pattern", "import a as m\nfn result() -> Int\n  intent \"payload match\"\n  example result() => 9\n  otherwise → match m.box()\n    m.Box.Item(value) → value\n", "", "test", "result() => 9");
+  check("local alias shadow keeps field projection", "import a as m\nfn result() -> Int\n  intent \"projection\"\n  example result() => 9\n  let m = m.Box.Item(9)\n  otherwise → m.value\n", "", "test", "result() => 9");
+  check("qualified generic type", "import a as m\nfn result(xs: List<m.Kind>) -> m.Kind\n  intent \"generic\"\n  otherwise → m.Kind.One\n");
+  check("nominal enums stay distinct", "import a as a\nimport b as b\nfn result() -> a.Kind\n  intent \"distinct\"\n  otherwise → b.Kind.One\n", "声明返回");
+  put("private_type.ths", "enum Hidden\n  Value\npub " + fn("visible", "1"));
+  check("private type", "import private_type as m\nfn result(x: m.Hidden) -> Int\n  intent \"private\"\n  otherwise → 1\n", "没有导出的名字");
+  put("left.ths", "import legacy (value)\n" + fn("left", "value()"));
+  put("right.ths", "import legacy (helper)\n" + fn("right", "helper()"));
+  check("diamond selections", "import left\nimport right\n" + fn("result", "left() + right() + value() + helper()"));
+  put("encapsulated.ths", "import a (VALUE)\npub " + fn("public_value", "VALUE"));
+  check("transitive private import", "import encapsulated\n" + fn("result", "VALUE"), "没有定义的名字 VALUE");
+  check("transitive dependency callable", "import encapsulated\n" + fn("result", "public_value()"), "", "emit", "define internal");
+  check("pub import rejected", "pub import a\n", "pub 后面只能");
+  check("two-module imports reversed", "import b as b\nimport a as a\n" + example, "", "test", "result() => 47");
+  check("qualified constant before root const", "import a as m\nconst ROOT = m.VALUE\n" + fn("result", "ROOT"));
+  check("closure parameter shadows alias", "import a as m\nfn result() -> Int\n  intent \"closure scope\"\n  example result() => 6\n  let f = |m: Int| → m + 1\n  otherwise → f(5)\n", "", "test", "result() => 6");
+  check("loop binding and scope restoration", "import a as m\nfn result() -> Int\n  intent \"loop scope\"\n  example result() => 5\n  let total = 0\n  for m in 0..2\n    let VALUE = m + 1\n    total = total + VALUE\n  otherwise → total + m.VALUE\n", "", "test", "result() => 5");
+  check("match binder shadows alias", "import a as m\nfn result() -> Int\n  intent \"pattern scope\"\n  example result() => 9\n  otherwise → match m.Box.Item(9)\n    m.Box.Item(m) → m\n", "", "test", "result() => 9");
+  check("selected exported type", "import a (Kind, choose)\nfn result(x: Kind) -> Kind\n  intent \"selected type\"\n  otherwise → choose(x)\n");
+  check("pub AST flag", "pub " + fn("result", "1"), "", "ast", "\"public\": true");
+  put("peer.ths", fn("hidden_caller", "SECRET"));
+  check("sibling private name cannot leak", "import a as m\nimport peer\n" + fn("result", "m.value()"), "没有定义的名字 SECRET");
+  check("diamond emits only one helper", "import left\nimport right\nfn result() -> Int\n  intent \"diamond execution\"\n  example result() => 16\n  otherwise → left() + right() + value() + helper()\n", "", "test", "result() => 16");
+  put("pkg/thesis.toml", "[package]\nname = \"app\"\n[dependencies]\nlib = \"../libpkg\"\n");
+  put("libpkg/thesis.toml", "[package]\nname = \"lib\"\n");
+  put("libpkg/src/main.ths", fn("helper", "20") + "pub " + fn("from_lib", "helper()"));
+  put("pkg/src/main.ths", fn("helper", "10") +
+      "pub fn main() -> Int\n  intent \"package execution\"\n  example main() => 30\n  otherwise → helper() + from_lib()\n");
+  const auto package = [&](bool succeeds, const std::string &reason) {
+    ++cases;
+    const auto r = thesis::captureProcess(argv[1], {succeeds ? "test" : "check", (dir / "pkg").string()});
+    if (succeeds ? r.code != 0 || r.stdoutText.find("main() => 30") == std::string::npos :
+        r.code == 0 || r.stderrText.find(reason) == std::string::npos) {
+      ++failures; std::printf("FAIL package: %s%s\n", r.stdoutText.c_str(), r.stderrText.c_str());
+    }
+  };
+  package(true, "");
+  put("pkg/src/main.ths", "pub " + fn("from_lib", "10"));
+  package(false, "重复定义");
+  put("pkg/src/main.ths", "pub " + fn("main", "helper()"));
+  package(false, "没有定义的函数 helper");
+  put("cycle.ths", "import main\n");
+  check("module cycle", "import cycle\n", "模块循环导入");
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+  if (ec) { ++failures; std::printf("cleanup: %s\n", ec.message().c_str()); }
+  std::printf("%d module regressions, %d failures\n", cases, failures);
+  return failures ? 1 : 0;
+}
