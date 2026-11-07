@@ -103,7 +103,9 @@ fn list_boundaries() -> Bool
   let original = [true]
   let updated = list_append(original, false)
   let texts = list_append([], "hello")
-  otherwise → len(original) == 1 and len(updated) == 2 and list_get(original, 0, false) and list_get(texts, 0, "") == "hello" and list_get(texts, 99, "missing") == "missing"
+  otherwise → (len([]) == 0 and len(original) == 1 and len(updated) == 2
+    and list_get(original, 0, false) and not list_get(updated, 1, true)
+    and list_get(texts, 0, "") == "hello" and list_get(texts, 1, "missing") == "missing")
 
 fn collection_loop() -> Int
   intent "循环内可执行集合修改与局部绑定。"
