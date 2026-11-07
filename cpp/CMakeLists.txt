@@ -1,0 +1,89 @@
+cmake_minimum_required(VERSION 3.20)
+project(thesis LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+# LLVM 21+ 的官方 Windows 预编译包是静态库,导出 LLVMConfig.cmake。
+# 两种指定方式:-DLLVM_DIR=<pkg>/lib/cmake/llvm,或 LLVM_ROOT 环境变量。
+if(NOT LLVM_DIR AND DEFINED ENV{LLVM_ROOT})
+  set(LLVM_DIR "$ENV{LLVM_ROOT}/lib/cmake/llvm")
+endif()
+
+# Windows 预编译包把 zlib/zstd/libxml2 静态吸收进了 LLVMSupport.lib,
+# 但导出的 LLVMExports.cmake 仍然引用这些 imported target,占位补齐。
+foreach(_dep ZLIB::ZLIB zstd::libzstd_shared zstd::libzstd_static LibXml2::LibXml2)
+  if(NOT TARGET ${_dep})
+    add_library(${_dep} INTERFACE IMPORTED GLOBAL)
+  endif()
+endforeach()
+
+find_package(LLVM REQUIRED CONFIG)
+message(STATUS "Found LLVM ${LLVM_PACKAGE_VERSION} at ${LLVM_DIR}")
+
+separate_arguments(LLVM_DEFINITIONS_LIST NATIVE_COMMAND ${LLVM_DEFINITIONS})
+add_definitions(${LLVM_DEFINITIONS_LIST})
+
+file(GLOB THESIS_FRONTEND_SOURCES CONFIGURE_DEPENDS src/thesis/*.cpp)
+
+# 官方 Windows 预编译包不带 zlib / zstd,LLVMSupport.lib 却仍然引用它们的 C 符号
+# （压缩只在写 bitcode / 调试信息时才用到）。占位实现里 crc32 是真的
+# ——COFF 出码要拿它算 checksum,其余一律 abort,好过静默走错分支。
+set(THESIS_COMPAT_SOURCES "")
+if(WIN32)
+  list(APPEND THESIS_COMPAT_SOURCES src/compat/compression_stubs.cpp)
+endif()
+
+add_library(thesis_collections STATIC runtime/collections.cpp)
+add_executable(collections_runtime_tests tests/collections_runtime.cpp)
+target_link_libraries(collections_runtime_tests PRIVATE thesis_collections)
+
+add_library(thesis_lib STATIC ${THESIS_FRONTEND_SOURCES} ${THESIS_COMPAT_SOURCES})
+add_dependencies(thesis_lib thesis_collections)
+target_compile_definitions(thesis_lib PRIVATE THESIS_COLLECTIONS_RUNTIME="$<TARGET_FILE:thesis_collections>")
+target_include_directories(thesis_lib PUBLIC src ${LLVM_INCLUDE_DIRS})
+target_compile_definitions(thesis_lib PUBLIC ${LLVM_DEFINITIONS_LIST})
+
+# 只链代码生成真正需要的组件:core/irbuilder + 优化管线 + 目标码生成。
+llvm_map_components_to_libnames(llvm_libs
+  core support target passes analysis transformutils ipo instcombine
+  aggressiveinstcombine scalaropts vectorize objcarcopts coroutines
+  option mc mcparser
+  x86desc x86info x86codegen x86asmparser
+  aarch64desc aarch64info aarch64codegen aarch64asmparser aarch64utils
+  armdesc arminfo armcodegen armasmparser armutils
+  bpfdesc bpfinfo bpfcodegen bpfasmparser
+  riscvdesc riscvinfo riscvcodegen riscvasmparser
+  webassemblydesc webassemblyinfo webassemblycodegen webassemblyasmparser webassemblyutils
+  nvptxdesc nvptxinfo nvptxcodegen)
+target_link_libraries(thesis_lib PUBLIC ${llvm_libs})
+
+# /utf-8:源码和执行的字符集都是 UTF-8,中文诊断才不会变码。
+# /wd4624 /wd4265 /wd4291:LLVM 头文件在 MSVC 下的噪音。
+if(MSVC)
+  target_compile_options(thesis_lib PUBLIC /utf-8 /wd4624 /wd4265 /wd4291)
+endif()
+
+add_executable(thesis src/main.cpp)
+target_link_libraries(thesis PRIVATE thesis_lib)
+
+# 测试可执行文件在 tests/ 里；三个都要在项目根目录跑:fixtures/ 和
+# tests/diagnostics.golden.json 里的路径是相对的,诊断文本里的文件名也因此和快照一致。
+add_executable(unit_tests tests/unit.cpp)
+target_link_libraries(unit_tests PRIVATE thesis_lib)
+
+# 这两个是「跑真可执行文件」的集成测试,只需要工具层(找 clang、起子进程),
+# 但共用 thesis_lib 里的实现,免得平台代码写两遍。
+add_executable(cli_tests tests/cli.cpp)
+target_link_libraries(cli_tests PRIVATE thesis_lib)
+
+add_executable(golden_tests tests/golden.cpp)
+target_link_libraries(golden_tests PRIVATE thesis_lib)
+
+enable_testing()
+add_test(NAME collections_runtime COMMAND collections_runtime_tests)
+# 三个可执行文件都要在项目根目录跑:fixtures/ 和 tests/diagnostics.golden.json
+# 里的路径是相对的,诊断文本里的文件名也因此和快照一致。
+add_test(NAME unit COMMAND unit_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+add_test(NAME cli COMMAND cli_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+add_test(NAME golden COMMAND golden_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})

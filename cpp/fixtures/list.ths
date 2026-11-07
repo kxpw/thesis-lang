@@ -1,0 +1,22 @@
+enum Bag
+  Empty
+  Full(xs: List<Int>)
+
+fn wrap(xs: List<Int>) -> List<Int>
+  intent "把列表原样交回去，验证它作为实参和返回值都走得通"
+  example wrap([1, 2]) => [1, 2]
+  otherwise → xs
+
+fn twice(n: Int) -> List<Int>
+  intent "造一个固定长度的小列表，验证元素类型会被推断"
+  example twice(3) => [3, 3]
+  otherwise → [n, n]
+
+fn empty() -> List<Int>
+  intent "空列表：长度 0，没有元素"
+  example empty() => []
+  otherwise → []
+
+fn main()
+  intent "演示列表"
+  otherwise → ()

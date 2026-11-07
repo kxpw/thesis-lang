@@ -1,0 +1,20 @@
+# Result 是独立类型:成功和失败各占一支,运行时带一个 tag。
+#
+# 和 half.ths 的区别:half 的两支都是 Int(`Err(DivideError.Odd)` 存进值槽时
+# 只要一个 64 位字),所以运行时是 { i8, i64 };这里成功支是 Text、失败支是
+# 错误枚举,值槽按指针那个宽度走,仍然是同一个结构体。
+
+enum DivError
+  DivideByZero
+  Negative
+
+fn safeDiv(a: Int, b: Int) -> Result<Int, DivError>
+
+  intent "整数除法,零和负数各是一种失败,不抛异常也不返回哨兵值。"
+  example safeDiv(6, 3) => Ok(2)
+  example safeDiv(1, 0) => Err(0)
+  example safeDiv(1, (-2)) => Err(1)
+
+  when b == 0 → Err(DivError.DivideByZero)
+  when a < 0 or b < 0 → Err(DivError.Negative)
+  otherwise → Ok(a / b)

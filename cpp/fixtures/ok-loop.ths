@@ -1,0 +1,60 @@
+# ok: while / for / break / continue,以及循环体里的 let 和嵌套
+fn sumWhile(n: Int) -> Int
+  intent "while 版:1 累加到 n"
+  example sumWhile(0) => 0
+  example sumWhile(3) => 6
+  let total = 0
+  let i = 1
+  while i <= n
+    total = total + i
+    i = i + 1
+  otherwise → total
+
+fn sumFor(n: Int) -> Int
+  intent "for 版:0 累加到 n-1,终点不含"
+  example sumFor(0) => 0
+  example sumFor(3) => 3
+  example sumFor(4) => 6
+  let total = 0
+  for i in 0..n
+    total = total + i
+  otherwise → total
+
+fn firstStep(n: Int) -> Int
+  intent "break 只跳最近的一层"
+  example firstStep(100) => 1
+  let total = 0
+  for i in 0..n
+    total = total + 1
+    break
+  otherwise → total
+
+fn nested(n: Int) -> Int
+  intent "内层 break 不影响外层"
+  example nested(2) => 2
+  let total = 0
+  for i in 0..n
+    for j in 0..3
+      total = total + 1
+      break
+  otherwise → total
+
+fn skipTail(n: Int) -> Int
+  intent "continue 之后本轮剩下的语句不再执行"
+  example skipTail(3) => 9
+  let total = 0
+  for i in 0..n
+    for j in 0..3
+      total = total + 1
+      continue
+      total = total + 100
+  otherwise → total
+
+fn blockLocal(n: Int) -> Int
+  intent "体里的 let 是那一轮的,外层的 let 照样能改"
+  example blockLocal(4) => 2
+  let total = 0
+  for i in 0..n
+    let half = i / 2
+    total = total + half
+  otherwise → total

@@ -1,0 +1,5 @@
+import import-lib (nope)
+
+fn f() -> Int
+  intent "导入时点名一个不存在的名字"
+  otherwise → 1

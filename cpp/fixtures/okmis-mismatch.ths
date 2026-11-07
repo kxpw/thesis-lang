@@ -1,0 +1,7 @@
+# ok: 一个「看起来对、其实错」的例子——用来固定 FAIL 分支的输出格式
+# （期望值和实际值都要打出来，这是读的人最需要的一行）
+
+fn half(n: Int) -> Int
+  intent "整数除以二。"
+  example half(7) => 4
+  otherwise → n / 2

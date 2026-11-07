@@ -1,0 +1,1282 @@
+#include "thesis/types.h"
+#include "thesis/collections.h"
+
+#include <map>
+#include <optional>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "thesis/error.h"
+
+namespace thesis {
+
+namespace {
+
+/// 同一个枚举的不同变体是相容的(声明 `-> S` 只知道枚举,不知道是哪个变体)。
+bool sameEnum(const Ty &a, const Ty &b) {
+  return a.kind == Ty::Variant && b.kind == Ty::Variant && a.enumName == b.enumName;
+}
+
+/// `a + b` 之类:两个分支的类型必须能共用一个表示。
+std::optional<Ty> binaryResult(const std::string &op, const Ty &lt, const Ty &rt) {
+  if (op == "+") {
+    if (lt.kind == Ty::Int && rt.kind == Ty::Int) return Ty(Ty::Int);
+    if (lt.kind == Ty::Text && rt.kind == Ty::Text) return Ty(Ty::Text);
+    return std::nullopt;
+  }
+  if (op == "-" || op == "*" || op == "/" || op == "%") {
+    if (lt.kind == Ty::Int && rt.kind == Ty::Int) return Ty(Ty::Int);
+    return std::nullopt;
+  }
+  if (op == "<" || op == "<=" || op == ">" || op == ">=") {
+    if (lt.kind == Ty::Int && rt.kind == Ty::Int) return Ty(Ty::Bool);
+    if (lt.kind == Ty::Text && rt.kind == Ty::Text) return Ty(Ty::Bool);
+    return std::nullopt;
+  }
+  if (op == "==" || op == "!=") {
+    if (lt == rt || sameEnum(lt, rt)) return Ty(Ty::Bool);
+    return std::nullopt;
+  }
+  if (op == "and" || op == "or") {
+    if (lt.kind == Ty::Bool && rt.kind == Ty::Bool) return Ty(Ty::Bool);
+    return std::nullopt;
+  }
+  return std::nullopt;
+}
+
+using Scope = std::map<std::string, Ty>;
+
+/// 循环的作用域环境:`break` / `continue` 要先知道「我在不在循环里」。
+///
+/// 为什么不是一个 int:报错时要说清**是哪一个** —— 只数层数的话,
+/// 「不在循环里」和「在循环里但你没写对」在诊断上是一样的,而它们完全不是一件事。
+struct LoopEnv {
+  /// 当前所在的循环层数。0 表示不在任何循环里(T0447 的判据)。
+  size_t depth = 0;
+  /// 外层循环的**循环变量名**(`for i in …` 的 `i`)。
+  ///
+  /// 单独记一份是为了报错时说得准:循环变量不可赋值,但它既不是形参也不是
+  /// 捕获值 —— `for` 每轮会把它重新绑定,写它是「想改这一轮的下标」,
+  /// 那句话该给的提示和「形参不能改」完全不同。
+  std::set<std::string> vars;
+};
+
+struct FnSig {
+  std::vector<Ty> params;
+  Ty ret;
+};
+
+/// 一个变体在声明里的形状:有没有字段、字段是什么类型。
+/// 字段类型要在检查阶段就 resolve,因为 `when` 的穷尽性判断不跑发射。
+struct VariantInfo {
+  std::vector<Ty> fields;
+  bool hasFields = false;
+  /// 字段名,顺序和 `fields` 一样。字段投影 `x.name` 要靠它找下标 ——
+  /// `Ty::fields` 只记类型,不记名字(类型相等就够了的地方不该背着名字)。
+  std::vector<std::string> fieldNames;
+};
+
+struct Impl {
+  Program &program;
+  std::map<std::string, FnSig> fnSig;
+  Variants variants;
+  std::map<std::string, size_t> enumNames;
+  std::map<std::pair<std::string, std::string>, VariantInfo> variantInfo;
+  bool requireExhaustive = false;
+  /// 当前函数里**可以**被赋值的名字。只有 `let` 建立的名字在这里;
+  /// 形参和闭包捕获的值不在 —— 见 T0427。
+  ///
+  /// 放在 Impl 上是因为 `infer` 处理 `Assign` 时要查它,而 `infer` 是逐层递归的:
+  /// 作用域是逐层传参的,而「哪些名字可写」在整个函数里是常量。
+  std::set<std::string> assignable;
+  /// 当前函数里**用 `const` 声明过**的名字。它和 `assignable` 不互补:
+  /// 既不在 `assignable` 也不在这里的,是形参和捕获值。
+  ///
+  /// 分成两个集合是因为「不能赋值」有两种不同的原因,而读者需要知道是哪种 ——
+  /// 报 `T0409` 才知道自己写的是 `const`;报 `T0427` 才知道那是形参。
+  std::set<std::string> consts;
+  /// 文件顶层的 `const`:名字 → 类型。整份文件可见,包括每条分支和每个 example。
+  /// 与函数体里的 `const` 不共用 `assignable` —— 本地的 `assignable` 每个函数清空一次。
+  std::map<std::string, Ty> globals;
+  /// 现在正处在第几层循环里。`break` / `continue` 要靠它判断位置(T0447)。
+  /// 循环体在 `checkLoopBody` 里进出时加减,所以它是「当前」而不是「曾经」。
+  LoopEnv loopEnv;
+
+  Impl(Program &p, bool exhaustive) : program(p), requireExhaustive(exhaustive) {}
+
+  ThesisError err(DiagCode code, const std::string &msg, size_t line) const {
+    return ThesisError(msg).withCode(code).withFile(program.file).at(line, 1);
+  }
+
+  /// 一个枚举声明了哪些变体,按声明顺序。`match` 的穷尽性判断要用它 ——
+  /// 「漏了哪几支」这句诊断必须能点名,所以不能只返回个数。
+  const std::vector<VariantDecl> &enumVariants(const std::string &enumName) const {
+    static const std::vector<VariantDecl> kNone;
+    const auto it = enumNames.find(enumName);
+    if (it == enumNames.end()) return kNone;
+    return program.decls[it->second].en.variants;
+  }
+
+  /// 把类型注解翻译成 Ty,能认得已声明的枚举名。
+  ///
+  /// 规范身份用枚举**名字**而不是下标:声明 `-> S` 和写法 `S.A` 必须能对上。
+  Ty resolve(const TypeRef &t) {
+    if (enumNames.count(t.name)) return Ty::variant(t.name, "");
+    if (t.name == "Unit") return Ty(Ty::Unit);
+    if (t.name == "Int") return Ty(Ty::Int);
+    if (t.name == "Bool") return Ty(Ty::Bool);
+    if (t.name == "Text") return Ty(Ty::Text);
+    if (t.name == "Result") {
+      if (t.args.size() < 2) {
+        throw err(DiagCode::ResultArity, "Result 需要两个类型参数", t.line);
+      }
+      return Ty::result(resolve(t.args[0]), resolve(t.args[1]));
+    }
+    if (t.name == "List") {
+      if (t.args.size() != 1) {
+        throw err(DiagCode::ListArity, "List 需要一个元素类型：List<Int>", t.line);
+      }
+      return Ty::list(resolve(t.args[0]));
+    }
+    if (Ty::isCollectionName(t.name)) {
+      const size_t count = t.name == "Map" ? 2 : 1;
+      if (t.args.size() != count)
+        throw err(DiagCode::ArgTypeMismatch, t.name + " 类型参数数量错误", t.line);
+      std::vector<Ty> args;
+      for (const auto &a : t.args) {
+        Ty value = resolve(a);
+        if (value.kind != Ty::Int && value.kind != Ty::Bool && value.kind != Ty::Text)
+          throw err(DiagCode::ArgTypeMismatch, "集合目前仅支持 Int、Bool、Text", t.line);
+        args.push_back(value);
+      }
+      return Ty::collection(t.name, std::move(args));
+    }
+    if (t.name == "Fn") {
+      // `Fn<A, B> -> R`:至少一个参数、必须有返回类型。零参数在语法上
+      // 和「漏写」分不开,所以干脆要求写全。
+      if (t.args.empty() || t.ret.empty()) {
+        throw err(DiagCode::FnTypeArity, "Fn 类型要写全：Fn<参数类型…> -> 返回类型", t.line)
+            .withHint("至少一个参数类型，并且 -> 后面写上返回类型");
+      }
+      std::vector<Ty> ps;
+      for (const TypeRef &a : t.args) ps.push_back(resolve(a));
+      return Ty::closure(std::move(ps), resolve(t.ret[0]));
+    }
+    throw err(DiagCode::UnknownType, "不认识的类型 " + t.name, t.line)
+        .withHint("v0.4 的类型是 Unit / Int / Bool / Text / List<T> / Result<,> / Fn<…> -> … / 已声明的枚举名");
+  }
+
+  void checkFn(FnDecl &f);
+  /// 推断一个表达式,结果写进节点的 `ty`,同时返回给调用方。
+  Ty infer(Expr &e, const Scope &scope);
+};
+
+/// `Ok(3)` 推断出来是 Result<Int, Int>,但它要能喂给 Result<Int, E>。
+/// 规矩:两边的「标签 + 值」分别相容就算相容 —— 半成品只在一侧有空位。
+///
+/// 还要认「错位」的一种形状:`Err(Enum.V)` 的标签写在成功位、值写在失败位
+/// (语言里没有 `Ok`/`Err` 关键字,它们只是两个构造器名字),所以两个方向都比一次。
+static bool resultCompatible(const Ty &a, const Ty &b) {
+  if (a == b) return true;
+  if (tyMatches(a, b)) return true;
+  if (a.kind == Ty::Result && b.kind == Ty::Result) {
+    const bool direct = (tyMatches(*a.ok, *b.ok) || tyMatches(*a.ok, *b.err)) &&
+                        (tyMatches(*a.err, *b.err) || tyMatches(*a.err, *b.ok));
+    const bool swapped = (tyMatches(*a.ok, *b.err) || tyMatches(*a.ok, *b.ok)) &&
+                         (tyMatches(*a.err, *b.ok) || tyMatches(*a.err, *b.err));
+    // 其中一侧是「半成品」才算相容:两侧都是完整的 Result 时必须严格对上,
+    // 否则 Result<Int, Int> 会悄悄变成 Result<E, Int>。
+    const bool aPlaceholder = a.isPlaceholderResult();
+    const bool bPlaceholder = b.isPlaceholderResult();
+    return (aPlaceholder || bPlaceholder) && direct && swapped;
+  }
+  return false;
+}
+
+/// `when` 表达式和 `match` 的分支合流:两边能共用一个表示就算相容。
+/// 和返回值那条路用的是同一套规矩(见 `resultCompatible`),另外多照顾
+/// 「半成品的 Result」和「空列表」这两种「还不知道具体类型」的形状:
+/// 合流之后应该取那一边知道得更多的,而不是停在半成品上。
+std::optional<Ty> mergeBranches(const Ty &a, const Ty &b) {
+  if (resultCompatible(a, b)) {
+    if (a.isPlaceholderResult() && b.kind == Ty::Result && !b.isPlaceholderResult()) return b;
+    if (b.isPlaceholderResult() && a.kind == Ty::Result && !a.isPlaceholderResult()) return a;
+    if (a.kind == Ty::List && b.kind == Ty::List) {
+      if (a.elementUnknown && !b.elementUnknown) return b;
+      if (b.elementUnknown && !a.elementUnknown) return a;
+    }
+    return a;
+  }
+  // 枚举的不同变体可以合流(声明 `-> E` 只知道枚举,不知道是哪一支)。
+  if (a.kind == Ty::Variant && b.kind == Ty::Variant && a.enumName == b.enumName) return a;
+  if (a.kind == Ty::Payload && b.kind == Ty::Variant && a.enumName == b.enumName) return a;
+  if (a.kind == Ty::Variant && b.kind == Ty::Payload && a.enumName == b.enumName) return b;
+  return std::nullopt;
+}
+
+/* ---------- 函数 ---------- */
+
+/// 推断一个表达式并**把类型写回节点**(`e.ty` / `e.hasTy`)。
+/// 声明在这里而不是 §2 的开头:下面推 prelude 时要用它,而它的定义在更下面。
+Ty implInfer(Impl &impl, Expr &e, const Scope &scope);
+
+/// 一串语句的类型检查。`topLevel` 区分**函数体**和**循环体**,这不是细节:
+///
+/// - 函数体那一层,`let` 建立的名字活到函数结束,并且可以被后面的行改写 ——
+///   这是既有语义(见 `INTEPRETER.md` 的「一张表」读法)。
+/// - 循环体那一层,名字是**这一轮的**:出了循环就读不到,也不该读得到。
+///
+/// 两层共用同一个函数,是因为除了作用域边界之外,规则完全一样 ——
+/// 两套代码只会让「循环体里能不能写 X」变成要读两遍才知道的事。
+void checkStmts(Impl &impl, std::vector<Stmt> &stmts, Scope &scope, LoopEnv &env,
+                bool topLevel);
+
+/// 一条语句。返回「这条语句之后同一层还能不能继续执行」——
+/// `break` / `continue` 之后的那一行是走不到的,但**不报错**:
+/// 它和 `when` 的分支一样是「这一支已经结束了」,而语言没有 unreachable 诊断码,
+/// 硬造一个只会让读者去删一段本来表达意图的代码。
+void checkStmt(Impl &impl, Stmt &s, Scope &scope, LoopEnv &env, bool topLevel);
+
+/// 循环体:新建一层作用域再交给 `checkStmts`。
+void checkLoopBody(Impl &impl, Expr &block, Scope &scope, LoopEnv &env);
+
+void checkStmts(Impl &impl, std::vector<Stmt> &stmts, Scope &scope, LoopEnv &env,
+                bool topLevel) {
+  for (Stmt &s : stmts) checkStmt(impl, s, scope, env, topLevel);
+}
+
+void checkStmt(Impl &impl, Stmt &s, Scope &scope, LoopEnv &env, bool topLevel) {
+  if (s.isBinding()) {
+    if (scope.count(s.name)) {
+      throw impl.err(DiagCode::DuplicateName,
+                     "局部名字 " + s.name + " 和同作用域里已有的名字重复", s.line)
+          .withHint("改一个名字:形参、let 和 const 在同一个作用域里共用一张名字表");
+    }
+    const Ty vt = impl.infer(s.expr, scope);
+    if (vt.isUnit()) {
+      throw impl.err(DiagCode::LetValueIsUnit,
+                     (s.kind == Stmt::Const ? "const " : "let ") + s.name +
+                         " 的初值没有类型（Unit），绑不住",
+                     s.line)
+          .withHint("绑一个有值的表达式，比如一个数字、一段文本或者一次调用");
+    }
+    // 注解是写给读者的,不是权威 —— 但写错了要报,而且要说清写的是什么。
+    if (s.hasAnno) {
+      const Ty at = impl.resolve(s.anno);
+      if (!resultCompatible(vt, at)) {
+        throw impl.err(DiagCode::AssignTypeMismatch,
+                       s.name + " 的注解是 " + at.displayName() + "，初值却是 " +
+                           vt.displayName(),
+                       s.line)
+            .withHint("注解可以不写；写了就要和推断出来的类型一致");
+      }
+    }
+    scope[s.name] = vt;
+    // 只有**函数体那一层**的 `let` 进全局可写集合:循环体里的名字出了那一层
+    // 就没了,把它加进去会让后面的语句以为自己能改一个不存在的变量。
+    if (topLevel) {
+      if (s.kind == Stmt::Let) {
+        impl.assignable.insert(s.name);
+      } else {
+        // 记下来是为了在 `Assign` 那里区分两种「不能赋值」:写了 `const`(T0429),
+        // 还是形参/捕获值(T0427)。两个集合都不在 = 后者。
+        impl.consts.insert(s.name);
+      }
+    } else if (s.kind == Stmt::Let) {
+      // 循环体里的 `let` 只在这一层可写。用一个内层的集合做判断:
+      // 直接并进 `impl.assignable` 会污染循环之后的作用域。
+      impl.assignable.insert(s.name);
+      impl.consts.erase(s.name);  // 内层 `let` 遮蔽外层 `const`
+    } else {
+      impl.assignable.erase(s.name);  // 内层 `const` 遮蔽外层 `let`
+      impl.consts.insert(s.name);
+    }
+    return;
+  }
+
+  if (s.isLoop()) {
+    // 循环节点自己走 `implInfer`(条件类型、范围类型都在那里判),
+    // 体是 Block,由那边递归下来。
+    impl.infer(s.expr, scope);
+    return;
+  }
+
+  // 语句:赋值,或者 `break` / `continue`。判完就得是 Unit 的语义,所以这里推一次并验形状。
+  if (isTerminatorExpr(s.expr.kind)) {
+    // 「在不在循环里」只有这里知道 —— `implInfer` 拿不到 `env`。
+    // 报错时点明是哪个词,因为这两个词的下一步动作完全不同。
+    if (env.depth == 0) {
+      const bool isBreak = s.expr.kind == ExprKind::Break;
+      throw impl.err(DiagCode::BreakOutsideLoop,
+                     isBreak ? "break 不在循环里" : "continue 不在循环里", s.line)
+          .withHint("把它挪进 while / for 的循环体；break 只跳出最近的一层");
+    }
+    implInfer(impl, s.expr, scope);
+    return;
+  }
+  implInfer(impl, s.expr, scope);
+  if (s.expr.kind != ExprKind::Assign && s.expr.kind != ExprKind::Bind &&
+      !(s.expr.kind == ExprKind::Call && s.expr.ty.isUnit())) {
+    throw impl.err(DiagCode::ExprNotAStatement,
+                   "这一行算出来的值没人用，只有赋值能单独成行", s.line)
+        .withHint("要保存这个值就用 let 起个名字");
+  }
+}
+
+void checkLoopBody(Impl &impl, Expr &block, Scope &scope, LoopEnv &env) {
+  // 一层新的作用域:循环体里的 `let` 出了这一层就消失。
+  Scope inner = scope;
+  // 可写集合也按层保存/恢复 —— 和 `Scope` 一样是「这一层的事」。
+  const std::set<std::string> outerAssignable = impl.assignable;
+  const std::set<std::string> outerConsts = impl.consts;
+  env.depth += 1;
+  for (Expr &item : block.children) {
+    Stmt s;
+    s.line = item.line;
+    // 块里的绑定走 `Bind` 节点:它是「从这一行起才有这个名字」,
+    // 而不是「改一个已经存在的名字」。两种 kind 在类型层要分别处理
+    // (`Bind` 建表、`Assign` 查表),所以这里还原成绑定语句再交下去。
+    if (item.kind == ExprKind::Bind) {
+      s.kind = item.boolValue ? Stmt::Const : Stmt::Let;
+      s.name = item.text;
+      s.expr = std::move(item.childAt(0));
+      checkStmt(impl, s, inner, env, /*topLevel=*/false);
+      // 判完把形状还原回去,发射层还要按 `Bind` 认这条语句。
+      item.childAt(0) = std::move(s.expr);
+      // 绑定自己的类型留在节点上 —— 发射层靠它给这个名字开栈槽。
+      auto it = inner.find(s.name);
+      if (it != inner.end()) {
+        item.ty = it->second;
+        item.hasTy = true;
+      }
+      continue;
+    }
+    s.expr = std::move(item);
+    // 体里的每一项要么是循环(自带 Stmt::Loop 的形状),要么是普通语句。
+    s.kind = isLoopExpr(s.expr.kind) ? Stmt::Loop : Stmt::Plain;
+    // `Assign` 在类型层已经能自己判「这个名字可不可写」,所以这里统一按 Plain 走。
+    checkStmt(impl, s, inner, env, /*topLevel=*/false);
+    item = std::move(s.expr);
+  }
+  env.depth -= 1;
+  impl.assignable = outerAssignable;
+  impl.consts = outerConsts;
+}
+
+/// `Result` 的分支穷尽性:when 分支要么同时给出 Ok 和 Err,要么以 otherwise 收尾。
+///
+/// 只在 `check` 那条路径上开。理由:现有样例把 `Result` 当「整数或错误编号」写,
+/// 打开会把它们判红;而 `test` / `run` 走的是同一套推断,不能因为检查而拒绝能跑的程序。
+///
+/// `match` 上线之后这条规矩还在:它管的是**函数体的分支表**有没有给 Result 的
+/// 两边留出路。而 `match` 自己已经强制穷尽(T0431),所以只要分支体里出现过
+/// `match`,这里就认它已经处理过两侧 —— 两个检查不要互相要求对方写一遍。
+void checkResultExhaustive(Impl &impl, const FnDecl &f, const Ty &ret) {
+  if (ret.kind != Ty::Result) return;
+  // 以 otherwise 收尾就认为「其余情况都归到那一支」——这是语言给的兜底出口。
+  const bool hasOtherwise =
+      !f.clauses.empty() && f.clauses.back().kind == Clause::Otherwise;
+  if (hasOtherwise) return;
+  bool sawOk = false;
+  bool sawErr = false;
+  for (const Clause &c : f.clauses) {
+    if (c.kind != Clause::When) continue;
+    bool isOk = false;
+    if (resultTagOf(c.body, isOk)) (isOk ? sawOk : sawErr) = true;
+  }
+  // 有 when 分支、但只写了 Ok 那一边:失败没有出路,报出来。
+  // 一条 otherwise 都没有的分支链在规则检查阶段就已经被拒了,轮不到这里。
+  if (sawErr || !sawOk) return;
+  throw impl.err(DiagCode::MissingResultBranch,
+                 "函数 " + f.name + " 返回 " + ret.displayName() + "，但 when 分支没有同时处理 Ok 和 Err",
+                 f.line)
+      .withHint("补一条 otherwise，或者把缺的那一支写成 Ok(...) / Err(...)");
+}
+
+/* ---------- 函数 ---------- */
+
+void implCheckFn(Impl &impl, FnDecl &f) {
+  const Ty ret = impl.fnSig.count(f.name) ? impl.fnSig[f.name].ret : Ty(Ty::Unit);
+  // 参数作用域。先铺顶层常量,再让形参和局部覆盖 —— 这就是「内层优先」:
+  // 同一个名字,近的那个赢。不靠控制流判断,只看缩进深度。
+  Scope scope = impl.globals;
+  for (Param &p : f.params) scope[p.name] = impl.resolve(p.ty);
+  // 默认值也要推断:发射时在调用点补默认值,得知道它是什么类型。
+  for (Param &p : f.params) {
+    if (p.hasDefault) impl.infer(p.defaultExpr, scope);
+  }
+
+  // example 的期望值(右边)也要推
+  for (Example &ex : f.examples) {
+    impl.infer(ex.expected, scope);
+    impl.infer(ex.call, scope);
+  }
+
+  // 分支之前的语句,按书写顺序推 —— `let` / `const` / 循环 / 赋值走同一轮,
+  // 因为后面的行看得见前面的名字,而反过来不行。
+  //
+  // `assignable` 只装 `let` 建立的名字:形参是调用者给的,捕获值是闭包创建时
+  // 拍下的快照,`const` 是「不会变」的承诺 —— 三类都不该被本地代码改写
+  // (形参见 T0427,`const` 见 T0409)。
+  //
+  // 循环体里的名字**不**并进这两个集合:它们是那一层的局部量,
+  // 出了循环就不该再被改写(编译器也访问不到)。
+  impl.assignable.clear();
+  impl.consts.clear();
+  LoopEnv env;
+  checkStmts(impl, f.prelude, scope, env, /*topLevel=*/true);
+
+  // 分支:每条 body 的类型必须和返回类型一致
+  for (Clause &c : f.clauses) {
+    if (c.kind == Clause::When) {
+      const Ty ct = impl.infer(c.cond, scope);
+      if (ct.kind != Ty::Bool) {
+        throw impl.err(DiagCode::GuardNotBool,
+                       "when 的条件必须是 Bool，这里是 " + ct.displayName(), c.line);
+      }
+    }
+    const Ty bt = impl.infer(c.body, scope);
+    if (!resultCompatible(bt, ret)) {
+      throw impl.err(DiagCode::ReturnTypeMismatch,
+                     f.name + " 声明返回 " + ret.displayName() + "，但这里给出 " +
+                         bt.displayName(),
+                     c.line);
+    }
+  }
+
+  if (impl.requireExhaustive) checkResultExhaustive(impl, f, ret);
+}
+
+void Impl::checkFn(FnDecl &f) { implCheckFn(*this, f); }
+
+/* ---------- 表达式 ---------- */
+
+Ty implInfer(Impl &impl, Expr &e, const Scope &scope) {  Ty result(Ty::Unit);
+  switch (e.kind) {
+    case ExprKind::Int:
+      result = Ty(Ty::Int);
+      break;
+    case ExprKind::Text:
+      result = Ty(Ty::Text);
+      break;
+    case ExprKind::Bool:
+      result = Ty(Ty::Bool);
+      break;
+    case ExprKind::Unit:
+      result = Ty(Ty::Unit);
+      break;
+    case ExprKind::Break:
+    case ExprKind::Continue:
+      // 这两个只在循环体里合法,而「在不在循环里」要问调用链上的 `LoopEnv`。
+      // `implInfer` 拿不到它 —— 所以位置检查落在 `checkStmt` 那一层(那里有 env),
+      // 这里只负责给出类型:它们不产生值。
+      result = Ty(Ty::Unit);
+      break;
+    case ExprKind::Block: {
+      // 一个 Block 出现在值的位置,说明上层忘了处理它。类型层仍然走一遍,
+      // 让里面的错误照样报出来,而不是被一个空壳吞掉。
+      for (Expr &c : e.children) implInfer(impl, c, scope);
+      result = Ty(Ty::Unit);
+      break;
+    }
+    case ExprKind::Bind: {
+      // 绑定不产生值(它的作用是给名字一个类型)。正常路径是 `checkLoopBody`,
+      // 那里已经带着可写性建过表了;走到这里是防御性的兜底。
+      result = Ty(Ty::Unit);
+      break;
+    }
+    case ExprKind::While: {
+      // `children[0]` 是条件,`children[1]` 是体(Block)。
+      const Ty ct = implInfer(impl, e.childAt(0), scope);
+      if (ct.kind != Ty::Bool) {
+        throw impl.err(DiagCode::LoopCondNotBool,
+                       "while 的条件是 " + ct.displayName() + "，不是 Bool", e.line)
+            .withHint("写成比较，例如 while n > 0；数字不做真值");
+      }
+      // 循环体是**另一层作用域**:里面的 `let` 和循环变量出了循环就不存在。
+      // 所以要一份可写的副本 —— `checkLoopBody` 往里加名字,
+      // 而 `implInfer` 拿到的 `scope` 是调用方那一层的快照,不能改。
+      Scope loopScope = scope;
+      checkLoopBody(impl, e.childAt(1), loopScope, impl.loopEnv);
+      // 循环是语句:它不产生值。
+      result = Ty(Ty::Unit);
+      break;
+    }
+    case ExprKind::For: {
+      const std::string &name = e.text;
+      const Ty sourceTy = implInfer(impl, e.childAt(0), scope);
+      Ty itemTy;
+      if (e.boolValue) {
+        if (sourceTy.kind != Ty::List || sourceTy.elementUnknown || !sourceTy.element) {
+          throw impl.err(DiagCode::ArgTypeMismatch, "for 遍历需要元素类型已知的 List", e.line)
+              .withHint("写成 for item in [1, 2]");
+        }
+        itemTy = *sourceTy.element;
+      } else {
+        const Ty toTy = implInfer(impl, e.childAt(1), scope);
+        if (sourceTy.kind != Ty::Int) {
+          throw impl.err(DiagCode::LoopRangeNotInt,
+                         "for 的起点是 " + sourceTy.displayName() + "，不是 Int", e.line)
+              .withHint("两端都写成 Int，例如 for i in 0..n");
+        }
+        if (toTy.kind != Ty::Int) {
+          throw impl.err(DiagCode::LoopRangeNotInt,
+                         "for 的终点是 " + toTy.displayName() + "，不是 Int", e.line)
+              .withHint("两端都写成 Int，例如 for i in 0..n");
+        }
+        itemTy = Ty(Ty::Int);
+      }
+      Scope bodyScope = scope;
+      if (bodyScope.count(name)) {
+        throw impl.err(DiagCode::DuplicateName,
+                       "for 的循环变量 " + name + " 和外层已有的名字重复", e.line)
+            .withHint("改一个名字：循环变量只在这一层可见");
+      }
+      bodyScope[name] = itemTy;
+      const bool wasVar = impl.loopEnv.vars.count(name) != 0;
+      impl.loopEnv.vars.insert(name);
+      checkLoopBody(impl, e.childAt(2), bodyScope, impl.loopEnv);
+      if (!wasVar) impl.loopEnv.vars.erase(name);
+      result = Ty(Ty::Unit);
+      break;
+    }
+    case ExprKind::List: {
+      // 元素类型由**第一个元素**定下来,后面的必须和它相容。
+      // 空列表 `[]` 没有第一个元素,所以它的类型带着 `elementUnknown` 出发,
+      // 等着上下文(签名、let 注解、另一侧的分支)把它补上。
+      if (e.children.empty()) {
+        result = Ty::emptyList();
+        break;
+      }
+      Ty elem = implInfer(impl, e.childAt(0), scope);
+      if (elem.isUnit()) {
+        throw impl.err(DiagCode::ListElementMismatch,
+                       "列表的第一个元素是 " + elem.displayName() + "（没有值），不能作为元素类型",
+                       e.line)
+            .withHint("Unit 表示「什么也没有」，一串「什么也没有」不能当值用");
+      }
+      for (size_t i = 1; i < e.children.size(); ++i) {
+        const Ty at = implInfer(impl, e.childAt(i), scope);
+        // 先出现的那一个说了算 —— 但只在不矛盾的时候。空列表元素
+        // (`[[], [1]]`)会让元素类型从「?"变成具体的,这时候要往前走一步。
+        if (!resultCompatible(at, elem)) {
+          throw impl.err(DiagCode::ListElementMismatch,
+                         "列表的第 1 个元素是 " + elem.displayName() + "，第 " +
+                             std::to_string(i + 1) + " 个是 " + at.displayName(),
+                         e.childAt(i).line)
+              .withHint("列表里所有元素要同一个类型；混合的东西请收进一个带字段的枚举");
+        }
+        if (elem.kind == Ty::List && elem.elementUnknown && at.kind == Ty::List &&
+            !at.elementUnknown) {
+          elem = at;
+        }
+      }
+      result = Ty::list(elem);
+      break;
+    }
+    case ExprKind::Template: {
+      // 插值只接受能变成文本的值。不做隐式 toString:枚举该打名字还是打编号
+      // 是一个语义选择,把它藏在字符串拼接里等于替读者做了这个选择。
+      for (Expr &child : e.children) {
+        const Ty t = implInfer(impl, child, scope);
+        if (t.kind != Ty::Text) {
+          throw impl.err(DiagCode::InterpNotText,
+                         "插值里这个值是 " + t.displayName() + "，拼不进文本", child.line)
+              .withHint("插值里只放 Text；数字要先用 let 转成文本，或者整段都写成字符串");
+        }
+      }
+      result = Ty(Ty::Text);
+      break;
+    }
+    case ExprKind::Proj: {
+      const Ty base = implInfer(impl, e.childAt(0), scope);
+      if (base.kind != Ty::Payload) {
+        throw impl.err(DiagCode::ProjNotStruct,
+                       base.displayName() + " 没有字段 " + e.text + " 可以取", e.line)
+            .withHint("字段投影只对带字段的变体有效；拆开变体请用 match");
+      }
+      const auto it = impl.variantInfo.find({base.enumName, base.variantName});
+      if (it == impl.variantInfo.end()) {
+        throw impl.err(DiagCode::ProjNotStruct,
+                       base.displayName() + " 没有字段 " + e.text, e.line);
+      }
+      const std::vector<Ty> &fields = it->second.fields;
+      const std::vector<std::string> &names = it->second.fieldNames;
+      size_t idx = fields.size();
+      for (size_t i = 0; i < names.size(); ++i) {
+        if (names[i] == e.text) {
+          idx = i;
+          break;
+        }
+      }
+      if (idx == fields.size()) {
+        throw impl.err(DiagCode::ProjNotStruct,
+                       base.displayName() + " 没有字段 " + e.text, e.line)
+            .withHint("检查字段名的拼写；字段名就是变体声明里括号内的名字");
+      }
+      // 字段的下标记在 `intValue` 上,发射时直接用 —— 免得到时候再查一遍名字表。
+      e.intValue = static_cast<long long>(idx);
+      result = fields[idx];
+      break;
+    }
+    case ExprKind::Ident: {
+      auto it = scope.find(e.text);
+      if (it != scope.end()) {
+        result = it->second;
+        break;
+      }
+      auto fn = impl.fnSig.find(e.text);
+      if (fn != impl.fnSig.end()) {
+        throw impl.err(DiagCode::IdentIsFunction,
+                       e.text + " 是一个函数（返回 " + fn->second.ret.displayName() +
+                           "），v0 不支持把函数当值用",
+                       e.line);
+      }
+      throw impl.err(DiagCode::UnknownName, "没有定义的名字 " + e.text, e.line);
+    }
+    case ExprKind::Closure: {
+      // 闭包体里的作用域 = 外层作用域 + 自己的参数。参数先压上去,重名就报 ——
+      // 闭包的参数遮蔽外层名字会让「这个 a 是哪个 a」变成要看嵌套深度才知道的事,
+      // 和 `let` 不许重名是同一条理由。
+      Scope inner = scope;
+      std::vector<Ty> ps;
+      for (const ParamLite &p : e.closureParams) {
+        if (scope.count(p.name)) {
+          throw impl.err(DiagCode::DuplicateName,
+                         "闭包的参数 " + p.name + " 和外层已有的名字重复", p.line)
+              .withHint("改一个名字：闭包里的参数和外面的 let、形参是两套作用域，但这里要求不重名");
+        }
+        Ty pt = impl.resolve(p.ty);
+        ps.push_back(pt);
+        inner[p.name] = std::move(pt);
+      }
+      const Ty body = implInfer(impl, e.childAt(0), inner);
+      // 捕获 = 体里用到的、外层有而参数里没有的名字(以及不是函数名)。
+      // 发射时要按这份清单建环境结构体,所以现在就得算出来。
+      std::vector<std::string> caps;
+      for (const auto &kv : inner) {
+        bool isParam = false;
+        for (const ParamLite &p : e.closureParams) {
+          if (p.name == kv.first) {
+            isParam = true;
+            break;
+          }
+        }
+        if (!isParam && scope.count(kv.first)) caps.push_back(kv.first);
+      }
+      e.captures = std::move(caps);
+      result = Ty::closure(std::move(ps), body);
+      break;
+    }
+    case ExprKind::Assign: {
+      // 赋值只改一个**已经存在的** `let` 绑定。三条规矩,每一条都对应一种
+      // 「读者会误以为自己在做什么」的情况:
+      auto it = scope.find(e.text);
+      if (it == scope.end()) {
+        if (impl.fnSig.count(e.text)) {
+          throw impl.err(DiagCode::AssignToUndefined,
+                         "不能给函数 " + e.text + " 赋值", e.line)
+              .withHint("函数名不是变量；要保存一个值请用 let");
+        }
+        throw impl.err(DiagCode::AssignToUndefined,
+                       "没有定义的名字 " + e.text + "，不能给它赋值", e.line)
+            .withHint("检查拼写；要新建一个变量请用 let");
+      }
+      // 形参不是变量,它是调用者传进来的值;`const` 是「不会变」的承诺。
+      // 两者都不可赋值,但原因不同,所以分开报:
+      //   - `const` 报了 T0409,读者才知道自己写的是 const 而不是 let;
+      //   - 其余(形参、捕获值)报 T0427。
+      if (impl.assignable.find(e.text) == impl.assignable.end()) {
+        if (impl.consts.count(e.text)) {
+          throw impl.err(DiagCode::ConstAssigned,
+                         "不能给 const 常量 " + e.text + " 赋值", e.line)
+              .withHint("真的需要可变就用 let；需要新值就再起一个 const（换名字）");
+        }
+        // 循环变量和形参都不能赋值,但读者要做的下一步不同:`i` 是 `for`
+        // 每轮绑好的下标,改它改不到循环本身。
+        if (impl.loopEnv.vars.count(e.text)) {
+          throw impl.err(DiagCode::AssignImmutable,
+                         "不能给循环变量 " + e.text + " 赋值", e.line)
+              .withHint("要跟着变就另起一个 let 下标：在体里 let j = i，改 j");
+        }
+        throw impl.err(DiagCode::AssignImmutable,
+                       "不能给 " + e.text + " 赋值：它是形参或者闭包捕获的值", e.line)
+            .withHint("先用 let 拷一份到本地名字，再改那个名字");
+      }
+      const Ty vt = implInfer(impl, e.childAt(0), scope);
+      if (!resultCompatible(vt, it->second)) {
+        throw impl.err(DiagCode::AssignTypeMismatch,
+                       e.text + " 的类型是 " + it->second.displayName() + "，赋给它的是 " +
+                           vt.displayName(),
+                       e.line)
+            .withHint("赋一个同类型的值；要换类型就用一个新的 let");
+      }
+      // 赋值的值是 Unit:它是一句话,不是一个结果。
+      result = Ty(Ty::Unit);
+      break;
+    }
+    case ExprKind::Unary: {
+      const Ty t = implInfer(impl, e.childAt(0), scope);
+      if (e.text == "-" && t.kind == Ty::Int) {
+        result = Ty(Ty::Int);
+      } else if (e.text == "not" && t.kind == Ty::Bool) {
+        result = Ty(Ty::Bool);
+      } else {
+        throw impl.err(DiagCode::UnaryNotApplicable,
+                       e.text + " 不能用在 " + t.displayName() + " 上", e.line);
+      }
+      break;
+    }
+    case ExprKind::Binary: {
+      const Ty lt = implInfer(impl, e.childAt(0), scope);
+      const Ty rt = implInfer(impl, e.childAt(1), scope);
+      std::optional<Ty> merged = binaryResult(e.text, lt, rt);
+      if (!merged.has_value()) {
+        throw impl.err(DiagCode::BinaryNotApplicable,
+                       e.text + " 不能用在 " + lt.displayName() + " 和 " + rt.displayName() +
+                           " 之间",
+                       e.line);
+      }
+      result = *merged;
+      break;
+    }
+    case ExprKind::Call: {
+      const Expr &callee = e.callee();
+      const size_t argc = e.argCount();
+      // `R.Ok(0)`:被调用者本身是一个变体路径,而不是函数名。
+      // 它必须排在「只能直接调用函数名」前面,否则构造函数永远进不来。
+      if (callee.kind == ExprKind::Field) {
+        const std::string enumName = callee.childAt(0).kind == ExprKind::Ident
+                                         ? callee.childAt(0).text
+                                         : std::string();
+        // 不是枚举的路径:让它继续往下走,由「只能直接调用函数名」报出来。
+        // 这里只管枚举里真实存在的变体。
+        if (!impl.enumNames.count(enumName)) break;
+        const auto it = impl.variantInfo.find({enumName, callee.text});
+        if (it == impl.variantInfo.end()) {
+          throw impl.err(DiagCode::UnknownVariant, enumName + " 没有变体 " + callee.text, e.line);
+        }
+        if (!it->second.hasFields) {
+          throw impl.err(DiagCode::VariantTakesNoArgs,
+                         enumName + "." + callee.text + " 没有字段，不能加括号", e.line)
+              .withHint("不带字段的变体直接写 " + enumName + "." + callee.text);
+        }
+        if (argc != it->second.fields.size()) {
+          throw impl.err(DiagCode::WrongArgCount,
+                         enumName + "." + callee.text + " 需要 " +
+                             std::to_string(it->second.fields.size()) + " 个字段，给了 " +
+                             std::to_string(argc) + " 个",
+                         e.line);
+        }
+        for (size_t i = 0; i < argc; ++i) {
+          const Ty at = implInfer(impl, e.argAt(i), scope);
+          if (!resultCompatible(at, it->second.fields[i])) {
+            throw impl.err(DiagCode::ArgTypeMismatch,
+                           enumName + "." + callee.text + " 的第 " + std::to_string(i + 1) +
+                               " 个字段应该是 " + it->second.fields[i].displayName() +
+                               "，给的是 " + at.displayName(),
+                           e.line);
+          }
+        }
+        result = Ty::payload(enumName, callee.text, it->second.fields);
+        break;
+      }
+      if (callee.kind == ExprKind::Ident) {
+        auto it = scope.find(callee.text);
+        // 作用域里有这个名字、而且它是闭包 —— 那就是「调用一个值」。
+        // 它必须排在「函数名」那条路之前,否则 `let f = |…|` 之后 f(3) 会
+        // 去全局函数表里找一个不存在的 f。
+        if (it != scope.end() && it->second.kind == Ty::Closure) {
+          const Ty sig = it->second;
+          if (argc != sig.params.size()) {
+            throw impl.err(DiagCode::WrongArgCount,
+                           callee.text + " 需要 " + std::to_string(sig.params.size()) +
+                               " 个参数，给了 " + std::to_string(argc) + " 个",
+                           e.line);
+          }
+          for (size_t i = 0; i < argc; ++i) {
+            const Ty at = implInfer(impl, e.argAt(i), scope);
+            const Ty &pt = sig.params[i];
+            if (!resultCompatible(at, pt)) {
+              throw impl.err(DiagCode::ArgTypeMismatch,
+                             callee.text + " 的第 " + std::to_string(i + 1) + " 个参数应该是 " +
+                                 pt.displayName() + "，给的是 " + at.displayName(),
+                             e.line);
+            }
+          }
+          result = sig.ret ? *sig.ret : Ty(Ty::Unit);
+          // 发射器要拿被调用者节点上的类型当签名(params / ret),
+          // 所以这里得**回到节点上**推断一次,而不是只摆弄局部变量 sig。
+          implInfer(impl, e.callee(), scope);
+          break;
+        }
+      }
+      if (callee.kind == ExprKind::Closure) {
+        // 立刻调用一个刚写出来的闭包:`(|x: Int| → x + 1)(2)`。
+        // 注意用非 const 的 e.callee() —— 推断要把类型写回闭包节点本身。
+        const Ty sig = implInfer(impl, e.callee(), scope);
+        if (argc != sig.params.size()) {
+          throw impl.err(DiagCode::WrongArgCount,
+                         "这个闭包需要 " + std::to_string(sig.params.size()) + " 个参数，给了 " +
+                             std::to_string(argc) + " 个",
+                         e.line);
+        }
+        for (size_t i = 0; i < argc; ++i) {
+          const Ty at = implInfer(impl, e.argAt(i), scope);
+          if (!resultCompatible(at, sig.params[i])) {
+            throw impl.err(DiagCode::ArgTypeMismatch,
+                           "这个闭包的第 " + std::to_string(i + 1) + " 个参数应该是 " +
+                               sig.params[i].displayName() + "，给的是 " + at.displayName(),
+                           e.line);
+          }
+        }
+        result = sig.ret ? *sig.ret : Ty(Ty::Unit);
+        break;
+      }
+      if (callee.kind != ExprKind::Ident) {
+        throw impl.err(DiagCode::CallMustBeNamed,
+                       "只能直接调用函数名，或者作用域里的一个闭包值", e.line);
+      }
+      const std::string &name = callee.text;
+
+      if (name == "len" || name == "list_get" || name == "list_append") {
+        const size_t expected = name == "len" ? 1 : name == "list_get" ? 3 : 2;
+        if (argc != expected)
+          throw impl.err(DiagCode::WrongArgCount, name + " 参数数量错误", e.line);
+        Ty list = implInfer(impl, e.argAt(0), scope);
+        if (name == "len" && list.kind == Ty::Collection) {
+          result = Ty(Ty::Int);
+          break;
+        }
+        if (list.kind != Ty::List)
+          throw impl.err(DiagCode::ArgTypeMismatch, name + " 需要 List", e.line);
+        if (name == "len") { result = Ty(Ty::Int); break; }
+        if (name == "list_get" && implInfer(impl, e.argAt(1), scope).kind != Ty::Int)
+          throw impl.err(DiagCode::ArgTypeMismatch, "列表下标需要 Int", e.line);
+        Ty value = implInfer(impl, e.argAt(expected - 1), scope);
+        if (value.isUnit())
+          throw impl.err(DiagCode::ArgTypeMismatch, "列表操作需要有值的元素", e.line);
+        if (!list.elementUnknown && list.element && !resultCompatible(value, *list.element))
+          throw impl.err(DiagCode::ArgTypeMismatch, "列表元素类型不匹配", e.line);
+        // Resolve [] from its fallback/appended value for safe element loads.
+        if (list.elementUnknown) e.argAt(0).ty = Ty::list(value);
+        result = name == "list_get" ? value : Ty::list(value);
+        break;
+      }
+      if (const auto *builtin = collectionBuiltin(name)) {
+        if (argc != static_cast<size_t>(builtin->argc))
+          throw impl.err(DiagCode::WrongArgCount, name + " 参数数量错误", e.line);
+        std::vector<Ty> args;
+        for (size_t i = 0; i < argc; ++i) args.push_back(implInfer(impl, e.argAt(i), scope));
+        if (builtin->action == 'n' || builtin->action == 'e') {
+          for (const auto &a : args)
+            if (a.kind != Ty::Int && a.kind != Ty::Bool && a.kind != Ty::Text)
+              throw impl.err(DiagCode::ArgTypeMismatch, "集合目前仅支持 Int、Bool、Text", e.line);
+          result = Ty::collection(builtin->type, args);
+          break;
+        }
+        const Ty &collection = args[0];
+        if (collection.kind != Ty::Collection || collection.enumName != builtin->type)
+          throw impl.err(DiagCode::ArgTypeMismatch, name + " 需要 " + builtin->type, e.line);
+        auto require = [&](size_t i, const Ty &expected) {
+          if (args[i] != expected)
+            throw impl.err(DiagCode::ArgTypeMismatch, name + " 参数类型不匹配", e.line);
+        };
+        const Ty &key = collection.fields[0];
+        const Ty &value = collection.fields.back();
+        if (builtin->action == 'r') {
+          if (builtin->argc == 3) require(1, builtin->kind == 0 ? key : Ty(Ty::Int));
+          require(argc - 1, value);
+          result = value;
+        } else {
+          require(1, key);
+          if (argc == 3) require(2, builtin->kind == 0 ? value : key);
+          result = builtin->action == 'w' ? Ty(Ty::Unit) : Ty(builtin->op == 2 ? Ty::Int : Ty::Bool);
+        }
+        break;
+      }
+      if (name == "println") {
+        for (size_t i = 0; i < argc; ++i) implInfer(impl, e.argAt(i), scope);
+        result = Ty(Ty::Unit);
+        break;
+      }
+      // Ok / Err:Result 的构造。`Ok(3)` 的类型是「成功支是 Int,失败支还不知道」的
+      // 半成品 —— 用 Result<Int, Int> 表示,靠 `resultTag` 区分是哪一支,
+      // 真正的 B 由上下文(签名)去比。
+      if (name == "Ok" || name == "Err") {
+        if (argc != 1) {
+          throw impl.err(DiagCode::WrongArgCount,
+                         name + " 需要 1 个参数，给了 " + std::to_string(argc) + " 个", e.line);
+        }
+        const Ty inner = implInfer(impl, e.argAt(0), scope);
+        e.resultTag = name == "Ok" ? 1 : -1;
+        result = Ty::result(inner, inner);
+        break;
+      }
+      auto fn = impl.fnSig.find(name);
+      if (fn == impl.fnSig.end()) {
+        throw impl.err(DiagCode::UnknownFunction, "没有定义的函数 " + name, e.line);
+      }
+      const std::vector<Ty> &params = fn->second.params;
+      if (argc > params.size()) {
+        throw impl.err(DiagCode::WrongArgCount,
+                       name + " 需要 " + std::to_string(params.size()) + " 个参数，给了 " +
+                           std::to_string(argc) + " 个",
+                       e.line);
+      }
+      for (size_t i = 0; i < argc; ++i) {
+        const Ty at = implInfer(impl, e.argAt(i), scope);
+        const Ty &pt = params[i];
+        // Result 的实参按「标签 + 值」比:Ok(3) 能喂给 Result<Int, E>。
+        if (!resultCompatible(at, pt)) {
+          throw impl.err(DiagCode::ArgTypeMismatch,
+                         name + " 的第 " + std::to_string(i + 1) + " 个参数应该是 " +
+                             pt.displayName() + "，给的是 " + at.displayName(),
+                         e.line);
+        }
+      }
+      result = fn->second.ret;
+      break;
+    }
+    case ExprKind::Field: {
+      const Expr &target = e.childAt(0);
+      if (target.kind != ExprKind::Ident) {
+        throw impl.err(DiagCode::VariantPathExpected, "只有 枚举.变体 这种写法合法", e.line);
+      }
+      const std::string &enumName = target.text;
+      if (!impl.enumNames.count(enumName)) {
+        throw impl.err(DiagCode::UnknownTypeName, "没有定义的类型名 " + enumName, e.line);
+      }
+      if (!impl.variants.contains(enumName, e.text)) {
+        throw impl.err(DiagCode::UnknownVariant, enumName + " 没有变体 " + e.text, e.line);
+      }
+      const auto it = impl.variantInfo.find({enumName, e.text});
+      if (it != impl.variantInfo.end() && it->second.hasFields) {
+        throw impl.err(DiagCode::VariantNeedsArgs,
+                       enumName + "." + e.text + " 有 " +
+                           std::to_string(it->second.fields.size()) + " 个字段，得写成调用",
+                       e.line)
+            .withHint("写成 " + enumName + "." + e.text + "(字段…)");
+      }
+      // 没有字段的变体:它就是一个编号,和 `-> E` 里的 Variant 是同一种类型。
+      result = Ty::variant(enumName, e.text);
+      break;
+    }
+    case ExprKind::When: {
+      // 表达式位置的 `when`:每个分支产出一个值,所有分支的值必须相容,
+      // 而且必须以 `otherwise` 收尾(T0439)。最后一条 `otherwise` 是兜底,
+      // 所以「这个值可能什么都没匹配上」这件事根本不存在 —— 这正是
+      // 它和函数体的分支表(允许没有 otherwise)的区别。
+      if (e.whenArms.empty() || !e.whenArms.back().isOtherwise) {
+        throw impl.err(DiagCode::IfWithoutElse,
+                       "when 表达式没有 otherwise，可能一个分支都匹配不上", e.line)
+            .withHint("补一条 otherwise → 值；或者改用函数体的 when/otherwise 分支表");
+      }
+      Ty merged = Ty(Ty::Unit);
+      bool first = true;
+      for (size_t i = 0; i < e.whenArms.size(); ++i) {
+        const Expr::WhenArm &arm = e.whenArms[i];
+        Expr &condExpr = e.children[2 * i];
+        Expr &bodyExpr = e.children[2 * i + 1];
+        if (!arm.isOtherwise) {
+          const Ty ct = implInfer(impl, condExpr, scope);
+          if (ct.kind != Ty::Bool) {
+            throw impl.err(DiagCode::WhenNotBool,
+                           "when 的条件是 " + ct.displayName() + "，不是 Bool", arm.line);
+          }
+        }
+        const Ty bt = implInfer(impl, bodyExpr, scope);
+        if (first) {
+          merged = bt;
+          first = false;
+          continue;
+        }
+        std::optional<Ty> ok = mergeBranches(merged, bt);
+        if (!ok.has_value()) {
+          throw impl.err(DiagCode::BranchTypeMismatch,
+                         "when 的分支类型不一致：" + merged.displayName() + " 和 " +
+                             bt.displayName(),
+                         bodyExpr.line)
+              .withHint("所有分支要产出同一种类型的值");
+        }
+        merged = *ok;
+      }
+      result = merged;
+      break;
+    }
+    case ExprKind::Match: {
+      const Ty subjTy = implInfer(impl, e.childAt(0), scope);
+      if (subjTy.kind != Ty::Variant && subjTy.kind != Ty::Payload) {
+        throw impl.err(DiagCode::MatchNotEnum,
+                       "match 的值是 " + subjTy.displayName() + "，不是枚举", e.line)
+            .withHint("match 用来拆开枚举变体；比较标量请用 when x == 1 → …");
+      }
+      const std::string &enumName = subjTy.enumName;
+
+      // 分支的合法性:变体属于这个枚举、字段个数对得上、没有重复分支。
+      std::set<std::string> seen;
+      bool hasOtherwise = false;
+      std::vector<const MatchArm *> ordered;
+      for (const MatchArm &arm : e.matchArms) {
+        if (arm.isOtherwise) {
+          hasOtherwise = true;
+          continue;
+        }
+        if (arm.enumName != enumName) {
+          throw impl.err(DiagCode::MatchVariantMismatch,
+                         "分支写的是 " + arm.enumName + "." + arm.variant + "，而被匹配的值是 " +
+                             enumName,
+                         arm.line)
+              .withHint("分支左边的枚举名要和被匹配的值的类型一致");
+        }
+        if (!impl.variants.contains(enumName, arm.variant)) {
+          throw impl.err(DiagCode::UnknownVariant, enumName + " 没有变体 " + arm.variant,
+                         arm.line);
+        }
+        if (!seen.insert(arm.variant).second) {
+          throw impl.err(DiagCode::MatchRepeatedVariant,
+                         enumName + "." + arm.variant + " 在 match 里出现了两次", arm.line)
+              .withHint("第二条永远走不到；删掉它，或者把两条的意图合并");
+        }
+        const auto vi = impl.variantInfo.find({enumName, arm.variant});
+        const size_t want = vi == impl.variantInfo.end() ? 0 : vi->second.fields.size();
+        if (arm.binders.size() != want) {
+          throw impl.err(DiagCode::MatchBinderArity,
+                         enumName + "." + arm.variant + " 有 " + std::to_string(want) +
+                             " 个字段，这里绑定了 " + std::to_string(arm.binders.size()) + " 个",
+                         arm.line)
+              .withHint("按变体声明里的字段个数写绑定；不想用的那一位写 _");
+        }
+        ordered.push_back(&arm);
+      }
+
+      // 穷尽性:要么每一支都写,要么以 otherwise 收尾。
+      if (!hasOtherwise) {
+        std::string missing;
+        for (const VariantDecl &v : impl.enumVariants(enumName)) {
+          if (seen.count(v.name)) continue;
+          if (!missing.empty()) missing += "、";
+          missing += enumName + "." + v.name;
+        }
+        if (!missing.empty()) {
+          throw impl.err(DiagCode::MatchNotExhaustive,
+                         "match 漏了 " + missing + "，而且没有 otherwise", e.line)
+              .withHint("补上缺的变体，或者在最后写一条 otherwise → …");
+        }
+      }
+
+      // 分支体的类型。绑定名只在它自己那一条分支里可见。
+      Ty merged = Ty(Ty::Unit);
+      bool first = true;
+      for (size_t ai = 0; ai < e.matchArms.size(); ++ai) {
+        const MatchArm &arm = e.matchArms[ai];
+        Expr &bodyExpr = e.children[1 + ai];
+        Scope inner = scope;
+        if (!arm.isOtherwise) {
+          const auto vi = impl.variantInfo.find({enumName, arm.variant});
+          if (vi != impl.variantInfo.end()) {
+            for (size_t i = 0; i < arm.binders.size(); ++i) {
+              // `_` 是「这一位我不要」的写法:不建立任何名字,
+              // 否则 `_` 会互相覆盖,而它本来就不该有身份。
+              if (arm.binders[i] == "_") continue;
+              if (inner.count(arm.binders[i])) {
+                throw impl.err(DiagCode::DuplicateName,
+                               "match 绑定的名字 " + arm.binders[i] + " 和外层已有的名字重复",
+                               arm.line)
+                    .withHint("改一个名字：分支里的绑定和外面的 let、形参要求不重名");
+              }
+              inner[arm.binders[i]] = vi->second.fields[i];
+            }
+          }
+        }
+        const Ty bt = implInfer(impl, bodyExpr, inner);
+        if (first) {
+          merged = bt;
+          first = false;
+          continue;
+        }
+        std::optional<Ty> ok = mergeBranches(merged, bt);
+        if (!ok.has_value()) {
+          throw impl.err(DiagCode::BranchTypeMismatch,
+                         "match 的分支类型不一致：" + merged.displayName() + " 和 " +
+                             bt.displayName(),
+                         bodyExpr.line)
+              .withHint("所有分支要产出同一种类型的值");
+        }
+        merged = *ok;
+      }
+      result = merged;
+      break;
+    }
+  }
+  e.ty = result;
+  e.hasTy = true;
+  return result;
+}
+
+Ty Impl::infer(Expr &e, const Scope &scope) { return implInfer(*this, e, scope); }
+
+}  // namespace
+
+/* ---------- 变体编号 ---------- */
+
+Variants Variants::fromProgram(const Program &program) {
+  Variants v;
+  for (const Decl &d : program.decls) {
+    if (d.kind != Decl::Enum) continue;
+    for (const VariantDecl &var : d.en.variants) v.intern(d.en.name, var.name);
+  }
+  return v;
+}
+
+std::optional<long long> Variants::indexOf(const std::string &enumName,
+                                          const std::string &variant) const {
+  auto it = index_.find(Key{enumName, variant});
+  if (it == index_.end()) return std::nullopt;
+  return it->second;
+}
+
+bool Variants::contains(const std::string &enumName, const std::string &variant) const {
+  return index_.count(Key{enumName, variant}) > 0;
+}
+
+long long Variants::intern(const std::string &enumName, const std::string &variant) {
+  Key key{enumName, variant};
+  auto it = index_.find(key);
+  if (it != index_.end()) return it->second;
+  const long long n = static_cast<long long>(order_.size());
+  order_.push_back(key);
+  index_.insert({key, n});
+  return n;
+}
+
+/* ---------- 合并与相容 ---------- */
+
+std::optional<Ty> thesis::mergeResultBranches(const Ty &a, const Ty &b) {
+  if (a == b) return a;
+  const bool aInt = a.kind == Ty::Int, bInt = b.kind == Ty::Int;
+  const bool aVar = a.kind == Ty::Variant, bVar = b.kind == Ty::Variant;
+  const bool aBool = a.kind == Ty::Bool, bBool = b.kind == Ty::Bool;
+  // 变体和 Bool 都能放进 Int 的表示里;Text 和数字不行(指针和整数混在一起
+  // 就是把类型系统骗过去),所以明确报错,而不是悄悄按 ptr 处理。
+  if ((aInt && bVar) || (aVar && bInt)) return Ty(Ty::Int);
+  if ((aInt && bBool) || (aBool && bInt)) return Ty(Ty::Int);
+  if (aVar && bVar) return Ty(Ty::Int);
+  return std::nullopt;
+}
+
+bool thesis::tyMatches(const Ty &a, const Ty &b) {
+  if (a == b) return true;
+  if (a.kind == Ty::Variant && b.kind == Ty::Variant) return a.enumName == b.enumName;
+  if (a.kind == Ty::Payload && b.kind == Ty::Payload) {
+    return a.enumName == b.enumName && a.variantName == b.variantName;
+  }
+  // 声明 `-> R` 只知道枚举,不知道是哪个变体 —— 带字段的变体也算这个枚举的一支。
+  if (a.kind == Ty::Variant && b.kind == Ty::Payload) {
+    return !a.enumName.empty() && a.enumName == b.enumName;
+  }
+  if (a.kind == Ty::Payload && b.kind == Ty::Variant) {
+    return !b.enumName.empty() && a.enumName == b.enumName;
+  }
+  return false;
+}
+
+bool thesis::resultTagOf(const Expr &e, bool &isOk) {
+  if (e.kind != ExprKind::Call || e.resultTag == 0) return false;
+  isOk = e.resultTag > 0;
+  return true;
+}
+
+/// 推断入口。顺序有讲究:枚举编号 → 变体形状 → 函数签名 → 函数体,
+/// 因为后面的每一步都会引用前面那一步建好的表。
+Typed thesis::inferTypes(Program &program, bool requireExhaustive) {
+  Impl impl(program, requireExhaustive);
+  Typed typed;
+
+  // 1. 先收集枚举变体编号,表达式里可能会引用
+  for (size_t i = 0; i < program.decls.size(); ++i) {
+    const Decl &d = program.decls[i];
+    if (d.kind != Decl::Enum) continue;
+    impl.enumNames.insert({d.en.name, i});
+    for (const VariantDecl &v : d.en.variants) impl.variants.intern(d.en.name, v.name);
+  }
+
+  // 2. 枚举变体的形状(带不带字段、字段什么类型)要在检查前就位。
+  for (const Decl &d : program.decls) {
+    if (d.kind != Decl::Enum) continue;
+    for (const VariantDecl &v : d.en.variants) {
+      VariantInfo info;
+      info.hasFields = !v.params.empty();
+      for (const Param &p : v.params) {
+        info.fields.push_back(impl.resolve(p.ty));
+        info.fieldNames.push_back(p.name);
+      }
+      impl.variantInfo.insert({{d.en.name, v.name}, info});
+    }
+  }
+
+  // 函数签名:按名字索引,顺手记住它在 decls 里的位置。
+  for (size_t i = 0; i < program.decls.size(); ++i) {
+    const Decl &d = program.decls[i];
+    if (d.kind != Decl::Fn) continue;
+    const FnDecl &f = d.fn;
+    FnSig sig;
+    sig.ret = f.hasRet ? impl.resolve(f.ret) : Ty(Ty::Unit);
+    for (const Param &p : f.params) sig.params.push_back(impl.resolve(p.ty));
+    impl.fnSig.insert({f.name, sig});
+    typed.fnRet.insert({i, sig.ret});
+    typed.fnParams.insert({i, sig.params});
+  }
+
+  // 3.5 顶层 `const`:按声明顺序推,后面的常量看得见前面的。
+  //
+  // 为什么不是两轮(先声明后推断):`const a = b` 写在 `const b = 1` 前面就不该看得见 `b`。
+  // 「声明顺序就是求值顺序」和 `let` 完全一致,也让「读第 N 行时有哪些名字」这个问题
+  // 有一个只看文本的答案。
+  for (const Decl &d : program.decls) {
+    if (d.kind != Decl::Const) continue;
+    const ConstDecl &c = d.co;
+    if (impl.globals.count(c.name) || impl.fnSig.count(c.name) || impl.enumNames.count(c.name)) {
+      throw impl.err(DiagCode::DuplicateName,
+                     "顶层名字 " + c.name + " 和文件里已有的名字重复", c.line)
+          .withHint("改一个名字:函数、枚举和顶层常量共用一张顶层名字表");
+    }
+    // 初值能看见**前面已经声明过的**顶层常量。这就是「声明顺序就是求值顺序」:
+    // `const a = b` 写在 `const b = 1` 前面会报「没有定义的名字 b」,
+    // 而不是延迟解析到后面那个 —— 和 `let` 完全一致。
+    Scope visible = impl.globals;
+    const Ty vt = implInfer(impl, const_cast<Expr &>(c.value), visible);
+    if (vt.isUnit()) {
+      throw impl.err(DiagCode::LetValueIsUnit,
+                     "const " + c.name + " 的初值没有类型（Unit），绑不住", c.line)
+          .withHint("绑一个有值的表达式，比如一个数字、一段文本或者一次调用");
+    }
+    if (c.hasAnno) {
+      const Ty at = impl.resolve(c.anno);
+      if (!resultCompatible(vt, at)) {
+        throw impl.err(DiagCode::AssignTypeMismatch,
+                       c.name + " 的注解是 " + at.displayName() + "，初值却是 " +
+                           vt.displayName(),
+                       c.line)
+            .withHint("注解可以不写；写了就要和推断出来的类型一致");
+      }
+    }
+    impl.globals.insert({c.name, vt});
+  }
+
+  // 4. 函数体(需要非 const 才能把类型写回节点)
+  for (Decl &d : program.decls) {
+    if (d.kind != Decl::Fn) continue;
+    // 循环深度是**函数内**的状态:上一个函数停在循环里(解析出错时才会)
+    // 不能影响下一个函数,否则 `break` 会在一个没有循环的函数里悄悄通过。
+    impl.loopEnv.depth = 0;
+    impl.checkFn(d.fn);
+  }
+
+  typed.variants = impl.variants;
+  return typed;
+}
+
+}  // namespace thesis

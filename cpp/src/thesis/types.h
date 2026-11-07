@@ -1,0 +1,85 @@
+// 类型推断:把每个表达式钉到一个机器类型。
+//
+// 解释器可以让值自己知道类型,编译到 LLVM 不行:每条指令的位宽必须固定。
+// 所以在发射之前先推一遍。
+//
+// | thesis 类型 | LLVM 表示 |
+// |---|---|
+// | Unit | 不产生值 |
+// | Int | i64 |
+// | Bool | i1 |
+// | Text | ptr(NUL 结尾) |
+// | 枚举变体 E.V | i64,每个变体一个全局唯一编号 |
+// | 带字段的变体 E.V(f: Int) | { i64, … }:编号 + 字段 |
+// | Result<A, B> | A、B 同表示就用它,否则 { i8, i64 } |
+//
+// v0.1 的一处结构性变化:**Result 不再被抹掉**。它作为独立类型活到检查层,
+// 所以 `when` 能验证「成功/失败两支都处理了」,推断也能对分支做真正的相容判断
+// (`Result<Int, E>` 不能当 `Int` 用,反过来也不行)。
+//
+// 保持不变的一条:带字段的变体在 `when` 里没法解构(v0.1 还没有 `match`),
+// 所以它们只能当值传来传去;要读字段得等 `match`。
+#pragma once
+
+#include <map>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "thesis/ast.h"
+#include "thesis/ty.h"
+
+namespace thesis {
+
+/// 变体编号表:(枚举, 变体) 到全局编号,从 0 开始,顺序就是声明顺序。
+///
+/// 单独拿出来是因为 `check` 之外的命令(比如 `test` 拼期望值)也要同一套编号,
+/// 两边各算一次就必须保证顺序一致,所以只有这一处实现。
+class Variants {
+ public:
+  static Variants fromProgram(const Program &program);
+
+  std::optional<long long> indexOf(const std::string &enumName,
+                                   const std::string &variant) const;
+  bool contains(const std::string &enumName, const std::string &variant) const;
+  const std::vector<std::pair<std::string, std::string>> &all() const { return order_; }
+
+  /// 登记一个变体,返回它的编号(已登记过就返回原编号)。
+  long long intern(const std::string &enumName, const std::string &variant);
+
+ private:
+  using Key = std::pair<std::string, std::string>;
+  std::vector<Key> order_;
+  std::map<Key, long long> index_;
+};
+
+/// 推断结果:可以拿去发 IR 的信息。表达式自身的类型直接写在 AST 节点里。
+struct Typed {
+  std::map<size_t, Ty> fnRet;
+  std::map<size_t, std::vector<Ty>> fnParams;
+  Variants variants;
+};
+
+/// 推断并把结果写回 AST 节点;推不出来就抛 `ThesisError`。
+///
+/// `requireExhaustive` 打开时会额外检查:返回 `Result` 的函数,它的 `when`
+/// 分支必须同时给出 `Ok` 和 `Err`(或者用 `otherwise` 兜底)。默认关,
+/// 因为现有样例里 `Result` 被当成「整数或错误编号」直接写在 `example` 里,
+/// 打开会把它们判错。`check` 会用打开的那一次。
+Typed inferTypes(Program &program, bool requireExhaustive = false);
+
+/// 两个 Result 分支合并成一个表示;合不了返回 nullopt。
+std::optional<Ty> mergeResultBranches(const Ty &a, const Ty &b);
+
+/// 两个类型是否相容。除了 `==`,同一枚举的不同变体也算相容
+/// (声明 `-> E` 只知道枚举,不知道是哪个变体)。
+///
+/// v0.1 删掉了「Int 和变体算相容」这一条:Result 现在是独立类型,
+/// 变体编号不再冒充 Int。
+bool tyMatches(const Ty &a, const Ty &b);
+
+/// 判断一个表达式是不是 `Ok(x)` / `Err(x)`。类型层用它给 Result 标分支。
+bool resultTagOf(const Expr &e, bool &isOk);
+
+}  // namespace thesis

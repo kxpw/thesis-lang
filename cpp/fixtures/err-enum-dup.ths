@@ -1,0 +1,9 @@
+# error: 同一个枚举里变体名必须唯一
+
+enum E
+  A
+  A
+
+fn f() -> Int
+  intent "枚举重复。"
+  otherwise → 1

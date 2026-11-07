@@ -1,0 +1,5 @@
+import err_import_cycle
+
+fn b() -> Int
+  intent "环的另一半"
+  otherwise → 2

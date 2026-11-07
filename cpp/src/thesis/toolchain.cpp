@@ -1,0 +1,371 @@
+#include "thesis/toolchain.h"
+
+#include <cstdlib>
+#include <string>
+#include <vector>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
+#include "thesis/error.h"
+
+namespace thesis {
+
+namespace {
+
+const char *exeSuffix() {
+#ifdef _WIN32
+  return ".exe";
+#else
+  return "";
+#endif
+}
+
+#ifdef _WIN32
+/// MSVCRT 的命令行切分规则:参数里的反斜杠紧邻引号(含结尾)时要加倍。
+/// 直接把带空格的路径原样拼进去,`C:\Users\some user\...` 会当场碎成两个参数。
+std::string quoteArg(const std::string &s) {
+  if (!s.empty() && s.find_first_of(" \t\"") == std::string::npos) return s;
+  std::string out = "\"";
+  size_t slashes = 0;
+  for (char c : s) {
+    if (c == '\\') {
+      ++slashes;
+      continue;
+    }
+    if (c == '"') {
+      out.append(slashes * 2 + 1, '\\');
+      out.push_back('"');
+    } else {
+      out.append(slashes, '\\');
+      out.push_back(c);
+    }
+    slashes = 0;
+  }
+  out.append(slashes * 2, '\\');
+  out.push_back('"');
+  return out;
+}
+#endif
+
+std::vector<std::string> pathDirs() {
+  std::vector<std::string> dirs;
+  const char *raw = std::getenv("PATH");
+  if (raw == nullptr) return dirs;
+  std::string path(raw);
+#ifdef _WIN32
+  const char sep = ';';
+#else
+  const char sep = ':';
+#endif
+  size_t pos = 0;
+  while (pos <= path.size()) {
+    size_t next = path.find(sep, pos);
+    std::string piece =
+        next == std::string::npos ? path.substr(pos) : path.substr(pos, next - pos);
+    if (!piece.empty()) dirs.push_back(piece);
+    if (next == std::string::npos) break;
+    pos = next + 1;
+  }
+  return dirs;
+}
+
+std::vector<std::string> commonDirs() {
+  std::vector<std::string> out;
+#ifdef _WIN32
+  out.push_back("C:\\Program Files\\LLVM\\bin");
+  out.push_back("C:\\Program Files (x86)\\LLVM\\bin");
+  if (const char *local = std::getenv("LOCALAPPDATA")) {
+    out.push_back(std::string(local) + "\\Programs\\LLVM\\bin");
+  }
+#else
+  out.push_back("/usr/bin");
+  out.push_back("/usr/local/bin");
+  out.push_back("/opt/homebrew/opt/llvm/bin");
+  out.push_back("/usr/local/opt/llvm/bin");
+#endif
+  return out;
+}
+
+bool isRegularFile(const std::string &p) {
+#ifdef _WIN32
+  DWORD attr = GetFileAttributesA(p.c_str());
+  return attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY);
+#else
+  struct stat st;
+  return ::stat(p.c_str(), &st) == 0 && S_ISREG(st.st_mode);
+#endif
+}
+
+std::string locate(const std::string &base) {
+  const std::string name = base + exeSuffix();
+
+  if (const char *dir = std::getenv("THESIS_LLVM_BIN")) {
+    std::string p = std::string(dir) + "/" + name;
+    if (isRegularFile(p)) return p;
+  }
+  for (const std::string &d : pathDirs()) {
+    std::string p = d + "/" + name;
+    if (isRegularFile(p)) return p;
+  }
+  for (const std::string &d : commonDirs()) {
+    std::string p = d + "/" + name;
+    if (isRegularFile(p)) return p;
+  }
+  return std::string();
+}
+
+std::string trimmed(const std::string &s) {
+  size_t b = s.find_first_not_of(" \t\r\n");
+  if (b == std::string::npos) return std::string();
+  size_t e = s.find_last_not_of(" \t\r\n");
+  return s.substr(b, e - b + 1);
+}
+
+}  // namespace
+
+Toolchain Toolchain::find() {
+  std::string clang = locate("clang");
+  if (clang.empty()) {
+    throw ThesisError(
+        "找不到 clang。thesis 的后端需要 LLVM 工具链来链接可执行文件。\n"
+        "\n"
+        "安装方式（任选一种）：\n"
+        "   Windows  scoop install llvm\n"
+        "   macOS    brew install llvm\n"
+        "   Ubuntu   sudo apt install llvm clang\n"
+        "\n"
+        "装完之后把 LLVM 的 bin 目录加进 PATH，或者设 THESIS_LLVM_BIN 指向它。");
+  }
+  Toolchain tc;
+  tc.clang = clang;
+  return tc;
+}
+
+void Toolchain::link(const std::string &objPath, const std::string &exePath) const {
+  std::vector<std::string> args = {"-o", exePath, objPath};
+#ifdef THESIS_COLLECTIONS_RUNTIME
+  args.push_back(THESIS_COLLECTIONS_RUNTIME);
+#if defined(__APPLE__)
+  args.push_back("-lc++");
+#elif !defined(_WIN32)
+  args.push_back("-lstdc++");
+#endif
+#endif
+  ProcResult r = captureProcess(clang, args);
+  if (r.code != 0) {
+    throw ThesisError("链接失败:\n" + trimmed(r.stderrText));
+  }
+}
+
+long currentProcessId() {
+#ifdef _WIN32
+  return static_cast<long>(GetCurrentProcessId());
+#else
+  return static_cast<long>(::getpid());
+#endif
+}
+
+/* ---------- 子进程 ---------- */
+
+#ifdef _WIN32
+
+namespace {
+
+/// 非阻塞地把句柄里已有的字节取走。
+/// 返回 false 表示写端已关闭且缓冲区空了(读到了 EOF)。
+bool drain(HANDLE h, std::string &sink, bool &gotData) {
+  gotData = false;
+  for (;;) {
+    DWORD available = 0;
+    if (!PeekNamedPipe(h, nullptr, 0, nullptr, &available, nullptr)) {
+      // 不是管道(比如子进程根本没用它),或者已经断了
+      return false;
+    }
+    if (available == 0) return true;  // 还没 EOF,只是暂时没数据
+    std::string buf(available, '\0');
+    DWORD read = 0;
+    if (!ReadFile(h, buf.data(), available, &read, nullptr) || read == 0) {
+      return read != 0;
+    }
+    buf.resize(read);
+    sink += buf;
+    gotData = true;
+  }
+}
+
+}  // namespace
+
+ProcResult captureProcess(const std::string &exe, const std::vector<std::string> &args) {
+  ProcResult result;
+  SECURITY_ATTRIBUTES sa{};
+  sa.nLength = sizeof(sa);
+  sa.bInheritHandle = TRUE;
+
+  HANDLE outR = nullptr, outW = nullptr, errR = nullptr, errW = nullptr;
+  if (!CreatePipe(&outR, &outW, &sa, 0) || !CreatePipe(&errR, &errW, &sa, 0)) {
+    return result;
+  }
+  SetHandleInformation(outR, HANDLE_FLAG_INHERIT, 0);
+  SetHandleInformation(errR, HANDLE_FLAG_INHERIT, 0);
+
+  std::string cmd = quoteArg(exe);
+  for (const std::string &a : args) cmd += " " + quoteArg(a);
+
+  STARTUPINFOA si{};
+  si.cb = sizeof(si);
+  si.dwFlags = STARTF_USESTDHANDLES;
+  si.hStdOutput = outW;
+  si.hStdError = errW;
+  si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+
+  PROCESS_INFORMATION pi{};
+  std::vector<char> mutableCmd(cmd.begin(), cmd.end());
+  mutableCmd.push_back('\0');
+
+  BOOL ok = CreateProcessA(nullptr, mutableCmd.data(), nullptr, nullptr, TRUE, 0, nullptr,
+                           nullptr, &si, &pi);
+  CloseHandle(outW);
+  CloseHandle(errW);
+  if (!ok) {
+    CloseHandle(outR);
+    CloseHandle(errR);
+    result.code = -1;
+    return result;
+  }
+
+  // 两条管道轮流排空:先读空 stdout 再等 EOF 的话,子进程可能正卡在写满的
+  // stderr 上,而我们已经卡在读 stdout 上。
+  bool outAlive = true, errAlive = true;
+  while (outAlive || errAlive) {
+    bool gotOut = false, gotErr = false;
+    if (outAlive) outAlive = drain(outR, result.stdoutText, gotOut);
+    if (errAlive) errAlive = drain(errR, result.stderrText, gotErr);
+    if (!outAlive && !errAlive) break;
+    if (!gotOut && !gotErr) Sleep(1);
+  }
+
+  WaitForSingleObject(pi.hProcess, INFINITE);
+  DWORD code = 1;
+  GetExitCodeProcess(pi.hProcess, &code);
+  result.code = static_cast<int>(code);
+  CloseHandle(pi.hProcess);
+  CloseHandle(pi.hThread);
+  CloseHandle(outR);
+  CloseHandle(errR);
+  return result;
+}
+
+int inheritProcess(const std::string &exe, const std::vector<std::string> &args) {
+  std::string cmd = quoteArg(exe);
+  for (const std::string &a : args) cmd += " " + quoteArg(a);
+  std::vector<char> mutableCmd(cmd.begin(), cmd.end());
+  mutableCmd.push_back('\0');
+
+  STARTUPINFOA si{};
+  si.cb = sizeof(si);
+  PROCESS_INFORMATION pi{};
+  // 不设 STARTF_USESTDHANDLES:子进程直接继承我们的三个标准句柄,
+  // 输出到终端的顺序、缓冲行为和原生程序一致。
+  if (!CreateProcessA(nullptr, mutableCmd.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr,
+                      &si, &pi)) {
+    return 1;
+  }
+  WaitForSingleObject(pi.hProcess, INFINITE);
+  DWORD code = 1;
+  GetExitCodeProcess(pi.hProcess, &code);
+  CloseHandle(pi.hProcess);
+  CloseHandle(pi.hThread);
+  return static_cast<int>(code);
+}
+
+#else  // POSIX
+
+ProcResult captureProcess(const std::string &exe, const std::vector<std::string> &args) {
+  ProcResult result;
+  int outFd[2], errFd[2];
+  if (pipe(outFd) != 0 || pipe(errFd) != 0) return result;
+
+  std::vector<char *> argv;
+  argv.push_back(const_cast<char *>(exe.c_str()));
+  for (const std::string &a : args) argv.push_back(const_cast<char *>(a.c_str()));
+  argv.push_back(nullptr);
+
+  pid_t pid = fork();
+  if (pid < 0) {
+    close(outFd[0]);
+    close(outFd[1]);
+    close(errFd[0]);
+    close(errFd[1]);
+    return result;
+  }
+  if (pid == 0) {
+    dup2(outFd[1], STDOUT_FILENO);
+    dup2(errFd[1], STDERR_FILENO);
+    close(outFd[0]);
+    close(errFd[1]);
+    close(errFd[0]);
+    close(errFd[1]);
+    execvp(exe.c_str(), argv.data());
+    _exit(127);
+  }
+  close(outFd[1]);
+  close(errFd[1]);
+
+  struct pollfd fds[2];
+  fds[0] = {outFd[0], POLLIN, 0};
+  fds[1] = {errFd[0], POLLIN, 0};
+  int open = 2;
+  while (open > 0) {
+    if (poll(fds, 2, -1) < 0) break;
+    for (int i = 0; i < 2; ++i) {
+      if (fds[i].revents == 0) continue;
+      char buf[4096];
+      ssize_t n = read(fds[i].fd, buf, sizeof(buf));
+      if (n <= 0) {
+        fds[i].fd = -1;
+        --open;
+      } else {
+        (i == 0 ? result.stdoutText : result.stderrText).append(buf, static_cast<size_t>(n));
+      }
+      fds[i].revents = 0;
+    }
+  }
+  close(outFd[0]);
+  close(errFd[0]);
+
+  int status = 0;
+  waitpid(pid, &status, 0);
+  result.code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+  return result;
+}
+
+int inheritProcess(const std::string &exe, const std::vector<std::string> &args) {
+  std::vector<char *> argv;
+  argv.push_back(const_cast<char *>(exe.c_str()));
+  for (const std::string &a : args) argv.push_back(const_cast<char *>(a.c_str()));
+  argv.push_back(nullptr);
+
+  pid_t pid = fork();
+  if (pid < 0) return 1;
+  if (pid == 0) {
+    execvp(exe.c_str(), argv.data());
+    _exit(127);
+  }
+  int status = 0;
+  waitpid(pid, &status, 0);
+  return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+}
+
+#endif
+
+}  // namespace thesis

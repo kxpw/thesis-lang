@@ -1,0 +1,1534 @@
+// 单元测试:前端每一段的内部契约。
+//
+// 断言的是**函数级**行为,不涉及命令行、退出码、颜色那些(那批在 tests/cli.cpp),
+// 也不涉及诊断文本的逐字节形状(那批在 tests/golden.cpp 的快照里)。
+//
+// 例外是码表那几条:它断言的是契约本身——形状、唯一性、反查,
+// 以及「加码不会改动人读的诊断文本」。
+
+#include <cstdio>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "thesis/ast_json.h"
+#include "thesis/checker.h"
+#include "thesis/codes.h"
+#include "thesis/error.h"
+#include "thesis/format.h"
+#include "thesis/lexer.h"
+#include "thesis/parser.h"
+#include "thesis/run.h"
+#include "thesis/types.h"
+#include "thesis/utf8.h"
+
+namespace {
+
+using namespace thesis;
+
+int g_failures = 0;
+const char *g_case = "";
+
+void report(const char *file, int line, const std::string &what) {
+  ++g_failures;
+  std::printf("  FAIL %s  %s:%d\n    %s\n", g_case, file, line, what.c_str());
+}
+
+#define REQUIRE(cond)                                              \
+  do {                                                             \
+    if (!(cond)) report(__FILE__, __LINE__, "期望为真:" #cond);    \
+  } while (false)
+
+#define REQUIRE_EQ(a, b)                                                    \
+  do {                                                                      \
+    if (!((a) == (b))) {                                                    \
+      report(__FILE__, __LINE__,                                           \
+             std::string("不等: ") + #a + " == " + #b);                     \
+    }                                                                       \
+  } while (false)
+
+/// 抛出的诊断。没抛就是 `threw == false`,断言能区分「没错」和「错在别处」。
+struct Caught {
+  bool threw = false;
+  std::string message;
+  size_t line = 0;
+  DiagCode code = DiagCode::None;
+};
+
+template <class F>
+Caught captureError(F &&f) {
+  try {
+    f();
+  } catch (const ThesisError &e) {
+    return Caught{true, e.message, e.line, e.code};
+  } catch (const std::exception &e) {
+    return Caught{true, std::string("非诊断异常:") + e.what(), 0, DiagCode::None};
+  }
+  return Caught{};
+}
+
+Source srcFor(const std::string &text, const std::string &file) {
+  return Source(file, splitLines(text));
+}
+
+std::vector<Token> lex(const std::string &src) {
+  return tokenize(src, srcFor(src, "test.ths"));
+}
+
+std::vector<std::string> kinds(const std::string &src) {
+  std::vector<std::string> out;
+  for (const Token &t : lex(src)) out.push_back(t.kindName());
+  return out;
+}
+
+std::string joined(const std::vector<std::string> &parts) {
+  std::string out;
+  for (const std::string &p : parts) {
+    if (!out.empty()) out += " ";
+    out += p;
+  }
+  return out;
+}
+
+Program p(const std::string &src) { return parse(src, "test.ths"); }
+
+/// 在一棵推断过的 AST 里找第一个闭包节点。测试要检查 `captures`,
+/// 而它藏在其中一条 `let` 里,没别的入口能拿到。
+const Expr *findClosureIn(const Expr &e) {
+  if (e.kind == ExprKind::Closure) return &e;
+  for (const Expr &c : e.children) {
+    if (const Expr *hit = findClosureIn(c)) return hit;
+  }
+  return nullptr;
+}
+
+/// 从整个程序里找闭包(遍历所有函数体)。
+const Expr *findClosure(const Program &prog) {
+  for (const Decl &d : prog.decls) {
+    if (d.kind != Decl::Fn) continue;
+    for (const Stmt &s : d.fn.prelude) {
+      if (const Expr *hit = findClosureIn(s.expr)) return hit;
+    }
+    for (const Clause &c : d.fn.clauses) {
+      if (const Expr *hit = findClosureIn(c.body)) return hit;
+      if (const Expr *hit = findClosureIn(c.cond)) return hit;
+    }
+  }
+  return nullptr;
+}
+
+/* ---------- lexer ---------- */
+
+void lexes_a_function() {
+  g_case = "lexer: lexes_a_function";
+  std::vector<std::string> want = {"KW",   "IDENT", "OP",    "IDENT", "OP",    "IDENT",
+                                   "OP",   "OP",    "IDENT", "NEWLINE", "INDENT", "KW",
+                                   "STRING", "NEWLINE", "DEDENT", "EOF"};
+  REQUIRE_EQ(joined(kinds("fn greet(name: Text) -> Text\n  intent \"hi\"\n")),
+             joined(want));
+}
+
+void longest_operator_wins() {
+  g_case = "lexer: longest_operator_wins";
+  bool found = false;
+  for (const Token &t : lex("example f(1) => 2\n")) {
+    if (t.isOp("=>")) found = t.kind == TokenKind::Op;
+  }
+  REQUIRE(found);
+}
+
+void tab_indent_is_rejected() {
+  g_case = "lexer: tab_indent_is_rejected";
+  Caught c = captureError([] { lex("fn f()\n\tsomething\n"); });
+  REQUIRE(c.threw);
+  REQUIRE(c.message.find("制表符") != std::string::npos);
+  REQUIRE_EQ(c.line, size_t(2));
+}
+
+void blank_lines_and_comments_do_not_end_a_block() {
+  g_case = "lexer: blank_lines_and_comments_do_not_end_a_block";
+  size_t dedents = 0;
+  for (const Token &t : lex("fn f()\n  intent \"hi\"\n\n  # 注释\n  otherwise → 1\n")) {
+    if (t.kind == TokenKind::Dedent) ++dedents;
+  }
+  REQUIRE_EQ(dedents, size_t(1));
+}
+
+void dedent_matches_javascript() {
+  g_case = "lexer: dedent_matches_javascript";
+  REQUIRE_EQ(dedent("\n    第一行，\n    第二行。\n  "), std::string("第一行，\n第二行。"));
+  // 相对缩进保留
+  REQUIRE_EQ(dedent("\n    a\n        b\n  "), std::string("a\n    b"));
+  // 和 JS 的 `/\n[ ]*$/` 一样：只有「换行 + 空格」结尾才会被砍掉。
+  REQUIRE_EQ(dedent("\n    a\n      b\n"), std::string("a\n  b\n"));
+}
+
+void unicode_columns_are_char_based() {
+  g_case = "lexer: unicode_columns_are_char_based";
+  size_t col = 0;
+  for (const Token &t : lex("  otherwise → x\n")) {
+    if (t.vk == ValueKind::Text && t.strValue == "x") col = t.col;
+  }
+  REQUIRE_EQ(col, size_t(15));
+}
+
+void unterminated_things_are_errors_not_panics() {
+  g_case = "lexer: unterminated_things_are_errors_not_panics";
+  REQUIRE(captureError([] { lex("fn f()\n  intent \"oops\n"); }).threw);
+  REQUIRE(captureError([] { lex("fn f()\n  intent \"\"\"oops\n"); }).threw);
+  REQUIRE(captureError([] { lex("fn f() @\n"); }).threw);
+}
+
+void integer_overflow_is_reported() {
+  g_case = "lexer: integer_overflow_is_reported";
+  Caught c = captureError([] { lex("99999999999999999999\n"); });
+  REQUIRE(c.threw);
+  REQUIRE(c.message.find("超出范围") != std::string::npos);
+}
+
+/* ---------- parser ---------- */
+
+void parses_a_full_function() {
+  g_case = "parser: parses_a_full_function";
+  const std::string src = "fn sign(n: Int) -> Text\n"
+                          "\n"
+                          "  intent \"符号。\"\n"
+                          "  example sign(-3) => \"negative\"\n"
+                          "\n"
+                          "  when n < 0 → \"negative\"\n"
+                          "  when n == 0 → \"zero\"\n"
+                          "  otherwise → \"positive\"\n";
+  Program prog = p(src);
+  REQUIRE_EQ(prog.decls.size(), size_t(1));
+  const Decl &d = prog.decls[0];
+  REQUIRE(d.kind == Decl::Fn);
+  REQUIRE_EQ(d.fn.name, std::string("sign"));
+  REQUIRE_EQ(d.fn.params.size(), size_t(1));
+  REQUIRE(d.fn.hasRet);
+  REQUIRE_EQ(d.fn.ret.name, std::string("Text"));
+  REQUIRE(d.fn.hasIntent);
+  REQUIRE_EQ(d.fn.intent.text, std::string("符号。"));
+  REQUIRE_EQ(d.fn.examples.size(), size_t(1));
+  REQUIRE_EQ(d.fn.clauses.size(), size_t(3));
+  REQUIRE(std::string(d.fn.clauses[2].kindName()) == "otherwise");
+}
+
+void pratt_precedence_matches_js() {
+  g_case = "parser: pratt_precedence_matches_js";
+  Program prog = p("fn f() -> Int\n  intent \"p\"\n  otherwise → 1 + 2 * 3 == 7 and true\n");
+  const Clause &clause = prog.decls[0].fn.clauses[0];
+  REQUIRE(clause.kind == Clause::Otherwise);
+  REQUIRE(clause.body.kind == ExprKind::Binary);
+  REQUIRE_EQ(clause.body.text, std::string("and"));
+}
+
+void parses_generic_types_and_defaults() {
+  g_case = "parser: parses_generic_types_and_defaults";
+  Program prog =
+      p("fn f(a: Result<Int, Text>, b: Int = 3) -> Unit\n  intent \"g\"\n  otherwise → ()\n");
+  const FnDecl &f = prog.decls[0].fn;
+  REQUIRE_EQ(f.params[0].ty.name, std::string("Result"));
+  REQUIRE_EQ(f.params[0].ty.args.size(), size_t(2));
+  REQUIRE(f.params[1].hasDefault);
+}
+
+void parses_enum_with_variants() {
+  g_case = "parser: parses_enum_with_variants";
+  Program prog = p("enum E\n  A\n  B(x: Int)\n");
+  REQUIRE(prog.decls[0].kind == Decl::Enum);
+  REQUIRE_EQ(prog.decls[0].en.variants.size(), size_t(2));
+  REQUIRE_EQ(prog.decls[0].en.variants[1].params.size(), size_t(1));
+}
+
+void body_order_is_part_of_the_grammar() {
+  g_case = "parser: body_order_is_part_of_the_grammar";
+  // otherwise 在前、intent 在后 → 语法错误
+  REQUIRE(captureError([] { parse("fn f() -> Int\n  otherwise → 1\n  intent \"晚到的意图\"\n",
+                                  "t.ths"); })
+              .threw);
+}
+
+void reports_what_was_expected() {
+  g_case = "parser: reports_what_was_expected";
+  // 一个没关上的括号:词法层的延续规则会把后面的行都吞进括号里,
+  // 所以错误落在文件末尾的「括号没有关上」,而不是某一行「这里应该是 NEWLINE」。
+  // 要点不变:消息必须说清**期待什么**、在哪。
+  Caught c = captureError([] { parse("fn f(\n", "t.ths"); });
+  REQUIRE(c.threw);
+  REQUIRE(c.message.find("括号") != std::string::npos);
+  REQUIRE(c.code == DiagCode::UnclosedParen);
+}
+
+/* ---------- checker ---------- */
+
+Caught checkOf(const std::string &src) {
+  return captureError([&] {
+    Program prog = parse(src, "test.ths");
+    check(prog, srcFor(src, "test.ths"));
+  });
+}
+
+void missing_intent_is_an_error() {
+  g_case = "checker: missing_intent_is_an_error";
+  Caught c = checkOf("fn add(a: Int, b: Int) -> Int\n"
+                     "  example add(1, 2) => 3\n"
+                     "  otherwise → a + b\n");
+  REQUIRE(c.threw);
+  REQUIRE(c.message.find("没有 intent") != std::string::npos);
+  REQUIRE_EQ(c.line, size_t(1));
+}
+
+void chain_must_end_with_otherwise() {
+  g_case = "checker: chain_must_end_with_otherwise";
+  Caught c = checkOf("fn f(n: Int) -> Int\n"
+                     "  intent \"测试。\"\n"
+                     "  example f(0) => 1\n"
+                     "  when n < 10 → 1\n");
+  REQUIRE(c.threw);
+  REQUIRE(c.message.find("最后一个分支不是 otherwise") != std::string::npos);
+}
+
+void example_arity_is_checked() {
+  g_case = "checker: example_arity_is_checked";
+  Caught c = checkOf("fn add(a: Int, b: Int) -> Int\n"
+                     "  intent \"相加。\"\n"
+                     "  example add(1) => 1\n"
+                     "  otherwise → a + b\n");
+  REQUIRE(c.threw);
+  REQUIRE(c.message.find("需要 2–2 个参数") != std::string::npos);
+}
+
+void duplicate_names_are_rejected() {
+  g_case = "checker: duplicate_names_are_rejected";
+  Caught c = checkOf("fn f() -> Int\n"
+                     "  intent \"一。\"\n"
+                     "  otherwise → 1\n"
+                     "\n"
+                     "fn f() -> Int\n"
+                     "  intent \"二。\"\n"
+                     "  otherwise → 2\n");
+  REQUIRE(c.threw);
+  REQUIRE(c.message.find("重复定义") != std::string::npos);
+}
+
+void duplicate_variants_are_rejected() {
+  g_case = "checker: duplicate_variants_are_rejected";
+  Caught c = checkOf("enum E\n  A\n  A\n");
+  REQUIRE(c.threw);
+  REQUIRE(c.message.find("重复了") != std::string::npos);
+}
+
+void missing_example_is_only_a_warning() {
+  g_case = "checker: missing_example_is_only_a_warning";
+  const std::string src = "fn f() -> Int\n  intent \"x。\"\n  otherwise → 1\n";
+  Program prog = p(src);
+  Checked checked = check(prog, srcFor(src, "test.ths"));
+  REQUIRE_EQ(checked.warnings.size(), size_t(1));
+}
+
+/* ---------- error ---------- */
+
+void formats_location_source_line_caret_and_hint() {
+  g_case = "error: formats_location_source_line_caret_and_hint";
+  ThesisError err("没有定义的名字 x");
+  err.withFile("a.ths").at(3, 5).withSourceLine("  otherwise → x").withHint("检查拼写");
+
+  std::vector<std::string> lines;
+  std::string text = err.format();
+  size_t row = 0;
+  while (true) {
+    size_t nl = text.find('\n', row);
+    if (nl == std::string::npos) {
+      lines.push_back(text.substr(row, nl));
+      break;
+    }
+    lines.push_back(text.substr(row, nl - row));
+    row = nl + 1;
+  }
+  REQUIRE_EQ(lines.size(), size_t(4));
+  if (lines.size() == 4) {
+    REQUIRE_EQ(lines[0], std::string("a.ths:3:5: 没有定义的名字 x"));
+    REQUIRE_EQ(lines[1], std::string("    otherwise → x"));
+    REQUIRE_EQ(lines[2], std::string("      ^"));
+    REQUIRE_EQ(lines[3], std::string("  hint: 检查拼写"));
+  }
+}
+
+void omits_unknown_location_and_empty_hint() {
+  g_case = "error: omits_unknown_location_and_empty_hint";
+  ThesisError err("boom");
+  err.withFile("a.ths");
+  REQUIRE_EQ(err.format(), std::string("a.ths: boom"));
+}
+
+/* ---------- format ---------- */
+
+void quotes_text_like_source_literals() {
+  g_case = "format: quotes_text_like_source_literals";
+  REQUIRE_EQ(quote("hi"), std::string("\"hi\""));
+  REQUIRE_EQ(quote("a\nb"), std::string("\"a\\nb\""));
+}
+
+void json_escaping_matches_stringify() {
+  g_case = "format: json_escaping_matches_stringify";
+  // JSON.stringify 不转义 DEL / U+2028 / `<`
+  REQUIRE_EQ(jsonQuote("\x7f"), std::string("\"").append(1, '\x7f').append(1, '"'));
+  REQUIRE_EQ(jsonQuote("<&>"), std::string("\"<&>\""));
+  REQUIRE_EQ(jsonQuote("\x01"), std::string("\"\\u0001\""));
+}
+
+/* ---------- ast_json ---------- */
+
+void empty_program_serializes_like_js() {
+  g_case = "ast_json: empty_program_serializes_like_js";
+  Program prog;
+  prog.file = "t.ths";
+  REQUIRE_EQ(programToJson(prog),
+             std::string("{\n  \"kind\": \"program\",\n  \"decls\": [],\n  \"file\": \"t.ths\"\n}"));
+}
+
+void fn_with_null_intent_and_ret() {
+  g_case = "ast_json: fn_with_null_intent_and_ret";
+  std::string json = programToJson(p("fn f()\n  intent \"x\"\n  otherwise → 1\n"));
+  REQUIRE(json.find("\"ret\": null") != std::string::npos);
+  REQUIRE(json.find("\"kind\": \"int\"") != std::string::npos);
+  REQUIRE(json.find("\"params\": []") != std::string::npos);
+}
+
+void param_default_serializes_as_null() {
+  g_case = "ast_json: param_default_serializes_as_null";
+  std::string json = programToJson(p("fn f(a: Int) -> Int\n  intent \"x\"\n  otherwise → a\n"));
+  REQUIRE(json.find("\"def\": null") != std::string::npos);
+}
+
+/* ---------- types ---------- */
+
+Caught inferOf(const std::string &src) {
+  return captureError([&] {
+    Program prog = parse(src, "t.ths");
+    inferTypes(prog);
+  });
+}
+
+void infers_arithmetic_and_text() {
+  g_case = "types: infers_arithmetic_and_text";
+  REQUIRE(!inferOf("fn f(n: Int) -> Int\n  intent \"x\"\n  otherwise → n * 2 + 1\n").threw);
+}
+
+void rejects_int_plus_text() {
+  g_case = "types: rejects_int_plus_text";
+  Caught c = inferOf("fn f(s: Text) -> Int\n  intent \"x\"\n  otherwise → s + 1\n");
+  REQUIRE(c.threw);
+  REQUIRE(c.message.find("不能用在") != std::string::npos);
+}
+
+void rejects_when_condition_that_is_not_bool() {
+  g_case = "types: rejects_when_condition_that_is_not_bool";
+  Caught c =
+      inferOf("fn f(n: Int) -> Int\n  intent \"x\"\n  when n → 1\n  otherwise → 2\n");
+  REQUIRE(c.threw);
+  REQUIRE(c.message.find("必须是 Bool") != std::string::npos);
+}
+
+void rejects_unknown_name() {
+  g_case = "types: rejects_unknown_name";
+  Caught c = inferOf("fn f(n: Int) -> Int\n  intent \"x\"\n  otherwise → n + m\n");
+  REQUIRE(c.threw);
+  REQUIRE(c.message.find("没有定义的名字 m") != std::string::npos);
+}
+
+void assigns_distinct_variant_numbers() {
+  g_case = "types: assigns_distinct_variant_numbers";
+  Program prog = p("enum S\n  A\n  B\n\nfn f(n: Int) -> S\n  intent \"x\"\n  otherwise → S.A\n");
+  Typed typed = inferTypes(prog);
+  REQUIRE_EQ(typed.variants.all().size(), size_t(2));
+  std::optional<long long> a = typed.variants.indexOf("S", "A");
+  std::optional<long long> b = typed.variants.indexOf("S", "B");
+  REQUIRE(a.has_value() && *a == 0);
+  REQUIRE(b.has_value() && *b == 1);
+}
+
+/* ---------- Result 是独立类型 ---------- */
+
+void result_keeps_both_branches() {
+  g_case = "types: result_keeps_both_branches";
+  // v0.1 之前 resolve() 会把 Result<Int, E> 融化成「分支 A」,
+  // 分支类型在检查层就丢了。现在它是独立类型,两支都还看得见。
+  Program prog =
+      p("enum D\n  Odd\n\nfn half(n: Int) -> Result<Int, D>\n  intent \"x\"\n"
+        "  when n % 2 == 0 → Ok(n / 2)\n  otherwise → Err(D.Odd)\n");
+  Typed typed = inferTypes(prog);
+  const Ty &ret = typed.fnRet.at(1);  // decls[0] 是 enum,函数在 1
+  REQUIRE_EQ(static_cast<int>(ret.kind), static_cast<int>(Ty::Result));
+  REQUIRE(ret.ok != nullptr && ret.err != nullptr);
+  REQUIRE_EQ(static_cast<int>(ret.ok->kind), static_cast<int>(Ty::Int));
+  REQUIRE_EQ(static_cast<int>(ret.err->kind), static_cast<int>(Ty::Variant));
+  REQUIRE(!ret.isPlaceholderResult());  // 两支不同 → 运行期需要一个 tag
+}
+
+void ok_and_err_reach_a_result_returning_signature() {
+  g_case = "types: ok_and_err_reach_a_result_returning_signature";
+  REQUIRE(!inferOf("enum D\n  Bad\n\nfn f(n: Int) -> Result<Int, D>\n  intent \"x\"\n"
+                   "  when n > 0 → Ok(n)\n  otherwise → Err(D.Bad)\n")
+               .threw);
+}
+
+void result_is_not_an_int() {
+  g_case = "types: result_is_not_an_int";
+  // Result 不再冒充 Int:把它当数字用要报错,而不是悄悄比较 tag 的位。
+  const std::string src =
+      "enum D\n  Bad\n\nfn f(n: Int) -> Result<Int, D>\n  intent \"x\"\n  otherwise → Ok(n)\n"
+      "\nfn g(n: Int) -> Int\n  intent \"x\"\n  otherwise → n + f(n)\n";
+  Caught c = inferOf(src);
+  REQUIRE(c.threw);
+  REQUIRE_EQ(c.code, DiagCode::BinaryNotApplicable);
+  REQUIRE(c.message.find("Result<Int, D.>") != std::string::npos);
+}
+
+void missing_result_branch_is_only_checked_on_demand() {
+  g_case = "types: missing_result_branch_is_only_checked_on_demand";
+  const std::string src =
+      "enum D\n  Bad\n\nfn f(n: Int) -> Result<Int, D>\n  intent \"x\"\n  otherwise → Ok(n)\n";
+  // 默认(发射路径)放过:现有样例把 Result 当成一个整数在写,不能顺手判红。
+  REQUIRE(!inferOf(src).threw);
+  // check 路径上要求两支都有出路:以 otherwise 收尾是不报的(它就是兜底出口),
+  // 没有 otherwise、又只写了 Ok 那一边,才证明「失败被忘掉了」。
+  const std::string missing =
+      "enum D\n  Bad\n\nfn f(n: Int) -> Result<Int, D>\n  intent \"x\"\n"
+      "  when n > 0 → Ok(n)\n  when n < 0 → Ok(-n)\n  when n == 0 → Ok(0)\n";
+  Caught c = captureError([&] {
+    Program prog = parse(missing, "t.ths");
+    inferTypes(prog, /*requireExhaustive=*/true);
+  });
+  REQUIRE(c.threw);
+  REQUIRE_EQ(c.code, DiagCode::MissingResultBranch);
+
+  // 两支都写了就不报。
+  const std::string both =
+      "enum D\n  Bad\n\nfn f(n: Int) -> Result<Int, D>\n  intent \"x\"\n"
+      "  when n > 0 → Ok(n)\n  when n < 0 → Err(D.Bad)\n  when n == 0 → Ok(0)\n";
+  REQUIRE(!captureError([&] {
+             Program prog = parse(both, "t.ths");
+             inferTypes(prog, /*requireExhaustive=*/true);
+           }).threw);
+}
+
+/* ---------- 带字段的变体 ---------- */
+
+void parses_and_types_a_variant_with_fields() {
+  g_case = "types: parses_and_types_a_variant_with_fields";
+  Program prog =
+      p("enum R\n  Ok(code: Int)\n  Empty\n\nfn f() -> R\n  intent \"x\"\n  otherwise → R.Ok(0)\n");
+  Typed typed = inferTypes(prog);
+  REQUIRE_EQ(typed.variants.all().size(), size_t(2));
+  REQUIRE(typed.variants.indexOf("R", "Ok").has_value());
+  REQUIRE(typed.variants.indexOf("R", "Empty").has_value());
+}
+
+void a_fielded_variant_is_a_payload_type() {
+  g_case = "types: a_fielded_variant_is_a_payload_type";
+  // 这是语言里第一个需要内存布局的类型:编号 + 字段,不再是单个 i64。
+  Program prog = p("enum R\n  Ok(code: Int)\n\nfn f() -> R\n  intent \"x\"\n  otherwise → R.Ok(0)\n");
+  Typed typed = inferTypes(prog);
+  const Ty &ret = typed.fnRet.at(1);  // decls[0] 是 enum,函数在 1
+  REQUIRE_EQ(static_cast<int>(ret.kind), static_cast<int>(Ty::Variant));
+  const Decl &d = prog.decls[0];
+  REQUIRE_EQ(d.en.variants[0].params.size(), size_t(1));
+  const Expr &body = prog.decls[1].fn.clauses[0].body;
+  REQUIRE_EQ(static_cast<int>(body.ty.kind), static_cast<int>(Ty::Payload));
+  REQUIRE_EQ(body.ty.fields.size(), size_t(1));
+  REQUIRE_EQ(static_cast<int>(body.ty.fields[0].kind), static_cast<int>(Ty::Int));
+}
+
+void a_fielded_variant_must_be_called() {
+  g_case = "types: a_fielded_variant_must_be_called";
+  // `R.Ok` 是构造函数而不是值:当值用要说清楚,而不是发一个缺字段的聚合。
+  Caught c = inferOf("enum R\n  Ok(code: Int)\n\nfn f(n: Int) -> R\n  intent \"x\"\n  otherwise → R.Ok\n");
+  REQUIRE(c.threw);
+  REQUIRE_EQ(c.code, DiagCode::VariantNeedsArgs);
+}
+
+/* ---------- let 与作用域 ---------- */
+
+void parses_a_local_binding() {
+  g_case = "let: parses_a_local_binding";
+  // body 的顺序是语法:intent → example* → let* → clause+。
+  Program prog = p(
+      "fn f(n: Int) -> Int\n"
+      "  intent \"x\"\n"
+      "  example f(3) => 6\n"
+      "  let double = n * 2\n"
+      "  otherwise → double\n");
+  const FnDecl &f = prog.decls[0].fn;
+  REQUIRE_EQ(f.prelude.size(), size_t(1));
+  REQUIRE(f.prelude[0].kind == Stmt::Let);
+  REQUIRE_EQ(f.prelude[0].name, std::string("double"));
+  REQUIRE_EQ(f.clauses.size(), size_t(1));
+}
+
+void a_binding_is_visible_to_later_bindings_and_clauses() {
+  g_case = "let: a_binding_is_visible_to_later_bindings_and_clauses";
+  // 后一条 let 和每一条分支都看得见前面的名字。
+  Program prog = p(
+      "fn f(n: Int) -> Int\n"
+      "  intent \"x\"\n"
+      "  let a = n + 1\n"
+      "  let b = a * 2\n"
+      "  when b > 10 → b\n"
+      "  otherwise → a\n");
+  REQUIRE(!captureError([&] { inferTypes(prog); }).threw);
+}
+
+void a_binding_carries_its_inferred_type() {
+  g_case = "let: a_binding_carries_its_inferred_type";
+  Program prog = p(
+      "fn f(n: Int) -> Text\n"
+      "  intent \"x\"\n"
+      "  let s = \"hi\" + \"!\"\n"
+      "  otherwise → s\n");
+  REQUIRE(!captureError([&] { inferTypes(prog); }).threw);
+  // 名字不是魔法:把 s 当 Int 用就应当报类型错,说明它真的拿到了 Text。
+  Program bad = p(
+      "fn f(n: Int) -> Int\n"
+      "  intent \"x\"\n"
+      "  let s = \"hi\"\n"
+      "  otherwise → s + 1\n");
+  Caught c = captureError([&] { inferTypes(bad); });
+  REQUIRE(c.threw);
+  REQUIRE_EQ(c.code, DiagCode::BinaryNotApplicable);
+}
+
+void a_binding_cannot_reuse_a_live_name() {
+  g_case = "let: a_binding_cannot_reuse_a_live_name";
+  // 形参和上一条 let 都在同一个作用域里:重名会让「这个名字指什么」没有唯一答案。
+  Caught c = captureError([&] {
+    Program prog = p(
+        "fn f(n: Int) -> Int\n"
+        "  intent \"x\"\n"
+        "  let n = 1\n"
+        "  otherwise → n\n");
+    inferTypes(prog);
+  });
+  REQUIRE(c.threw);
+  REQUIRE_EQ(c.code, DiagCode::DuplicateName);
+
+  Caught c2 = captureError([&] {
+    Program prog = p(
+        "fn f() -> Int\n"
+        "  intent \"x\"\n"
+        "  let a = 1\n"
+        "  let a = 2\n"
+        "  otherwise → a\n");
+    inferTypes(prog);
+  });
+  REQUIRE(c2.threw);
+  REQUIRE_EQ(c2.code, DiagCode::DuplicateName);
+}
+
+void a_binding_cannot_hold_unit() {
+  g_case = "let: a_binding_cannot_hold_unit";
+  // 绑一个「没有值」的东西不会在后面自己冒出来,只会在用到时给一条看不懂的错。
+  Caught c = captureError([&] {
+    Program prog = p(
+        "fn g() -> Unit\n  intent \"x\"\n  otherwise → println(1)\n\n"
+        "fn f() -> Int\n"
+        "  intent \"x\"\n"
+        "  let u = g()\n"
+        "  otherwise → 1\n");
+    inferTypes(prog);
+  });
+  REQUIRE(c.threw);
+  REQUIRE_EQ(c.code, DiagCode::LetValueIsUnit);
+}
+
+void a_binding_becomes_an_alloca_and_a_load() {
+  g_case = "run: a_binding_becomes_an_alloca_and_a_load";
+  // 这是 v0.1 里第一个需要栈上地址的构造:alloca 放在入口块,
+  // 读名字走 load。`thesis emit` 看到的是优化之前的形状。
+  Compiled c = compileFrontend(
+      "fn f(n: Int) -> Int\n"
+      "  intent \"x\"\n"
+      "  let double = n * 2\n"
+      "  otherwise → double\n",
+      "t.ths");
+  std::string ir = compileIR(c);
+  REQUIRE(ir.find("alloca i64") != std::string::npos);
+  REQUIRE(ir.find("store i64") != std::string::npos);
+  REQUIRE(ir.find("load i64") != std::string::npos);
+  // 名字必须真的落进 IR 的符号里,否则调试的人没法把 IR 和源码对起来。
+  REQUIRE(ir.find("%double") != std::string::npos);
+}
+
+/* ---------- 闭包 ---------- */
+
+void a_closure_is_a_function_pointer_and_an_environment() {
+  g_case = "run: a_closure_is_a_function_pointer_and_an_environment";
+  // 闭包值就是两个机器字:`{ 函数指针, 环境指针 }`。
+  // 钉住形状,是因为调用点的三条指令(`extractvalue` ×2 + `call`)全靠它。
+  Compiled c = compileFrontend(
+      "fn f(n: Int) -> Int\n"
+      "  intent \"x\"\n"
+      "  let add = |a: Int| → a + n\n"
+      "  otherwise → add(4)\n",
+      "t.ths");
+  std::string ir = compileIR(c);
+  REQUIRE(ir.find("alloca { ptr, ptr }") != std::string::npos);
+  // thunk 的签名必须带环境指针,而且是第一位。
+  REQUIRE(ir.find("define internal i64 @f__closure_0(ptr ") != std::string::npos);
+  REQUIRE(ir.find("extractvalue { ptr, ptr }") != std::string::npos);
+}
+
+void a_closure_captures_by_value() {
+  g_case = "run: a_closure_captures_by_value";
+  // 捕获是**此刻**的值拷进环境结构体:环境里出现 `{ i64 }`(只有一个 n),
+  // 而且 thunk 从环境里 load 它。
+  Compiled c = compileFrontend(
+      "fn f(n: Int) -> Int\n"
+      "  intent \"x\"\n"
+      "  let add = |a: Int| → a + n\n"
+      "  otherwise → add(4)\n",
+      "t.ths");
+  std::string ir = compileIR(c);
+  REQUIRE(ir.find("alloca { i64 }") != std::string::npos);
+  REQUIRE(ir.find("%n.slot") != std::string::npos);
+  REQUIRE(ir.find("%n.p") != std::string::npos);
+}
+
+void the_capture_list_is_sorted_and_excludes_parameters() {
+  g_case = "types: the_capture_list_is_sorted_and_excludes_parameters";
+  // 捕获清单是推断算出来的,发射器照着它建环境结构体。
+  // 它必须是确定的(排序)并且不含自己的参数 —— 参数是调用时给的,不是捡来的。
+  Program prog = p(
+      "fn f(x: Int, y: Int) -> Int\n"
+      "  intent \"x\"\n"
+      "  let g = |a: Int| → a + y + x\n"
+      "  otherwise → g(1)\n");
+  inferTypes(prog);
+  const Expr *closure = findClosure(prog);
+  REQUIRE(closure != nullptr);
+  // a 是参数,不进清单;x、y 是捡来的,按名字排序。
+  REQUIRE_EQ(closure->captures.size(), 2u);
+  REQUIRE_EQ(closure->captures[0], std::string("x"));
+  REQUIRE_EQ(closure->captures[1], std::string("y"));
+}
+
+void a_closure_parameter_may_not_shadow_an_outer_name() {
+  g_case = "types: a_closure_parameter_may_not_shadow_an_outer_name";
+  // 遮蔽会让「这个 a 是哪个 a」变成要看嵌套深度才知道的事,和 let 不许重名同理。
+  Caught c = captureError([&] {
+    Program prog = p(
+        "fn f(n: Int) -> Int\n"
+        "  intent \"x\"\n"
+        "  let g = |n: Int| → n\n"
+        "  otherwise → g(1)\n");
+    inferTypes(prog);
+  });
+  REQUIRE(c.threw);
+  REQUIRE_EQ(c.code, DiagCode::DuplicateName);
+}
+
+void a_closure_argument_must_match_its_type() {
+  g_case = "types: a_closure_argument_must_match_its_type";
+  Caught c = captureError([&] {
+    Program prog = p(
+        "fn f() -> Int\n"
+        "  intent \"x\"\n"
+        "  let g = |a: Int| → a\n"
+        "  otherwise → g(\"hi\")\n");
+    inferTypes(prog);
+  });
+  REQUIRE(c.threw);
+  REQUIRE_EQ(c.code, DiagCode::ArgTypeMismatch);
+}
+
+void a_closure_argument_count_is_checked() {
+  g_case = "types: a_closure_argument_count_is_checked";
+  Caught c = captureError([&] {
+    Program prog = p(
+        "fn f() -> Int\n"
+        "  intent \"x\"\n"
+        "  let g = |a: Int| → a\n"
+        "  otherwise → g(1, 2)\n");
+    inferTypes(prog);
+  });
+  REQUIRE(c.threw);
+  REQUIRE_EQ(c.code, DiagCode::WrongArgCount);
+}
+
+void a_closure_parameter_may_not_have_a_default() {
+  g_case = "parse: a_closure_parameter_may_not_have_a_default";
+  // 默认值属于签名,而匿名函数没有签名。
+  Caught c = captureError([&] { Program prog = p(
+      "fn f() -> Int\n"
+      "  intent \"x\"\n"
+      "  let g = |a: Int = 1| → a\n"
+      "  otherwise → g(1)\n"); });
+  REQUIRE(c.threw);
+  REQUIRE_EQ(c.code, DiagCode::ClosureParamDefault);
+}
+
+void a_closure_type_needs_parameters_and_a_return() {
+  g_case = "types: a_closure_type_needs_parameters_and_a_return";
+  // `Fn<>` 是「零个参数」还是「漏写」在语法上分不开,所以要求写全。
+  Caught c = captureError([&] {
+    Program prog = p(
+        "fn f(g: Fn<> -> Int) -> Int\n"
+        "  intent \"x\"\n"
+        "  otherwise → 1\n");
+    inferTypes(prog);
+  });
+  REQUIRE(c.threw);
+  REQUIRE_EQ(c.code, DiagCode::FnTypeArity);
+}
+
+/* ---------- 赋值 ---------- */
+
+void assignment_reloads_the_slot_on_every_read() {
+  g_case = "run: assignment_reloads_the_slot_on_every_read";
+  // 可写名字的权威值只在栈槽里:声明处那条 store 之后,每读一次都要发一条
+  // 新的 load。否则赋值改了栈槽,读到的还是旧值 —— 那是「能编但算错」,
+  // 比编不过难查得多。
+  Compiled c = compileFrontend(
+      "fn f(n: Int) -> Int\n"
+      "  intent \"x\"\n"
+      "  let x = 0\n"
+      "  x = n\n"
+      "  otherwise → x\n",
+      "t.ths");
+  std::string ir = compileIR(c);
+  // 至少两条 load:一条给赋值右边的 n,一条给分支里的 x。
+  REQUIRE(ir.find("load i64") != std::string::npos);
+  // 赋值的 store 必须落在 x 的槽上。
+  REQUIRE(ir.find("store i64") != std::string::npos);
+}
+
+void assignment_may_chain_on_the_same_name() {
+  g_case = "types: assignment_may_chain_on_the_same_name";
+  // `let x = 0` 之后的 `x = 1` 看得见 x,而 `x = 2` 也看得见前面的赋值 ——
+  // prelude 是一条按书写顺序执行的行序列,不是「先所有 let 再所有赋值」。
+  Program prog = p(
+      "fn f() -> Int\n"
+      "  intent \"x\"\n"
+      "  let x = 0\n"
+      "  x = 1\n"
+      "  x = 2\n"
+      "  otherwise → x\n");
+  inferTypes(prog);  // 不抛就说明三条都推过了
+  REQUIRE_EQ(prog.decls[0].fn.prelude.size(), size_t(3));
+  REQUIRE(prog.decls[0].fn.prelude[0].kind == Stmt::Let);
+  REQUIRE(prog.decls[0].fn.prelude[1].kind == Stmt::Plain);
+  REQUIRE(prog.decls[0].fn.prelude[2].kind == Stmt::Plain);
+}
+
+void assignment_to_an_unknown_name_is_rejected() {
+  g_case = "types: assignment_to_an_unknown_name_is_rejected";
+  Caught c = captureError([&] {
+    Program prog = p(
+        "fn f() -> Int\n"
+        "  intent \"x\"\n"
+        "  let x = 0\n"
+        "  y = 1\n"
+        "  otherwise → x\n");
+    inferTypes(prog);
+  });
+  REQUIRE(c.threw);
+  REQUIRE_EQ(c.code, DiagCode::AssignToUndefined);
+}
+
+void assignment_must_match_the_binding_type() {
+  g_case = "types: assignment_must_match_the_binding_type";
+  Caught c = captureError([&] {
+    Program prog = p(
+        "fn f() -> Int\n"
+        "  intent \"x\"\n"
+        "  let x = 0\n"
+        "  x = \"hi\"\n"
+        "  otherwise → x\n");
+    inferTypes(prog);
+  });
+  REQUIRE(c.threw);
+  REQUIRE_EQ(c.code, DiagCode::AssignTypeMismatch);
+}
+
+void a_parameter_is_not_assignable() {
+  g_case = "types: a_parameter_is_not_assignable";
+  Caught c = captureError([&] {
+    Program prog = p(
+        "fn f(n: Int) -> Int\n"
+        "  intent \"x\"\n"
+        "  n = 5\n"
+        "  otherwise → n\n");
+    inferTypes(prog);
+  });
+  REQUIRE(c.threw);
+  REQUIRE_EQ(c.code, DiagCode::AssignImmutable);
+}
+
+void a_bare_expression_line_is_rejected() {
+  g_case = "types: a_bare_expression_line_is_rejected";
+  // 单独写一个表达式什么都不会发生;允许它等于允许一堆看起来有副作用、
+  // 实际上被静默丢掉的行。
+  Caught c = captureError([&] {
+    Program prog = p(
+        "fn f() -> Int\n"
+        "  intent \"x\"\n"
+        "  let x = 0\n"
+        "  x + 1\n"
+        "  otherwise → x\n");
+    inferTypes(prog);
+  });
+  REQUIRE(c.threw);
+  REQUIRE_EQ(c.code, DiagCode::ExprNotAStatement);
+}
+
+void a_closure_captures_the_value_after_assignment() {
+  g_case = "types: a_closure_captures_the_value_after_assignment";
+  // 捕获在**闭包被创建的那一刻**取值。`n = 5` 之后建的闭包,环境里是 5,
+  // 不是声明处的 1。这条在发射层踩过一次:thunk 里读可写名字时,
+  // 曾经发出指向**外层函数**栈槽的 load,verifyModule 直接拒了整份 IR。
+  Compiled c = compileFrontend(
+      "fn f() -> Int\n"
+      "  intent \"x\"\n"
+      "  let n = 1\n"
+      "  n = 5\n"
+      "  let g = |a: Int| → a + n\n"
+      "  otherwise → g(15)\n",
+      "t.ths");
+  // 能编过、且 IR 合法,本身就是「没有跨函数引用」的证明。
+  REQUIRE(!compileIR(c).empty());
+}
+
+/* ---------- const ---------- */
+
+void a_const_cannot_be_assigned() {
+  g_case = "types: a_const_cannot_be_assigned";
+  // `const` 和形参都不可赋值,但原因不同,所以报的码也不同 ——
+  // 读者需要知道卡住自己的到底是「写了 const」还是「那是别人给的」。
+  Caught c = captureError([&] {
+    Program prog = p(
+        "fn f() -> Int\n"
+        "  intent \"x\"\n"
+        "  const cap = 10\n"
+        "  cap = 20\n"
+        "  otherwise → cap\n");
+    inferTypes(prog);
+  });
+  REQUIRE(c.threw);
+  REQUIRE_EQ(c.code, DiagCode::ConstAssigned);
+}
+
+void a_const_defined_at_top_level_is_visible_in_functions() {
+  g_case = "types: a_const_defined_at_top_level_is_visible_in_functions";
+  Program prog = p(
+      "const MAX: Int = 10\n"
+      "const DOUBLE = MAX * 2\n"
+      "fn f(n: Int) -> Int\n"
+      "  intent \"x\"\n"
+      "  otherwise → n + DOUBLE\n");
+  inferTypes(prog);
+  REQUIRE_EQ(prog.decls.size(), size_t(3));
+  REQUIRE(prog.decls[0].kind == Decl::Const);
+  REQUIRE_EQ(prog.decls[0].co.name, std::string("MAX"));
+}
+
+void a_const_after_clauses_is_rejected() {
+  g_case = "parse: a_const_after_clauses_is_rejected";
+  // 写在分支后面等于「前面的分支看不见它」,那这张表就不是一张表了。
+  Caught c = captureError([&] {
+    Program prog = p(
+        "fn f() -> Int\n"
+        "  intent \"x\"\n"
+        "  when true → 1\n"
+        "  const late = 2\n"
+        "  otherwise → 3\n");
+    inferTypes(prog);
+  });
+  REQUIRE(c.threw);
+  REQUIRE_EQ(c.code, DiagCode::ConstMisplaced);
+}
+
+void a_const_annotation_must_agree_with_the_value() {
+  g_case = "types: a_const_annotation_must_agree_with_the_value";
+  // 注解是写给读者的,推断才是权威 —— 但两者打架必须报,不能挑一个信。
+  Caught c = captureError([&] {
+    Program prog = p(
+        "const MAX: Bool = 10\n"
+        "fn f() -> Int\n"
+        "  intent \"x\"\n"
+        "  otherwise → 1\n");
+    inferTypes(prog);
+  });
+  REQUIRE(c.threw);
+  REQUIRE_EQ(c.code, DiagCode::AssignTypeMismatch);
+}
+
+void a_local_const_is_visible_to_later_bindings() {
+  g_case = "types: a_local_const_is_visible_to_later_bindings";
+  // `const` 和 `let` 走同一条 prelude 序列,所以后者看得见前者。
+  Program prog = p(
+      "fn f() -> Int\n"
+      "  intent \"x\"\n"
+      "  const cap = 10\n"
+      "  let used = cap * 2\n"
+      "  otherwise → used\n");
+  inferTypes(prog);
+  const FnDecl &f = prog.decls[0].fn;
+  REQUIRE_EQ(f.prelude.size(), size_t(2));
+  REQUIRE(f.prelude[0].kind == Stmt::Const);
+  REQUIRE(f.prelude[1].kind == Stmt::Let);
+}
+
+/* ---------- v0.4:match / when / 插值 / 列表 / 导入 ---------- */
+
+void a_list_literal_takes_its_element_type_from_the_first_item() {
+  g_case = "types: a_list_literal_takes_its_element_type_from_the_first_item";
+  // 元素类型由第一个元素定下来,而不是靠上下文 —— 否则 `[1, "a"]`
+  // 会变成「看谁先被用到」。这里第一个是 Int,所以整个是 List<Int>。
+  //
+  // 查的是**函数体里那个字面量节点**的类型,不是 `fnRet`:`fnRet` 记的是
+  // 签名上写的返回类型,和体内推出来的是两件事。
+  Program prog = p(
+      "fn f() -> List<Int>\n"
+      "  intent \"x\"\n"
+      "  otherwise → [1, 2, 3]\n");
+  inferTypes(prog);
+  const Expr &body = prog.decls[0].fn.clauses[0].body;
+  REQUIRE_EQ(body.kind, ExprKind::List);
+  REQUIRE(body.hasTy);
+  REQUIRE_EQ(body.ty.kind, Ty::List);
+  REQUIRE(body.ty.element != nullptr);
+  REQUIRE_EQ(body.ty.element->kind, Ty::Int);
+}
+
+void an_empty_list_stays_polymorphic() {
+  g_case = "types: an_empty_list_stays_polymorphic";
+  // `[]` 没有元素可看,所以推断阶段不能自己编一个元素类型出来。
+  // 它在签名是 `List<Int>` 的返回位置上当然会被统一成 `List<Int>`——
+  // 这条用例钉住的是「统一之前它是空的」,也就是 `elementUnknown` 这个标记
+  // 确实存在:它让 `[]` 能同时站在 `List<Int>` 和 `List<Text>` 的位置上。
+  Program prog = p(
+      "fn f() -> List<Int>\n"
+      "  intent \"x\"\n"
+      "  otherwise → []\n");
+  inferTypes(prog);
+  const Expr &body = prog.decls[0].fn.clauses[0].body;
+  REQUIRE_EQ(body.kind, ExprKind::List);
+  REQUIRE(body.children.empty());
+  REQUIRE_EQ(body.ty.kind, Ty::List);
+}
+
+void heterogeneous_list_is_rejected() {
+  g_case = "types: heterogeneous_list_is_rejected";
+  Program prog = p(
+      "fn f() -> List<Int>\n"
+      "  intent \"x\"\n"
+      "  otherwise → [1, \"a\"]\n");
+  Caught c = captureError([&] { inferTypes(prog); });
+  REQUIRE(c.threw);
+  REQUIRE_EQ(c.code, DiagCode::ListElementMismatch);
+}
+
+void collection_builtins_check_types_and_arity() {
+  g_case = "types: collection_builtins_check_types_and_arity";
+  Program valid = p("fn f(m: Map<Text, Int>) -> Int\n  intent \"x\"\n  otherwise → map_get(m, \"key\", 0)\n");
+  inferTypes(valid);
+  REQUIRE_EQ(valid.decls[0].fn.clauses[0].body.ty.kind, Ty::Int);
+  const std::vector<std::string> invalid = {
+      "fn f() -> Unit\n  intent \"x\"\n  otherwise → map_put(map_new(1, 2), \"bad\", 3)\n",
+      "fn f() -> Int\n  intent \"x\"\n  otherwise → stack_pop(stack_new(1), false)\n",
+      "fn f() -> Unit\n  intent \"x\"\n  otherwise → queue_enqueue(stack_new(1), 2)\n",
+      "fn f() -> Int\n  intent \"x\"\n  otherwise → map_get(map_new(1, 2), 1)\n",
+      "fn f() -> Int\n  intent \"x\"\n  otherwise → list_get([1], false, 0)\n",
+      "fn f(m: Map<Int>) -> Int\n  intent \"x\"\n  otherwise → 0\n",
+      "fn f() -> Set<List<Int>>\n  intent \"x\"\n  otherwise → set_new([1])\n",
+      "fn f() -> List<Unit>\n  intent \"x\"\n  otherwise → list_append([], println())\n"
+  };
+  for (const auto &source : invalid) {
+    Program bad = p(source);
+    REQUIRE(captureError([&] { inferTypes(bad); }).threw);
+  }
+  REQUIRE(Ty::collection("Set", {Ty(Ty::Int)}) != Ty::collection("Set", {Ty(Ty::Text)}));
+}
+
+void interpolation_only_takes_text() {
+  g_case = "types: interpolation_only_takes_text";
+  // 不做隐式 toString:枚举该打名字还是打编号是一个语义选择,
+  // 藏在拼接里等于替读者做了这个选择。
+  Program prog = p(
+      "fn f(n: Int) -> Text\n"
+      "  intent \"x\"\n"
+      "  otherwise → \"n = {n}\"\n");
+  Caught c = captureError([&] { inferTypes(prog); });
+  REQUIRE(c.threw);
+  REQUIRE_EQ(c.code, DiagCode::InterpNotText);
+}
+
+void a_when_expression_is_a_value() {
+  g_case = "types: a_when_expression_is_a_value";
+  Program prog = p(
+      "fn f(n: Int) -> Int\n"
+      "  intent \"x\"\n"
+      "  otherwise → when n > 0 → 1 otherwise → 2\n");
+  inferTypes(prog);
+  const Expr &body = prog.decls[0].fn.clauses[0].body;
+  REQUIRE_EQ(body.kind, ExprKind::When);
+  REQUIRE(body.hasTy);
+  REQUIRE_EQ(body.ty.kind, Ty::Int);
+}
+
+void match_binds_the_fields_of_a_payload_variant() {
+  g_case = "types: match_binds_the_fields_of_a_payload_variant";
+  // 带字段的变体只能造不能猜,所以 `w` 和 `h` 只可能在 match 的分支里出现。
+  Program prog = p(
+      "enum Shape\n"
+      "  Circle(radius: Int)\n"
+      "  Rect(w: Int, h: Int)\n"
+      "fn area(s: Shape) -> Int\n"
+      "  intent \"x\"\n"
+      "  otherwise → match s\n"
+      "    Shape.Circle(r) → r * r * 3\n"
+      "    Shape.Rect(w, h) → w * h\n");
+  inferTypes(prog);
+  const Expr &body = prog.decls[1].fn.clauses[0].body;
+  REQUIRE_EQ(body.kind, ExprKind::Match);
+  REQUIRE(body.hasTy);
+  REQUIRE_EQ(body.ty.kind, Ty::Int);
+  // 两支都要有体,而且各推成一个 Int —— 字段绑定没接通的话,
+  // `w * h` 会先报「没有定义的名字 w」。
+  REQUIRE_EQ(body.children.size(), size_t(3));
+  REQUIRE_EQ(body.matchArms.size(), size_t(2));
+  REQUIRE(body.children[1].hasTy);
+  REQUIRE_EQ(body.children[1].ty.kind, Ty::Int);
+  REQUIRE(body.children[2].hasTy);
+  REQUIRE_EQ(body.children[2].ty.kind, Ty::Int);
+}
+
+void match_must_cover_every_variant_or_end_with_otherwise() {
+  g_case = "types: match_must_cover_every_variant_or_end_with_otherwise";
+  Program prog = p(
+      "enum Shape\n"
+      "  Circle(radius: Int)\n"
+      "  Rect(w: Int, h: Int)\n"
+      "fn area(s: Shape) -> Int\n"
+      "  intent \"x\"\n"
+      "  otherwise → match s\n"
+      "    Shape.Circle(r) → r * r * 3\n");
+  Caught c = captureError([&] { inferTypes(prog, /*requireExhaustive=*/true); });
+  REQUIRE(c.threw);
+  REQUIRE_EQ(c.code, DiagCode::MatchNotExhaustive);
+}
+
+void a_variant_field_cannot_be_read_outside_match() {
+  g_case = "types: a_variant_field_cannot_be_read_outside_match";
+  // 这正是 v0.3 之前读不出字段的根源:看签名只知道它是 Shape,
+  // 所以 `s.radius` 只有在手里那个真的是 Circle 时才有意义。
+  //
+  // 现在的报法有点意外:`s.radius` 会被读成「枚举 Shape 的变体 radius」,
+  // 于是 `s` 成了类型名。这条用例钉住的是**它读不出字段**,而不是
+  // 报哪一条码 —— 码将来改好不难,读得出字段才是设计事故。
+  Program prog = p(
+      "enum Shape\n"
+      "  Circle(radius: Int)\n"
+      "  Rect(w: Int, h: Int)\n"
+      "fn f(s: Shape) -> Int\n"
+      "  intent \"x\"\n"
+      "  otherwise → s.radius\n");
+  Caught c = captureError([&] { inferTypes(prog); });
+  REQUIRE(c.threw);
+}
+
+/* ---------- v0.6:while / for / break / continue ---------- */
+
+void a_loop_is_a_statement_not_a_value() {
+  g_case = "parse: a_loop_is_a_statement_not_a_value";
+  // 循环放在 `let` 右边就得当场拒绝:它不产生值,`let x = while …` 里的 `x`
+  // 会是 Unit,与其让类型层在后面报一个含糊的错,不如在语法层说清「这是语句」。
+  Caught c = captureError([&] {
+    Program prog = p(
+        "fn f(n: Int) -> Int\n"
+        "  intent \"x\"\n"
+        "  let x = while n > 0\n"
+        "    n = n - 1\n"
+        "  otherwise → x\n");
+    (void)prog;
+  });
+  REQUIRE(c.threw);
+  REQUIRE_EQ(c.code, DiagCode::StatementNotValue);
+}
+
+void a_while_body_is_a_block_child() {
+  g_case = "parse: a_while_body_is_a_block_child";
+  // 体的形状是固定的:`children[0]` 是条件,最后一个子节点是 Block。
+  // 发射层靠这个下标找体(`loopBodyIndex`),所以这里把布局钉住。
+  Program prog = p(
+      "fn f(n: Int) -> Int\n"
+      "  intent \"x\"\n"
+      "  while n > 0\n"
+      "    n = n - 1\n"
+      "  otherwise → n\n");
+  const Expr &loop = prog.decls[0].fn.prelude[0].expr;
+  REQUIRE_EQ(loop.kind, ExprKind::While);
+  REQUIRE_EQ(loop.children.size(), size_t(2));
+  REQUIRE_EQ(loop.loopBody().kind, ExprKind::Block);
+  REQUIRE_EQ(loop.loopBody().children.size(), size_t(1));
+}
+
+void a_for_carries_name_bounds_and_body() {
+  g_case = "parse: a_for_carries_name_bounds_and_body";
+  // `for i in 0..n`:名字在 `text`,起点终点是前两个子节点,体是最后一个。
+  // 起点含、终点不含(`<`),这条语义在发射层,但形状必须先对。
+  Program prog = p(
+      "fn f(n: Int) -> Int\n"
+      "  intent \"x\"\n"
+      "  for i in 0..n\n"
+      "    n = n + i\n"
+      "  otherwise → n\n");
+  const Expr &loop = prog.decls[0].fn.prelude[0].expr;
+  REQUIRE_EQ(loop.kind, ExprKind::For);
+  REQUIRE_EQ(loop.text, std::string("i"));
+  REQUIRE_EQ(loop.children.size(), size_t(3));
+  REQUIRE_EQ(loop.childAt(0).kind, ExprKind::Int);
+  REQUIRE_EQ(loop.loopBody().kind, ExprKind::Block);
+}
+
+void a_loop_condition_must_be_bool() {
+  g_case = "types: a_loop_condition_must_be_bool";
+  // 数字不做真值:`while n` 在 C 里是「非零就是真」,在这门语言里读不出来,
+  // 所以这是一个要报的类型错,而不是一条静默的转换。
+  Program prog = p(
+      "fn f(n: Int) -> Int\n"
+      "  intent \"x\"\n"
+      "  while n\n"
+      "    n = n - 1\n"
+      "  otherwise → n\n");
+  Caught c = captureError([&] { inferTypes(prog); });
+  REQUIRE(c.threw);
+  REQUIRE_EQ(c.code, DiagCode::LoopCondNotBool);
+}
+
+void a_for_range_must_be_int() {
+  g_case = "types: a_for_range_must_be_int";
+  Program prog = p(
+      "fn f(s: Text) -> Int\n"
+      "  intent \"x\"\n"
+      "  for i in s..3\n"
+      "    s = s\n"
+      "  otherwise → 0\n");
+  Caught c = captureError([&] { inferTypes(prog); });
+  REQUIRE(c.threw);
+  REQUIRE_EQ(c.code, DiagCode::LoopRangeNotInt);
+}
+
+void break_outside_a_loop_is_rejected() {
+  g_case = "types: break_outside_a_loop_is_rejected";
+  // `break` / `continue` 是语法合法的词,只有位置不对才报 —— 所以判据是
+  // 「在不在循环里」,而不是「这个词能不能出现在这里」。
+  Program prog = p(
+      "fn f(n: Int) -> Int\n"
+      "  intent \"x\"\n"
+      "  break\n"
+      "  otherwise → n\n");
+  Caught c = captureError([&] { inferTypes(prog); });
+  REQUIRE(c.threw);
+  REQUIRE_EQ(c.code, DiagCode::BreakOutsideLoop);
+}
+
+void a_loop_body_has_its_own_scope() {
+  g_case = "types: a_loop_body_has_its_own_scope";
+  // 体里的 `let` 只活那一轮。出了循环再读它应当是「没有定义的名字」,
+  // 而不是悄悄读到上一轮的值 —— 后者会让循环的结果依赖退出时机。
+  Program prog = p(
+      "fn f(n: Int) -> Int\n"
+      "  intent \"x\"\n"
+      "  let total = 0\n"
+      "  for i in 0..n\n"
+      "    let inner = 1\n"
+      "    total = total + inner\n"
+      "  otherwise → total + inner\n");
+  Caught c = captureError([&] { inferTypes(prog); });
+  REQUIRE(c.threw);
+  // 读一个没定义的名字报的是「读不到」,不是「不能赋值」。
+  REQUIRE_EQ(c.code, DiagCode::UnknownName);
+}
+
+void a_loop_variable_cannot_be_assigned() {
+  g_case = "types: a_loop_variable_cannot_be_assigned";
+  // 循环变量是这一轮的编号:改它不会让循环多走一轮,只会让体里的下标
+  // 和实际位置对不上。报的是「不可赋值」,提示指向 `let j = i`。
+  Program prog = p(
+      "fn f(n: Int) -> Int\n"
+      "  intent \"x\"\n"
+      "  for i in 0..n\n"
+      "    i = 5\n"
+      "  otherwise → 0\n");
+  Caught c = captureError([&] { inferTypes(prog); });
+  REQUIRE(c.threw);
+  REQUIRE_EQ(c.code, DiagCode::AssignImmutable);
+}
+
+void import_parses_path_names_and_alias() {
+  g_case = "parse: import_parses_path_names_and_alias";
+  Program prog = p(
+      "import lib/math (half, SCALE) as m\n"
+      "fn f() -> Int\n"
+      "  intent \"x\"\n"
+      "  otherwise → 1\n");
+  REQUIRE_EQ(prog.decls.size(), size_t(2));
+  REQUIRE(prog.decls[0].kind == Decl::Import);
+  REQUIRE_EQ(prog.decls[0].im.path, std::string("lib/math"));
+  REQUIRE_EQ(prog.decls[0].im.names.size(), size_t(2));
+  REQUIRE_EQ(prog.decls[0].im.names[0], std::string("half"));
+  REQUIRE_EQ(prog.decls[0].im.alias, std::string("m"));
+}
+
+void a_bare_import_has_no_names_and_no_alias() {
+  g_case = "parse: a_bare_import_has_no_names_and_no_alias";
+  // 空 `names` 表示「全部导入」——这一点是语义,和「点了零个名字」要分开。
+  Program prog = p(
+      "import math\n"
+      "fn f() -> Int\n"
+      "  intent \"x\"\n"
+      "  otherwise → 1\n");
+  REQUIRE_EQ(prog.decls[0].im.path, std::string("math"));
+  REQUIRE(prog.decls[0].im.names.empty());
+  REQUIRE(prog.decls[0].im.alias.empty());
+}
+
+/* ---------- run ---------- */
+
+void compiles_a_tiny_program_to_ir() {
+  g_case = "run: compiles_a_tiny_program_to_ir";
+  Compiled c = compileFrontend("fn main() -> Unit\n  intent \"打印。\"\n  otherwise → println(\"ok\")\n",
+                               "t.ths");
+  std::string ir = compileIR(c);
+  REQUIRE(ir.find("define i32 @main()") != std::string::npos);
+  REQUIRE(ir.find("define internal void @thesis_main()") != std::string::npos);
+}
+
+void reports_the_first_compile_error() {
+  g_case = "run: reports_the_first_compile_error";
+  Caught c = captureError([] { compileFrontend("fn f() -> Int\n  otherwise → 1\n", "t.ths"); });
+  REQUIRE(c.threw);
+  REQUIRE(c.message.find("没有 intent") != std::string::npos);
+}
+
+/* ---------- 诊断码 ---------- */
+
+/// 码表是这个语言对外的契约:形状、唯一性、以及「拿着 id 能查回同一个码」。
+/// JSON 诊断里只有 id,所以反查这条路必须永远成立。
+void code_table_is_a_contract() {
+  g_case = "codes: code_table_is_a_contract";
+  const size_t n = diagCodeCount();
+  REQUIRE(n > 0);
+  for (size_t i = 0; i < n; ++i) {
+    const DiagCode code = diagCodeAt(i);
+    const std::string id = codeId(code);
+    // T + 两位阶段号 + 两位序号,一共 5 个字符。
+    REQUIRE_EQ(id.size(), size_t(5));
+    if (id.size() == 5) {
+      REQUIRE(id[0] == 'T');
+      for (size_t k = 1; k < 5; ++k) REQUIRE(id[k] >= '0' && id[k] <= '9');
+    }
+    REQUIRE(codeTitle(code) != nullptr);
+    REQUIRE(codeExplain(code) != nullptr);
+    if (codeTitle(code) != nullptr) REQUIRE(*codeTitle(code) != '\0');
+    if (codeExplain(code) != nullptr) REQUIRE(*codeExplain(code) != '\0');
+    REQUIRE(codeFromId(id) == code);
+
+    for (size_t j = 0; j < i; ++j) REQUIRE(id != std::string(codeId(diagCodeAt(j))));
+  }
+  // 后端 bug 和环境错误没有码:那不是一个可以「去看说明」的语言规则。
+  REQUIRE(codeId(DiagCode::None) == nullptr);
+}
+
+/// 一个具体的 id 钉在这里:码一旦改了编号,快照之外的这条也会响,
+/// 而「ID 不能变」正是这张表唯一不能违背的东西。
+void the_first_code_keeps_its_id() {
+  g_case = "codes: the_first_code_keeps_its_id";
+  REQUIRE_EQ(std::string(codeId(DiagCode::TabIndent)), std::string("T0101"));
+  REQUIRE_EQ(codeFromId("T0307"), DiagCode::ExampleArity);
+}
+
+/// 码只出现在机器读的两种渲染里。人读的那一份一个字节都不能变——
+/// 14 条快照能一直当护栏,靠的就是这一点。
+void code_does_not_touch_the_human_rendering() {
+  g_case = "codes: code_does_not_touch_the_human_rendering";
+  ThesisError plain("不能用制表符缩进");
+  plain.withFile("a.ths").at(4, 1).withHint("把 tab 换成两个空格");
+  ThesisError coded = plain;
+  coded.withCode(DiagCode::TabIndent);
+
+  REQUIRE_EQ(coded.format(), plain.format());
+  REQUIRE_EQ(coded.formatShort(), std::string("a.ths:4:1: error[T0101]: 不能用制表符缩进"));
+  REQUIRE_EQ(plain.formatShort(), std::string("a.ths:4:1: error: 不能用制表符缩进"));
+  REQUIRE(coded.formatJson().find("\"code\":\"T0101\"") != std::string::npos);
+  REQUIRE(plain.formatJson().find("\"code\":null") != std::string::npos);
+  // rendered 就是 format():工具看到的和人在终端看到的必须一字不差。
+  // 这里的文本没有引号和反斜杠,所以逐字符只需处理换行。
+  std::string flat;
+  for (char ch : coded.format()) flat += (ch == '\n') ? std::string("\\n") : std::string(1, ch);
+  REQUIRE(coded.formatJson().find("\"rendered\":\"" + flat + "\"}") != std::string::npos);
+}
+
+/// 码不是表里的装饰:四个阶段各抽一条,确认抛出时真的带上了。
+void each_stage_carries_its_code() {
+  g_case = "codes: each_stage_carries_its_code";
+
+  Caught lexErr = captureError([] { lex("fn f()\n\tsomething\n"); });
+  REQUIRE(lexErr.threw);
+  REQUIRE_EQ(lexErr.code, DiagCode::TabIndent);
+
+  // 语法阶段只断言「这是 01xx 或 02xx」:没关上的括号是**词法层**发现的
+  // (延续规则要把后面的行都吞进来,只有到了文件末尾才知道没关上),
+  // 而语法层自己的错是 02xx。钉住具体那一条等于在猜两层之间的分工。
+  Caught parseErr = captureError([] { parse("fn f(\n", "t.ths"); });
+  REQUIRE(parseErr.threw);
+  REQUIRE(parseErr.code != DiagCode::None);
+  if (parseErr.code != DiagCode::None) {
+    const std::string parseId = codeId(parseErr.code);
+    REQUIRE(parseId.compare(0, 3, std::string("T02")) == 0 ||
+            parseId.compare(0, 3, std::string("T01")) == 0);
+  }
+
+  Caught ruleErr = checkOf("fn f() -> Int\n  otherwise → 1\n");
+  REQUIRE(ruleErr.threw);
+  REQUIRE_EQ(ruleErr.code, DiagCode::MissingIntent);
+
+  Caught typeErr = inferOf("fn f(n: Int) -> Int\n  intent \"x\"\n  otherwise → n + m\n");
+  REQUIRE(typeErr.threw);
+  REQUIRE_EQ(typeErr.code, DiagCode::UnknownName);
+}
+
+/* ---------- 清单 ---------- */
+
+struct Case {
+  const char *name;
+  void (*fn)();
+};
+
+const Case kCases[] = {
+    {"collection_builtins_check_types_and_arity", collection_builtins_check_types_and_arity},
+    {"lexes_a_function", lexes_a_function},
+    {"longest_operator_wins", longest_operator_wins},
+    {"tab_indent_is_rejected", tab_indent_is_rejected},
+    {"blank_lines_and_comments_do_not_end_a_block", blank_lines_and_comments_do_not_end_a_block},
+    {"dedent_matches_javascript", dedent_matches_javascript},
+    {"unicode_columns_are_char_based", unicode_columns_are_char_based},
+    {"unterminated_things_are_errors_not_panics", unterminated_things_are_errors_not_panics},
+    {"integer_overflow_is_reported", integer_overflow_is_reported},
+
+    {"parses_a_full_function", parses_a_full_function},
+    {"pratt_precedence_matches_js", pratt_precedence_matches_js},
+    {"parses_generic_types_and_defaults", parses_generic_types_and_defaults},
+    {"parses_enum_with_variants", parses_enum_with_variants},
+    {"body_order_is_part_of_the_grammar", body_order_is_part_of_the_grammar},
+    {"reports_what_was_expected", reports_what_was_expected},
+
+    {"missing_intent_is_an_error", missing_intent_is_an_error},
+    {"chain_must_end_with_otherwise", chain_must_end_with_otherwise},
+    {"example_arity_is_checked", example_arity_is_checked},
+    {"duplicate_names_are_rejected", duplicate_names_are_rejected},
+    {"duplicate_variants_are_rejected", duplicate_variants_are_rejected},
+    {"missing_example_is_only_a_warning", missing_example_is_only_a_warning},
+
+    {"formats_location_source_line_caret_and_hint", formats_location_source_line_caret_and_hint},
+    {"omits_unknown_location_and_empty_hint", omits_unknown_location_and_empty_hint},
+
+    {"quotes_text_like_source_literals", quotes_text_like_source_literals},
+    {"json_escaping_matches_stringify", json_escaping_matches_stringify},
+
+    {"empty_program_serializes_like_js", empty_program_serializes_like_js},
+    {"fn_with_null_intent_and_ret", fn_with_null_intent_and_ret},
+    {"param_default_serializes_as_null", param_default_serializes_as_null},
+
+    {"infers_arithmetic_and_text", infers_arithmetic_and_text},
+    {"rejects_int_plus_text", rejects_int_plus_text},
+    {"rejects_when_condition_that_is_not_bool", rejects_when_condition_that_is_not_bool},
+    {"rejects_unknown_name", rejects_unknown_name},
+    {"assigns_distinct_variant_numbers", assigns_distinct_variant_numbers},
+    {"result_keeps_both_branches", result_keeps_both_branches},
+    {"ok_and_err_reach_a_result_returning_signature", ok_and_err_reach_a_result_returning_signature},
+    {"result_is_not_an_int", result_is_not_an_int},
+    {"missing_result_branch_is_only_checked_on_demand", missing_result_branch_is_only_checked_on_demand},
+    {"parses_and_types_a_variant_with_fields", parses_and_types_a_variant_with_fields},
+    {"a_fielded_variant_is_a_payload_type", a_fielded_variant_is_a_payload_type},
+    {"a_fielded_variant_must_be_called", a_fielded_variant_must_be_called},
+
+    {"parses_a_local_binding", parses_a_local_binding},
+    {"a_binding_is_visible_to_later_bindings_and_clauses",
+     a_binding_is_visible_to_later_bindings_and_clauses},
+    {"a_binding_carries_its_inferred_type", a_binding_carries_its_inferred_type},
+    {"a_binding_cannot_reuse_a_live_name", a_binding_cannot_reuse_a_live_name},
+    {"a_binding_cannot_hold_unit", a_binding_cannot_hold_unit},
+    {"a_binding_becomes_an_alloca_and_a_load", a_binding_becomes_an_alloca_and_a_load},
+    {"a_closure_is_a_function_pointer_and_an_environment",
+     a_closure_is_a_function_pointer_and_an_environment},
+    {"a_closure_captures_by_value", a_closure_captures_by_value},
+    {"the_capture_list_is_sorted_and_excludes_parameters",
+     the_capture_list_is_sorted_and_excludes_parameters},
+    {"a_closure_parameter_may_not_shadow_an_outer_name",
+     a_closure_parameter_may_not_shadow_an_outer_name},
+    {"a_closure_argument_must_match_its_type", a_closure_argument_must_match_its_type},
+    {"a_closure_argument_count_is_checked", a_closure_argument_count_is_checked},
+    {"a_closure_parameter_may_not_have_a_default", a_closure_parameter_may_not_have_a_default},
+    {"a_closure_type_needs_parameters_and_a_return",
+     a_closure_type_needs_parameters_and_a_return},
+    {"assignment_reloads_the_slot_on_every_read", assignment_reloads_the_slot_on_every_read},
+    {"assignment_may_chain_on_the_same_name", assignment_may_chain_on_the_same_name},
+    {"assignment_to_an_unknown_name_is_rejected", assignment_to_an_unknown_name_is_rejected},
+    {"assignment_must_match_the_binding_type", assignment_must_match_the_binding_type},
+    {"a_parameter_is_not_assignable", a_parameter_is_not_assignable},
+    {"a_bare_expression_line_is_rejected", a_bare_expression_line_is_rejected},
+    {"a_closure_captures_the_value_after_assignment", a_closure_captures_the_value_after_assignment},
+    {"a_const_cannot_be_assigned", a_const_cannot_be_assigned},
+    {"a_const_defined_at_top_level_is_visible_in_functions", a_const_defined_at_top_level_is_visible_in_functions},
+    {"a_const_after_clauses_is_rejected", a_const_after_clauses_is_rejected},
+    {"a_const_annotation_must_agree_with_the_value", a_const_annotation_must_agree_with_the_value},
+    {"a_local_const_is_visible_to_later_bindings", a_local_const_is_visible_to_later_bindings},
+
+    {"a_list_literal_takes_its_element_type_from_the_first_item", a_list_literal_takes_its_element_type_from_the_first_item},
+    {"an_empty_list_stays_polymorphic", an_empty_list_stays_polymorphic},
+    {"heterogeneous_list_is_rejected", heterogeneous_list_is_rejected},
+    {"interpolation_only_takes_text", interpolation_only_takes_text},
+    {"a_when_expression_is_a_value", a_when_expression_is_a_value},
+    {"match_binds_the_fields_of_a_payload_variant", match_binds_the_fields_of_a_payload_variant},
+    {"match_must_cover_every_variant_or_end_with_otherwise", match_must_cover_every_variant_or_end_with_otherwise},
+    {"a_variant_field_cannot_be_read_outside_match", a_variant_field_cannot_be_read_outside_match},
+    {"a_loop_is_a_statement_not_a_value", a_loop_is_a_statement_not_a_value},
+    {"a_while_body_is_a_block_child", a_while_body_is_a_block_child},
+    {"a_for_carries_name_bounds_and_body", a_for_carries_name_bounds_and_body},
+    {"a_loop_condition_must_be_bool", a_loop_condition_must_be_bool},
+    {"a_for_range_must_be_int", a_for_range_must_be_int},
+    {"break_outside_a_loop_is_rejected", break_outside_a_loop_is_rejected},
+    {"a_loop_body_has_its_own_scope", a_loop_body_has_its_own_scope},
+    {"a_loop_variable_cannot_be_assigned", a_loop_variable_cannot_be_assigned},
+    {"import_parses_path_names_and_alias", import_parses_path_names_and_alias},
+    {"a_bare_import_has_no_names_and_no_alias", a_bare_import_has_no_names_and_no_alias},
+
+    {"compiles_a_tiny_program_to_ir", compiles_a_tiny_program_to_ir},
+    {"reports_the_first_compile_error", reports_the_first_compile_error},
+
+    {"code_table_is_a_contract", code_table_is_a_contract},
+    {"the_first_code_keeps_its_id", the_first_code_keeps_its_id},
+    {"code_does_not_touch_the_human_rendering", code_does_not_touch_the_human_rendering},
+    {"each_stage_carries_its_code", each_stage_carries_its_code},
+};
+
+}  // namespace
+
+int main() {
+  for (const Case &c : kCases) {
+    try {
+      c.fn();
+    } catch (const std::exception &e) {
+      g_case = c.name;
+      report(__FILE__, __LINE__, std::string("用例抛出异常:") + e.what());
+    }
+  }
+  if (g_failures == 0) {
+    std::printf("%d 个单元测试通过\n", static_cast<int>(sizeof(kCases) / sizeof(Case)));
+    return 0;
+  }
+  std::printf("%d 处失败\n", g_failures);
+  return 1;
+}

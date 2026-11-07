@@ -1,0 +1,4 @@
+fn f(n: Int) -> Int
+  intent "形参不能被赋值。"
+  n = 5
+  otherwise → n

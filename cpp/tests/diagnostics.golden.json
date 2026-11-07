@@ -1,0 +1,229 @@
+{
+  "cases": [
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "",
+      "name": "err-assign-param.ths",
+      "stderr": "fixtures/err-assign-param.ths:3:1: 不能给 n 赋值：它是形参或者闭包捕获的值\n  hint: 先用 let 拷一份到本地名字，再改那个名字\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0307",
+      "name": "err-bad-arity.ths",
+      "stderr": "fixtures/err-bad-arity.ths:5:1: add 需要 2–2 个参数，例子给了 1 个\n    example add(1) => 1\n  ^\n  hint: 检查一下参数个数\n",
+      "stdout": ""
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "",
+      "name": "err-break-outside.ths",
+      "stderr": "fixtures/err-break-outside.ths:4:1: break 不在循环里\n  hint: 把它挪进 while / for 的循环体；break 只跳出最近的一层\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "",
+      "name": "err-closure-shadow.ths",
+      "stderr": "fixtures/err-closure-shadow.ths:3:1: 闭包的参数 n 和外层已有的名字重复\n  hint: 改一个名字：闭包里的参数和外面的 let、形参是两套作用域，但这里要求不重名\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "",
+      "name": "err-const-assign.ths",
+      "stderr": "fixtures/err-const-assign.ths:4:1: 不能给 const 常量 cap 赋值\n  hint: 真的需要可变就用 let；需要新值就再起一个 const（换名字）\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0301",
+      "name": "err-duplicate-name.ths",
+      "stderr": "fixtures/err-duplicate-name.ths:7:1: 名字 f 重复定义\n  fn f() -> Int\n  ^\n  hint: 一个文件里只能声明一次\n",
+      "stdout": ""
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0308",
+      "name": "err-enum-dup.ths",
+      "stderr": "fixtures/err-enum-dup.ths:5:1: 枚举 E 里的 A 重复了\n    A\n  ^\n  hint: 同一个枚举里变体名必须唯一\n",
+      "stdout": ""
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0202",
+      "name": "err-import-name.ths",
+      "stderr": "fixtures/err-import-name.ths:1:8: 这里应该是 IDENT，但读到了关键字 import\n  import import-lib (nope)\n         ^\n",
+      "stdout": ""
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0202",
+      "name": "err-indent-mismatch.ths",
+      "stderr": "fixtures/err-indent-mismatch.ths:5:5: 这里应该是 DEDENT，但读到了缩进\n      otherwise → 1\n      ^\n  hint: 缩进决定块：这一层写完了就该退回上一层，不能比上一层更深\n",
+      "stdout": ""
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "",
+      "name": "err-let-duplicate.ths",
+      "stderr": "fixtures/err-let-duplicate.ths:3:1: 局部名字 n 和同作用域里已有的名字重复\n  hint: 改一个名字:形参、let 和 const 在同一个作用域里共用一张名字表\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0302",
+      "name": "err-missing-intent.ths",
+      "stderr": "fixtures/err-missing-intent.ths:3:1: 函数 add 没有 intent\n  fn add(a: Int, b: Int) -> Int\n  ^\n  hint: 每个函数都必须先用一句话说清它要做什么，写在函数体第一行\n",
+      "stdout": ""
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0304",
+      "name": "err-missing-otherwise.ths",
+      "stderr": "fixtures/err-missing-otherwise.ths:6:1: 函数 f 的最后一个分支不是 otherwise\n    when n < 10 → 1\n  ^\n  hint: 条件链必须用 otherwise 收尾，编译器不推断「还有没有别的可能」\n",
+      "stdout": ""
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0101",
+      "name": "err-tab-indent.ths",
+      "stderr": "fixtures/err-tab-indent.ths:4:1: 不能用制表符缩进\n    intent \"tab。\"\n  ^\n  hint: 把 tab 换成两个空格\n",
+      "stdout": ""
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0107",
+      "name": "err-unknown-char.ths",
+      "stderr": "fixtures/err-unknown-char.ths:4:13: 看不懂的字符 \"。\"\n    intent \"￥\"。\n              ^\n",
+      "stdout": ""
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0104",
+      "name": "err-unterminated-string.ths",
+      "stderr": "fixtures/err-unterminated-string.ths:4:15: 字符串不能跨行\n    intent \"没有结束\n                ^\n  hint: 要写多行，用 \"\"\" 三引号\n",
+      "stdout": ""
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0103",
+      "name": "err-unterminated-triple.ths",
+      "stderr": "fixtures/err-unterminated-triple.ths:6:1: 三引号字符串没有结束\n  hint: 缺少收尾的 \"\"\"\n",
+      "stdout": ""
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0443",
+      "name": "err_import_cycle.ths",
+      "stderr": "fixtures\\err_import_cycle_b.ths:1:1: 模块循环导入:err_import_cycle\n  hint: 把两边共用的部分抽到第三个模块里，让它们都导入它\n",
+      "stdout": ""
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0443",
+      "name": "err_import_cycle_b.ths",
+      "stderr": "fixtures\\err_import_cycle.ths:1:1: 模块循环导入:err_import_cycle_b\n  hint: 把两边共用的部分抽到第三个模块里，让它们都导入它\n",
+      "stdout": ""
+    },
+    {
+      "code": 0,
+      "command": "check",
+      "diag_code": "",
+      "name": "import-lib.ths",
+      "stderr": "",
+      "stdout": "ok    fixtures\\import-lib.ths\n\n1 个文件通过\n"
+    },
+    {
+      "code": 0,
+      "command": "check",
+      "diag_code": "",
+      "name": "interp.ths",
+      "stderr": "",
+      "stdout": "ok    fixtures\\interp.ths  (1 条警告)\n      warning: fn main 没有 example —— 例子就是这个函数的规格\n\n1 个文件通过，1 条警告\n"
+    },
+    {
+      "code": 0,
+      "command": "check",
+      "diag_code": "",
+      "name": "list.ths",
+      "stderr": "",
+      "stdout": "ok    fixtures\\list.ths  (1 条警告)\n      warning: fn main 没有 example —— 例子就是这个函数的规格\n\n1 个文件通过，1 条警告\n"
+    },
+    {
+      "code": 0,
+      "command": "check",
+      "diag_code": "",
+      "name": "match.ths",
+      "stderr": "",
+      "stdout": "ok    fixtures\\match.ths  (1 条警告)\n      warning: fn main 没有 example —— 例子就是这个函数的规格\n\n1 个文件通过，1 条警告\n"
+    },
+    {
+      "code": 0,
+      "command": "check",
+      "diag_code": "",
+      "name": "ok-loop.ths",
+      "stderr": "",
+      "stdout": "ok    fixtures\\ok-loop.ths\n\n1 个文件通过\n"
+    },
+    {
+      "code": 0,
+      "command": "check",
+      "diag_code": "",
+      "name": "ok-main.ths",
+      "stderr": "",
+      "stdout": "ok    fixtures\\ok-main.ths  (1 条警告)\n      warning: fn main 没有 example —— 例子就是这个函数的规格\n\n1 个文件通过，1 条警告\n"
+    },
+    {
+      "code": 0,
+      "command": "check",
+      "diag_code": "",
+      "name": "ok-rich.ths",
+      "stderr": "",
+      "stdout": "ok    fixtures\\ok-rich.ths\n\n1 个文件通过\n"
+    },
+    {
+      "code": 0,
+      "command": "check",
+      "diag_code": "",
+      "name": "ok-simple.ths",
+      "stderr": "",
+      "stdout": "ok    fixtures\\ok-simple.ths\n\n1 个文件通过\n"
+    },
+    {
+      "code": 0,
+      "command": "check",
+      "diag_code": "",
+      "name": "okmis-mismatch.ths",
+      "stderr": "",
+      "stdout": "ok    fixtures\\okmis-mismatch.ths\n\n1 个文件通过\n"
+    },
+    {
+      "code": 0,
+      "command": "check",
+      "diag_code": "",
+      "name": "whenexpr.ths",
+      "stderr": "",
+      "stdout": "ok    fixtures\\whenexpr.ths  (1 条警告)\n      warning: fn main 没有 example —— 例子就是这个函数的规格\n\n1 个文件通过，1 条警告\n"
+    }
+  ],
+  "note": "诊断文本快照，每条另记诊断码。THESIS_BLESS=1 重刷。"
+}

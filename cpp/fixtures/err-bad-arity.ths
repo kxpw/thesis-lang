@@ -1,0 +1,6 @@
+# error: example 的参数个数对不上
+
+fn add(a: Int, b: Int) -> Int
+  intent "相加。"
+  example add(1) => 1
+  otherwise → a + b

@@ -1,0 +1,118 @@
+{
+  "name": "thesis-lang",
+  "displayName": "thesis",
+  "description": "thesis (.ths) 语言支持：意图/例子/守卫表的语法高亮与语义高亮。",
+  "version": "0.1.0",
+  "publisher": "thesis-lang",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "keywords": [
+    "thesis",
+    "ths",
+    "intent",
+    "example",
+    "programming language"
+  ],
+  "icon": "icon.png",
+  "main": "./extension.js",
+  "activationEvents": [],
+  "capabilities": {
+    "semanticTokens": true
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "thesis",
+        "aliases": [
+          "thesis",
+          "Thesis"
+        ],
+        "extensions": [
+          ".ths"
+        ],
+        "configuration": "./language-configuration.json",
+        "icon": {
+          "light": "./icon.png",
+          "dark": "./icon.png"
+        }
+      }
+    ],
+    "grammars": [
+      {
+        "language": "thesis",
+        "scopeName": "source.thesis",
+        "path": "./syntaxes/thesis.tmLanguage.json"
+      }
+    ],
+    "semanticTokenScopes": [
+      {
+        "language": "thesis",
+        "scopes": {
+          "function": [
+            "entity.name.function.thesis"
+          ],
+          "macro": [
+            "entity.name.function.call.thesis"
+          ],
+          "builtinFunction": [
+            "support.function.builtin.thesis"
+          ],
+          "type": [
+            "storage.type.type.thesis"
+          ],
+          "enum": [
+            "entity.name.type.enum.thesis"
+          ],
+          "enumMember": [
+            "variable.other.enummember.thesis"
+          ],
+          "constructor": [
+            "support.function.constructor.thesis"
+          ],
+          "parameter": [
+            "variable.parameter.thesis",
+            "variable.parameter"
+          ],
+          "property": [
+            "variable.other.property.thesis"
+          ],
+          "variable": [
+            "variable.other.thesis"
+          ]
+        }
+      }
+    ],
+    "commands": [
+      {
+        "command": "thesis.dumpTokenStream",
+        "title": "thesis: 输出当前文件的 token 流",
+        "category": "thesis"
+      }
+    ],
+    "configuration": {
+      "title": "thesis",
+      "properties": {
+        "thesis.semanticHighlighting": {
+          "type": "boolean",
+          "default": true,
+          "description": "用词法分析器补一层语义高亮：区分函数、枚举、参数、`Enum.Variant`、内建函数 println / Ok / Err。"
+        }
+      }
+    }
+  },
+  "scripts": {
+    "check": "node tools/check-grammar.js",
+    "test": "node tools/check-grammar.js",
+    "icon": "node tools/make-icon.js",
+    "package": "vsce package --no-dependencies"
+  },
+  "devDependencies": {
+    "vscode-oniguruma": "^2.0.1",
+    "vscode-textmate": "^9.2.0"
+  }
+}

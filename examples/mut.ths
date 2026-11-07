@@ -1,0 +1,16 @@
+fn accumulate(n: Int) -> Int
+  intent "起步是 n，然后按顺序改两次。"
+  example accumulate(3) => 14
+  example accumulate(0) => 8
+  let total = n
+  total = total + 4
+  total = total * 2
+  otherwise → total
+
+fn both_branches_read_the_update() -> Int
+  intent "同一条赋值之后，两条分支读到的是同一个新值。"
+  example both_branches_read_the_update() => 7
+  let x = 1
+  x = 7
+  when x > 100 → x
+  otherwise → x

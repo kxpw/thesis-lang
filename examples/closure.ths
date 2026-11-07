@@ -1,0 +1,13 @@
+fn adder(n: Int, m: Int) -> Int
+  intent "把 n 和 m 加起来，用闭包把 n 先扣在手里。"
+  example adder(1, 10) => 11
+  example adder(5, 10) => 15
+  let addN = |a: Int| → a + n
+  otherwise → addN(m)
+
+fn two_adders() -> Int
+  intent "一个加 1，一个加 100，各自扣住自己的数。"
+  example two_adders() => 103
+  let plus1 = |a: Int| → a + 1
+  let plus100 = |a: Int| → a + 100
+  otherwise → plus1(2) + plus100(0)

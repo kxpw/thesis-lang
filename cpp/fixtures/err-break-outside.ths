@@ -1,0 +1,5 @@
+# error: break 不在循环里 —— 它是语法合法、语义非法的
+fn f(n: Int) -> Int
+  intent "break 写在函数体里,没有循环包着。"
+  break
+  otherwise → n

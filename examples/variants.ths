@@ -1,0 +1,21 @@
+# 带字段的变体:这是语言里第一个需要内存布局的类型。
+#
+# 不带字段的变体在机器码里就是一个 i64 编号;带字段的变体是
+# `{ i64 编号, 字段… }` —— 编号 + 每个字段一个字。同构的负载共用同一个类型。
+#
+# 注意:字段里的 Text 在 IR 里是裸指针,而这里没有 GC,所以是安全的。
+# GC 一上线这块就要换表示(INTERPRETER.md §5)。
+
+enum Request
+  Get(path: Text)
+  Put(path: Text)
+  Stop
+
+fn describe(r: Request) -> Text
+
+  intent "带字段的变体带得动真正的数据,不再只是一个编号。"
+  example describe(Request.Get("/")) => "a path"
+  example describe(Request.Stop) => "stop"
+
+  when r == Request.Stop → "stop"
+  otherwise → "a path"

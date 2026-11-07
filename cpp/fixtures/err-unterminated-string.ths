@@ -1,0 +1,5 @@
+# error: 字符串没有结束
+
+fn f() -> Int
+  intent "没有结束
+  otherwise → 1

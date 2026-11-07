@@ -1,0 +1,5 @@
+# error: 缩进对不上——这一行比上一层浅，又和任何一层都不等宽
+
+fn f() -> Int
+  intent "缩进。"
+    otherwise → 1

@@ -1,0 +1,88 @@
+// 统一的诊断类型:文件 / 行 / 列 / 源码行 / hint / 错误码。
+//
+// 诊断是这门语言的一部分,所以位置和建议是一等字段,不是可选的。
+// 流水线各阶段共用这一种类型 —— CLI 只需要一个 catch。
+//
+// `code` 是契约,ID 一旦发出去就不能改;`message` / `hint` 是渲染,随时可以重写。
+// 三种渲染(`format` / `formatShort` / `formatJson`)读的是同一组字段,
+// 所以「人看到的」和「工具看到的」不可能对不上。
+#pragma once
+
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "thesis/codes.h"
+
+namespace thesis {
+
+/// 源码:命令行给出的路径 + 按 '\n' 切出的行(用于画脱字符)。
+/// 和 Rust 的 `source.split('\n')` 一致:行尾的 '\r' 会保留在行文本里。
+struct Source {
+  std::string file;
+  std::vector<std::string> lines;
+
+  Source() = default;
+  Source(std::string f, std::vector<std::string> l) : file(std::move(f)), lines(std::move(l)) {}
+
+  /// 1 起的行号 → 该行文本;越界(含 line == 0)返回空串。
+  std::string lineText(size_t line) const {
+    if (line == 0 || line > lines.size()) return std::string();
+    return lines[line - 1];
+  }
+};
+
+struct ThesisError : std::runtime_error {
+  std::string message;
+  std::string file = "<input>";
+  /// 1 起;0 表示「不知道位置」。
+  size_t line = 0;
+  /// 1 起;0 表示「不知道列」。
+  size_t col = 0;
+  std::string hint;
+  std::string source_line;
+  /// 语言诊断的编号。`None` 表示「这不是语言的一部分」——后端 bug 和环境错误就是这种。
+  DiagCode code = DiagCode::None;
+
+  explicit ThesisError(std::string m);
+
+  // 链式赋值:对应 Rust 的 with_file / with_span / with_hint / with_source_line。
+  ThesisError &withFile(std::string f) { file = std::move(f); return *this; }
+  ThesisError &at(size_t l, size_t c) { line = l; col = c; return *this; }
+  ThesisError &withHint(std::string h) { hint = std::move(h); return *this; }
+  ThesisError &withCode(DiagCode c) { code = c; return *this; }
+  ThesisError &withSourceLine(std::string s) { source_line = std::move(s); return *this; }
+  /// 位置 + 该位置的源码行,一次配好(源码行越界时留空)。
+  ThesisError &locate(const Source &src, size_t l, size_t c) {
+    file = src.file;
+    line = l;
+    col = c;
+    source_line = src.lineText(l);
+    return *this;
+  }
+
+  /// `file:line:col: message` + 源码行 + 脱字符 + hint;末尾不带换行。
+  ///
+  /// 这是默认的渲染,也是诊断快照钉住的那一种。**带不带错误码都不改它**——
+  /// 快照的护栏作用全靠这一点。
+  std::string format() const;
+
+  /// 一行、可 grep 的形式:`file:line:col: error[T0101]: message`。
+  /// 没有码时写 `error:`，和 `format()` 的区别只有源码行、hint 和那个码。
+  std::string formatShort() const;
+
+  /// 一个 JSON 对象,单行,字段顺序固定(快照和 diff 才稳定)。
+  /// `code` 为 `None` 时写 `null`,不写空串:「没有码」是一个信息。
+  std::string formatJson() const;
+};
+
+/// 按 '\n' 切行。行尾的 '\r' 保留在行文本里,末尾的空行也保留 ——
+/// 和 Rust 的 `split('\n')` 一模一样,诊断里的源码行才不会错位。
+std::vector<std::string> splitLines(const std::string &text);
+
+/// 词法 / 语法 / 检查 / 推断各阶段都在自己的源文件里用这一句抛错。
+/// 第一个参数是错误码:每个抛点都得说清它是哪一条,漏了就等于没进码表。
+[[noreturn]] void fail(DiagCode code, const std::string &message, const std::string &hint,
+                       const Source &src, size_t line, size_t col);
+
+}  // namespace thesis

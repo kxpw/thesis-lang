@@ -1,0 +1,4 @@
+fn f(n: Int) -> Int
+  intent "闭包的参数不能和外层重名。"
+  let g = |n: Int| → n
+  otherwise → g(1)

@@ -1,0 +1,10 @@
+import lib/math
+
+fn scaled(n: Int) -> Int
+  intent "导入进来的函数和常量，和本文件里写的没有区别。"
+  example scaled(9) => 40
+  otherwise → half(n) * SCALE
+
+fn main()
+  intent "演示模块导入"
+  otherwise → ()

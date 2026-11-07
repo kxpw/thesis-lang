@@ -1,0 +1,5 @@
+# error: 缺 intent —— 编译错误应指向 fn 那一行
+
+fn add(a: Int, b: Int) -> Int
+  example add(1, 2) => 3
+  otherwise → a + b

@@ -1,0 +1,10 @@
+fn sign(n: Int) -> Text
+
+  intent "把整数的符号说成一个词：负数、零、正数。"
+  example sign(-3) => "negative"
+  example sign(0) => "zero"
+  example sign(7) => "positive"
+
+  when n < 0 → "negative"
+  when n == 0 → "zero"
+  otherwise → "positive"

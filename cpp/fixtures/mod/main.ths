@@ -1,0 +1,10 @@
+import math
+
+fn scaled(n: Int) -> Int
+  intent "用另一个模块里的函数和常量"
+  example scaled(9) => 40
+  otherwise → half(n) * SCALE
+
+fn main()
+  intent "演示导入"
+  otherwise → ()

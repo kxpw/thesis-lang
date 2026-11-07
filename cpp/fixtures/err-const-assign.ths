@@ -1,0 +1,5 @@
+fn f() -> Int
+  intent "const 定的名字不能改。"
+  const cap = 10
+  cap = 20
+  otherwise → cap

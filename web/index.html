@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>thesis — 例子就是规格</title>
+<meta name="description" content="thesis 是一门把「意图、例子、结果」写进语法的语言。函数的第一行是它要做什么；例子既是文档也是测试；错误是值，不是异常。">
+<meta name="theme-color" content="#ffffff">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="assets/favicon-180.png">
+<meta name="color-scheme" content="light">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<header class="site-header">
+  <div class="wrap header-inner">
+    <a class="brand" href="#top" aria-label="thesis 首页">
+      <svg class="mark mark-brand" viewBox="0 0 136 132" aria-hidden="true"><rect width="88" height="132" fill="currentColor"/><path d="M88 0 L136 66 L88 132 Z" fill="#E5402A"/></svg>
+      <span>thesis</span>
+    </a>
+    <nav class="nav" id="nav">
+      <a href="#code">代码</a>
+      <a href="#rules">原则</a>
+      <a href="#install">安装</a>
+      <a href="#" class="nav-gh">GitHub</a>
+    </nav>
+    <button class="nav-toggle" id="navToggle" aria-expanded="false" aria-controls="nav">菜单</button>
+  </div>
+</header>
+
+<main id="top">
+
+  <section class="hero">
+    <div class="wrap hero-grid">
+      <div class="hero-copy">
+        <p class="eyebrow">THESIS · 0.1</p>
+        <h1>先说意图，<br>再给例子，<br>最后才是实现。</h1>
+        <p class="lede">thesis 把「意图、例子、结果」写进语法。函数的第一行是它要做什么；例子既是文档也是测试；错误是值，不是异常。</p>
+        <div class="install" id="install">
+          <code>curl -fsSL https://thesis.sh/install | sh</code>
+          <button class="copy" data-copy="curl -fsSL https://thesis.sh/install | sh" aria-label="复制安装命令">复制</button>
+        </div>
+      </div>
+      <div class="hero-mark"><svg class="mark mark-hero" viewBox="0 0 136 132" aria-hidden="true"><rect width="88" height="132" fill="currentColor"/><path d="M88 0 L136 66 L88 132 Z" fill="#E5402A"/></svg><p class="mark-note">一个方块，<br>一个方向。</p></div>
+    </div>
+  </section>
+
+  <section class="section" id="code">
+    <div class="wrap">
+      <p class="eyebrow">01 — 一段代码</p>
+      <h2 class="h2">一个函数，从陈述开始。</h2>
+
+      <div class="tabs" role="tablist" aria-label="代码片段">
+        <button class="tab" role="tab" aria-selected="true" aria-controls="panel-intent" id="tab-intent" data-tab="intent">意图</button>
+        <button class="tab" role="tab" aria-selected="false" aria-controls="panel-example" id="tab-example" data-tab="example" tabindex="-1">例子</button>
+        <button class="tab" role="tab" aria-selected="false" aria-controls="panel-result" id="tab-result" data-tab="result" tabindex="-1">结果</button>
+      </div>
+
+      <div class="panel is-active" id="panel-intent" role="tabpanel" aria-labelledby="tab-intent" data-panel="intent">
+<pre class="code"><code><span class="tok-kw">fn</span> <span class="tok-fn">active_sessions</span>(user: <span class="tok-ty">User</span>, limit: <span class="tok-ty">Int</span> = <span class="tok-num">20</span>)
+    <span class="tok-op">-&gt;</span> <span class="tok-ty">Result</span>&lt;<span class="tok-ty">List</span>&lt;<span class="tok-ty">Session</span>&gt;, <span class="tok-ty">DbError</span>&gt;
+
+  <span class="tok-kw">intent</span> <span class="tok-str">"""</span>
+<span class="tok-str">    返回该用户当前有效的会话，按最近活动时间倒序，</span>
+<span class="tok-str">    最多 limit 条。过期会话视为无效，不返回。</span>
+<span class="tok-str">  """</span></code></pre>
+        <p class="caption"><strong>intent 是必填的。</strong>编译器从这句话开始读，读代码的人也应该是。</p>
+      </div>
+
+      <div class="panel" id="panel-example" role="tabpanel" aria-labelledby="tab-example" data-panel="example" hidden>
+<pre class="code"><code>  <span class="tok-kw">example</span> <span class="tok-fn">active_sessions</span>(alice, <span class="tok-num">2</span>) <span class="tok-op">=&gt;</span> <span class="tok-ok">Ok</span>([s1, s2])
+  <span class="tok-kw">example</span> <span class="tok-fn">active_sessions</span>(bob, <span class="tok-num">2</span>)   <span class="tok-op">=&gt;</span> <span class="tok-ok">Ok</span>([])
+  <span class="tok-kw">example</span> <span class="tok-fn">active_sessions</span>(alice, <span class="tok-num">0</span>) <span class="tok-op">=&gt;</span> <span class="tok-err">Err</span>(<span class="tok-ty">InvalidLimit</span>(<span class="tok-num">0</span>))</code></pre>
+        <p class="caption"><strong>例子不是测试的补充，是规格本身。</strong>签名改了而例子没跟上，编译失败。</p>
+      </div>
+
+      <div class="panel" id="panel-result" role="tabpanel" aria-labelledby="tab-result" data-panel="result" hidden>
+<pre class="code"><code>  <span class="tok-kw">when</span> user.suspended <span class="tok-op">→</span> <span class="tok-err">Err</span>(<span class="tok-ty">UserSuspended</span>(user.id))
+  <span class="tok-kw">when</span> limit &lt; <span class="tok-num">1</span>      <span class="tok-op">→</span> <span class="tok-err">Err</span>(<span class="tok-ty">InvalidLimit</span>(limit))
+  <span class="tok-kw">otherwise</span>           <span class="tok-op">→</span> db.sessions
+                          .where(user: user, ended_at: none)
+                          .sort(by: last_seen, desc)
+                          .take(limit)
+                          .collect()
+                          .map_err(<span class="tok-ty">DbError</span>.from)</code></pre>
+        <p class="caption"><strong>没有 throw，没有 try。</strong>失败从 Result 返回，类型系统不会让它溜走。</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="rules">
+    <div class="wrap">
+      <p class="eyebrow">02 — 原则</p>
+      <h2 class="h2">六条。其余都不管。</h2>
+
+      <ol class="rules">
+        <li>
+          <span class="num">01</span>
+          <h3>意图优先</h3>
+          <p>每个函数先说清它要做什么，再用代码实现。intent 是语法，不是注释。</p>
+        </li>
+        <li>
+          <span class="num">02</span>
+          <h3>示例即规格</h3>
+          <p>例子既是文档也是可执行的测试。写完签名就得写例子，写不出例子说明没想清楚。</p>
+        </li>
+        <li>
+          <span class="num">03</span>
+          <h3>类型明确，但不啰嗦</h3>
+          <p>签名保留完整类型；函数体内不再重复标注，编译器自己知道。</p>
+        </li>
+        <li>
+          <span class="num">04</span>
+          <h3>错误是值</h3>
+          <p>用 <code class="inline">Result</code> 显式表达成功与失败。没有异常，没有隐式约定。</p>
+        </li>
+        <li>
+          <span class="num">05</span>
+          <h3>when →</h3>
+          <p>条件与结果写成一张表。比 if-else 链短，又比纯表达式好读，适合扫读。</p>
+        </li>
+        <li>
+          <span class="num">06</span>
+          <h3>人类阅读优先</h3>
+          <p>语法服务于「人能快速看懂」，不追求最短字符数，也不追求纯形式化。</p>
+        </li>
+      </ol>
+    </div>
+  </section>
+
+  <section class="section cta" id="start">
+    <div class="wrap cta-inner">
+      <svg class="mark mark-cta" viewBox="0 0 136 132" aria-hidden="true"><rect width="88" height="132" fill="currentColor"/><path d="M88 0 L136 66 L88 132 Z" fill="#E5402A"/></svg>
+      <h2 class="h2">装上，写第一个函数。</h2>
+      <div class="install install-dark">
+        <code>curl -fsSL https://thesis.sh/install | sh</code>
+        <button class="copy" data-copy="curl -fsSL https://thesis.sh/install | sh" aria-label="复制安装命令">复制</button>
+      </div>
+      <p class="cta-links"><a href="#">读文档</a><span>·</span><a href="#">看例子</a><span>·</span><a href="#">GitHub</a></p>
+    </div>
+  </section>
+
+</main>
+
+<footer class="site-footer">
+  <div class="wrap footer-inner">
+    <div class="footer-brand">
+      <svg class="mark mark-footer" viewBox="0 0 136 132" aria-hidden="true"><rect width="88" height="132" fill="currentColor"/><path d="M88 0 L136 66 L88 132 Z" fill="#E5402A"/></svg>
+      <span>thesis</span>
+    </div>
+    <p class="footer-line">a language where the example is the spec</p>
+    <p class="footer-copy">© 2026</p>
+  </div>
+</footer>
+
+<script src="script.js" defer></script>
+</body>
+</html>
+
+

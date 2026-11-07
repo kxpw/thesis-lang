@@ -1,0 +1,6 @@
+# error: 条件链没有 otherwise 收尾
+
+fn f(n: Int) -> Int
+  intent "测试。"
+  example f(0) => 1
+  when n < 10 → 1

@@ -1,0 +1,125 @@
+// 语法分析:token 流 → AST。
+//
+// 语法(v0.6):
+//
+// ```text
+// program   := (import | decl)*
+// import    := 'import' importPath ('(' name (',' name)* ')')? ('as' IDENT)? NEWLINE
+// decl      := fnDecl | enumDecl | constDecl
+// constDecl := 'const' IDENT ('=' | ':' type '=') expr NEWLINE
+// fnDecl    := 'fn' IDENT '(' params ')' ('->' type)? NEWLINE INDENT body DEDENT
+// body      := intent example* stmt* clause+
+// intent    := 'intent' STRING NEWLINE
+// example   := 'example' expr '=>' expr NEWLINE
+// stmt      := letStmt | constStmt
+//            | 'while' expr NEWLINE INDENT stmt* DEDENT
+//            | 'for' IDENT 'in' expr ('..' expr)? NEWLINE INDENT stmt* DEDENT
+//            | 'break' NEWLINE | 'continue' NEWLINE
+//            | expr NEWLINE                                     （赋值或裸表达式）
+// letStmt   := 'let' IDENT (':' type)? '=' expr NEWLINE
+// constStmt := 'const' IDENT ('=' | ':' type '=') expr NEWLINE
+// clause    := 'when' expr '→' expr NEWLINE
+//            | 'otherwise' '→' expr NEWLINE
+// enumDecl  := 'enum' IDENT NEWLINE INDENT variant+ DEDENT
+// variant   := IDENT ('(' params ')')? NEWLINE
+// type      := IDENT ('<' type (',' type)* '>')? ('->' type)?
+// closure   := '|' (IDENT ':' type (',' IDENT ':' type)*)? '|' '→' expr
+// match     := 'match' expr NEWLINE INDENT ('when' arm | 'otherwise' '→' expr)* DEDENT
+// arm       := pattern '→' expr NEWLINE
+// pattern   := path ('(' (IDENT | '_') (',' …)* ')')?
+// whenExpr  := 'when' expr '→' expr ('when' expr '→' expr)* 'otherwise' '→' expr
+// ```
+//
+// 表达式:一元 `-` / `not`、二元 `+ - * / % == != < <= > >= and or`、调用、字段访问、
+// 字段投影、字面量(整数 / 文本 / true / false / 列表 / `()`)、闭包、`match`、
+// `when` 表达式、范围 `a..b`(只在 `for` 的头部出现)。
+//
+// 注意 `body` 的四段顺序是写死的:intent 在最前面,example 在语句之前,语句在分支之前。
+// 这不是排版偏好,是语法 —— 顺序错了直接语法错误。
+//
+// **循环是语句,不是表达式**。`while` / `for` 不能出现在 `→` 右边或者 `let` 右边:
+// 它们不产生值,只推着 `let` 建立的名字往前走。函数体的读法因此是
+// 「先把值算出来(`stmt*`),再交给那张表(`clause+`)」—— 表本身没有变。
+//
+// 循环体是**同一套 `stmt`**,所以嵌套是天然的:`while` 里面可以再写 `for`,
+// 里面可以再写 `break` / `continue`。`break` / `continue` 只管最近的一层循环。
+//
+// `Fn<A, B> -> R` 是函数类型的写法,`->` 只跟 `Fn` 一起出现(别的类型加 `->` 是语法错误)。
+//
+// **跨行表达式**:`(` 和 `[` 里的换行被词法层吞掉,所以调用、列表、括号分组
+// 都可以写多行。缩进在续行里不产生块 —— 这一点由 lexer 负责。
+#pragma once
+
+#include <string>
+#include <vector>
+
+#include "thesis/ast.h"
+#include "thesis/error.h"
+#include "thesis/lexer.h"
+
+namespace thesis {
+
+/// 一步到位:源码 → AST。
+Program parse(const std::string &source, const std::string &file);
+
+struct Parser {
+  Parser(std::vector<Token> toks, Source src);
+
+  Program parseProgram();
+
+ private:
+  std::vector<Token> toks_;
+  size_t i_ = 0;
+  Source src_;
+
+  const Token &peek(size_t n) const;
+  Token nextTok();
+  bool at(TokenKind kind, const char *value) const;
+  bool atKw(const char *kw) const;
+  bool atOp(const char *op) const;
+  void skipNewlines();
+
+  ThesisError failAt(DiagCode code, const std::string &message, const std::string &hint,
+                     const Token &tok) const;
+  ThesisError fail(DiagCode code, const std::string &message, const std::string &hint) const;
+  Token expect(TokenKind kind, const char *value);
+
+  /// 插值字符串:走到 `parsePrimary` 见到 `STR_START` 时调用。
+  Expr parseTemplate();
+  /// `match 值` 之后的缩进块。`match` 关键字已经被吃掉。
+  Expr parseMatch(size_t line);
+  /// `when 条件 → 值 … otherwise → 值`,返回 When 节点。
+  Expr parseWhenExpr(size_t line);
+  /// 列表 `[a, b, …]`;`[` 已经被吃掉。
+  Expr parseList(size_t line);
+  /// 括号分组 `( … )`;`(` 已经被吃掉。空括号返回 Unit。
+  Expr parseParen(size_t line);
+
+  ImportDecl parseImport();
+  FnDecl parseFn();
+  EnumDecl parseEnum();
+  ConstDecl parseConst();
+  bool startsPreludeLine() const;
+  /// 解析**一串语句**,直到 `Dedent`。调用方已经吃掉了 `Indent`(或者本来
+  /// 就不需要:函数体的第一条语句和 `intent` 同宽)。
+  ///
+  /// 循环体也走这里 —— 这正是「循环体就是函数体去掉分支表」那句话的实现:
+  /// 两者是同一个函数,只是收尾的 token 不同(函数体后面还有 `clause*`)。
+  std::vector<Stmt> parseStmts();
+  /// 一条语句。`let` / `const` / `while` / `for` / `break` / `continue` /
+  /// 普通表达式行都在这里分流。
+  Stmt parseStmt();
+  /// 循环体:``NEWLINE INDENT stmt*``。调用方已经吃掉了头部(条件或 `..` 的两端)。
+  /// `what` 是 `while` / `for`,只用来写诊断文字。
+  std::vector<Stmt> parseLoopBody(const char *what);
+  std::vector<Param> parseParams();
+  TypeRef parseType();
+
+  Expr parseExpr(size_t minPrec);
+  Expr parseUnary();
+  Expr parsePostfix();
+  Expr parsePrimary();
+  Expr parseClosure();
+};
+
+}  // namespace thesis

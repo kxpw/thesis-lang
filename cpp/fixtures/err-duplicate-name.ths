@@ -1,0 +1,9 @@
+# error: 同一个文件里名字重复
+
+fn f() -> Int
+  intent "一。"
+  otherwise → 1
+
+fn f() -> Int
+  intent "二。"
+  otherwise → 2

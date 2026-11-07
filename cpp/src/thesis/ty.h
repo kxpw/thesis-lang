@@ -1,0 +1,114 @@
+// 类型模型:thesis 的标量类型、带字段的枚举变体,以及 Result。
+//
+// v0.1 起有两处和 v0 不同(理由写在 INTERPRETER.md §2.4):
+//
+//   1. **Result 是独立类型**,不再在 resolve() 里融化成「分支 A」。
+//      它记着三个类型:成功、失败、以及两者共用的那个运行期表示。表示见
+//      `llvmName()`;SAME 表示两者本来就一样,PAIR 表示一个是失败标签、
+//      另一个是值(`Result<Int, E>` 就是 PAIR)。
+//
+//   2. **枚举变体可以带字段**。变体本身仍是一个 i64 编号(全程序唯一),但
+//      「变体 + 字段」的组合(`Payload`)是第一个需要内存布局的类型:tag 加
+//      n 个字。同构的负载共用同一个 LLVM 结构体类型(见 emit.cpp 的 `payloadType`)。
+//
+// 全标量这条不变量到此为止破了:凡是带字段的变体,IR 里就有了结构体。
+#pragma once
+
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace thesis {
+
+struct Ty {
+  enum Kind {
+    Unit,    ///< 没有值,不进调用约定
+    Int,     ///< i64
+    Bool,    ///< i1
+    Text,    ///< ptr,NUL 结尾
+    Variant, ///< 枚举变体,本身就是编号(i64),没有字段
+    Result,  ///< Result<Ok, Err>,运行期用一个 tag 加一个值(见 llvmName)
+    Payload, ///< 带字段的变体实例:编号 + 字段({ i64, … })
+    Closure, ///< Fn<…> -> R,运行期是 { 函数指针, 环境指针 } 两个机器字
+    List,    ///< List<T>,运行期是 { 长度, 元素指针 } —— 元素在堆上连续存放
+    Collection, ///< 有类型参数的可变集合；运行期为受运行时管理的句柄
+  };
+
+  Kind kind = Unit;
+
+  /// Variant / Payload:枚举名。
+  std::string enumName;
+  /// Variant / Payload:变体名。
+  std::string variantName;
+  /// Payload:字段类型,顺序就是声明顺序。
+  std::vector<Ty> fields;
+  /// Result:成功分支的类型。
+  Ty *ok = nullptr;
+  /// Result:失败分支的类型。通常是枚举变体。
+  Ty *err = nullptr;
+  /// Closure:参数类型,顺序就是声明顺序。
+  std::vector<Ty> params;
+  /// Closure:返回类型。闭包的返回值不能省略,所以这里永远有值。
+  std::shared_ptr<Ty> ret;
+  /// List:元素类型。空列表时这个值没有意义(见 `List::element`)。
+  std::shared_ptr<Ty> element;
+  /// List:空列表 `[]` 还没有元素类型。它要等到上下文给出类型才能定下来,
+  /// 判断相容时要认这种「半成品」—— 和 `isPlaceholderResult` 是同一类处理。
+  bool elementUnknown = false;
+
+  Ty() = default;
+  explicit Ty(Kind k) : kind(k) {}
+  ~Ty();
+
+  Ty(const Ty &o);
+  Ty &operator=(const Ty &o);
+  Ty(Ty &&o) noexcept;
+  Ty &operator=(Ty &&o) noexcept;
+
+  bool isUnit() const { return kind == Unit; }
+  // Collection reuses enumName for its name and fields for type arguments.
+  static Ty collection(std::string name, std::vector<Ty> args);
+  static bool isCollectionName(const std::string &name);
+
+  static Ty variant(std::string enumName, std::string variantName);
+  /// 带字段的变体实例。字段为空时退化成 `variant`(不带字段的变体就是一个编号),
+  /// 这样「`-> Request` 声明 + `Request.Stop`」在签名上仍然是同一个 i64。
+  static Ty variant(std::string enumName, std::string variantName, std::vector<Ty> fields);
+  static Ty payload(std::string enumName, std::string variantName, std::vector<Ty> fields);
+  static Ty result(Ty okTy, Ty errTy);
+  static Ty closure(std::vector<Ty> params, Ty ret);
+  /// `List<T>`。元素类型未知时用 `elementUnknown` 标出来。
+  static Ty list(Ty elem);
+  /// `[]` —— 还没有元素类型的空列表。
+  static Ty emptyList();
+
+  /// Result 的运行期表示:两者同表示时 `SAME`,否则 `PAIR`。
+  enum ResultRep { SAME, PAIR };
+
+  ResultRep resultRep() const {
+    return ok != nullptr && err != nullptr && *ok == *err ? SAME : PAIR;
+  }
+
+  /// 这个 Result 是不是「还不知道失败支是什么」的半成品 —— `Ok(x)` / `Err(x)`
+  /// 在上下文确定之前就是 Result<T, T>。参数和返回值判断相容时只认它。
+  bool isPlaceholderResult() const {
+    return kind == Result && ok != nullptr && err != nullptr && *ok == *err;
+  }
+
+  /// LLVM 类型名。Payload 打印成 `{ i64, … }` 的形状摘要,只给诊断用;
+  /// 真正的结构体由发射器按同构规则建(名字里带别的信息会误导)。
+  const char *llvmName() const;
+
+  /// 给错误信息用的名字。枚举级类型的 Rust 写法是 `format!("{e}.{v}")`,
+  /// 变体名留空时会得到 `S.` —— 快照钉住了这个形状。
+  std::string displayName() const;
+
+  bool operator==(const Ty &o) const;
+  bool operator!=(const Ty &o) const { return !(*this == o); }
+
+ private:
+  void copyResultFrom(const Ty &o);
+  void freeResult();
+};
+
+}  // namespace thesis

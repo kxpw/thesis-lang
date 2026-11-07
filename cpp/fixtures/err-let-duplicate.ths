@@ -1,0 +1,4 @@
+fn f(n: Int) -> Int
+  intent "重名应当报出来。"
+  let n = 1
+  otherwise → n

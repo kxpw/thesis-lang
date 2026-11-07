@@ -1,0 +1,5 @@
+import err_import_cycle_b
+
+fn a() -> Int
+  intent "和另一个文件互相导入"
+  otherwise → 1

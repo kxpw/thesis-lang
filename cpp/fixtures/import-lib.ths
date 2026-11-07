@@ -1,0 +1,4 @@
+fn helper() -> Int
+  intent "被别的文件导入的一员"
+  example helper() => 1
+  otherwise → 1

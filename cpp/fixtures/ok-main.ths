@@ -1,0 +1,5 @@
+# ok: main 没有 example 只会产生一条警告，不是错误
+
+fn main() -> Unit
+  intent "打印一行问候。"
+  otherwise → println("hello, from fixture")

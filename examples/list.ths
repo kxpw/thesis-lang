@@ -1,0 +1,14 @@
+fn twice(n: Int) -> List<Int>
+  intent "列表是同构的：元素类型由第一个元素定下来，后面的都得一样。"
+  example twice(3) => [3, 3]
+  otherwise → [n, n]
+
+fn pass(xs: List<Int>) -> List<Int>
+  intent "列表可以当实参、也可以当返回值 —— 它和别的值一样按值传。"
+  example pass([1, 2]) => [1, 2]
+  example pass([]) => []
+  otherwise → xs
+
+fn main()
+  intent "演示列表字面量"
+  otherwise → ()

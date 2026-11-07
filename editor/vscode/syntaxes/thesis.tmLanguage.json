@@ -1,0 +1,403 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "thesis",
+  "scopeName": "source.thesis",
+  "fileTypes": ["ths"],
+  "uuid": "6c1f3a52-2f6b-4c1e-9a71-0d8e4b7c5a10",
+  "comment": "thesis 的 TextMate 文法。关键字集合、运算符集合、注释与字符串的规则全部对照 cpp/src/thesis/lexer.cpp：kKeywords + kPunct + '#' 注释 + \"...\" / \"\"\"...\"\"\" 两种字符串。这里只做**语法**层的着色；标识符的语义（函数名、枚举、参数、变体）由 extension.js 的语义高亮补上。",
+  "patterns": [
+    { "include": "#comment" },
+    { "include": "#comment-annotation" },
+    { "include": "#intent-keyword" },
+    { "include": "#import-declaration" },
+    { "include": "#declaration" },
+    { "include": "#example" },
+    { "include": "#loop" },
+    { "include": "#guard" },
+    { "include": "#match-expression" },
+    { "include": "#type-annotation" },
+    { "include": "#type-position" },
+    { "include": "#expression" }
+  ],
+  "repository": {
+    "comment": {
+      "comment": "lexer.rs:267 —— '#' 到行尾。thesis 只有这一种注释形式。",
+      "match": "#.*$",
+      "name": "comment.line.number-sign.thesis"
+    },
+
+    "comment-annotation": {
+      "comment": "fixtures/ 里 '# error:' / '# okruntime:' / '# ok:' 是诊断快照的标签，把标签词单独提亮。只认行首这几个固定词，普通注释不受影响。",
+      "match": "#\\s*(error|okruntime|ok|runtime)(:)",
+      "captures": {
+        "1": { "name": "keyword.control.ctag.thesis" },
+        "2": { "name": "punctuation.separator.ctag.thesis" }
+      }
+    },
+
+    "intent-keyword": {
+      "comment": "「intent 后面那段自然语言」。没有单独做成一条 begin/end 规则，原因见 tools/probe-intent.js 的记录：end 里一旦用 '(?<=\")(?!\"\"\")' 这种零宽固定宽先行断言，vscode-textmate 会在结尾引号处启一个重新匹配阶段，把同位置的普通字符串 begin 一起吃掉，结果整行后半段都被染成字符串。所以这里只给关键字着色，字符串交给 #string 处理——每个函数体本来就以 intent 开头，下面第一条字符串就是它，着色结果等价而不会泄漏。",
+      "patterns": [
+        {
+          "match": "\\b(intent)\\b",
+          "captures": {
+            "1": { "name": "keyword.other.intent.thesis" }
+          }
+        }
+      ]
+    },
+
+    "declaration": {
+      "comment": "fn / enum 声明头：名字、参数、返回类型。`fn` 与名字之间的规则是死的，这类「名字在关键字后面」的位置可以放心地用定界匹配。",
+      "patterns": [
+        {
+          "begin": "\\b(fn)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "beginCaptures": {
+            "1": { "name": "storage.type.function.thesis" },
+            "2": { "name": "entity.name.function.thesis" }
+          },
+          "end": "(?=\\n)",
+          "patterns": [{ "include": "#fn-signature" }]
+        },
+        {
+          "begin": "\\b(enum)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "beginCaptures": {
+            "1": { "name": "storage.type.enum.thesis" },
+            "2": { "name": "entity.name.type.enum.thesis" }
+          },
+          "end": "(?=\\n)|$",
+          "patterns": [
+            { "include": "#signature-type-args" }
+          ]
+        }
+      ]
+    },
+
+    "fn-signature": {
+      "patterns": [
+        {
+          "comment": "参数：名字在 '(' 或 ',' 之后，因此可以安全地当成参数名。",
+          "match": "(?<=[(,])\\s*([A-Za-z_][A-Za-z0-9_]*)\\s*(:)",
+          "captures": {
+            "1": { "name": "variable.parameter.thesis" },
+            "2": { "name": "punctuation.separator.type-annotation.thesis" }
+          }
+        },
+        {
+          "comment": "返回类型的 '->'。",
+          "match": "->",
+          "name": "keyword.operator.arrow.return.thesis"
+        },
+        { "include": "#signature-type-args" }
+      ]
+    },
+
+    "example": {
+      "comment": "example 调用 => 期望值。checker.rs 强制 example 的调用必须调用函数自己，所以 `example` 后面那个标识符就是「被测函数」，可以放心按函数名着色。",
+      "patterns": [
+        {
+          "match": "\\b(example)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "keyword.other.example.thesis" },
+            "2": { "name": "entity.name.function.call.thesis" }
+          }
+        },
+        {
+          "match": "=>",
+          "name": "keyword.operator.arrow.example.thesis"
+        }
+      ]
+    },
+
+    "loop": {
+      "comment": "while / for / break / continue。循环是语句，所以这几个词着色比 `when` 的控制流色再实一点——它们在读的时候是「这里会走很多遍」的信号。`in` 和 `..` 只在 `for` 头里出现，单独染是为了让 `for i in 0..n` 一眼分成四段。",
+      "patterns": [
+        {
+          "match": "\\b(while)\\b",
+          "name": "keyword.control.loop.thesis"
+        },
+        {
+          "match": "\\b(for)\\b",
+          "name": "keyword.control.loop.thesis"
+        },
+        {
+          "match": "\\b(in)\\b",
+          "name": "keyword.operator.in.thesis"
+        },
+        {
+          "match": "\\.\\.",
+          "name": "keyword.operator.range.thesis"
+        },
+        {
+          "match": "\\b(break)\\b",
+          "name": "keyword.control.loop.jump.thesis"
+        },
+        {
+          "match": "\\b(continue)\\b",
+          "name": "keyword.control.loop.jump.thesis"
+        }
+      ]
+    },
+
+    "guard": {
+      "comment": "when … → … 与 otherwise → …。`when` / `otherwise` 只出现在函数体的分支位置——不是保留字的地方（lexer 里它们是关键字，所以标识符不可能叫 when）。",
+      "patterns": [
+        {
+          "match": "\\b(when)\\b",
+          "name": "keyword.control.when.thesis"
+        },
+        {
+          "match": "\\b(otherwise)\\b",
+          "name": "keyword.control.otherwise.thesis"
+        },
+        {
+          "match": "→",
+          "name": "keyword.operator.arrow.guard.thesis"
+        }
+      ]
+    },
+
+    "match-expression": {
+      "comment": "match 后面跟主题，分支写在缩进块里，每支是 `Enum.Variant(bind…) → 表达式`。这里只管关键字和那一行分支的头部——体是普通表达式，留给 expression 规则。",
+      "patterns": [
+        {
+          "match": "\\b(match)\\b",
+          "name": "keyword.control.match.thesis"
+        },
+        {
+          "comment": "分支头部：`Shape.Circle(radius, _) →`。变体名和绑定名分开染，免得读的人以为 `Circle` 是函数。",
+          "match": "^\\s*([A-Z][A-Za-z0-9_]*)\\.([A-Z][A-Za-z0-9_]*)\\s*(\\()?",
+          "captures": {
+            "1": { "name": "entity.name.type.enum.thesis" },
+            "2": { "name": "entity.name.function.variant.thesis" },
+            "3": { "name": "punctuation.paren.begin.thesis" }
+          }
+        }
+      ]
+    },
+
+    "import-declaration": {
+      "comment": "`import lib/math`、`import lib/math (gcd, half)`、`import math as m`。路径是相对当前文件的字面量，所以整段染成字符串色而不是标识符色。",
+      "patterns": [
+        {
+          "match": "\\b(import)\\s+([A-Za-z_][A-Za-z0-9_]*(?:/[A-Za-z_][A-Za-z0-9_]*)*)",
+          "captures": {
+            "1": { "name": "keyword.control.import.thesis" },
+            "2": { "name": "string.unquoted.import-path.thesis" }
+          }
+        },
+        {
+          "match": "\\b(as)\\b",
+          "name": "keyword.other.alias.thesis"
+        }
+      ]
+    },
+
+    "string-interpolation": {
+      "comment": "插值 `{name}`。起始与结束用的是 `\\{` `\\}` 转义，所以这里只认真正的单个花括号。三引号字符串不插值——那条规则在 string 里先吃掉内容，到不了这里。",
+      "patterns": [
+        {
+          "begin": "(?<!\\\\)\\{",
+          "beginCaptures": {
+            "0": { "name": "punctuation.section.interpolation.begin.thesis" }
+          },
+          "end": "(?<!\\\\)\\}",
+          "endCaptures": {
+            "0": { "name": "punctuation.section.interpolation.end.thesis" }
+          },
+          "contentName": "variable.other.interpolation.thesis"
+        },
+        {
+          "comment": "转义的花括号就是字面花括号：`\\{name\\}` 里没有变量。",
+          "match": "\\\\[{}]",
+          "name": "constant.character.escape.brace.thesis"
+        }
+      ]
+    },
+
+    "type-annotation": {
+      "comment": "函数体内的类型标注出现在枚举变体上：`InvalidLimit(value: Int)`。",
+      "match": "(?<=[(,])\\s*([A-Za-z_][A-Za-z0-9_]*)\\s*(:)",
+      "captures": {
+        "1": { "name": "variable.parameter.thesis" },
+        "2": { "name": "punctuation.separator.type-annotation.thesis" }
+      }
+    },
+
+    "type-position": {
+      "comment": "返回类型的第一个类型名：'->' 之后、'<' 之前。",
+      "match": "->\\s*([A-Z][A-Za-z0-9_]*)",
+      "captures": {
+        "1": { "name": "storage.type.type.thesis" }
+      }
+    },
+
+    "signature-type-args": {
+      "comment": "签名行里的类型名：Result<Int, DivideError> 的 Int 与 DivideError，以及签名里的默认值之外的大写开头标识符。只在**签名行**启用——表达式里 List [1, 2] 不合法，但 '(' 与 '[' 在 TextMate 里不可区分，所以不在表达式里猜。",
+      "patterns": [
+        {
+          "comment": "先吃掉还留着右尖括号的类型参数：List<Result<Int, Text>> 有两层。",
+          "match": "(?<=\\<)[A-Za-z_][A-Za-z0-9_]*(?=\\s*>\\s*(?:>|,|\\)|$))",
+          "name": "storage.type.type.thesis"
+        },
+        {
+          "comment": "大写开头、后面不跟着 '(' 的类型名（比如 Result 本身）。",
+          "match": "[A-Z][A-Za-z0-9_]*(?!\\s*\\()",
+          "name": "storage.type.type.thesis"
+        },
+        {
+          "comment": "内建的小写开头类型不存在，但 Unit / Int / Bool / Text 全都是大写开头——这个分支留给将来可能出现的全小写类型名。",
+          "match": "\\b(?:unit|int|bool|text|result|list)\\b",
+          "name": "storage.type.type.thesis"
+        }
+      ]
+    },
+
+    "expression": {
+      "comment": "表达式里的通用规则。**注意**：这里不匹配裸标识符，因为 TextMate 拿不到括号、也拿不到声明信息，裸标识符无法可靠区分类型 / 枚举变体 / 变量（`Result` 是类型，`Ok` 是构造器，`Odd` 是变体）。这一层留给语义高亮。",
+      "patterns": [
+        { "include": "#string" },
+        { "include": "#number" },
+        { "include": "#keyword" },
+        { "include": "#type-position" },
+        { "include": "#operator" },
+        { "include": "#punctuation" },
+        { "include": "#parens" }
+      ]
+    },
+
+    "string": {
+      "comment": "lexer.rs:275 / :305 —— 三引号是一条独立规则，且必须排在普通字符串前面，否则 \"\"\" 会被读成「空字符串 + 新字符串」。普通字符串的 end 与 lexer 一致：遇到引号就结束（lexer 不把 \\\" 当转义），所以不要写成 '(?<=\\\\s)(?=\")' 这类先行断言——oniguruma 里先行断言不能带变长分支。",
+      "patterns": [
+        {
+          "begin": "\"\"\"",
+          "beginCaptures": { "0": { "name": "punctuation.definition.string.begin.thesis" } },
+          "end": "\"\"\"",
+          "endCaptures": { "0": { "name": "punctuation.definition.string.end.thesis" } },
+          "name": "string.quoted.double.block.thesis",
+          "patterns": [
+            {
+              "match": "\\\\.",
+              "name": "constant.character.escape.thesis"
+            }
+          ]
+        },
+        {
+          "begin": "\"",
+          "beginCaptures": { "0": { "name": "punctuation.definition.string.begin.thesis" } },
+          "end": "\"",
+          "endCaptures": { "0": { "name": "punctuation.definition.string.end.thesis" } },
+          "name": "string.quoted.double.thesis",
+          "patterns": [
+            {
+              "comment": "lexer.rs 只认四种转义，其他的反斜杠会把字符原样带过去。",
+              "match": "\\\\(?:[nt\"\\\\])",
+              "name": "constant.character.escape.thesis"
+            },
+            {
+              "comment": "插值。写在非法转义之后：反斜杠加花括号是字面花括号，不是插值的开头。",
+              "include": "#string-interpolation"
+            },
+            {
+              "match": "\\\\.",
+              "name": "invalid.illegal.escape.thesis"
+            }
+          ]
+        }
+      ]
+    },
+
+    "number": {
+      "comment": "lexer.rs:339 —— 只有 ASCII 数字，没有小数点、没有下划线分隔。数字后面紧跟标识符（`2x`）是语法错误，所以要求后面不是标识符字符。",
+      "match": "[0-9]+(?![A-Za-z0-9_])",
+      "name": "constant.numeric.integer.thesis"
+    },
+
+    "keyword": {
+      "comment": "cpp 的 kKeywords 里剩下的四个：true / false / and / or。fn、enum、intent、example、when、otherwise 在各自的上下文规则里。",
+      "patterns": [
+        {
+          "match": "\\b(true|false)\\b",
+          "name": "constant.language.boolean.thesis"
+        },
+        {
+          "match": "\\b(and|or)\\b",
+          "name": "keyword.operator.logical.thesis"
+        }
+      ]
+    },
+
+    "operator": {
+      "comment": "cpp 的 kPunct 顺序：长的在前。`=>` / `->` / `→` 有专门的 scope（它们在 thesis 里是结构，不是运算）；其余比较与算术运算符统一给 keyword.operator。注意：thesis 没有复合赋值运算符，写 '+=' 会先被 '+' 吃掉、再因 '=' 单独成符而报语法错误。",
+      "patterns": [
+        {
+          "match": "(?:==|!=|<=|>=)",
+          "name": "keyword.operator.comparison.thesis"
+        },
+        {
+          "match": "->",
+          "name": "keyword.operator.arrow.return.thesis"
+        },
+        {
+          "match": "=>",
+          "name": "keyword.operator.arrow.example.thesis"
+        },
+        {
+          "match": "→",
+          "name": "keyword.operator.arrow.guard.thesis"
+        },
+        {
+          "comment": "剩下的单字符运算符。前面的规则已经吃掉了 => / -> / == / != / <= / >=，所以这里不会再把它们的尾巴切开。",
+          "match": "[+\\-*/%<>=]",
+          "name": "keyword.operator.thesis"
+        }
+      ]
+    },
+
+    "punctuation": {
+      "patterns": [
+        {
+          "match": "\\,",
+          "name": "punctuation.separator.comma.thesis"
+        },
+        {
+          "match": ":",
+          "name": "punctuation.separator.type-annotation.thesis"
+        },
+        {
+          "match": "\\.",
+          "name": "punctuation.accessor.thesis"
+        },
+        {
+          "comment": "字段访问 `Enum.Variant`：点号两边一眼可见，这是表达式里唯一能确定「这是变体」的位置。裸标识符（Ok、Odd、Result…）留给语义高亮。",
+          "match": "([A-Z][A-Za-z0-9_]*)(\\.)",
+          "captures": {
+            "1": { "name": "storage.type.type.thesis" },
+            "2": { "name": "punctuation.accessor.thesis" }
+          }
+        },
+        {
+          "match": "(?<=\\.)([A-Za-z_][A-Za-z0-9_]*)",
+          "name": "variable.other.enummember.thesis"
+        },
+        {
+          "comment": "括号在这里只着色、不建层级：层级由 #parens 负责，否则 matched 规则会盖掉 begin/end 的作用域。",
+          "match": "[(\\[]",
+          "name": "punctuation.section.parens.begin.thesis"
+        },
+        {
+          "match": "[)\\]]",
+          "name": "punctuation.section.parens.end.thesis"
+        }
+      ]
+    },
+
+    "parens": {
+      "begin": "\\(",
+      "beginCaptures": { "0": { "name": "punctuation.section.parens.begin.thesis" } },
+      "end": "\\)",
+      "endCaptures": { "0": { "name": "punctuation.section.parens.end.thesis" } },
+      "patterns": [{ "include": "#expression" }]
+    }
+  }
+}

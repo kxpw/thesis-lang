@@ -1,0 +1,7 @@
+# ok: 最小可跑的函数，带 intent 和 example
+
+fn double(n: Int) -> Int
+  intent "把整数乘以二。"
+  example double(2) => 4
+  example double(0) => 0
+  otherwise → n * 2

@@ -1,0 +1,18 @@
+# ok: 三引号 intent、默认参数、Result、枚举变体带值
+
+enum Sign
+  Negative
+  Zero
+  Positive
+
+fn classify(n: Int, label: Text = "sign") -> Sign
+  intent """
+    把整数的符号分类。
+    标签只用来演示默认参数。
+  """
+  example classify(-1) => Sign.Negative
+  example classify(0) => Sign.Zero
+  example classify(5) => Sign.Positive
+  when n < 0 → Sign.Negative
+  when n == 0 → Sign.Zero
+  otherwise → Sign.Positive

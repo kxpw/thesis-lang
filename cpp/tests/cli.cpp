@@ -1,0 +1,418 @@
+// 端到端:直接跑编译出来的 `thesis` 可执行文件。
+//
+// 这一层测的是「命令行契约」——退出码、stdout、错误诊断长什么样。
+// 单元测试测的是内部函数,两者不重复。
+//
+// 重要:`test` 和 `run` 需要链接器(clang),所以这类用例统一走 `llvmBin()`;
+// 没装就**跳过**而不是失败——环境问题不该让代码看起来错了。
+// 真正验证代码生成的地方是 `tests/golden.cpp` 那批 fixtures。
+
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
+
+#include "thesis/toolchain.h"
+
+namespace {
+
+using thesis::ProcResult;
+using thesis::captureProcess;
+
+std::string g_exe;
+
+struct Run {
+  std::string stdoutText;
+  std::string stderrText;
+  int code = -1;
+};
+
+std::string normalize(std::string s) {
+  std::string out;
+  for (size_t i = 0; i < s.size(); ++i) {
+    if (s[i] == '\r' && i + 1 < s.size() && s[i + 1] == '\n') {
+      out.push_back('\n');
+      ++i;
+      continue;
+    }
+    out.push_back(s[i]);
+  }
+  return out;
+}
+
+Run runWith(const std::string &bin, const std::vector<std::string> &args) {
+  std::vector<std::string> full;
+  full.push_back(g_exe);
+  for (const std::string &a : args) full.push_back(a);
+  ProcResult r = captureProcess(full[0], std::vector<std::string>(full.begin() + 1, full.end()));
+  Run out;
+  out.stdoutText = normalize(r.stdoutText);
+  out.stderrText = normalize(r.stderrText);
+  out.code = r.code;
+  (void)bin;
+  return out;
+}
+
+/// 不需要 LLVM 的命令(check / emit / ast / tokens)。
+Run run(const std::vector<std::string> &args) { return runWith("", args); }
+
+bool contains(const std::string &hay, const std::string &needle) {
+  return hay.find(needle) != std::string::npos;
+}
+
+int g_failures = 0;
+const char *g_case = "";
+
+void report(const std::string &what) {
+  ++g_failures;
+  std::printf("  FAIL %s\n    %s\n", g_case, what.c_str());
+}
+
+/// 找到可用的 LLVM 目录。空串表示「clang 在 PATH 里」;
+/// nullopt 语义用 hasClang=false 表达,调用方跳过。
+bool llvmBin(std::string &bin) {
+  const char *env = std::getenv("THESIS_LLVM_BIN");
+  if (env != nullptr) {
+    std::string name = std::string(env) + "/clang";
+#ifdef _WIN32
+    name += ".exe";
+#endif
+    FILE *probe = fopen(name.c_str(), "rb");
+    if (probe != nullptr) {
+      fclose(probe);
+      bin = env;
+      return true;
+    }
+  }
+  const char *finder =
+#ifdef _WIN32
+      "where";
+#else
+      "which";
+#endif
+  ProcResult r = captureProcess(finder, {"clang"});
+  if (r.code == 0) {
+    bin.clear();
+    return true;
+  }
+  return false;
+}
+
+/* ---------- 用例 ---------- */
+
+void test_command_runs_every_example() {
+  g_case = "test_command_runs_every_example";
+  std::string bin;
+  if (!llvmBin(bin)) {
+    std::printf("  跳过:没找到 LLVM(设 THESIS_LLVM_BIN 或把 clang 放进 PATH)\n");
+    return;
+  }
+  Run r = runWith(bin, {"test", "../examples/"});
+  if (r.code != 0) report("退出码 " + std::to_string(r.code) + ",stderr: " + r.stderrText);
+  // 计数随样例一起长大,所以只钉「全部通过」这件事,不钉具体数字。
+  if (!contains(r.stdoutText, "个例子通过")) report("stdout 缺少总数:\n" + r.stdoutText);
+  if (contains(r.stdoutText, "处失败")) report("stdout 里有失败:\n" + r.stdoutText);
+  if (!contains(r.stdoutText, "fn greet")) report("stdout 缺少 fn greet:\n" + r.stdoutText);
+  // v0.1 起 Result 带 tag,失败那一支打印成 `Err(编号)`;v0 之前标签被抹掉,
+  // 这里只剩一个光秃秃的 0 —— 「Result 是独立类型」正是从这一行看出来的。
+  if (!contains(r.stdoutText, "ok    half(3) => Err(0)"))
+    report("stdout 缺少 half(3):\n" + r.stdoutText);
+  // 带字段的变体能一路走到代码生成:构造、传参、按编号比较。
+  if (!contains(r.stdoutText, "ok    describe(Request.Stop) => \"stop\""))
+    report("stdout 缺少 describe(Request.Stop):\n" + r.stdoutText);
+}
+
+void run_command_executes_main() {
+  g_case = "run_command_executes_main";
+  std::string bin;
+  if (!llvmBin(bin)) {
+    std::printf("  跳过:没找到 LLVM\n");
+    return;
+  }
+  Run r = runWith(bin, {"run", "../examples/main.ths"});
+  if (r.code != 0) report("退出码 " + std::to_string(r.code) + ",stderr: " + r.stderrText);
+  std::string want = "warning: fn main 没有 example —— 例子就是这个函数的规格\nhello, from thesis\n";
+  if (r.stdoutText != want) report("stdout 不等:\n  实际:" + r.stdoutText + "\n  期望:" + want);
+}
+
+void local_bindings_run_end_to_end() {
+  g_case = "local_bindings_run_end_to_end";
+  std::string bin;
+  if (!llvmBin(bin)) {
+    std::printf("  跳过:没找到 LLVM\n");
+    return;
+  }
+  // let 是第一个需要栈上地址的构造:alloca + store + load 三条都得对,
+  // 而且名字要在后面的分支里还看得见。
+  Run r = runWith(bin, {"test", "../examples/let.ths"});
+  if (r.code != 0) report("退出码 " + std::to_string(r.code) + ",stderr: " + r.stderrText);
+  if (!contains(r.stdoutText, "ok    total(3) => 12")) report("stdout:\n" + r.stdoutText);
+  if (!contains(r.stdoutText, "ok    total((-1)) => 0")) report("stdout:\n" + r.stdoutText);
+}
+
+void closures_run_end_to_end() {
+  g_case = "closures_run_end_to_end";
+  std::string bin;
+  if (!llvmBin(bin)) {
+    std::printf("  跳过:没找到 LLVM\n");
+    return;
+  }
+  // 闭包要真的把被捕获的值带过去:adder 的两次调用差在 n 上,
+  // two_adders 的两次调用差在各自扣住的常数上。
+  // 只要环境填错一次,这两组期望值就对不上。
+  Run r = runWith(bin, {"test", "../examples/closure.ths"});
+  if (r.code != 0) report("退出码 " + std::to_string(r.code) + ",stderr: " + r.stderrText);
+  if (!contains(r.stdoutText, "ok    adder(1, 10) => 11")) report("stdout:\n" + r.stdoutText);
+  if (!contains(r.stdoutText, "ok    adder(5, 10) => 15")) report("stdout:\n" + r.stdoutText);
+  if (!contains(r.stdoutText, "ok    two_adders() => 103")) report("stdout:\n" + r.stdoutText);
+}
+
+void assignments_run_end_to_end() {
+  g_case = "assignments_run_end_to_end";
+  std::string bin;
+  if (!llvmBin(bin)) {
+    std::printf("  跳过:没找到 LLVM\n");
+    return;
+  }
+  // 赋值要真的写回栈槽,而读要重新 load —— 写错了这两条里的任何一条,
+  // 都会得到「能编但算错」的二进制。期望值刻意让中间结果不等于初值。
+  Run r = runWith(bin, {"test", "../examples/mut.ths"});
+  if (r.code != 0) report("退出码 " + std::to_string(r.code) + ",stderr: " + r.stderrText);
+  if (!contains(r.stdoutText, "ok    accumulate(3) => 14")) report("stdout:\n" + r.stdoutText);
+  if (!contains(r.stdoutText, "ok    accumulate(0) => 8")) report("stdout:\n" + r.stdoutText);
+  if (!contains(r.stdoutText, "ok    both_branches_read_the_update() => 7"))
+    report("stdout:\n" + r.stdoutText);
+}
+
+void consts_run_end_to_end() {
+  g_case = "consts_run_end_to_end";
+  std::string bin;
+  if (!llvmBin(bin)) {
+    std::printf("  跳过:没找到 LLVM\n");
+    return;
+  }
+  // 顶层常量发成 `internal constant`、每次引用走一次 load —— 两条里错一条,
+  // 读到的就是 0 而不是 `MAX`。期望值刻意让常量参与运算。
+  Run r = runWith(bin, {"test", "../examples/const.ths"});
+  if (r.code != 0) report("退出码 " + std::to_string(r.code) + ",stderr: " + r.stderrText);
+  if (!contains(r.stdoutText, "ok    total(3) => 26")) report("stdout:\n" + r.stdoutText);
+  if (!contains(r.stdoutText, "ok    total(20) => 23")) report("stdout:\n" + r.stdoutText);
+  if (!contains(r.stdoutText, "ok    cap_only(1) => 42")) report("stdout:\n" + r.stdoutText);
+}
+
+void loops_run_end_to_end() {
+  g_case = "loops_run_end_to_end";
+  std::string bin;
+  if (!llvmBin(bin)) {
+    std::printf("  跳过:没找到 LLVM\n");
+    return;
+  }
+  // 循环写错的样子很多,这里各钉一种:
+  //   - `sum_to` / `sum_range` 让回边真的成立,且 `for` 的终点不含;
+  //   - `inner_runs_once` 让 `break` 绑最近一层、`for` 的 step 不被跳过;
+  //   - `skip_tail` 让 `continue` 落到 step 而不是停在原地(否则死循环);
+  //   - `block_let` 让体里的 `let` 每轮重新绑定。
+  Run r = runWith(bin, {"test", "../examples/loop.ths"});
+  if (r.code != 0) report("退出码 " + std::to_string(r.code) + ",stderr: " + r.stderrText);
+  if (!contains(r.stdoutText, "ok    sum_to(10) => 55")) report("stdout:\n" + r.stdoutText);
+  if (!contains(r.stdoutText, "ok    sum_range(4) => 6")) report("stdout:\n" + r.stdoutText);
+  if (!contains(r.stdoutText, "ok    first_step(100) => 1")) report("stdout:\n" + r.stdoutText);
+  if (!contains(r.stdoutText, "ok    inner_runs_once(5) => 5")) report("stdout:\n" + r.stdoutText);
+  if (!contains(r.stdoutText, "ok    skip_tail(3) => 9")) report("stdout:\n" + r.stdoutText);
+  if (!contains(r.stdoutText, "ok    block_let(4) => 2")) report("stdout:\n" + r.stdoutText);
+}
+
+void check_command_reports_warnings_without_failing() {
+  g_case = "check_command_reports_warnings_without_failing";
+  Run r = run({"check", "../examples/"});
+  if (r.code != 0) report("退出码 " + std::to_string(r.code));
+  // check 扫的是整个目录,样例数量会变;要钉的是「警告不算失败」。
+  if (!contains(r.stdoutText, "个文件通过")) report("stdout:\n" + r.stdoutText);
+  if (!contains(r.stdoutText, "条警告")) report("stdout 缺少警告计数:\n" + r.stdoutText);
+  if (contains(r.stdoutText, "个文件失败")) report("check 不该失败:\n" + r.stdoutText);
+}
+
+void compile_errors_go_to_stderr_with_location_and_hint() {
+  g_case = "compile_errors_go_to_stderr_with_location_and_hint";
+  Run r = run({"test", "../examples/nope-missing-intent.ths"});
+  // 文件不存在时也要是「干净的一行诊断」,不能是崩溃。
+  if (r.code == 0) report("退出码应该是非 0");
+  if (contains(r.stderrText, "panicked")) report("stderr 出现 panic:\n" + r.stderrText);
+}
+
+void emit_command_prints_ir_without_needing_llvm() {
+  g_case = "emit_command_prints_ir_without_needing_llvm";
+  Run r = run({"emit", "../examples/greet.ths"});
+  if (r.code != 0) report("退出码 " + std::to_string(r.code) + ",stderr: " + r.stderrText);
+  // 用户函数是 internal:唯一的外部符号是 C 的 `main`,否则优化器不敢内联、
+  // 也删不掉没人调用的函数。
+  if (!contains(r.stdoutText, "define internal ptr @greet")) report("stdout:\n" + r.stdoutText);
+  if (!contains(r.stdoutText, "define i32 @main()")) report("stdout:\n" + r.stdoutText);
+  // 字符串常量要走 C 字符串形式
+  if (!contains(r.stdoutText, "@.str.0")) report("stdout 缺少 @.str.0:\n" + r.stdoutText);
+}
+
+void integers_beyond_32_bits_print_exactly() {
+  g_case = "integers_beyond_32_bits_print_exactly";
+  std::string bin;
+  if (!llvmBin(bin)) {
+    std::printf("  跳过:没找到 LLVM\n");
+    return;
+  }
+
+  // `Int` 是 i64，但 MSVC 的 `long` 只有 32 位——格式串写成 `%ld` 时
+  // `2147483648` 会打成 `-2147483648`。这条用例钉的正是「跨过 2^31 那一格」。
+  namespace fs = std::filesystem;
+  const fs::path dir =
+      fs::temp_directory_path() / ("thesis-cli-i64-" + std::to_string(thesis::currentProcessId()));
+  std::error_code ec;
+  fs::create_directories(dir, ec);
+
+  const fs::path runFile = dir / "show.ths";
+  {
+    std::ofstream out(runFile, std::ios::binary);
+    out << "fn main() -> Unit\n\n  intent \"打印一个超过 32 位的整数。\"\n"
+        << "  otherwise → println(2147483647 + 1)\n";
+  }
+  Run r = runWith(bin, {"run", runFile.string()});
+  if (r.code != 0) report("退出码 " + std::to_string(r.code) + ",stderr: " + r.stderrText);
+  if (!contains(r.stdoutText, "2147483648")) report("stdout 没打对:\n" + r.stdoutText);
+
+  // 驱动那一边用的是同一个格式串，期望值却是编译期算出来的文本，两边都得对。
+  const fs::path testFile = dir / "spec.ths";
+  {
+    std::ofstream out(testFile, std::ios::binary);
+    out << "fn double(x: Int) -> Int\n\n  intent \"两倍。\"\n"
+        << "  example double(1073741824) => 2147483648\n\n  otherwise → x * 2\n";
+  }
+  Run t = runWith(bin, {"test", testFile.string()});
+  if (t.code != 0) report("退出码 " + std::to_string(t.code) + ",stdout: " + t.stdoutText);
+  if (!contains(t.stdoutText, "1 个例子通过")) report("test 输出:\n" + t.stdoutText);
+
+  fs::remove_all(dir, ec);
+}
+
+void unknown_command_fails() {
+  g_case = "unknown_command_fails";
+  Run r = run({"frobnicate", "x"});
+  if (r.code != 1) report("退出码 " + std::to_string(r.code));
+  if (!contains(r.stderrText, "未知命令 frobnicate")) report("stderr:\n" + r.stderrText);
+}
+
+void help_and_empty_invocation_succeed() {
+  g_case = "help_and_empty_invocation_succeed";
+  if (run({"--help"}).code != 0) report("--help 的退出码不是 0");
+  Run empty = run({});
+  if (empty.code != 0) report("空参数的退出码不是 0");
+  if (!contains(empty.stdoutText, "用法: thesis")) report("stdout:\n" + empty.stdoutText);
+}
+
+void ast_command_emits_json() {
+  g_case = "ast_command_emits_json";
+  Run r = run({"ast", "../examples/greet.ths"});
+  if (r.code != 0) report("退出码 " + std::to_string(r.code));
+  if (r.stdoutText.rfind("{\n  \"kind\": \"program\",", 0) != 0) report("stdout 开头不对:\n" + r.stdoutText);
+  if (!contains(r.stdoutText, "\"name\": \"greet\"")) report("stdout:\n" + r.stdoutText);
+}
+
+void tokens_command_lists_indent_widths() {
+  g_case = "tokens_command_lists_indent_widths";
+  Run r = run({"tokens", "../examples/greet.ths"});
+  if (r.code != 0) report("退出码 " + std::to_string(r.code));
+  if (!contains(r.stdoutText, "INDENT   2  @3:3")) report("stdout:\n" + r.stdoutText);
+  if (!contains(r.stdoutText, "NEWLINE")) report("stdout:\n" + r.stdoutText);
+}
+
+void codes_command_lists_the_table() {
+  g_case = "codes_command_lists_the_table";
+  Run r = run({"codes"});
+  if (r.code != 0) report("退出码 " + std::to_string(r.code));
+  // 第一个码和最后一行(条数 + 下一步)都要在,不然这张表等于没打印完。
+  if (!contains(r.stdoutText, "T0101")) report("stdout:\n" + r.stdoutText);
+  if (!contains(r.stdoutText, "条诊断码")) report("stdout 结尾不对:\n" + r.stdoutText);
+  // 列表只有标题;说明正文是 explain 的事,别把两百行倒进终端。
+  if (contains(r.stdoutText, "改法：")) report("列表里不该有说明正文:\n" + r.stdoutText);
+}
+
+void explain_command_prints_one_code() {
+  g_case = "explain_command_prints_one_code";
+  Run r = run({"explain", "T0101"});
+  if (r.code != 0) report("退出码 " + std::to_string(r.code));
+  if (!contains(r.stdoutText, "T0101")) report("stdout:\n" + r.stdoutText);
+  if (!contains(r.stdoutText, "制表符")) report("stdout:\n" + r.stdoutText);
+
+  Run bad = run({"explain", "T9999"});
+  if (bad.code != 1) report("不存在的码退出码 " + std::to_string(bad.code));
+  if (!contains(bad.stderrText, "没有 T9999 这个诊断码")) report("stderr:\n" + bad.stderrText);
+}
+
+/// 三种渲染是同一条诊断:人读的那一份不变,机器读的那两份各自多一个字段。
+void error_format_selects_the_renderer() {
+  g_case = "error_format_selects_the_renderer";
+  const std::string file = "fixtures/err-tab-indent.ths";
+
+  Run human = run({"check", file});
+  if (human.code != 1) report("退出码 " + std::to_string(human.code));
+  if (!contains(human.stderrText, "不能用制表符缩进")) report("stderr:\n" + human.stderrText);
+  if (contains(human.stderrText, "T0101")) report("human 里不该出现码:\n" + human.stderrText);
+
+  // `short` 是 Windows SDK / MSVC 里的宏(short int),不加括号会被展开成类型名。
+  Run shortFmt = run({"check", "--error-format=short", file});
+  if (shortFmt.stderrText != "fixtures/err-tab-indent.ths:4:1: error[T0101]: 不能用制表符缩进\n")
+    report("short stderr:\n" + shortFmt.stderrText);
+
+  Run json = run({"check", "--error-format=json", file});
+  if (!contains(json.stderrText, "\"level\":\"error\"")) report("stderr:\n" + json.stderrText);
+  if (!contains(json.stderrText, "\"code\":\"T0101\"")) report("stderr:\n" + json.stderrText);
+  if (!contains(json.stderrText, "\"line\":4")) report("stderr:\n" + json.stderrText);
+  // rendered 必须就是 human 那一份,否则工具和终端会讲两个故事。
+  if (!contains(json.stderrText, "\"rendered\":\"fixtures/err-tab-indent.ths:4:1:"))
+    report("rendered 字段不对:\n" + json.stderrText);
+
+  Run bogus = run({"check", "--error-format=yaml", file});
+  if (bogus.code != 1) report("非法格式参数的退出码 " + std::to_string(bogus.code));
+  if (!contains(bogus.stderrText, "--error-format 只认 human / short / json"))
+    report("stderr:\n" + bogus.stderrText);
+
+  Run unknown = run({"check", "--nope", file});
+  if (unknown.code != 1) report("未知选项的退出码 " + std::to_string(unknown.code));
+  if (!contains(unknown.stderrText, "未知选项 --nope")) report("stderr:\n" + unknown.stderrText);
+}
+
+}  // namespace
+
+int main(int argc, char **argv) {
+  if (argc < 2) {
+    std::printf("用法: cli_tests <thesis 可执行文件路径>\n");
+    return 2;
+  }
+  g_exe = argv[1];
+
+  test_command_runs_every_example();
+  local_bindings_run_end_to_end();
+  closures_run_end_to_end();
+  assignments_run_end_to_end();
+  consts_run_end_to_end();
+  loops_run_end_to_end();
+  run_command_executes_main();
+  integers_beyond_32_bits_print_exactly();
+  check_command_reports_warnings_without_failing();
+  compile_errors_go_to_stderr_with_location_and_hint();
+  emit_command_prints_ir_without_needing_llvm();
+  unknown_command_fails();
+  help_and_empty_invocation_succeed();
+  ast_command_emits_json();
+  tokens_command_lists_indent_widths();
+  codes_command_lists_the_table();
+  explain_command_prints_one_code();
+  error_format_selects_the_renderer();
+
+  if (g_failures == 0) {
+    std::printf("命令行集成测试通过\n");
+    return 0;
+  }
+  std::printf("%d 处失败\n", g_failures);
+  return 1;
+}

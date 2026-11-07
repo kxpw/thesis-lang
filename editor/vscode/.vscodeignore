@@ -1,0 +1,11 @@
+# 打进 vsix 的只有运行时需要的东西：
+#   package.json / extension.js / lib/ / syntaxes/ / language-configuration.json / icon.png / README.md
+.vscode/**
+.vscode-test/**
+node_modules/**
+tools/**
+samples/**
+**/*.map
+.gitignore
+*.vsix
+package-lock.json

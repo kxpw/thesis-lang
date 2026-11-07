@@ -1,0 +1,6 @@
+fn half(n: Int) -> Int
+  intent "把整数折半，向下取整"
+  example half(9) => 4
+  otherwise → n / 2
+
+const SCALE: Int = 10

@@ -1,0 +1,33 @@
+# 语法高亮样本
+#
+# 这些文件是 tools/check-grammar.js 的断言对象：改动文法之后跑 `npm test`，
+# 它会用真正的 TextMate 分词器逐个 token 核对 scope。
+# 它们不是 fixtures/（那些给解释器用），而是给编辑器看的。
+
+enum Sign
+  Negative
+  Zero
+  Positive
+
+fn classify(n: Int, label: Text = "sign") -> Result<Sign, Text>
+  intent "把整数的符号分类。标签只用来演示默认参数。"
+  example classify(-1) => Ok(Sign.Negative)
+  example classify(0) => Ok(Sign.Zero)
+  example classify(5) => Ok(Sign.Positive)
+  when n < 0 → Ok(Sign.Negative)
+  when n == 0 → Ok(Sign.Zero)
+  otherwise → Ok(Sign.Positive)
+
+fn describe(n: Int) -> Text
+  intent "用三引号意图写一段跨行说明，验证多行字符串的着色不会泄漏到后面。"
+  example describe(1) => "odd"
+  when n % 2 == 1 → "odd"
+  otherwise → "even"
+
+fn block_intent(name: Text) -> Text
+  intent """
+    这个 intent 跨了三行。
+    里面还有 → 和 "引号"，都不该被当成代码。
+  """
+  example block_intent("x") => "x"
+  otherwise → name

@@ -1,0 +1,4 @@
+fn main() -> Unit
+
+  intent "打印一行问候。"
+  otherwise → println("hello, from thesis")

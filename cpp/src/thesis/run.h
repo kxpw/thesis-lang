@@ -1,0 +1,51 @@
+// 把前面几段串起来:源码 → 编译 → IR → 目标文件 → 可执行文件。
+//
+// 和 Rust 版最大的结构差别:IR 不再是字符串,而是内存里的 `llvm::Module`。
+// 所以「编译一次」的产物是一个用完即弃的模块,`compileIR` 只在真要打印时
+// 才把模块序列化成文本。
+#pragma once
+
+#include <string>
+#include <vector>
+
+#include "thesis/ast.h"
+#include "thesis/lexer.h"
+
+namespace thesis {
+
+struct Compiled {
+  std::string file;
+  std::vector<std::string> lines;
+  std::vector<Token> tokens;
+  Program program;
+  std::vector<std::string> warnings;
+};
+
+/// 词法 + 语法 + 规则检查。任何一步失败都抛带位置的 `ThesisError`。
+/// 到这里为止不碰类型,也不碰 LLVM。
+Compiled compileFrontend(const std::string &source, const std::string &file);
+
+/// 类型推断 + IR 生成 + 序列化成文本。不碰磁盘。
+///
+/// 会原地把推断出来的类型写进 AST 节点(`Expr::ty`),所以参数不是 const。
+std::string compileIR(Compiled &compiled);
+
+/// 类型推断 + IR 生成 + 优化 + 出 `.obj`,再交给 clang 链成可执行文件。
+/// 返回可执行文件的路径。
+std::string buildExecutable(Compiled &compiled);
+
+/// 跑完之后的清理:成功就把临时目录删掉,非 0 退出留着当现场。
+void discardBuild(const std::string &exePath, int exitCode);
+
+/// 生成「整个程序 + 一个测试驱动」并跑一遍,返回每行输出(已按 '\n' 切好)。
+///
+/// `calls` 必须指向 `compiled.program` 里的原始节点:发射要读节点上的类型,
+/// 而类型是推断阶段按节点写进去的,克隆出来的节点没有类型。
+std::vector<std::string> runExamples(Compiled &compiled,
+                                     const std::vector<const Expr *> &calls);
+
+/// 先探一次工具链:没装 clang 是**环境问题**,不是这份程序的例子错了。
+/// 命令入口在动手之前调这个,失败就直接整体退出。
+void requireToolchain();
+
+}  // namespace thesis

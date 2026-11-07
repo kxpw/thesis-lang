@@ -1,0 +1,211 @@
+# thesis-lang
+
+一门把「意图、例子、结果」写进语法的语言。仓库现在有三部分：**语言设计**、**编译器**、**官网**。
+
+```
+thesis-lang/
+├── LANGUAGE.md      语言核心与设计思想（六条原则、语法、非目标）
+├── INTERPRETER.md   实现笔记（流水线、关键决定、怎么加特性）
+├── cpp/             编译器（C++17 前端 + LLVM C++ API 后端）
+├── examples/        十个能跑的 .ths 文件
+├── preview.png      官网预览
+└── web/             官网（静态，可直接托管）
+```
+
+## 快速开始
+
+需要 MSVC Build Tools 加一套 LLVM 预编译包（见 [cpp/README.md](cpp/README.md) §1）。
+
+```bash
+cd F:\thesis-lang\cpp
+
+build.cmd                                    # 配置 + 编译（库、thesis、三个测试）
+./build/thesis.exe test ../examples/         # 跑所有 example
+./build/thesis.exe run  ../examples/main.ths
+./build/thesis.exe check ../examples/        # 只做检查
+```
+
+输出：
+
+```
+examples\greet.ths
+  fn greet
+    ok    greet("world") => "hello, world"
+    ok    greet("thesis") => "hello, thesis"
+
+25 个例子通过
+```
+
+`build.cmd` 已经按 Release 配置（`-DCMAKE_BUILD_TYPE=Release`），产物在 `cpp/build/thesis.exe`。
+
+## 现在能跑什么
+
+```thesis
+enum DivideError
+  Odd
+
+fn half(n: Int) -> Result<Int, DivideError>
+
+  intent "把整数除以二；奇数返回错误，不做四舍五入。"
+  example half(4) => Ok(2)
+  example half(3) => Err(0)
+
+  when n % 2 == 1 → Err(DivideError.Odd)
+  otherwise → Ok(n / 2)
+```
+
+`Result` 是独立类型：成功和失败各占一支，`thesis test` 把它打印成 `Ok(2)` / `Err(0)`。
+（`Err(...)` 里是枚举的编号——打印名字需要一张运行期表，`v0.1` 还没有。）
+
+变体还可以带字段，那是语言里第一个需要内存布局的类型。带字段的变体只能**造**，
+要取字段就只能在 `match` 里拆开——你凭什么知道手里那个是圆的还是方的？
+
+```thesis
+enum Shape
+  Circle(radius: Int)
+  Rect(w: Int, h: Int)
+
+fn area(s: Shape) -> Int
+  intent "圆的面积按 3 倍半径平方算，方的按长乘宽。"
+  example area(Shape.Circle(2)) => 12
+  example area(Shape.Rect(3, 4)) => 12
+  otherwise → match s
+    Shape.Circle(radius) → radius * radius * 3
+    Shape.Rect(w, h)     → w * h
+```
+
+函数体里还可以绑定局部名字——写在分支之前，整条函数体都看得见：
+
+```thesis
+fn total(n: Int) -> Int
+  intent "绑一个中间结果，再让两条分支都用它。"
+  example total(3) => 12
+  example total(0) => 0
+  example total(-1) => 0
+  let square = n * n
+  when n > 0 → square + n
+  otherwise → square + n
+```
+
+文本可以直接插值，不用 `+` 拼；列表写起来就是方括号；跨行的表达式只要待在括号里；
+`when` 也能出现在值的位置上；`import` 把同目录的另一个文件摊平进来：
+
+```thesis
+import lib/math
+
+fn shout(name: Text) -> List<Text>
+  intent "插值、when 表达式、列表，还有跨行写法。"
+  example shout("world") => ["hello, world!", "positive"]
+
+  otherwise → ([
+    "hello, {name}!",
+    when half(9) > 0 → "positive" otherwise → "negative"
+  ])
+```
+
+支持：`fn` / `intent` / `example` / `let` / `when`（语句与表达式两种形态）/ `otherwise` /
+`enum`（含带字段的变体）/ `match`（解构带字段的变体，`_` 占位，漏支报错）/
+`Result`（`Ok`、`Err`，独立类型）/ 闭包 `|x: Int| → …` 与函数类型 `Fn<…> -> R` /
+可赋值绑定 `let` / `const` 常量（顶层与函数体）/ 默认参数 / 三引号 `intent` /
+字符串插值 `"{name}"`（`\{` `\}` 转义字面花括号）/ 跨行表达式（括号里换行是空白）/
+列表字面量 `[1, 2, 3]` 与 `List<T>` / `import`（同目录、路径字面量、声明扁平合并）/
+`while` / `for … in` / `break` / `continue` / 基本表达式 / 内置 `println`。
+
+集合支持：`List<T>` 的 `len` / `list_get` / `list_append`，以及 `Map`、`Set`、栈、队列、双端队列、链表、有序搜索树、有向图的构造与基本操作，详见 [集合 API](cpp/docs/collections.md) 和 [可运行样例](examples/collections.ths)。
+
+还不支持：列表的 `for in` 遍历；
+模块的可见性与向上引用；`match` 里写条件支。完整清单和顺序见 [INTERPRETER.md](INTERPRETER.md) §5。
+
+## 实现
+
+| | |
+|---|---|
+| 语言 | C++17（MSVC），前端零第三方依赖 |
+| 后端 | LLVM C++ API 直接建 IR，NewPM `-O2` + `TargetMachine` 出目标文件，`clang` 链接 |
+| 外部工具 | 只有 `clang`（不再有手拼的 IR 文本，也不再 fork `llc`） |
+| 实现规模 | 约 6800 行（含头文件） |
+| 结构 | 五段流水线：词法 → 语法 → 检查 → 类型推断 → 发射，加上代码生成、工具链、命令行 |
+| 诊断 | 每条报错带稳定 ID（`T0101`），三种渲染：人读 / `error[T…]` 一行 / JSON；`thesis codes` 与 `explain` |
+| 测试 | 65 条：38 单元 + 13 命令行集成 + 14 条诊断快照（文本 + 诊断码）+ 夹具清单校验 |
+
+实现在 [cpp/](cpp/)，细节见 [cpp/README.md](cpp/README.md)。
+
+## 文档
+
+| 文件 | 内容 |
+|---|---|
+| [LANGUAGE.md](LANGUAGE.md) | 六条原则、语法速览、类型与错误、工具链约束、非目标、未定问题 |
+| [memory-design.md](memory-design.md) | 内存模型：为什么 thesis 不需要 GC、也不需要 Rust 的所有权；回收方案、已知边界、落地顺序 |
+| [design-rulings.md](design-rulings.md) | 三语言痛点（Rust/Go/Python 官方调查与一线报告）→ 每条痛点的裁决、可检验的靶子、要还的债 |
+| [INTERPRETER.md](INTERPRETER.md) | 五段流水线、每个阶段的职责、关键取舍、怎么加一个特性、路线图 |
+| [cpp/README.md](cpp/README.md) | 装 LLVM、文件地图、类型模型、LLVM C++ API 的八条坑、诊断快照与诊断码怎么维护 |
+| [editor/vscode/README.md](editor/vscode/README.md) | 编辑器扩展：两层高亮、配色表、与 lexer 的对应、TextMate 的三个坑 |
+
+## 编辑器
+
+`.ths` 的语法高亮做成一个 VS Code 扩展，在 [editor/vscode/](editor/vscode/)：
+
+```bash
+cd editor/vscode
+npm install                                              # 只为开发期自测
+npx @vscode/vsce package --no-dependencies
+code --install-extension thesis-lang-0.1.0.vsix --force
+```
+
+两层：TextMate 文法管关键字、字符串、运算符、签名里的类型名；语义层管标识符
+（函数声明与调用、枚举、变体、参数、内建 `println` / `Ok` / `Err`）——
+因为 `Result`、`Ok`、`Odd`、`n` 在源码里长得一样，正则分不出来。
+`npm test` 有 85 项自测，其中 39 项是用真正的 TextMate 分词器逐 token 核对 scope。
+
+## 官网
+
+```bash
+cd web
+python -m http.server 8000
+# http://localhost:8000
+```
+
+单页静态站，无构建、无依赖。标志在 `web/assets/`，配色与排版规范写在 `web/styles.css` 顶部的变量里。
+
+## 测试
+
+```bash
+cd cpp
+build.cmd                                            # 一次编出三个测试二进制
+ctest --test-dir build --output-on-failure           # 65 条
+./build/unit_tests.exe                               # 或者分别跑
+THESIS_BLESS=1 ./build/golden_tests.exe ./build/thesis.exe   # 改过诊断文案之后重刷快照
+```
+
+三个二进制对应三层，都要在 `cpp/` 目录下跑（相对路径写进快照，也写进诊断文本）：
+
+1. **单元测试**（71 条，`tests/unit.cpp`）：每个模块的内部契约——词法、语法、检查、
+   推断、格式化、错误定位、AST JSON、码表契约，以及一小段「编译出来 IR 里应该有什么」。
+2. **命令行集成**（14 条，`tests/cli.cpp`）：跑真正的可执行文件，断言退出码和输出，
+   包括 `--error-format=short|json` 三种渲染和 `codes` / `explain`。
+   其中 `test` / `run` 那几条需要 LLVM，没装会打印跳过而不是失败。
+3. **诊断快照**（15 条 + 清单校验，`tests/golden.cpp`）：把 `fixtures/` 下 15 个样本的
+   `check` 输出逐字节比对 `tests/diagnostics.golden.json`，每条另记诊断码，
+   再确认夹具和快照一一对应。
+
+覆盖的场景：所有 example 通过、缺 intent、缺 otherwise、参数个数、重名、整数除法、
+类型错误、`when` 条件、字符串拼接、`Result` 相等、缩进（含 tab 和 DEDENT 位置）、三引号字符串、
+整数溢出、超过 32 位的整数打印、默认参数、JSON 转义、终端颜色、枚举变体编号、带字段的变体
+（构造 / 传参 / 只比编号 / 缺字段时的诊断）、`Result` 是独立类型（两支都在、不能当 `Int` 用）、
+`Result` 分支穷尽性、`let` 的作用域与重名、`alloca`/`store`/`load` 的生成形状、IR 生成形状。
+
+## 状态
+
+v0.1。语法还会变，所以实现刻意保持小：前端零第三方依赖，发射器自己不做优化。等语法稳定再谈类型检查器、模块和性能。
+
+v0.1 相对 v0 的三处结构性变化写在 [INTERPRETER.md](INTERPRETER.md) §2.2 与 §2.4：
+`Result` 成了独立类型，枚举变体可以带字段（IR 里第一次出现结构体和内存布局），
+以及 `let` 局部绑定（第一次出现栈上地址）。
+
+> 这份仓库的后端换过三次。最早有 JavaScript 参考实现 + Rust 版两份实现，
+> 用一个 67 项的差分测试逐字节对齐，JS 版删掉后留下了**诊断快照**；
+> 后来树遍历解释器整个换成 LLVM 后端（手写 IR 文本 + `llc` / `clang` 子进程），
+> 验收条件还是同一份快照；现在换成 C++ 前端 + LLVM 的 C++ API，快照继续钉住每一条报错的文案、位置和排版。
+> 这次移植只出现过一处真实差异——报错文案把「读到的」token 类型当成了「期望的」，
+> 被 `err-indent-mismatch.ths` 那条快照当场抓住，改的是新代码。
+> 三次换后端，这是这份快照第一次真正发挥作用。
