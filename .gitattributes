@@ -1,0 +1,15 @@
+# 仓库是跨平台共享的：构建脚本要求 ASCII（cmd.exe 用 OEM 代码页读它），
+# 而诊断快照逐个字节比对输出，换行符被动转换会让它们对不上。
+# 关掉全局的换行符转换，让文件按写下的原样存取。
+* text=auto eol=lf
+
+# Windows 批处理必须是 CRLF，否则 cmd.exe 解析出错。
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
+# 二进制文件不做任何转换。
+*.png binary
+*.vsix binary
+*.exe binary
+*.lib binary
+*.dll binary
