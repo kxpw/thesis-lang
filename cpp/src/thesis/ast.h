@@ -361,6 +361,7 @@ struct ImportDecl {
 };
 
 struct Decl {
+  bool isPublic = false;
   enum Kind { Fn, Enum, Const, Import };
   Kind kind = Fn;
   FnDecl fn;

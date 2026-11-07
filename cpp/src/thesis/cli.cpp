@@ -201,6 +201,9 @@ void expandImports(const fs::path &file, Program &out, std::vector<fs::path> &ch
       if (im.names.empty()) return true;
       return std::find(im.names.begin(), im.names.end(), name) != im.names.end();
     };
+    auto isPublic = [](const Decl &d) {
+      return d.kind == Decl::Fn ? d.fn.isPublic : (d.kind == Decl::Enum ? d.en.isPublic : d.co.isPublic);
+    };
     if (!im.names.empty()) {
       for (const std::string &n : im.names) {
         bool found = false;
@@ -209,6 +212,13 @@ void expandImports(const fs::path &file, Program &out, std::vector<fs::path> &ch
               d.kind == Decl::Fn ? d.fn.name : (d.kind == Decl::Enum ? d.en.name : d.co.name);
           if (dn == n) {
             found = true;
+            if (!isPublic(d)) {
+              throw ThesisError("导入的名字不是公开的:" + n)
+                  .withCode(DiagCode::ImportUnknownName)
+                  .at(im.line, 1)
+                  .withFile(file.string())
+                  .withHint(im.path + ".ths 里的声明需要 pub 才能从模块外访问");
+            }
             break;
           }
         }
@@ -224,7 +234,7 @@ void expandImports(const fs::path &file, Program &out, std::vector<fs::path> &ch
     for (const Decl &d : sub.decls) {
       const std::string &dn =
           d.kind == Decl::Fn ? d.fn.name : (d.kind == Decl::Enum ? d.en.name : d.co.name);
-      if (!wanted(dn)) continue;
+      if (!wanted(dn) || !isPublic(d)) continue;
       out.decls.push_back(d);
     }
   }

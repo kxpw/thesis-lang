@@ -93,18 +93,25 @@ Program Parser::parseProgram() {
     if (atKw("import")) {
       d.kind = Decl::Import;
       d.im = parseImport();
-    } else if (atKw("fn")) {
-      d.kind = Decl::Fn;
-      d.fn = parseFn();
-    } else if (atKw("enum")) {
-      d.kind = Decl::Enum;
-      d.en = parseEnum();
-    } else if (atKw("const")) {
-      d.kind = Decl::Const;
-      d.co = parseConst();
     } else {
-      throw fail(DiagCode::DeclExpected,
-                 "文件里只能有 import、fn、enum 或 const，但读到了" + describe(peek(0)), "");
+      const bool isPublic = atKw("pub");
+      if (isPublic) nextTok();
+      if (atKw("fn")) {
+        d.kind = Decl::Fn;
+        d.fn = parseFn();
+        d.fn.isPublic = isPublic;
+      } else if (atKw("enum")) {
+        d.kind = Decl::Enum;
+        d.en = parseEnum();
+        d.en.isPublic = isPublic;
+      } else if (atKw("const")) {
+        d.kind = Decl::Const;
+        d.co = parseConst();
+        d.co.isPublic = isPublic;
+      } else {
+        throw fail(DiagCode::DeclExpected,
+                   "文件里只能有 import、pub fn、pub enum、pub const 或非公开声明", "");
+      }
     }
     program.decls.push_back(std::move(d));
     skipNewlines();
