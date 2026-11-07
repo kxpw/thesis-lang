@@ -59,7 +59,7 @@ llvm_map_components_to_libnames(llvm_libs
   riscvdesc riscvinfo riscvcodegen riscvasmparser
   webassemblydesc webassemblyinfo webassemblycodegen webassemblyasmparser webassemblyutils
   nvptxdesc nvptxinfo nvptxcodegen)
-target_link_libraries(thesis_lib PUBLIC ${llvm_libs})
+target_link_libraries(thesis_lib PUBLIC ${llvm_libs} thesis_collections)
 
 # /utf-8:源码和执行的字符集都是 UTF-8,中文诊断才不会变码。
 # /wd4624 /wd4265 /wd4291:LLVM 头文件在 MSVC 下的噪音。

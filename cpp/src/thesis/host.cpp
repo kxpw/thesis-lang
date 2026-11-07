@@ -56,6 +56,9 @@
 #include <io.h>
 #include <windows.h>
 #else
+#include <cerrno>
+#include <poll.h>
+#include <sys/file.h>
 #include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -101,34 +104,24 @@ constexpr unsigned kIdleSeconds = 120;
 // Windows 用命名管道,Unix 用 unix domain socket。两者都是「名字 → 字节流」,
 // 差别被 Channel 封起来,上面的协议代码一份。
 
-std::string hostAddressFor(long pid) {
-#ifdef _WIN32
-  return "\\\\.\\pipe\\thesis-jit-" + std::to_string(pid);
-#else
-  return "/tmp/thesis-jit-" + std::to_string(pid) + ".sock";
-#endif
-}
+std::string selfPath();
 
-/// 当前进程的 pid。宿主和客户端用**同一个 pid 的地址**做约定:客户端启动
-/// 宿主时把**自己的** pid 通过 `THESIS_JIT_ADDR` 传下去,宿主照着用它,
-/// 这样两边算出来的名字必然一致(不需要猜、也不依赖父子关系的先后)。
-long selfPid() {
-#ifdef _WIN32
-  return static_cast<long>(GetCurrentProcessId());
-#else
-  return static_cast<long>(::getpid());
-#endif
-}
-
-/// 宿主该监听哪个地址。
-///
-/// - 作为 `--jit-host` 被启动时:客户端通过 `THESIS_JIT_ADDR` 指定(自己的 pid);
-/// - 独立跑起来(测试/调试)时:用自己的 pid。
+// One endpoint per executable version and user temp directory, shared by CLI processes.
 std::string hostListenAddress() {
-  if (const char *env = std::getenv("THESIS_JIT_ADDR")) {
-    if (*env != '\0') return hostAddressFor(std::atol(env));
-  }
-  return hostAddressFor(selfPid());
+  std::error_code ec;
+  const std::filesystem::path exe(selfPath());
+  const auto stamp = std::filesystem::last_write_time(exe, ec);
+  std::string identity = exe.string();
+  if (!ec) identity += std::to_string(stamp.time_since_epoch().count());
+  const auto temp = std::filesystem::temp_directory_path(ec);
+  identity += temp.string();
+  uint64_t hash = 14695981039346656037ull;
+  for (unsigned char c : identity) { hash ^= c; hash *= 1099511628211ull; }
+#ifdef _WIN32
+  return std::string(2, char(92)) + "." + char(92) + "pipe" + char(92) + "thesis-jit-" + std::to_string(hash);
+#else
+  return (temp / ("thesis-jit-" + std::to_string(hash) + ".sock")).string();
+#endif
 }
 
 /* ---------- 一个已连接的通道 ---------- */
@@ -246,123 +239,69 @@ bool Channel::writeFrame(const std::string &payload) {
 /// 跑完读回来、恢复、删掉。
 class StdioCapture {
  public:
+  ~StdioCapture() { restore(); closeFiles(); }
   bool begin(std::string &err) {
-    std::error_code ec;
-    base_ = std::filesystem::temp_directory_path(ec);
-    if (ec) {
-      err = "取不到临时目录:" + ec.message();
+    std::fflush(nullptr);
+    out_ = std::tmpfile();
+    err_ = std::tmpfile();
+    if (!out_ || !err_) { err = "建不了 JIT 输出临时文件"; return false; }
+#ifdef _WIN32
+    savedOut_ = _dup(_fileno(stdout));
+    savedErr_ = _dup(_fileno(stderr));
+    if (savedOut_ < 0 || savedErr_ < 0 ||
+        _dup2(_fileno(out_), _fileno(stdout)) != 0 ||
+        _dup2(_fileno(err_), _fileno(stderr)) != 0) {
+#else
+    savedOut_ = ::dup(STDOUT_FILENO);
+    savedErr_ = ::dup(STDERR_FILENO);
+    if (savedOut_ < 0 || savedErr_ < 0 ||
+        ::dup2(fileno(out_), STDOUT_FILENO) < 0 ||
+        ::dup2(fileno(err_), STDERR_FILENO) < 0) {
+#endif
+      err = "重定向 JIT 输出失败";
+      restore();
       return false;
     }
-    path_ = base_ / ("thesis-jit-" + std::to_string(currentId()) + ".log");
-    std::fflush(stdout);
-    std::fflush(stderr);
-    if (!redirect(path_, err)) return false;
     return true;
   }
-
-  std::string end() {
+  void end(std::string &out, std::string &err) {
     restore();
+    out = read(out_);
+    err = read(err_);
+    closeFiles();
+  }
+ private:
+  static std::string read(std::FILE *file) {
+    std::rewind(file);
     std::string text;
-    if (!path_.empty()) {
-      std::FILE *f = std::fopen(path_.string().c_str(), "rb");
-      if (f != nullptr) {
-        char buf[4096];
-        size_t n = 0;
-        while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) text.append(buf, n);
-        std::fclose(f);
-      }
-      std::error_code ec;
-      std::filesystem::remove(path_, ec);
-      path_.clear();
-    }
+    char buffer[4096];
+    size_t n;
+    while ((n = std::fread(buffer, 1, sizeof(buffer), file)) != 0) text.append(buffer, n);
     return text;
   }
-
- private:
-  static long currentId();
-
-  bool redirect(const std::filesystem::path &p, std::string &err);
-  void restore();
-
-  int savedOut_ = -1;
-  int savedErr_ = -1;
-
-  std::filesystem::path base_;
-  std::filesystem::path path_;
-};
-
+  void restore() {
+    std::fflush(nullptr);
 #ifdef _WIN32
-
-long StdioCapture::currentId() { return static_cast<long>(GetCurrentProcessId()); }
-
-bool StdioCapture::redirect(const std::filesystem::path &p, std::string &err) {
-  int fd = _open(p.string().c_str(), _O_WRONLY | _O_CREAT | _O_TRUNC | _O_BINARY,
-                 _S_IREAD | _S_IWRITE);
-  if (fd < 0) {
-    err = "建不了临时文件 " + p.string();
-    return false;
-  }
-  savedOut_ = _dup(_fileno(stdout));
-  savedErr_ = _dup(_fileno(stderr));
-  _dup2(fd, _fileno(stdout));
-  _dup2(fd, _fileno(stderr));
-  _close(fd);
-  return true;
-}
-
-void StdioCapture::restore() {
-  std::fflush(stdout);
-  std::fflush(stderr);
-  if (savedOut_ >= 0) {
-    _dup2(savedOut_, _fileno(stdout));
-    _close(savedOut_);
-    savedOut_ = -1;
-  }
-  if (savedErr_ >= 0) {
-    _dup2(savedErr_, _fileno(stderr));
-    _close(savedErr_);
-    savedErr_ = -1;
-  }
-}
-
+    if (savedOut_ >= 0) { _dup2(savedOut_, _fileno(stdout)); _close(savedOut_); }
+    if (savedErr_ >= 0) { _dup2(savedErr_, _fileno(stderr)); _close(savedErr_); }
 #else
-
-long StdioCapture::currentId() { return static_cast<long>(::getpid()); }
-
-bool StdioCapture::redirect(const std::filesystem::path &p, std::string &err) {
-  int fd = ::open(p.string().c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
-  if (fd < 0) {
-    err = "建不了临时文件 " + p.string();
-    return false;
-  }
-  savedOut_ = ::dup(STDOUT_FILENO);
-  savedErr_ = ::dup(STDERR_FILENO);
-  ::dup2(fd, STDOUT_FILENO);
-  ::dup2(fd, STDERR_FILENO);
-  ::close(fd);
-  return true;
-}
-
-void StdioCapture::restore() {
-  std::fflush(stdout);
-  std::fflush(stderr);
-  if (savedOut_ >= 0) {
-    ::dup2(savedOut_, STDOUT_FILENO);
-    ::close(savedOut_);
-    savedOut_ = -1;
-  }
-  if (savedErr_ >= 0) {
-    ::dup2(savedErr_, STDERR_FILENO);
-    ::close(savedErr_);
-    savedErr_ = -1;
-  }
-}
-
+    if (savedOut_ >= 0) { ::dup2(savedOut_, STDOUT_FILENO); ::close(savedOut_); }
+    if (savedErr_ >= 0) { ::dup2(savedErr_, STDERR_FILENO); ::close(savedErr_); }
 #endif
+    savedOut_ = savedErr_ = -1;
+  }
+  void closeFiles() {
+    if (out_) std::fclose(out_);
+    if (err_) std::fclose(err_);
+    out_ = err_ = nullptr;
+  }
+  int savedOut_ = -1, savedErr_ = -1;
+  std::FILE *out_ = nullptr, *err_ = nullptr;
+};
 
 /* ---------- 跑一次请求 ---------- */
 
-std::string serveOne(const std::string &bitcode) {
+std::string serveOne(JitSession &session, const std::string &bitcode) {
   std::string err;
 
   auto ctx = std::make_unique<llvm::LLVMContext>();
@@ -377,15 +316,13 @@ std::string serveOne(const std::string &bitcode) {
 
   int code = 0;
   std::string hostErr;
-  std::string outText;
+  std::string outText, errText;
 
   StdioCapture capture;
-  if (!capture.begin(err)) {
-    hostErr = err;
+  if (!capture.begin(err)) {    hostErr = err;
     code = 1;
   } else {
     try {
-      JitSession session;
       code = session.runModule(std::move(ctx), std::move(mod));
     } catch (const ThesisError &e) {
       hostErr = e.message;
@@ -395,13 +332,13 @@ std::string serveOne(const std::string &bitcode) {
       hostErr = e.what();
       code = 1;
     }
-    outText = capture.end();
+    capture.end(outText, errText);
   }
 
   std::string reply;
-  putU32(reply, static_cast<uint32_t>(code));
+  putU32(reply, hostErr.empty() ? static_cast<uint32_t>(code) : kHostError);
   appendBlob(reply, outText);
-  appendBlob(reply, hostErr);
+  appendBlob(reply, hostErr.empty() ? errText : hostErr);
   return reply;
 }
 
@@ -409,22 +346,14 @@ std::string serveOne(const std::string &bitcode) {
 
 #ifdef _WIN32
 
-bool waitForClient(HANDLE pipe) {
-  // 等一个有界的时间:没客户端连上来就把这个实例关掉,让宿主自己退出。
-  if (ConnectNamedPipe(pipe, nullptr)) return true;
-  return GetLastError() == ERROR_PIPE_CONNECTED;
-}
-
 int hostLoop() {
   const std::string name = hostListenAddress();
-
+  JitSession session;
   for (;;) {
     HANDLE pipe = CreateNamedPipeA(name.c_str(), PIPE_ACCESS_DUPLEX,
-                                   PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT, 1, 1 << 16,
-                                   1 << 16, 0, nullptr);
+                                   PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT, 1,
+                                   1 << 16, 1 << 16, 0, nullptr);
     if (pipe == INVALID_HANDLE_VALUE) return 2;
-
-    // 空闲超时:等两分钟没人来就收摊。客户端下次会重新起一个。
     OVERLAPPED ov{};
     ov.hEvent = CreateEventA(nullptr, TRUE, FALSE, nullptr);
     BOOL connected = ConnectNamedPipe(pipe, &ov);
@@ -436,62 +365,63 @@ int hostLoop() {
         ok = GetOverlappedResult(pipe, &ov, &dummy, FALSE) != FALSE;
       } else {
         CancelIo(pipe);
-        ok = false;
       }
     } else if (!ok && GetLastError() == ERROR_PIPE_CONNECTED) {
       ok = true;
     }
     CloseHandle(ov.hEvent);
-    if (!ok) {
-      CloseHandle(pipe);
-      return 0;  // 空闲超时:正常收工
-    }
-
+    if (!ok) { CloseHandle(pipe); return 0; }
     Channel ch;
     ch.h = pipe;
     std::string request;
-    if (!ch.readFrame(request)) break;
-
-    std::string reply = serveOne(request);
-    if (!ch.writeFrame(reply)) break;
-
-    // 一次 `run` 一个连接:断开后回去等下一个。同一个宿主可以服务很多次 run。
-    FlushFileBuffers(pipe);
+    if (ch.readFrame(request) && !request.empty()) {
+      const std::string reply = serveOne(session, request);
+      ch.writeFrame(reply);
+      FlushFileBuffers(pipe);
+    }
+    ch.h = INVALID_HANDLE_VALUE;
     DisconnectNamedPipe(pipe);
+    CloseHandle(pipe);
   }
-  return 0;
 }
 
 #else
 
 int hostLoop() {
   const std::string path = hostListenAddress();
+  // Serialize startup across independent clients without unlinking a live socket.
+  const int lock = ::open((path + ".lock").c_str(), O_CREAT | O_RDWR, 0600);
+  if (lock < 0) return 2;
+  if (::flock(lock, LOCK_EX | LOCK_NB) != 0) { ::close(lock); return 2; }
   ::unlink(path.c_str());
   int server = ::socket(AF_UNIX, SOCK_STREAM, 0);
-  if (server < 0) return 2;
-
+  if (server < 0) { ::close(lock); return 2; }
   sockaddr_un addr{};
   addr.sun_family = AF_UNIX;
+  if (path.size() >= sizeof(addr.sun_path)) { ::close(server); ::close(lock); return 2; }
   std::snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", path.c_str());
-  if (::bind(server, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) != 0) {
-    ::close(server);
-    return 2;
+  if (::bind(server, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) != 0 ||
+      ::chmod(path.c_str(), 0600) != 0 || ::listen(server, 8) != 0) {
+    ::close(server); ::close(lock); return 2;
   }
-  ::listen(server, 1);
-
+  JitSession session;
   for (;;) {
+    pollfd ready{server, POLLIN, 0};
+    int state;
+    do { state = ::poll(&ready, 1, kIdleSeconds * 1000); } while (state < 0 && errno == EINTR);
+    if (state <= 0) break;
     int client = ::accept(server, nullptr, nullptr);
-    if (client < 0) break;
+    if (client < 0) { if (errno == EINTR) continue; break; }
     Channel ch;
     ch.fd = client;
     std::string request;
-    if (!ch.readFrame(request)) break;
-    std::string reply = serveOne(request);
-    if (!ch.writeFrame(reply)) break;
+    if (!ch.readFrame(request)) continue;
+    if (request.empty()) continue; // reachability probes do not execute a module
+    ch.writeFrame(serveOne(session, request));
   }
-
   ::close(server);
   ::unlink(path.c_str());
+  ::close(lock);
   return 0;
 }
 
@@ -500,21 +430,22 @@ int hostLoop() {
 /* ---------- 客户端 ---------- */
 
 /// 尝试连上一个还活着的宿主。成功返回 true 并填好 `ch`。
-bool connectHost(long pid, Channel &ch) {
+bool connectHost(Channel &ch) {
 #ifdef _WIN32
-  const std::string name = hostAddressFor(pid);
-  HANDLE h = CreateFileA(name.c_str(), GENERIC_READ | GENERIC_WRITE,
-                         FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+  const std::string name = hostListenAddress();
+  if (!WaitNamedPipeA(name.c_str(), 5000)) return false;
+  HANDLE h = CreateFileA(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
                          FILE_ATTRIBUTE_NORMAL, nullptr);
   if (h == INVALID_HANDLE_VALUE) return false;
   ch.h = h;
   return true;
 #else
-  const std::string path = hostAddressFor(pid);
+  const std::string path = hostListenAddress();
   int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
   if (fd < 0) return false;
   sockaddr_un addr{};
   addr.sun_family = AF_UNIX;
+  if (path.size() >= sizeof(addr.sun_path)) { ::close(fd); return false; }
   std::snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", path.c_str());
   if (::connect(fd, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) != 0) {
     ::close(fd);
@@ -530,31 +461,52 @@ bool connectHost(long pid, Channel &ch) {
 /// 地址通过 `THESIS_JIT_ADDR` 传给宿主:里面是**客户端自己的 pid**。
 /// 这样父子两边不需要猜名字,也不会因为 pid 不同而对不上。
 bool spawnHost(const std::string &exePath, std::string &err) {
-  const std::string addr = std::to_string(selfPid());
 #ifdef _WIN32
   std::string cmd = "\"" + exePath + "\" " + kJitHostCommand;
 
-  STARTUPINFOA si{};
-  si.cb = sizeof(si);
-  si.dwFlags = STARTF_USESTDHANDLES;
+  STARTUPINFOEXA si{};
+  si.StartupInfo.cb = sizeof(si);
+  si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
   // 宿主自己的 stdout 走 null:程序的输出是被抓回来的,不走继承的终端,
   // 否则 `run` 的输出会重复出现一次。
-  HANDLE nul = CreateFileA("NUL", GENERIC_WRITE, FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0,
-                           nullptr);
-  si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
-  si.hStdOutput = nul;
-  si.hStdError = nul;
+  SECURITY_ATTRIBUTES sa{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
+  HANDLE nul = CreateFileA("NUL", GENERIC_READ | GENERIC_WRITE,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, nullptr);
+  if (nul == INVALID_HANDLE_VALUE) {
+    err = "打开 NUL 失败:" + std::to_string(GetLastError());
+    return false;
+  }
+  si.StartupInfo.hStdInput = nul;
+  si.StartupInfo.hStdOutput = nul;
+  si.StartupInfo.hStdError = nul;
+  SIZE_T bytes = 0;
+  InitializeProcThreadAttributeList(nullptr, 1, 0, &bytes);
+  std::vector<unsigned char> attributes(bytes);
+  si.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributes.data());
+  if (!InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &bytes)) {
+    err = "初始化宿主句柄列表失败:" + std::to_string(GetLastError());
+    CloseHandle(nul);
+    return false;
+  }
+  if (!UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                 &nul, sizeof(nul), nullptr, nullptr)) {
+    err = "设置宿主句柄列表失败:" + std::to_string(GetLastError());
+    DeleteProcThreadAttributeList(si.lpAttributeList);
+    CloseHandle(nul);
+    return false;
+  }
 
-  SetEnvironmentVariableA("THESIS_JIT_ADDR", addr.c_str());
   PROCESS_INFORMATION pi{};
   std::vector<char> mutableCmd(cmd.begin(), cmd.end());
   mutableCmd.push_back('\0');
   BOOL ok = CreateProcessA(nullptr, mutableCmd.data(), nullptr, nullptr, TRUE,
-                           CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
-  SetEnvironmentVariableA("THESIS_JIT_ADDR", nullptr);
-  if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
+                           CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT, nullptr, nullptr,
+                           &si.StartupInfo, &pi);
+  const DWORD spawnError = ok ? ERROR_SUCCESS : GetLastError();
+  DeleteProcThreadAttributeList(si.lpAttributeList);
+  CloseHandle(nul);
   if (!ok) {
-    err = "起不了 JIT 宿主(" + exePath + "):错误码 " + std::to_string(GetLastError());
+    err = "起不了 JIT 宿主(" + exePath + "):错误码 " + std::to_string(spawnError);
     return false;
   }
   CloseHandle(pi.hThread);
@@ -573,7 +525,6 @@ bool spawnHost(const std::string &exePath, std::string &err) {
       ::dup2(nul, STDERR_FILENO);
       ::close(nul);
     }
-    ::setenv("THESIS_JIT_ADDR", addr.c_str(), 1);
     ::execl(exePath.c_str(), exePath.c_str(), kJitHostCommand, static_cast<char *>(nullptr));
     _exit(127);
   }
@@ -586,9 +537,9 @@ bool spawnHost(const std::string &exePath, std::string &err) {
 /// 这里不能「探测文件是否存在」了事:Windows 上管道只有 ConnectNamedPipe
 /// 之后才存在,而 POSIX 上 socket 文件先出现、listen 可能还差一拍。
 /// 统一做法就是真连一次——连上即就绪,顺带把连接交给调用方。
-bool waitForHost(long pid, int millis, Channel &ch) {
+bool waitForHost(int millis, Channel &ch) {
   for (int waited = 0; waited < millis; waited += 5) {
-    if (connectHost(pid, ch)) return true;
+    if (connectHost(ch)) return true;
 #ifdef _WIN32
     Sleep(5);
 #else
@@ -639,14 +590,14 @@ int runJitHost(const std::vector<std::string> &) { return hostLoop(); }
 
 bool jitHostReachable() {
   Channel ch;
-  return connectHost(selfPid(), ch);
+  return connectHost(ch);
 }
 
 JitRunResult runInHost(const std::string &exePathHint, llvm::Module &module) {
   JitRunResult result;
 
   Channel ch;
-  if (!connectHost(selfPid(), ch)) {
+  if (!connectHost(ch)) {
     const std::string exe = resolveExePath(exePathHint);
     if (exe.empty()) {
       result.error = "找不到 thesis 自己的路径,起不了 JIT 宿主";
@@ -662,7 +613,7 @@ JitRunResult runInHost(const std::string &exePathHint, llvm::Module &module) {
     // 宿主起来要一点时间:LLVM 目标初始化在冷启动时能吃掉一秒多,
     // 然后才建管道实例。给足 10 秒——这是「第一次 run」的一次性成本,
     // 之后复用宿主时这条路径根本不会走。
-    if (!waitForHost(selfPid(), 10000, ch)) {
+    if (!waitForHost(10000, ch)) {
       result.error = "JIT 宿主没有在规定时间里连上(" + exe + ")";
       result.code = 1;
       return result;

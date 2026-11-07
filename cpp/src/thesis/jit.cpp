@@ -1,7 +1,11 @@
 #include "thesis/jit.h"
 
+#include <cstdint>
+#include <cstdarg>
+#include <cstdio>
 #include <string>
 
+#include "llvm/ADT/ScopeExit.h"
 #include "llvm/Bitcode/BitcodeReader.h"
 #include "llvm/Bitcode/BitcodeWriter.h"
 #include "llvm/ExecutionEngine/Orc/ExecutionUtils.h"
@@ -16,8 +20,51 @@
 #include "thesis/codegen.h"
 #include "thesis/error.h"
 
+extern "C" {
+const char *thesis_concat(const char *, const char *) noexcept;
+int64_t thesis_text_equal(const char *, const char *) noexcept;
+int64_t thesis_text_compare(const char *, const char *) noexcept;
+void *thesis_list_allocate(int64_t, int64_t) noexcept;
+void *thesis_collection_new(int64_t, int64_t, int64_t) noexcept;
+int64_t thesis_collection_size(void *) noexcept;
+void thesis_collection_write(void *, int64_t, int64_t, const char *, int64_t, const char *) noexcept;
+int64_t thesis_collection_read_int(void *, int64_t, int64_t, const char *, int64_t) noexcept;
+const char *thesis_collection_read_text(void *, int64_t, int64_t, const char *, const char *) noexcept;
+int64_t thesis_collection_query(void *, int64_t, int64_t, const char *, int64_t, const char *) noexcept;
+}
+
 namespace thesis {
 namespace {
+
+// Bind to the same CRT that owns the host's redirected FILE streams.
+int hostPrintf(const char *format, ...) {
+  va_list args;
+  va_start(args, format);
+  int result = std::vprintf(format, args);
+  va_end(args);
+  return result;
+}
+
+void defineHostSymbols(llvm::orc::LLJIT &jit) {
+  llvm::orc::SymbolMap symbols;
+  auto add = [&](const char *name, void *address) {
+    symbols[jit.mangleAndIntern(name)] =
+        llvm::orc::ExecutorSymbolDef(llvm::orc::ExecutorAddr::fromPtr(address),
+                                     llvm::JITSymbolFlags::Exported);
+  };
+  add("printf", reinterpret_cast<void *>(&hostPrintf));
+  add("thesis_text_equal", reinterpret_cast<void *>(&thesis_text_equal));
+  add("thesis_text_compare", reinterpret_cast<void *>(&thesis_text_compare));
+  add("thesis_concat", reinterpret_cast<void *>(&thesis_concat));
+  add("thesis_list_allocate", reinterpret_cast<void *>(&thesis_list_allocate));
+  add("thesis_collection_new", reinterpret_cast<void *>(&thesis_collection_new));
+  add("thesis_collection_size", reinterpret_cast<void *>(&thesis_collection_size));
+  add("thesis_collection_write", reinterpret_cast<void *>(&thesis_collection_write));
+  add("thesis_collection_read_int", reinterpret_cast<void *>(&thesis_collection_read_int));
+  add("thesis_collection_read_text", reinterpret_cast<void *>(&thesis_collection_read_text));
+  add("thesis_collection_query", reinterpret_cast<void *>(&thesis_collection_query));
+  llvm::cantFail(jit.getMainJITDylib().define(llvm::orc::absoluteSymbols(std::move(symbols))));
+}
 
 std::string takeMessage(llvm::Error err) {
   std::string text;
@@ -47,6 +94,7 @@ JitSession::~JitSession() = default;
 
 int JitSession::runModule(std::unique_ptr<llvm::LLVMContext> ctx,
                           std::unique_ptr<llvm::Module> module) {
+  lastError_.clear();
   ensureTargetsInitialized();
 
   // 和 emitObjectFile 一样,校验放在优化之前:非法 IR 进优化管线是未定义行为。
@@ -67,17 +115,27 @@ int JitSession::runModule(std::unique_ptr<llvm::LLVMContext> ctx,
       throw ThesisError("无法创建 JIT:\n" + lastError_);
     }
     impl_->jit = std::move(*built);
+    defineHostSymbols(*impl_->jit);
 
-    // 程序里调用的 printf / thesis_concat / thesis_collection_* 都住在宿主进程里:
-    // 让 JIT 从当前进程的符号表里解析它们,而不是指望链接器。
-    // 这就是「宿主是 exe 所以它自己带着运行时」的落地方式。
-    llvm::orc::JITDylib &jd = impl_->jit->getMainJITDylib();
-    jd.addGenerator(llvm::cantFail(llvm::orc::DynamicLibrarySearchGenerator::GetForCurrentProcess(
-        impl_->jit->getDataLayout().getGlobalPrefix())));
+    // 其它平台/CRT 符号仍从当前进程解析。
+    auto generator = llvm::orc::DynamicLibrarySearchGenerator::GetForCurrentProcess(
+        impl_->jit->getDataLayout().getGlobalPrefix());
+    if (!generator) {
+      lastError_ = takeMessage(generator.takeError());
+      impl_->jit.reset();
+      throw ThesisError("无法解析宿主符号:\n" + lastError_);
+    }
+    impl_->jit->getMainJITDylib().addGenerator(std::move(*generator));
   }
 
+  module->setDataLayout(impl_->jit->getDataLayout());
+  module->setTargetTriple(impl_->jit->getTargetTriple());
+  auto resources = impl_->jit->getMainJITDylib().createResourceTracker();
+  auto cleanup = llvm::make_scope_exit([&] {
+    llvm::consumeError(resources->remove());
+  });
   llvm::orc::ThreadSafeModule tsm(std::move(module), std::move(ctx));
-  if (auto err = impl_->jit->addIRModule(std::move(tsm))) {
+  if (auto err = impl_->jit->addIRModule(resources, std::move(tsm))) {
     lastError_ = takeMessage(std::move(err));
     throw ThesisError("JIT 编译失败:\n" + lastError_);
   }
