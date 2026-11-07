@@ -94,6 +94,7 @@ fn value() -> Int
       "fn unused<T: Measure>(x: T) -> Int\n  intent \"unknown method in template\"\n  otherwise → Measure.absent(x)\n", "unknown trait method", false);
   test("unused trait method arity checked", trait +
       "fn unused<T: Measure>(x: T) -> Int\n  intent \"wrong arity in template\"\n  otherwise → Measure.measure(x, x)\n", "trait method argument count", false);
+  test("impl method examples", trait + "impl Measure for Int\n  fn measure(self: Int) -> Int\n    intent \"method with example\"\n    example measure(41) => 42\n    otherwise → self + 1\n", "measure(41) => 42");
   const std::string identity = "fn identity<T>(x: T) -> T\n  intent \"return the input\"\n  otherwise → x\n";
   test("identity inference", identity +
        "fn value() -> Int\n  intent \"infer a type\"\n  example value() => 42\n  otherwise → identity(42)\n", "value() => 42");
