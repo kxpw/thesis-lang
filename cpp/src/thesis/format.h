@@ -30,6 +30,10 @@ std::string describeExpr(const Expr &e, const Variants &variants);
 /// 把 AST 表达式渲染成源码形式,用于 `test` 的输出(`greet("world")`)。
 std::string formatExpr(const Expr &e);
 
+/// 第一阶段源码排版：两空格缩进、续行缩进、清理行尾空白。
+/// 字符串（尤其 intent）和注释原文保留；输入及输出都必须可解析。
+std::string formatSource(const std::string &source, const std::string &file);
+
 /// 把字符串包成带引号的形式,转义规则和源码字面量一致。
 std::string quote(const std::string &s);
 

@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <vector>
 
+#include "thesis/parser.h"
 #include "thesis/types.h"
 #include "thesis/utf8.h"
 
@@ -29,6 +30,70 @@ bool isTagCall(const Expr &e, const Expr *&inner) {
 }
 
 }  // namespace
+
+std::string formatSource(const std::string &source, const std::string &file) {
+  Source src(file, splitLines(source));
+  const std::vector<Token> tokens = tokenize(source, src);
+  Parser(tokens, src).parseProgram();
+
+  std::vector<size_t> indent(src.lines.size(), 0);
+  std::vector<bool> code(src.lines.size(), false), literal(src.lines.size(), false),
+      keepTail(src.lines.size(), false);
+  size_t level = 0, parens = 0, templates = 0;
+  for (const Token &t : tokens) {
+    if (t.kind == TokenKind::Indent) { ++level; continue; }
+    if (t.kind == TokenKind::Dedent) { --level; continue; }
+    if (t.kind == TokenKind::Newline || t.kind == TokenKind::Eof) continue;
+    const size_t row = t.line - 1;
+    if (!code[row]) {
+      code[row] = true;
+      indent[row] = 2 * (level + (parens > 0 ? 1 : 0));
+      if (parens > 0 && (t.isOp(")") || t.isOp("]"))) indent[row] = 2 * level;
+    }
+    // 插值里的 token 位置不代表外层括号，整段原文保持不变。
+    if (t.kind == TokenKind::StrStart) { ++templates; continue; }
+    if (t.kind == TokenKind::StrEnd) { --templates; continue; }
+    if (templates > 0) continue;
+    if (t.isOp("(") || t.isOp("[")) ++parens;
+    else if ((t.isOp(")") || t.isOp("]")) && parens > 0) --parens;
+    if (t.kind == TokenKind::Str) {
+      const Chars chars = decode(src.lines[row]);
+      const size_t col = t.col - 1;
+      if (col + 2 < chars.size() && chars[col] == '"' && chars[col + 1] == '"' && chars[col + 2] == '"') {
+        bool closed = false;
+        for (size_t line = row; line < src.lines.size() && !closed; ++line) {
+          const Chars part = decode(src.lines[line]);
+          if (line != row) { literal[line] = true; keepTail[row] = true; }
+          for (size_t k = line == row ? col + 3 : 0; k + 2 < part.size(); ++k) {
+            if (part[k] == '"' && part[k + 1] == '"' && part[k + 2] == '"') { closed = true; break; }
+          }
+        }
+      }
+    }
+  }
+  std::string out;
+  size_t lastIndent = 0;
+  for (size_t row = 0; row < src.lines.size(); ++row) {
+    const std::string &line = src.lines[row];
+    if (row + 1 == src.lines.size() && line.empty()) break;
+    if (literal[row]) {
+      out += line;
+    } else {
+      const size_t first = line.find_first_not_of(" \t\r");
+      if (first != std::string::npos) {
+        if (code[row]) lastIndent = indent[row];
+        // 注释没有缩进 token；沿用原位置，避免把说明挪进别的块。
+        out += code[row] ? std::string(lastIndent, ' ') : line.substr(0, first);
+        const size_t end = keepTail[row] ? line.size() : line.find_last_not_of(" \t\r") + 1;
+        out += line.substr(first, end - first);
+      }
+    }
+    out += '\n';
+  }
+  // ponytail: 第一阶段只规范空白；表达式间距以后复用 token 区间扩展。
+  parse(out, file);
+  return out;
+}
 
 std::string describeExpr(const Expr &e, const Variants &variants) {
   switch (e.kind) {

@@ -439,6 +439,18 @@ int cmdRun(const std::string &file, const Style &st, std::ostream &out, const st
   return runInJit(compiled, arg0);
 }
 
+/* ---------- 源码排版 ---------- */
+
+int cmdFormat(const std::string &file, std::ostream &out) {
+  std::ifstream in(file, std::ios::binary);
+  if (!in) throw ThesisError("读不了文件：" + file).withFile(file);
+  std::ostringstream source;
+  source << in.rdbuf();
+  if (in.bad()) throw ThesisError("读文件失败：" + file).withFile(file);
+  out << formatSource(source.str(), file);
+  return 0;
+}
+
 /* ---------- 调试 ---------- */
 
 int cmdTokens(const std::string &file, const Style &st, std::ostream &out) {
@@ -555,6 +567,7 @@ const char *const kUsage =
     "用法: thesis <命令> [选项] <文件或目录>\n"
     "\n"
     "  check    只做检查（词法 / 语法 / 规则）\n"
+    "  format   格式化一个文件，输出到 stdout（不改写文件）\n"
     "  test     跑文件里所有的 example（需要 LLVM）\n"
     "  run      编译并执行 main（需要 LLVM）\n"
     "  emit     打印生成的 LLVM IR\n"
@@ -595,6 +608,10 @@ int runCli(const std::vector<std::string> &argv, std::ostream &out, ErrorFormat 
     return 1;
   }
 
+  if (cmd == "format") {
+    if (args.size() != 1) throw ThesisError("format 需要且只接受一个文件");
+    return cmdFormat(args[0], out);
+  }
   if (cmd == "check") return cmdCheck(args, st, out, errorFormat);
   if (cmd == "test") return cmdTest(args, st, out);
   if (cmd == "run") return cmdRun(args[0], st, out, arg0);

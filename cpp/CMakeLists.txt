@@ -82,6 +82,8 @@ target_link_libraries(cli_tests PRIVATE thesis_lib)
 
 add_executable(golden_tests tests/golden.cpp)
 target_link_libraries(golden_tests PRIVATE thesis_lib)
+add_executable(formatter_tests tests/formatter.cpp)
+target_link_libraries(formatter_tests PRIVATE thesis_lib)
 
 enable_testing()
 add_test(NAME collections_runtime COMMAND collections_runtime_tests)
@@ -90,3 +92,4 @@ add_test(NAME collections_runtime COMMAND collections_runtime_tests)
 add_test(NAME unit COMMAND unit_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME cli COMMAND cli_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME golden COMMAND golden_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+add_test(NAME formatter COMMAND formatter_tests ${CMAKE_CURRENT_SOURCE_DIR}/examples ${CMAKE_CURRENT_SOURCE_DIR}/cpp/fixtures WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
