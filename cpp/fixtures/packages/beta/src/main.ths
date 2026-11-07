@@ -1,0 +1,3 @@
+fn beta_value() -> Int
+  intent "beta。"
+  otherwise → 2

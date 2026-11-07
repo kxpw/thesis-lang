@@ -26,6 +26,7 @@
 #include "thesis/format.h"
 #include "thesis/host.h"
 #include "thesis/out.h"
+#include "thesis/package.h"
 #include "thesis/run.h"
 #include "thesis/toolchain.h"
 #include "thesis/types.h"
@@ -232,8 +233,7 @@ void expandImports(const fs::path &file, Program &out, std::vector<fs::path> &ch
   }
 }
 
-Compiled load(const fs::path &input) {
-  const fs::path file = normalizedPath(input);
+Compiled loadSource(const fs::path &file) {
   Program program;
   std::vector<fs::path> chain;
   std::set<fs::path> loaded;
@@ -259,6 +259,29 @@ Compiled load(const fs::path &input) {
   std::ostringstream buf;
   buf << in.rdbuf();
   Compiled own = compileFrontend(buf.str(), file.string());
+  result.lines = std::move(own.lines);
+  result.tokens = std::move(own.tokens);
+  return result;
+}
+
+Compiled load(const fs::path &target) {
+  PackageGraph graph = resolvePackage(target);
+  Program combined;
+  std::vector<std::string> warnings;
+  for (const fs::path &entry : graph.entries) {
+    Compiled part = loadSource(entry);
+    combined.decls.insert(combined.decls.end(), part.program.decls.begin(), part.program.decls.end());
+    warnings.insert(warnings.end(), part.warnings.begin(), part.warnings.end());
+  }
+  combined.file = graph.entry.string();
+  Compiled result;
+  result.file = graph.entry.string();
+  result.program = std::move(combined);
+  result.warnings = std::move(warnings);
+  std::ifstream in(graph.entry, std::ios::binary);
+  std::ostringstream buf;
+  buf << in.rdbuf();
+  Compiled own = compileFrontend(buf.str(), graph.entry.string());
   result.lines = std::move(own.lines);
   result.tokens = std::move(own.tokens);
   return result;
@@ -427,6 +450,27 @@ int cmdTest(const std::vector<std::string> &targets, const Style &st, std::ostre
   return 1;
 }
 
+int cmdBuild(const std::string &target, const Style &st, std::ostream &out) {
+  PackageGraph graph = resolvePackage(fs::path(target));
+  if (graph.entries.size() == 1 && fs::path(target).extension() == ".ths")
+    throw ThesisError("build 需要 thesis.toml 项目");
+  Compiled compiled = load(graph.root);
+  std::filesystem::path built = buildExecutable(compiled);
+  std::filesystem::path destination = graph.root / "build";
+  std::error_code ec;
+  fs::create_directories(destination, ec);
+  if (ec) throw ThesisError("无法创建构建目录 " + destination.string() + ":" + ec.message());
+  fs::path output = destination / graph.root.filename();
+#ifdef _WIN32
+  output += ".exe";
+#endif
+  fs::copy_file(built, output, fs::copy_options::overwrite_existing, ec);
+  if (ec) throw ThesisError("无法写入构建产物 " + output.string() + ":" + ec.message());
+  discardBuild(built, 0);
+  out << st.green("built") << "    " << output.string() << "\n";
+  return 0;
+}
+
 /* ---------- run ---------- */
 
 int cmdRun(const std::string &file, const Style &st, std::ostream &out, const std::string &arg0) {
@@ -559,6 +603,7 @@ const char *const kUsage =
     "\n"
     "  check    只做检查（词法 / 语法 / 规则）\n"
     "  test     跑文件里所有的 example（需要 LLVM）\n"
+    "  build    构建项目到 build/\n"
     "  run      编译并执行 main（需要 LLVM）\n"
     "  emit     打印生成的 LLVM IR\n"
     "  tokens   打印 token 流（调试）\n"
@@ -600,6 +645,7 @@ int runCli(const std::vector<std::string> &argv, std::ostream &out, ErrorFormat 
 
   if (cmd == "check") return cmdCheck(args, st, out, errorFormat);
   if (cmd == "test") return cmdTest(args, st, out);
+  if (cmd == "build") return cmdBuild(args[0], st, out);
   if (cmd == "run") return cmdRun(args[0], st, out, arg0);
   if (cmd == "tokens") return cmdTokens(args[0], st, out);
   if (cmd == "ast") return cmdAst(args[0], out);

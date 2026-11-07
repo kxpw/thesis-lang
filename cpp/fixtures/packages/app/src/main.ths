@@ -1,0 +1,3 @@
+fn main() -> Int
+  intent "项目入口。"
+  otherwise → alpha_value() + beta_value()

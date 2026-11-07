@@ -1,0 +1,3 @@
+fn shared_value() -> Int
+  intent "shared。"
+  otherwise → 1
