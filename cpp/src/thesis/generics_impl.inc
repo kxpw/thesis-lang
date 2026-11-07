@@ -10,6 +10,9 @@ TypeRef Impl::typeRef(const Ty &t) {
     if (t.elementUnknown || !t.element) throw ThesisError("unbound type parameter from empty container");
     out.name = t.kind == Ty::List ? "List" : "Option";
     out.args.push_back(typeRef(*t.element));
+  } else if (t.kind == Ty::Collection) {
+    out.name = t.enumName;
+    for (const auto &a : t.fields) out.args.push_back(typeRef(a));
   } else if (t.kind == Ty::Result) {
     out.name = "Result"; out.args = {typeRef(*t.ok), typeRef(*t.err)};
   } else if (t.kind == Ty::Closure) {

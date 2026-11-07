@@ -164,6 +164,7 @@ class Emitter {
   llvm::Value *emitWhen(const Expr &e);
   llvm::Value *emitMatch(const Expr &e);
   llvm::Value *emitClosure(const Expr &e);
+  llvm::Value *emitIterator(const Expr &e, const std::string &name);
   void emitAssign(const Expr &e);
   void emitBind(const Expr &e);
 
@@ -334,7 +335,7 @@ Ty Emitter::resolveTypeRef(const TypeRef &t) {
   if (t.name == "Result" && t.args.size() >= 2)
     return Ty::result(resolveTypeRef(t.args[0]), resolveTypeRef(t.args[1]));
   if (t.name == "List" && !t.args.empty()) return Ty::list(resolveTypeRef(t.args[0]));
-  const char *collectionNames[] = {"Map", "Set", "Stack", "Queue", "Deque", "LinkedList", "Tree", "Graph"};
+  const char *collectionNames[] = {"Iterator", "Map", "Set", "Stack", "Queue", "Deque", "LinkedList", "Tree", "Graph"};
   for (const char *name : collectionNames) {
     if (t.name == name) {
       std::vector<Ty> args;
@@ -1264,6 +1265,7 @@ llvm::Value *Emitter::emitCall(const Expr &e) {
     if (name == "len" || name == "list_get" || name == "list_append" || name == "text") {
       return emitBuiltin(e, name);
     }
+    if (name == "iter" || name == "_iterator_next" || name == "_iterator_collect") return emitIterator(e, name);
     if (collectionBuiltin(name) != nullptr) return emitBuiltin(e, name);
 
     // 调用作用域里的闭包值:`extractvalue; extractvalue; call` 三条,
@@ -1343,6 +1345,88 @@ llvm::Value *Emitter::emitFunctionCall(const Expr &e, llvm::Function *fn) {
     return nullptr;
   }
   return builder_.CreateCall(fn, args, "calltmp");
+}
+
+// Iterator state is heap-owned {count, typed buffer, cursor}; aliases share the cursor.
+// ponytail: eager shallow snapshots; add streaming only after closure environments can escape.
+llvm::Value *Emitter::emitIterator(const Expr &e, const std::string &name) {
+  const Ty &input = e.argAt(0).ty;
+  const Ty &element = name == "iter" ? e.ty.fields.at(0) : input.fields.at(0);
+  llvm::Type *itemTy = llvmType(element);
+  auto *stateTy = llvm::StructType::get(ctx_, {i64_, ptr_, i64_});
+  auto constant = [&](uint64_t n) { return llvm::ConstantInt::get(i64_, n); };
+  llvm::Value *source = emitExpr(e.argAt(0));
+  if (name != "iter") {
+    auto *count = builder_.CreateLoad(i64_, builder_.CreateStructGEP(stateTy, source, 0));
+    auto *data = builder_.CreateLoad(ptr_, builder_.CreateStructGEP(stateTy, source, 1));
+    auto *cursorPtr = builder_.CreateStructGEP(stateTy, source, 2);
+    auto *cursor = builder_.CreateLoad(i64_, cursorPtr);
+    if (name == "_iterator_collect") {
+      // The unused empty view keeps the original null buffer; no load is emitted.
+      auto *nonempty = builder_.CreateICmpULT(cursor, count);
+      auto *offset = builder_.CreateGEP(itemTy, data, cursor);
+      llvm::Value *list = llvm::Constant::getNullValue(listTy_);
+      list = builder_.CreateInsertValue(list, builder_.CreateSub(count, cursor), 0);
+      return builder_.CreateInsertValue(list, builder_.CreateSelect(nonempty, offset, data), 1);
+    }
+    auto *fn = builder_.GetInsertBlock()->getParent();
+    auto *hit = llvm::BasicBlock::Create(ctx_, nextLabel("next.hit"), fn);
+    auto *done = llvm::BasicBlock::Create(ctx_, nextLabel("next.done"), fn);
+    auto *before = builder_.GetInsertBlock();
+    builder_.CreateCondBr(builder_.CreateICmpULT(cursor, count), hit, done);
+    builder_.SetInsertPoint(hit);
+    auto *item = builder_.CreateLoad(itemTy, builder_.CreateGEP(itemTy, data, cursor));
+    builder_.CreateStore(builder_.CreateAdd(cursor, constant(1)), cursorPtr);
+    llvm::Value *some = llvm::Constant::getNullValue(llvmType(e.ty));
+    some = builder_.CreateInsertValue(some, llvm::ConstantInt::get(i8_, 1), 0);
+    some = builder_.CreateInsertValue(some, item, 1);
+    builder_.CreateBr(done);
+    builder_.SetInsertPoint(done);
+    auto *result = builder_.CreatePHI(llvmType(e.ty), 2);
+    result->addIncoming(llvm::Constant::getNullValue(llvmType(e.ty)), before);
+    result->addIncoming(some, hit);
+    return result;
+  }
+  const bool listInput = input.kind == Ty::List;
+  llvm::Value *count;
+  if (listInput) count = builder_.CreateExtractValue(source, 0);
+  else count = builder_.CreateCall(mod_.getFunction("thesis_collection_size"), {source});
+  auto *allocate = mod_.getFunction("thesis_list_allocate");
+  auto *buffer = builder_.CreateCall(allocate, {count, llvm::ConstantExpr::getSizeOf(itemTy)});
+  auto *fn = builder_.GetInsertBlock()->getParent();
+  auto *before = builder_.GetInsertBlock();
+  auto *cond = llvm::BasicBlock::Create(ctx_, nextLabel("snapshot.cond"), fn);
+  auto *body = llvm::BasicBlock::Create(ctx_, nextLabel("snapshot.body"), fn);
+  auto *done = llvm::BasicBlock::Create(ctx_, nextLabel("snapshot.done"), fn);
+  builder_.CreateBr(cond);
+  builder_.SetInsertPoint(cond);
+  auto *i = builder_.CreatePHI(i64_, 2);
+  i->addIncoming(constant(0), before);
+  builder_.CreateCondBr(builder_.CreateICmpULT(i, count), body, done);
+  builder_.SetInsertPoint(body);
+  llvm::Value *item;
+  if (listInput) {
+    auto *data = builder_.CreateExtractValue(source, 1);
+    item = builder_.CreateLoad(itemTy, builder_.CreateGEP(itemTy, data, i));
+  } else if (element.kind == Ty::Text) {
+    item = builder_.CreateCall(mod_.getFunction("thesis_collection_read_text"),
+        {source, constant(0), i, llvm::Constant::getNullValue(ptr_), stringConstant("")});
+  } else {
+    if (element.kind != Ty::Int && element.kind != Ty::Bool) bug("unsupported collection snapshot ABI");
+    item = builder_.CreateCall(mod_.getFunction("thesis_collection_read_int"),
+        {source, constant(0), i, llvm::Constant::getNullValue(ptr_), constant(0)});
+    if (element.kind == Ty::Bool) item = builder_.CreateICmpNE(item, constant(0));
+  }
+  builder_.CreateStore(item, builder_.CreateGEP(itemTy, buffer, i));
+  auto *next = builder_.CreateAdd(i, constant(1));
+  builder_.CreateBr(cond);
+  i->addIncoming(next, body);
+  builder_.SetInsertPoint(done);
+  auto *state = builder_.CreateCall(allocate, {constant(1), llvm::ConstantExpr::getSizeOf(stateTy)});
+  builder_.CreateStore(count, builder_.CreateStructGEP(stateTy, state, 0));
+  builder_.CreateStore(buffer, builder_.CreateStructGEP(stateTy, state, 1));
+  builder_.CreateStore(constant(0), builder_.CreateStructGEP(stateTy, state, 2));
+  return state;
 }
 
 llvm::Value *Emitter::emitBuiltin(const Expr &e, const std::string &name) {

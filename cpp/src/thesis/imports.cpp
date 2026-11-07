@@ -30,7 +30,8 @@ void bind(Names &names, const std::string &name, const Symbol &symbol, size_t li
 
 bool builtin(const std::string &name) {
   static const std::set<std::string> names = {"println", "Ok", "Err", "Some", "None", "none", "len",
-      "list_get", "list_append", "path_join", "path_name", "env_get"};
+      "list_get", "list_append", "path_join", "path_name", "env_get",
+      "iter", "next", "map", "filter", "fold", "collect", "_iterator_next", "_iterator_collect"};
   return names.count(name) || collectionBuiltin(name);
 }
 
@@ -64,12 +65,12 @@ struct Resolver {
       return;
     }
     static const std::set<std::string> builtins = {"Unit", "Int", "Bool", "Text",
-        "Path", "Result", "Option", "List", "Fn"};
-    if ((t.name == "List" || t.name == "Option") && t.args.size() != 1)
+        "Path", "Result", "Option", "List", "Iterator", "Fn"};
+    if ((t.name == "List" || t.name == "Option" || t.name == "Iterator") && t.args.size() != 1)
       throw ThesisError(t.name + " 需要一个类型参数");
     if (t.name == "Result" && t.args.size() != 2) throw ThesisError("Result 需要两个类型参数");
     if (t.name == "Fn" && t.ret.size() != 1) throw ThesisError("Fn 需要返回类型");
-    if (builtins.count(t.name) && t.name != "List" && t.name != "Option" &&
+    if (builtins.count(t.name) && t.name != "List" && t.name != "Option" && t.name != "Iterator" &&
         t.name != "Result" && t.name != "Fn" && !t.args.empty())
       throw ThesisError("primitive type has type arguments");
     if (names.count(t.name) || (!builtins.count(t.name) && !Ty::isCollectionName(t.name))) {

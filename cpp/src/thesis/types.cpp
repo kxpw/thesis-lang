@@ -1,5 +1,7 @@
 #include "thesis/types.h"
 #include "thesis/generics.h"
+#include "thesis/iterators.h"
+#include "thesis/parser.h"
 #include <filesystem>
 #include "thesis/collections.h"
 
@@ -97,6 +99,34 @@ struct Impl {
   std::map<std::string, Ty> enumTypes;
   size_t typeDepth = 0;
 
+  bool iteratorElementSafe(const Ty &t, std::set<std::string> &seen) {
+    if (t.isUnit() || t.kind == Ty::Closure) return false;
+    if (t.kind == Ty::List || t.kind == Ty::Option)
+      return !t.elementUnknown && t.element && iteratorElementSafe(*t.element, seen);
+    if (t.kind == Ty::Result)
+      return t.ok && t.err && iteratorElementSafe(*t.ok, seen) && iteratorElementSafe(*t.err, seen);
+    if (t.kind == Ty::Variant || t.kind == Ty::Payload) {
+      if (!seen.insert(t.enumName).second) return true;
+      for (const auto &v : variantInfo) if (v.first.first == t.enumName)
+        for (const auto &f : v.second.fields) if (!iteratorElementSafe(f, seen)) return false;
+    }
+    for (const auto &f : t.fields) if (!iteratorElementSafe(f, seen)) return false;
+    return true;
+  }
+  bool containsIterator(const Ty &t, std::set<std::string> &seen) {
+    if (t.kind == Ty::Collection && t.enumName == "Iterator") return true;
+    if ((t.kind == Ty::List || t.kind == Ty::Option) && t.element && containsIterator(*t.element, seen)) return true;
+    if (t.kind == Ty::Result && ((t.ok && containsIterator(*t.ok, seen)) || (t.err && containsIterator(*t.err, seen)))) return true;
+    if ((t.kind == Ty::Variant || t.kind == Ty::Payload) && seen.insert(t.enumName).second)
+      for (const auto &v : variantInfo) if (v.first.first == t.enumName)
+        for (const auto &f : v.second.fields) if (containsIterator(f, seen)) return true;
+    return false;
+  }
+  void requireIteratorOutput(const Ty &t, size_t line) {
+    std::set<std::string> seen;
+    if (containsIterator(t, seen))
+      throw err(DiagCode::ArgTypeMismatch, "Iterator output is unsupported; use collect/next/match", line);
+  }
   TypeRef typeRef(const Ty &t);
   size_t instantiate(const std::string &name, const std::vector<TypeRef> &args, bool isEnum);
   void bind(const TypeRef &pattern, const Ty &actual, TypeBindings &bindings,
@@ -189,6 +219,14 @@ struct Impl {
         throw err(DiagCode::ListArity, "List 需要一个元素类型：List<Int>", t.line);
       }
       return Ty::list(resolve(t.args[0]));
+    }
+    if (t.name == "Iterator") {
+      if (t.args.size() != 1) throw err(DiagCode::ArgTypeMismatch, "Iterator requires one type argument", t.line);
+      Ty value = resolve(t.args[0]);
+      std::set<std::string> seen;
+      if (!iteratorElementSafe(value, seen))
+        throw err(DiagCode::ArgTypeMismatch, "Iterator cannot retain Unit or closure values", t.line);
+      return Ty::collection("Iterator", {value});
     }
     if (Ty::isCollectionName(t.name)) {
       const size_t count = t.name == "Map" ? 2 : 1;
@@ -676,6 +714,7 @@ void implCheckFn(Impl &impl, FnDecl &f) {
   for (Example &ex : f.examples) {
     implInfer(impl, ex.expected, scope, ret.kind == Ty::Option ? &ret : nullptr);
     impl.infer(ex.call, scope);
+    impl.requireIteratorOutput(ex.call.ty, ex.call.line);
   }
 
   // 分支之前的语句,按书写顺序推 —— `let` / `const` / 循环 / 赋值走同一轮,
@@ -1188,12 +1227,34 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
         result = name == "path_join" ? Ty(Ty::Path) : Ty(Ty::Text);
         break;
       }
+      if (name == "iter" || name == "_iterator_next" || name == "_iterator_collect") {
+        if (argc != 1 || !callee.typeArgs.empty())
+          throw impl.err(DiagCode::WrongArgCount, name + " requires one typed argument", e.line);
+        const Ty input = implInfer(impl, e.argAt(0), scope);
+        if (name != "iter") {
+          if (input.kind != Ty::Collection || input.enumName != "Iterator" || input.fields.size() != 1)
+            throw impl.err(DiagCode::ArgTypeMismatch, name + " requires Iterator<T>", e.line);
+          result = name == "_iterator_next" ? Ty::option(input.fields[0]) : Ty::list(input.fields[0]);
+        } else {
+          Ty element;
+          if (input.kind == Ty::List && !input.elementUnknown && input.element) element = *input.element;
+          else if (input.kind == Ty::Collection && input.enumName != "Iterator" && input.enumName != "Map" && input.enumName != "Graph" && input.fields.size() == 1) element = input.fields[0];
+          else throw impl.err(DiagCode::ArgTypeMismatch, "iter requires a typed List/Set/Stack/Queue/Deque/LinkedList/Tree; Map/Graph iteration is unsupported", e.line);
+          if (input.kind == Ty::Collection && element.kind != Ty::Int && element.kind != Ty::Bool && element.kind != Ty::Text)
+            throw impl.err(DiagCode::ArgTypeMismatch, "iter collection ABI supports only Int/Bool/Text", e.line);
+          TypeRef iterator; iterator.name = "Iterator"; iterator.args.push_back(impl.typeRef(element));
+          result = impl.resolve(iterator);
+        }
+        break;
+      }
       if (name == "len" || name == "list_get" || name == "list_append") {
         const size_t expected = name == "len" ? 1 : name == "list_get" ? 3 : 2;
         if (argc != expected)
           throw impl.err(DiagCode::WrongArgCount, name + " 参数数量错误", e.line);
         Ty list = implInfer(impl, e.argAt(0), scope);
         if (name == "len" && list.kind == Ty::Collection) {
+          if (list.enumName == "Iterator")
+            throw impl.err(DiagCode::ArgTypeMismatch, "use len(collect(iterator)) for remaining length", e.line);
           result = Ty(Ty::Int);
           break;
         }
@@ -1247,7 +1308,8 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
         break;
       }
       if (name == "println") {
-        for (size_t i = 0; i < argc; ++i) implInfer(impl, e.argAt(i), scope);
+        for (size_t i = 0; i < argc; ++i)
+          impl.requireIteratorOutput(implInfer(impl, e.argAt(i), scope), e.line);
         result = Ty(Ty::Unit);
         break;
       }
@@ -1611,6 +1673,34 @@ bool thesis::resultTagOf(const Expr &e, bool &isOk) {
 /// 推断入口。顺序有讲究:枚举编号 → 变体形状 → 函数签名 → 函数体,
 /// 因为后面的每一步都会引用前面那一步建好的表。
 Typed thesis::inferTypes(Program &program, bool requireExhaustive, const ConstraintCheck &constraints) {
+  bool installed = false;
+  for (const auto &d : program.decls)
+    if (d.kind == Decl::Fn && d.fn.canonicalIdentity == "thesis.iterator.next") installed = true;
+  bool needed = false;
+  std::function<void(const Expr &)> usesIterator = [&](const Expr &e) {
+    if (e.kind == ExprKind::Call && e.callee().kind == ExprKind::Ident) {
+      const auto &name = e.callee().text;
+      if (name == "next" || name == "collect" || name == "map" || name == "filter" || name == "fold") needed = true;
+    }
+    for (const auto &c : e.children) usesIterator(c);
+  };
+  for (const auto &d : program.decls) {
+    if (d.kind == Decl::Const) usesIterator(d.co.value);
+    if (d.kind != Decl::Fn) continue;
+    for (const auto &p : d.fn.params) if (p.hasDefault) usesIterator(p.defaultExpr);
+    for (const auto &ex : d.fn.examples) { usesIterator(ex.call); usesIterator(ex.expected); }
+    for (const auto &s : d.fn.prelude) usesIterator(s.expr);
+    for (const auto &c : d.fn.clauses) { usesIterator(c.cond); usesIterator(c.body); }
+  }
+  if (needed && !installed) {
+    auto library = parse(iteratorLibrary(), "<iterator>");
+    for (auto &d : library.decls) {
+      for (const auto &existing : program.decls)
+        if (existing.name() == d.name()) throw ThesisError("reserved iterator function: " + d.name());
+      d.fn.canonicalIdentity = "thesis.iterator." + d.fn.name;
+      program.decls.push_back(std::move(d));
+    }
+  }
   Impl impl(program, requireExhaustive);
   impl.constraints = [&](const TypeParameter &p, const TypeRef &a) {
     // Existing hook-only constraints remain supported; declared traits are always enforced.
@@ -1729,6 +1819,7 @@ Typed thesis::inferTypes(Program &program, bool requireExhaustive, const Constra
       for (auto &ex : d.fn.examples) {
         implInfer(impl, ex.call, impl.globals);
         implInfer(impl, ex.expected, impl.globals, &ex.call.ty);
+        impl.requireIteratorOutput(ex.call.ty, ex.call.line);
       }
       for (auto &s : d.fn.prelude) {
         validate(s.expr);
