@@ -37,6 +37,13 @@ are frontend errors. A missing method name or wrong argument count is
 rejected even in an unused generic body. Other dependent expression errors
 are checked when the body is instantiated, as in the generic core.
 
+Dependent trait calls must be justified by the generic declaration, including
+calls in closures, loop and match scopes, defaults, and intermediate generic
+return values. A concrete implementation at one call site does not supply an
+undeclared bound. Self substitution also supports Iterator<Self>; the concrete
+substitution still passes the normal payload and ABI checks. Implementation
+examples use the same Iterator output restriction as ordinary functions.
+
 ## Concrete implementations
 
 Targets can be non-Unit primitive types or user enum types, including concrete

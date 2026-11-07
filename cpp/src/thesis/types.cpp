@@ -98,6 +98,7 @@ struct Impl {
   void checkConstraint(const TypeParameter &parameter, const TypeRef &argument);
   std::map<std::string, Ty> enumTypes;
   size_t typeDepth = 0;
+  std::vector<std::pair<Ty, size_t>> iteratorInputs;
 
   bool iteratorElementSafe(const Ty &t, std::set<std::string> &seen) {
     if (t.isUnit() || t.kind == Ty::Closure) return false;
@@ -223,6 +224,7 @@ struct Impl {
     if (t.name == "Iterator") {
       if (t.args.size() != 1) throw err(DiagCode::ArgTypeMismatch, "Iterator requires one type argument", t.line);
       Ty value = resolve(t.args[0]);
+      iteratorInputs.emplace_back(value, t.line);
       std::set<std::string> seen;
       if (!iteratorElementSafe(value, seen))
         throw err(DiagCode::ArgTypeMismatch, "Iterator cannot retain Unit or closure values", t.line);
@@ -298,7 +300,7 @@ void Impl::prepareTraits() {
           return false;
         };
         if (!containsSelf(t)) { resolve(t); return; }
-        if (t.name == "List" || t.name == "Option") {
+        if (t.name == "List" || t.name == "Option" || t.name == "Iterator") {
           if (t.args.size() != 1 || !t.ret.empty()) throw err(DiagCode::ArgTypeMismatch, "trait signature type arity mismatch", t.line);
         } else if (t.name == "Result") {
           if (t.args.size() != 2 || !t.ret.empty()) throw err(DiagCode::ArgTypeMismatch, "trait signature type arity mismatch", t.line);
@@ -366,42 +368,174 @@ void Impl::prepareTraits() {
 }
 
 void Impl::validateTraitCalls(FnDecl &function) {
-  std::map<std::string, TypeRef> locals;
-  for (const auto &p : function.params) locals[p.name] = p.ty;
-  std::function<std::optional<TypeRef>(Expr &)> visit = [&](Expr &e) -> std::optional<TypeRef> {
-    std::vector<std::optional<TypeRef>> children;
-    for (auto &child : e.children) children.push_back(visit(child));
-    if (e.kind == ExprKind::Ident) {
-      auto it = locals.find(e.text);
-      if (it != locals.end()) return it->second;
-    }
-    if (e.kind != ExprKind::Call || e.callee().kind != ExprKind::Field ||
-        e.callee().childAt(0).kind != ExprKind::Ident) return std::nullopt;
-    const auto &callee = e.callee();
-    auto found = traits.find(callee.childAt(0).text);
-    if (found == traits.end()) return std::nullopt;
-    const FnDecl *signature = nullptr;
-    for (const auto &m : program.decls[found->second].tr.methods) if (m.name == callee.text) signature = &m;
-    if (!signature) throw err(DiagCode::UnknownFunction, "unknown trait method: " + callee.text, e.line);
-    if (e.argCount() != signature->params.size())
-      throw err(DiagCode::WrongArgCount, "trait method argument count mismatch: " + callee.text, e.line);
-    if (!children[1]) return std::nullopt;
-    const auto &receiver = *children[1];
+  // Symbolic declaration obligations only; concrete inference/ABI checks stay on
+  // the existing specialization path. Never resolve a dependent TypeRef here.
+  using SymbolicScope = std::map<std::string, TypeRef>;
+  using MaybeType = std::optional<TypeRef>;
+  const auto requireBound = [&](const TypeRef &receiver, const std::string &trait, size_t line) {
     for (const auto &p : function.typeParams) if (receiver.name == p.name) {
-      bool bounded = false;
-      for (const auto &c : p.constraints) if (c.name == found->first) bounded = true;
-      if (!bounded) throw err(DiagCode::ArgTypeMismatch, "dependent method requires trait bound: " + p.name + ": " + found->first, e.line);
+      for (const auto &c : p.constraints) if (c.name == trait) return;
+      throw err(DiagCode::ArgTypeMismatch, "dependent method requires trait bound: " + p.name + ": " + trait, line);
     }
-    return substituteType(signature->ret, TypeBindings{{"Self", receiver}});
   };
+  std::function<void(const TypeRef &, const TypeRef &, TypeBindings &, const std::vector<TypeParameter> &)> bindSymbolic;
+  bindSymbolic = [&](const TypeRef &pattern, const TypeRef &actual, TypeBindings &bindings,
+                     const std::vector<TypeParameter> &params) {
+    for (const auto &p : params) if (pattern.name == p.name) {
+      bindings.emplace(p.name, actual);
+      return;
+    }
+    if (pattern.name != actual.name || pattern.args.size() != actual.args.size() || pattern.ret.size() != actual.ret.size()) return;
+    for (size_t i = 0; i < pattern.args.size(); ++i) bindSymbolic(pattern.args[i], actual.args[i], bindings, params);
+    for (size_t i = 0; i < pattern.ret.size(); ++i) bindSymbolic(pattern.ret[i], actual.ret[i], bindings, params);
+  };
+  std::function<MaybeType(Expr &, SymbolicScope &)> visit;
+  visit = [&](Expr &e, SymbolicScope &scope) -> MaybeType {
+    if (e.kind == ExprKind::Ident) {
+      const auto it = scope.find(e.text);
+      return it == scope.end() ? MaybeType{} : MaybeType{it->second};
+    }
+    if (e.kind == ExprKind::Closure) {
+      auto inner = scope;
+      TypeRef signature{"Fn"};
+      for (const auto &p : e.closureParams) { inner[p.name] = p.ty; signature.args.push_back(p.ty); }
+      const auto result = visit(e.childAt(0), inner);
+      if (!result) return std::nullopt;
+      signature.ret.push_back(*result);
+      return signature;
+    }
+    if (e.kind == ExprKind::Block) {
+      auto inner = scope;
+      MaybeType result;
+      for (auto &child : e.children) result = visit(child, inner);
+      return result;
+    }
+    if (e.kind == ExprKind::For) {
+      const auto source = visit(e.childAt(0), scope);
+      visit(e.childAt(1), scope);
+      auto inner = scope;
+      inner.erase(e.text);
+      if (source && !source->args.empty()) inner[e.text] = source->args[0];
+      else inner[e.text] = TypeRef{"Int"};
+      visit(e.loopBody(), inner);
+      return TypeRef{"Unit"};
+    }
+    if (e.kind == ExprKind::Match) {
+      const auto source = visit(e.childAt(0), scope);
+      MaybeType result;
+      for (size_t i = 0; i < e.matchArms.size(); ++i) {
+        const auto &arm = e.matchArms[i];
+        auto inner = scope;
+        for (const auto &name : arm.binders) inner.erase(name);
+        if (source && !arm.isOtherwise) {
+          if (source->name == "Option" && arm.binders.size() == 1 && source->args.size() == 1)
+            inner[arm.binders[0]] = source->args[0];
+          const auto en = genericEnums.count(source->name) ? genericEnums.find(source->name)->second :
+              (enumNames.count(source->name) ? enumNames.find(source->name)->second : program.decls.size());
+          if (en < program.decls.size()) {
+            const auto &declaration = program.decls[en].en;
+            TypeBindings bindings;
+            for (size_t j = 0; j < declaration.typeParams.size() && j < source->args.size(); ++j)
+              bindings[declaration.typeParams[j].name] = source->args[j];
+            for (const auto &v : declaration.variants) if (v.name == arm.variant)
+              for (size_t j = 0; j < arm.binders.size() && j < v.params.size(); ++j)
+                inner[arm.binders[j]] = substituteType(v.params[j].ty, bindings);
+          }
+        }
+        const auto branch = visit(e.children[i + 1], inner);
+        if (branch) result = branch;
+      }
+      return result;
+    }
+    std::vector<MaybeType> children;
+    for (auto &child : e.children) children.push_back(visit(child, scope));
+    if (e.kind == ExprKind::Bind) {
+      scope.erase(e.text);
+      if (!children.empty() && children[0]) scope[e.text] = *children[0];
+    }
+    if (e.kind == ExprKind::Int) return TypeRef{"Int"};
+    if (e.kind == ExprKind::Bool) return TypeRef{"Bool"};
+    if (e.kind == ExprKind::Text || e.kind == ExprKind::Template) return TypeRef{"Text"};
+    if (e.kind == ExprKind::List && !children.empty() && children[0]) return TypeRef{"List", {*children[0]}};
+    if (e.kind == ExprKind::Unary && !children.empty() && children[0]) {
+      if (e.text == "?" && !children[0]->args.empty()) return children[0]->args[0];
+      return children[0];
+    }
+    if (e.kind == ExprKind::When) {
+      for (size_t i = 1; i < children.size(); i += 2) if (children[i]) return children[i];
+    }
+    if (e.kind == ExprKind::Proj && !children.empty() && children[0]) {
+      const auto &source = *children[0];
+      const auto en = genericEnums.count(source.name) ? genericEnums.at(source.name) :
+          (enumNames.count(source.name) ? enumNames.at(source.name) : program.decls.size());
+      if (en < program.decls.size()) {
+        const auto &declaration = program.decls[en].en;
+        TypeBindings bindings;
+        for (size_t i = 0; i < declaration.typeParams.size() && i < source.args.size(); ++i)
+          bindings[declaration.typeParams[i].name] = source.args[i];
+        for (const auto &v : declaration.variants) for (const auto &p : v.params)
+          if (p.name == e.text) return substituteType(p.ty, bindings);
+      }
+    }
+    if (e.kind != ExprKind::Call) return std::nullopt;
+    const auto &callee = e.callee();
+    if (callee.kind == ExprKind::Field && callee.childAt(0).kind == ExprKind::Ident) {
+      const auto &base = callee.childAt(0);
+      const auto found = traits.find(base.text);
+      if (found != traits.end() && !scope.count(base.text)) {
+        const FnDecl *signature = nullptr;
+        for (const auto &m : program.decls[found->second].tr.methods) if (m.name == callee.text) signature = &m;
+        if (!signature) throw err(DiagCode::UnknownFunction, "unknown trait method: " + callee.text, e.line);
+        if (e.argCount() != signature->params.size())
+          throw err(DiagCode::WrongArgCount, "trait method argument count mismatch: " + callee.text, e.line);
+        if (!children[1]) return std::nullopt;
+        requireBound(*children[1], found->first, e.line);
+        return substituteType(signature->ret, TypeBindings{{"Self", *children[1]}});
+      }
+      if (base.text == "Option" && !enumNames.count(base.text) && callee.text == "Some" &&
+          e.argCount() == 1 && children[1]) return TypeRef{"Option", {*children[1]}};
+      if (genericEnums.count(base.text) || enumNames.count(base.text))
+        return TypeRef{base.text, base.typeArgs.empty() ? callee.typeArgs : base.typeArgs};
+    }
+    if (callee.kind == ExprKind::Closure && children[0] && children[0]->ret.size() == 1)
+      return children[0]->ret[0];
+    if (callee.kind != ExprKind::Ident) return std::nullopt;
+    const auto local = scope.find(callee.text);
+    if (local != scope.end())
+      return local->second.name == "Fn" && local->second.ret.size() == 1 ? MaybeType{local->second.ret[0]} : MaybeType{};
+    const FnDecl *signature = nullptr;
+    for (const auto &d : program.decls) if (d.kind == Decl::Fn && d.fn.name == callee.text) { signature = &d.fn; break; }
+    if (signature) {
+      TypeBindings bindings;
+      for (size_t i = 0; i < callee.typeArgs.size() && i < signature->typeParams.size(); ++i)
+        bindings[signature->typeParams[i].name] = callee.typeArgs[i];
+      for (size_t i = 0; i < e.argCount() && i < signature->params.size(); ++i)
+        if (children[i + 1]) bindSymbolic(signature->params[i].ty, *children[i + 1], bindings, signature->typeParams);
+      for (const auto &p : signature->typeParams) if (bindings.count(p.name))
+        for (const auto &c : p.constraints) requireBound(bindings.at(p.name), c.name, e.line);
+      return signature->hasRet ? MaybeType{substituteType(signature->ret, bindings)} : MaybeType{TypeRef{"Unit"}};
+    }
+    if (e.argCount() && children[1]) {
+      if (callee.text == "Some") return TypeRef{"Option", {*children[1]}};
+      if (callee.text == "iter" && children[1]->args.size() == 1) return TypeRef{"Iterator", {children[1]->args[0]}};
+      if (callee.text == "list_get" && children[1]->args.size() == 1) return children[1]->args[0];
+    }
+    return std::nullopt;
+  };
+  SymbolicScope locals;
+  for (auto &p : function.params) {
+    if (p.hasDefault) visit(p.defaultExpr, locals);
+    locals[p.name] = p.ty;
+  }
   for (auto &s : function.prelude) {
-    const auto type = visit(s.expr);
+    const auto type = visit(s.expr, locals);
     if (s.isBinding()) {
+      locals.erase(s.name);
       if (s.hasAnno) locals[s.name] = s.anno;
       else if (type) locals[s.name] = *type;
     }
   }
-  for (auto &c : function.clauses) { visit(c.cond); visit(c.body); }
+  for (auto &c : function.clauses) { visit(c.cond, locals); visit(c.body, locals); }
 }
 
 bool dependsOnGeneric(Impl &impl, Expr &e, const Scope &known) {
@@ -424,6 +558,18 @@ static bool resultCompatible(const Ty &a, const Ty &b) {
   if (a == b) return true;
   if ((a.kind == Ty::Option && b.kind == Ty::Option) || (a.kind == Ty::List && b.kind == Ty::List))
     return a.elementUnknown || b.elementUnknown || resultCompatible(*a.element, *b.element);
+  if (a.kind == Ty::Closure && b.kind == Ty::Closure) {
+    if (a.params.size() != b.params.size() || !a.ret || !b.ret) return false;
+    for (size_t i = 0; i < a.params.size(); ++i)
+      if (!resultCompatible(a.params[i], b.params[i])) return false;
+    return resultCompatible(*a.ret, *b.ret);
+  }
+  if (a.kind == Ty::Collection && b.kind == Ty::Collection && a.enumName == "Iterator" && b.enumName == "Iterator") {
+    if (a.fields.size() != b.fields.size()) return false;
+    for (size_t i = 0; i < a.fields.size(); ++i)
+      if (!resultCompatible(a.fields[i], b.fields[i])) return false;
+    return true;
+  }
   if (tyMatches(a, b)) return true;
   if (a.kind == Ty::Result && b.kind == Ty::Result) {
     const bool direct = (tyMatches(*a.ok, *b.ok) || tyMatches(*a.ok, *b.err)) &&
@@ -1680,7 +1826,8 @@ Typed thesis::inferTypes(Program &program, bool requireExhaustive, const Constra
   std::function<void(const Expr &)> usesIterator = [&](const Expr &e) {
     if (e.kind == ExprKind::Call && e.callee().kind == ExprKind::Ident) {
       const auto &name = e.callee().text;
-      if (name == "next" || name == "collect" || name == "map" || name == "filter" || name == "fold") needed = true;
+      if (name == "next" || name == "collect" || name == "map" || name == "filter" || name == "fold" ||
+          name.rfind("$iterator$", 0) == 0) needed = true;
     }
     for (const auto &c : e.children) usesIterator(c);
   };
@@ -1711,6 +1858,23 @@ Typed thesis::inferTypes(Program &program, bool requireExhaustive, const Constra
       }
       for (auto &child : e.children) rename(child);
     };
+    std::function<void(Expr &)> bindLibrary = [&](Expr &e) {
+      if (e.kind == ExprKind::Ident && e.text.rfind("$iterator$", 0) == 0)
+        e.text = names.at(e.text.substr(10));
+      for (auto &child : e.children) bindLibrary(child);
+    };
+    const auto bindFunction = [&](FnDecl &f) {
+      for (auto &p : f.params) if (p.hasDefault) bindLibrary(p.defaultExpr);
+      for (auto &ex : f.examples) { bindLibrary(ex.call); bindLibrary(ex.expected); }
+      for (auto &s : f.prelude) bindLibrary(s.expr);
+      for (auto &c : f.clauses) { bindLibrary(c.cond); bindLibrary(c.body); }
+    };
+    for (auto &d : program.decls) {
+      if (d.kind == Decl::Const) bindLibrary(d.co.value);
+      if (d.kind == Decl::Fn) bindFunction(d.fn);
+      if (d.kind == Decl::Implementation)
+        for (auto &f : d.implementation.methods) bindFunction(f);
+    }
     for (auto &d : library.decls) {
       d.fn.canonicalIdentity = "thesis.iterator." + d.fn.name;
       d.fn.name = names.at(d.fn.name);
@@ -1735,6 +1899,7 @@ Typed thesis::inferTypes(Program &program, bool requireExhaustive, const Constra
     const auto &d = program.decls[i];
     if (d.kind == Decl::Fn && !d.fn.typeParams.empty()) impl.genericFns[d.fn.name] = i;
     if (d.kind == Decl::Enum && !d.en.typeParams.empty()) impl.genericEnums[d.en.name] = i;
+
   }
 
   // 1. 先收集枚举变体编号,表达式里可能会引用
@@ -1743,9 +1908,30 @@ Typed thesis::inferTypes(Program &program, bool requireExhaustive, const Constra
     if (d.kind != Decl::Enum) continue;
     if (!d.en.typeParams.empty()) continue;
     impl.enumNames.insert({d.en.name, i});
+    impl.enumTypes[d.en.name] = Ty::variant(d.en.name, "");
     for (const VariantDecl &v : d.en.variants) impl.variants.intern(d.en.name, v.name);
   }
 
+  // Restore the existing engine's cache from concrete declaration metadata.
+  // Revalidate constraints in this pass, including instances whose calls have
+  // already been rewritten to concrete symbols by an earlier inference.
+  impl.preparingTraits = true;
+  for (size_t i = 0; i < program.decls.size(); ++i) {
+    const auto &d = program.decls[i];
+    const bool isEnum = d.kind == Decl::Enum;
+    if (!isEnum && d.kind != Decl::Fn) continue;
+    const auto &origin = isEnum ? d.en.genericOrigin : d.fn.genericOrigin;
+    if (origin.empty()) continue;
+    const auto &source = program.decls[(isEnum ? impl.genericEnums : impl.genericFns).at(origin)];
+    const auto &identity = isEnum ? source.en.canonicalIdentity : source.fn.canonicalIdentity;
+    const auto &args = isEnum ? d.en.typeArgs : d.fn.typeArgs;
+    std::vector<TypeRef> identities;
+    for (const auto &a : args) identities.push_back(typeIdentity(program, a));
+    const auto symbol = specializationName(identity.empty() ? origin : identity, identities);
+    if (impl.instances.size() >= 128) throw ThesisError("generic instantiation limit exceeded");
+    if (!impl.instances.emplace(symbol, i).second) throw ThesisError("duplicate generic specialization");
+    checkTypeConstraints(isEnum ? source.en.typeParams : source.fn.typeParams, args, impl.constraints);
+  }
   impl.prepareTraits();
 
   // 2. 枚举变体的形状(带不带字段、字段什么类型)要在检查前就位。
@@ -1822,6 +2008,7 @@ Typed thesis::inferTypes(Program &program, bool requireExhaustive, const Constra
       for (auto &method : d.implementation.methods) for (auto &example : method.examples) {
         impl.infer(example.call, impl.globals);
         implInfer(impl, example.expected, impl.globals, &example.call.ty);
+        impl.requireIteratorOutput(example.call.ty, example.call.line);
       }
       continue;
     }
@@ -1859,6 +2046,12 @@ Typed thesis::inferTypes(Program &program, bool requireExhaustive, const Constra
     typed.fnParams[i] = impl.fnSig.at(d.fn.name).params;
   }
 
+  // Recheck after forward enum fields and all specializations are registered.
+  for (const auto &input : impl.iteratorInputs) {
+    std::set<std::string> seen;
+    if (!impl.iteratorElementSafe(input.first, seen))
+      throw impl.err(DiagCode::ArgTypeMismatch, "Iterator cannot retain Unit or closure values", input.second);
+  }
   typed.variants = impl.variants;
   return typed;
 }

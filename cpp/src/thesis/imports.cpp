@@ -114,7 +114,11 @@ struct Resolver {
     if (e.kind == ExprKind::Ident && (e.text == "None" || e.text == "none") &&
         !locals.count(e.text) && !names.count(e.text)) return;
     if (e.kind == ExprKind::Ident || e.kind == ExprKind::Assign) {
-      if (!locals.count(e.text) && !(callee && builtin(e.text) && !names.count(e.text))) {
+      if (callee && !locals.count(e.text) && !names.count(e.text) &&
+          (e.text == "next" || e.text == "collect" || e.text == "map" || e.text == "filter" || e.text == "fold")) {
+        e.sourceText = e.text;
+        e.text = "$iterator$" + e.text;
+      } else if (!locals.count(e.text) && !(callee && builtin(e.text) && !names.count(e.text))) {
         Symbol s = lookup(e.text, e.line, callee ? DiagCode::UnknownFunction : DiagCode::UnknownName);
         e.sourceText = e.text;
         e.text = s.name;

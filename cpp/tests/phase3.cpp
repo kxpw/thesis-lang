@@ -81,6 +81,184 @@ fn value() -> Int
   example value() => 42
   otherwise → Total.total(20)
 )THS", "value() => 42");
+  put("builtin_scope.ths", R"THS(pub fn count() -> Int
+  intent "Keep module iterator library bindings"
+  otherwise → fold(filter(map(iter([20, 20]), |n: Int| → n + 1), |n: Int| → n > 0), 0, |a: Int, n: Int| → a + n) + len(collect(iter([1]))) - 1
+pub fn first() -> Option<Int>
+  intent "Keep module next binding"
+  otherwise → next(iter([42]))
+)THS");
+  for (const std::string name : {"next", "collect", "map", "filter", "fold"}) {
+    test(("module library binding against root " + name).c_str(),
+        "import builtin_scope as h\nfn " + name + R"THS(<T>(x: T) -> T
+  intent "Keep root user function"
+  otherwise → x
+fn value() -> Int
+  intent "Isolate module library calls"
+  example value() => 42
+  otherwise → h.count()
+fn first() -> Option<Int>
+  intent "Isolate module next"
+  example first() => Some(42)
+  otherwise → h.first()
+)THS", "value() => 42");
+  }
+  test("root collect cannot silently replace module collect", R"THS(import builtin_scope as h
+fn collect<T>(it: Iterator<T>) -> List<T>
+  intent "Keep root custom collect"
+  otherwise → []
+fn value() -> Int
+  intent "Keep the imported standard operation"
+  example value() => 42
+  otherwise → h.count()
+)THS", "value() => 42");
+  const std::string obligation = R"THS(trait M
+  fn measure(self: Self) -> Int
+impl M for Int
+  fn measure(self: Int) -> Int
+    intent "Read integer"
+    otherwise → self
+fn id<U>(x: U) -> U
+  intent "Preserve symbolic return type"
+  otherwise → x
+fn bounded<U: M>(x: U) -> Int
+  intent "Require the caller to declare M"
+  otherwise → M.measure(x)
+)THS";
+  for (const std::string body : {
+      "otherwise → fold(map(iter([x]), |item: T| → M.measure(item)), 0, |a: Int, n: Int| → a + n)",
+      "otherwise → M.measure(id(x))",
+      "otherwise → M.measure((|item: T| → item)(x))",
+      "otherwise → bounded(x)",
+      "let total = 0\n  for item in [x]\n    total = total + M.measure(item)\n  otherwise → total",
+      "otherwise → match Some(x)\n    Option.Some(item) → M.measure(item)\n    Option.None → 0",
+      "otherwise → match Option.Some(x)\n    Option.Some(item) → M.measure(item)\n    Option.None → 0",
+      "let box = Wrap::<T>.Value(x)\n  otherwise → M.measure(box.item)",
+      "otherwise → match Wrap::<T>.Value(x)\n    Wrap.Value(item) → M.measure(item)"}) {
+    for (const bool bounded : {false, true}) {
+      test("scoped dependent trait obligations", obligation +
+          "enum Wrap<U>\n  Value(item: U)\nfn scoped<T" + (bounded ? ": M" : "") +
+          ">(x: T) -> Int\n  intent \"Validate declared obligations in every scope\"\n  " + body +
+          "\nfn value() -> Int\n  intent \"Call a valid concrete implementation\"\n  example value() => 42\n  otherwise → scoped(42)\n",
+          bounded ? "value() => 42" : "requires trait bound", bounded);
+    }
+  }
+  test("default dependent trait obligation", obligation + R"THS(fn missing<T>(x: T, y: Int = M.measure(x)) -> Int
+  intent "Validate default obligations"
+  otherwise → y
+)THS", "requires trait bound", false);
+  test("concrete closure does not invent a bound", obligation + R"THS(fn scoped<T>(x: T) -> Int
+  intent "Use the concrete closure parameter type"
+  let measure = |item: Int| → M.measure(item)
+  otherwise → measure(42)
+fn value() -> Int
+  intent "Keep outer type parameter unrelated"
+  example value() => 42
+  otherwise → scoped(true)
+)THS", "value() => 42");
+  test("enum constructor callback", R"THS(enum Box<T>
+  Value(item: T)
+fn value() -> Int
+  intent "Retain a constructor result in map"
+  example value() => 42
+  let xs = collect(map(iter([42]), |n: Int| → Box::<Int>.Value(n)))
+  otherwise → match list_get(xs, 0, Box::<Int>.Value(0))
+    Box.Value(n) → n
+)THS", "value() => 42");
+  test("plain enum constructor callback", R"THS(enum Box
+  Value(item: Int)
+fn value() -> Int
+  intent "Keep a nominal constructor return"
+  example value() => 42
+  let xs = collect(map(iter([42]), |n: Int| → Box.Value(n)))
+  otherwise → match list_get(xs, 0, Box.Value(0))
+    Box.Value(n) → n
+)THS", "value() => 42");
+  test("callback keeps distinct enum identity", R"THS(enum Box<T>
+  Value(item: T)
+enum Other<T>
+  Value(item: T)
+fn value() -> Int
+  intent "Reject different nominal callback output"
+  let xs = map::<Int, Box<Int>>(iter([42]), |n: Int| → Other::<Int>.Value(n))
+  otherwise → 0
+)THS", "Fn<Int>", false);
+  test("callback keeps nested signature boundary", R"THS(fn accept(f: Fn<Int> -> Fn<Int> -> Int) -> Int
+  intent "Keep nested closure signatures exact"
+  otherwise → 0
+fn value() -> Int
+  intent "Reject a different nested callback input"
+  otherwise → accept(|n: Int| → |word: Text| → n)
+)THS", "Fn<Text>", false);
+  test("Iterator Self signature", R"THS(trait Drain
+  fn drain(self: Self, it: Iterator<Self>) -> Int
+impl Drain for Int
+  fn drain(self: Int, it: Iterator<Int>) -> Int
+    intent "Fold Iterator Self"
+    otherwise → fold(it, self, |a: Int, n: Int| → a + n)
+fn value() -> Int
+  intent "Substitute Self inside Iterator"
+  example value() => 42
+  otherwise → Drain.drain(40, iter([2]))
+)THS", "value() => 42");
+  for (const bool nested : {false, true}) {
+    const std::string type = nested ? "Option<Iterator<Int>>" : "Iterator<Int>";
+    const std::string value = nested ? "Some(iter([self]))" : "iter([self])";
+    test("impl iterator example output boundary",
+        "trait Snapshot\n  fn snapshot(self: Self) -> " + type +
+        "\nimpl Snapshot for Int\n  fn snapshot(self: Int) -> " + type +
+        "\n    intent \"Reject unsupported output\"\n    example snapshot(1) => " +
+        (nested ? "Some(iter([1]))" : "iter([1])") +
+        "\n    otherwise → " + value + "\n", "Iterator output is unsupported", false);
+  }
+  test("forward closure enum iterator boundary", R"THS(enum Holder
+  Hold(xs: Iterator<Wrap>)
+enum Wrap
+  Value(callback: Fn<Int> -> Int)
+)THS", "Iterator cannot retain Unit or closure values", false);
+  test("trait-only closure enum iterator boundary", R"THS(enum Wrap
+  Value(callback: Fn<Int> -> Int)
+trait Read
+  fn read(self: Self, xs: Iterator<Wrap>) -> Int
+)THS", "Iterator cannot retain Unit or closure values", false);
+  ++cases;
+  try {
+    auto compiled = thesis::compileFrontend(R"THS(enum Box<T>
+  Value(item: T)
+trait Read
+  fn read(self: Self) -> Int
+impl Read for Box<Int>
+  fn read(self: Box<Int>) -> Int
+    intent "Read concrete enum"
+    otherwise → match self
+      Box.Value(n) → n
+fn read(x: Box<Int>) -> Int
+  intent "Keep generic enum in signature"
+  otherwise → Read.read(x)
+)THS", "phase3-reinfer.ths");
+    thesis::inferTypes(compiled.program);
+    const auto count = compiled.program.decls.size();
+    for (int i = 0; i < 2; ++i) {
+      thesis::inferTypes(compiled.program);
+      if (compiled.program.decls.size() != count)
+        throw std::runtime_error("reinference duplicated signature/impl enum specialization");
+    }
+    auto constrained = thesis::compileFrontend(R"THS(enum Box<T>
+  Value(item: T)
+fn read(x: Box<Int>) -> Int
+  intent "Restore and check signature constraints"
+  otherwise → 42
+)THS", "phase3-reinfer-constraint.ths");
+    constrained.program.decls[0].en.typeParams[0].constraints.push_back(thesis::TypeRef{"Marker"});
+    thesis::inferTypes(constrained.program, false, [](const thesis::TypeParameter &, const thesis::TypeRef &) {});
+    bool rejected = false;
+    try {
+      thesis::inferTypes(constrained.program, false, [](const thesis::TypeParameter &, const thesis::TypeRef &) {
+        throw std::runtime_error("restored constraint checked");
+      });
+    } catch (const std::exception &e) { rejected = std::string(e.what()) == "restored constraint checked"; }
+    if (!rejected) throw std::runtime_error("restored enum constraint bypass");
+  } catch (const std::exception &e) { ++failures; std::printf("FAIL enum reinference: %s\n", e.what()); }
   const std::string packet = R"THS(pub enum Packet<T>
   Data(value: T)
   Empty

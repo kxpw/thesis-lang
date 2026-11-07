@@ -26,6 +26,11 @@ diagnostic `Ty::llvmName()` strings are not semantic or layout cache keys.
 See [traits](traits.md), [iterators](iterators.md), `examples/phase3.ths` and
 the `phase3` native CTest target.
 
+Repeated inferTypes calls on the same Program reuse concrete enum specializations
+in parameter signatures and implementation targets. The cache is rebuilt from
+canonical origins and stored type arguments; constraints and the instance budget
+remain checked on each inference pass.
+
 ## Extension contract
 
 `TypeParameter { name, constraints }` and declaration `typeParams` represent binders. `Expr.typeArgs` holds explicit syntax. `generics.h/.cpp` supplies strict type-key encoding, canonical identities, type substitution and deterministic specialization names. `generics_impl.inc` implements `Impl::instantiate`, registers concrete signatures and caches them before recursive use.

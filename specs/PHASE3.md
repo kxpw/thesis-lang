@@ -1,5 +1,20 @@
 # Phase 3 execution contract
 
+## Audit repair status
+
+The independent audit of `2bf48c89ad463e46b58e486b438181af636eb234`
+was NOT READY and supersedes the earlier completion claim below. Its seven
+confirmed findings have now been reproduced and repaired in this independent
+clone, with 36 additional native regression cases (59 phase3 total). Final
+clean LLVM 23.1.5 build, CTest 9/9, all 115 examples and git diff --check pass.
+See `specs/verifications/PHASE3-AUDIT-FIXES.md` for per-finding evidence,
+red/green controls, exact counts and remaining supported-scope limits.
+No new independent readiness sign-off was performed in this repair session.
+The reported repairs are complete; dynamic traits, generic/blanket impls,
+lazy iteration, Map/Graph iteration and the documented allocation/performance
+limits remain outside the delivered scope. Earlier status is retained as
+history, not as evidence that the audited commit was ready.
+
 ## Current integration override
 
 The original contract below is retained as planning history. For this run,

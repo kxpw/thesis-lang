@@ -76,6 +76,13 @@ are not first-class values; wrap a generic call in an explicitly typed closure.
 See [static traits](traits.md) and `examples/phase3.ths` for the integrated API.
 No remote packages, concurrency or automatic JIT mode are added.
 
+Standard combinator references in imported modules keep their library identity
+even when the entry module declares a same-spelled function. Callbacks may
+return an enum constructor directly; signature compatibility retains nominal
+enum identity through nested function and Iterator types. Iterator payload
+annotations are checked again after forward enum fields have been registered,
+so declaration order cannot admit closure-bearing elements.
+
 The implementation favors a small correctness-first slice: each `iter` copies
 its input; map/filter currently build Lists with immutable `list_append` and
 therefore take quadratic copying time. Snapshot buffers and cursor records
