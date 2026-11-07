@@ -113,8 +113,7 @@ fn shout(name: Text) -> List<Text>
 
 集合支持：`List<T>` 的 `len` / `list_get` / `list_append`，以及 `Map`、`Set`、栈、队列、双端队列、链表、有序搜索树、有向图的构造与基本操作，详见 [集合 API](cpp/docs/collections.md) 和 [可运行样例](examples/collections.ths)。
 
-还不支持：列表的 `for in` 遍历；
-模块的可见性与向上引用；`match` 里写条件支。完整清单和顺序见 [INTERPRETER.md](INTERPRETER.md) §5。
+还不支持：模块的可见性与向上引用；`match` 里写条件支；`pub` / `namespace`；`Option` 与 `?` 传播；源代码 formatter；远程 registry。当前包支持 `thesis.toml`、默认 `src/main.ths`、本地 `[dependencies]` 和依赖拓扑排序，但不解析远程依赖。`Path`、`for item in items` 列表遍历已经支持。完整清单和顺序见 [INTERPRETER.md](INTERPRETER.md) §5。
 
 ## 实现
 

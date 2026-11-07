@@ -56,4 +56,4 @@ List 索引 O(1)，追加 O(n)。Map、Set、Tree 查找和修改 O(log n)。栈
 
 List 已支持 `for item in items` 按顺序遍历，元素类型必须已知；有类型的空列表不执行循环体。可运行样例见 [for_list.ths](../../examples/for_list.ths)。
 
-这些是第一版基础集合，不包含通用迭代器、其他集合的 `for in`、树的父子节点 API、图遍历/最短路、集合深比较或直接 println。请通过 `len`、`contains`、`get` 和业务函数返回的标量观察结果。完整可运行样例见 `examples/collections.ths`。
+这些是第一版基础集合：List 已支持 `len`、安全 `get`、不可变追加和 `for ... in` 遍历；其他集合提供各自的构造、查询和基本修改操作。仍未提供通用迭代器、其他集合的 `for in`、树的父子节点 API、图遍历/最短路、集合深比较或直接 println。请通过 `len`、`contains`、`get` 和业务函数返回的标量观察结果。完整可运行样例见 `examples/collections.ths`。
