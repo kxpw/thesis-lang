@@ -187,6 +187,7 @@ FnDecl Parser::parseFn() {
   FnDecl f;
   f.line = expect(TokenKind::Kw, "fn").line;
   f.name = expect(TokenKind::Ident, nullptr).text();
+  f.typeParams = parseTypeParameters();
   expect(TokenKind::Op, "(");
   f.params = parseParams();
   if (atOp("->")) {
@@ -387,6 +388,7 @@ EnumDecl Parser::parseEnum() {
   EnumDecl e;
   e.line = expect(TokenKind::Kw, "enum").line;
   e.name = expect(TokenKind::Ident, nullptr).text();
+  e.typeParams = parseTypeParameters();
   expect(TokenKind::Newline, nullptr);
   expect(TokenKind::Indent, nullptr);
 
@@ -430,6 +432,18 @@ std::vector<Param> Parser::parseParams() {
     }
   }
   expect(TokenKind::Op, ")");
+  return params;
+}
+
+std::vector<TypeParameter> Parser::parseTypeParameters() {
+  std::vector<TypeParameter> params;
+  if (!atOp("<")) return params;
+  nextTok();
+  do {
+    if (!params.empty()) expect(TokenKind::Op, ",");
+    params.push_back({expect(TokenKind::Ident, nullptr).text(), {}});
+  } while (atOp(","));
+  expect(TokenKind::Op, ">");
   return params;
 }
 
@@ -523,7 +537,13 @@ Expr Parser::parsePostfix() {
   Expr e = parsePrimary();
 
   while (true) {
-    if (atOp("(")) {
+    if (atOp(":") && peek(1).isOp(":")) {
+      nextTok(); nextTok();
+      expect(TokenKind::Op, "<");
+      e.typeArgs.push_back(parseType());
+      while (atOp(",")) { nextTok(); e.typeArgs.push_back(parseType()); }
+      expect(TokenKind::Op, ">");
+    } else if (atOp("(")) {
       nextTok();
       std::vector<Expr> args;
       if (!atOp(")")) {

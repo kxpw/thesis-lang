@@ -1,4 +1,6 @@
 #include "thesis/types.h"
+#include "thesis/generics.h"
+#include <filesystem>
 #include "thesis/collections.h"
 
 #include <map>
@@ -82,6 +84,18 @@ struct VariantInfo {
 struct Impl {
   Program &program;
   std::map<std::string, FnSig> fnSig;
+  std::map<std::string, size_t> genericFns, genericEnums;
+  std::map<std::string, size_t> instances;
+  ConstraintCheck constraints;
+  std::map<std::string, Ty> enumTypes;
+  size_t typeDepth = 0;
+
+  TypeRef typeRef(const Ty &t);
+  size_t instantiate(const std::string &name, const std::vector<TypeRef> &args, bool isEnum);
+  void bind(const TypeRef &pattern, const Ty &actual, TypeBindings &bindings,
+            const std::vector<TypeParameter> &params);
+  void registerFn(size_t index);
+  void registerEnum(size_t index);
   Variants variants;
   std::map<std::string, size_t> enumNames;
   std::map<std::pair<std::string, std::string>, VariantInfo> variantInfo;
@@ -125,7 +139,18 @@ struct Impl {
   ///
   /// 规范身份用枚举**名字**而不是下标:声明 `-> S` 和写法 `S.A` 必须能对上。
   Ty resolve(const TypeRef &t) {
-    if (enumNames.count(t.name)) return Ty::variant(t.name, "");
+    typeKey(t);
+    if (genericEnums.count(t.name)) {
+      const size_t i = instantiate(t.name, t.args, true);
+      return enumTypes.at(program.decls[i].en.name);
+    }
+    if (enumNames.count(t.name)) {
+      if (!t.args.empty()) throw err(DiagCode::ArgTypeMismatch, "non-generic enum has type arguments", t.line);
+      auto it = enumTypes.find(t.name);
+      return it == enumTypes.end() ? Ty::variant(t.name, "") : it->second;
+    }
+    if (!t.args.empty() && (t.name == "Int" || t.name == "Bool" || t.name == "Text" || t.name == "Unit" || t.name == "Path"))
+      throw err(DiagCode::ArgTypeMismatch, "primitive type has type arguments", t.line);
     if (t.name == "Unit") return Ty(Ty::Unit);
     if (t.name == "Int") return Ty(Ty::Int);
     if (t.name == "Bool") return Ty(Ty::Bool);
@@ -190,6 +215,19 @@ struct Impl {
   /// 推断一个表达式,结果写进节点的 `ty`,同时返回给调用方。
   Ty infer(Expr &e, const Scope &scope);
 };
+
+#include "thesis/generics_impl.inc"
+
+bool dependsOnGeneric(Impl &impl, Expr &e, const Scope &known) {
+  bool dependent = !e.typeArgs.empty() || e.kind == ExprKind::Closure || e.kind == ExprKind::Match ||
+                   e.kind == ExprKind::Block || e.kind == ExprKind::While || e.kind == ExprKind::For ||
+                   e.kind == ExprKind::Break || e.kind == ExprKind::Continue;
+  if (e.kind == ExprKind::Ident) {
+    dependent = !known.count(e.text);
+  }
+  for (auto &c : e.children) dependent = dependsOnGeneric(impl, c, known) || dependent;
+  return dependent;
+}
 
 /// `Ok(3)` 推断出来是 Result<Int, Int>,但它要能喂给 Result<Int, E>。
 /// 规矩:两边的「标签 + 值」分别相容就算相容 —— 半成品只在一侧有空位。
@@ -849,7 +887,20 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
       break;
     }
     case ExprKind::Call: {
-      const Expr &callee = e.callee();
+      Expr &callee = e.callee();
+      if (callee.kind == ExprKind::Field && callee.childAt(0).kind == ExprKind::Ident &&
+          impl.genericEnums.count(callee.childAt(0).text)) {
+        auto &target = callee.childAt(0);
+        std::vector<TypeRef> args = target.typeArgs.empty() ? callee.typeArgs : target.typeArgs;
+        if (args.empty() && expected && !expected->enumName.empty()) {
+          const auto &en = impl.program.decls.at(impl.enumNames.at(expected->enumName)).en;
+          if (en.genericOrigin == target.text) args = en.typeArgs;
+        }
+        const auto index = impl.instantiate(target.text, args, true);
+        if (target.sourceText.empty()) target.sourceText = target.text;
+        target.text = impl.program.decls[index].en.name;
+        // Keep explicit arguments for source/example rendering.
+      }
       const size_t argc = e.argCount();
       const bool optionPath = callee.kind == ExprKind::Field &&
           callee.childAt(0).text == "Option" && !impl.enumNames.count("Option");
@@ -957,7 +1008,7 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
         throw impl.err(DiagCode::CallMustBeNamed,
                        "只能直接调用函数名，或者作用域里的一个闭包值", e.line);
       }
-      const std::string &name = callee.text;
+      const std::string name = callee.text;
 
       if (name == "path_join" || name == "path_name" || name == "env_get") {
         const size_t expected = name == "path_join" ? 2 : 1 + (name == "env_get");
@@ -1048,7 +1099,40 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
         result = Ty::result(inner, inner);
         break;
       }
-      auto fn = impl.fnSig.find(name);
+      if (impl.genericFns.count(name)) {
+    const auto &f = impl.program.decls[impl.genericFns.at(name)].fn;
+    TypeBindings bindings;
+    if (!callee.typeArgs.empty()) {
+      if (f.typeParams.size() != callee.typeArgs.size()) throw ThesisError("generic type argument count mismatch");
+      for (size_t i = 0; i < f.typeParams.size(); ++i) {
+        impl.resolve(callee.typeArgs[i]);
+        bindings[f.typeParams[i].name] = callee.typeArgs[i];
+      }
+    }
+    if (argc > f.params.size()) throw impl.err(DiagCode::WrongArgCount, "generic function argument count mismatch", e.line);
+    if (callee.typeArgs.empty()) for (size_t i = 0; i < argc; ++i) {
+      const Ty actual = implInfer(impl, e.argAt(i), scope);
+      const auto &pattern = f.params[i].ty;
+      if (pattern.name == "Result" && actual.isPlaceholderResult() && e.argAt(i).resultTag != 0) {
+        const bool ok = e.argAt(i).resultTag > 0;
+        impl.bind(pattern.args.at(ok ? 0 : 1), ok ? *actual.ok : *actual.err, bindings, f.typeParams);
+      } else impl.bind(pattern, actual, bindings, f.typeParams);
+    }
+    std::vector<TypeRef> args;
+    for (const auto &p : f.typeParams) {
+      if (!bindings.count(p.name)) throw impl.err(DiagCode::UnknownType, "unbound type parameter: " + p.name, e.line);
+      args.push_back(bindings.at(p.name));
+    }
+    const auto index = impl.instantiate(name, args, false);
+    callee.text = impl.program.decls[index].fn.name;
+    if (callee.sourceText.empty()) callee.sourceText = name;
+  } else if (!callee.typeArgs.empty()) {
+    bool specialized = false;
+    for (const auto &d : impl.program.decls)
+      if (d.kind == Decl::Fn && d.fn.name == name && !d.fn.genericOrigin.empty()) specialized = true;
+    if (!specialized) throw impl.err(DiagCode::ArgTypeMismatch, "non-generic function has type arguments", e.line);
+  }
+  auto fn = impl.fnSig.find(callee.text);
       if (fn == impl.fnSig.end()) {
         throw impl.err(DiagCode::UnknownFunction, "没有定义的函数 " + name, e.line);
       }
@@ -1061,7 +1145,7 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
       }
       const FnDecl *declaration = nullptr;
       for (const Decl &d : impl.program.decls)
-        if (d.kind == Decl::Fn && d.fn.name == name) { declaration = &d.fn; break; }
+        if (d.kind == Decl::Fn && d.fn.name == callee.text) { declaration = &d.fn; break; }
       if (declaration) for (size_t i = argc; i < params.size(); ++i)
         if (!declaration->params[i].hasDefault)
           throw impl.err(DiagCode::WrongArgCount, name + " 缺少必填参数 " + declaration->params[i].name, e.line);
@@ -1080,7 +1164,18 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
       break;
     }
     case ExprKind::Field: {
-      const Expr &target = e.childAt(0);
+      Expr &target = e.childAt(0);
+      if (target.kind == ExprKind::Ident && impl.genericEnums.count(target.text)) {
+        auto args = target.typeArgs.empty() ? e.typeArgs : target.typeArgs;
+        if (args.empty() && expected && !expected->enumName.empty()) {
+          const auto &en = impl.program.decls.at(impl.enumNames.at(expected->enumName)).en;
+          if (en.genericOrigin == target.text) args = en.typeArgs;
+        }
+        const auto index = impl.instantiate(target.text, args, true);
+        if (target.sourceText.empty()) target.sourceText = target.text;
+        target.text = impl.program.decls[index].en.name;
+        // Keep explicit arguments for source/example rendering.
+      }
       if (target.kind != ExprKind::Ident) {
         throw impl.err(DiagCode::VariantPathExpected, "只有 枚举.变体 这种写法合法", e.line);
       }
@@ -1171,7 +1266,11 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
       std::set<std::string> seen;
       bool hasOtherwise = false;
       std::vector<const MatchArm *> ordered;
-      for (const MatchArm &arm : e.matchArms) {
+      for (MatchArm &arm : e.matchArms) {
+        if (!option && !arm.isOtherwise && impl.enumNames.count(enumName)) {
+          const auto &en = impl.program.decls.at(impl.enumNames.at(enumName)).en;
+          if (arm.enumName == en.genericOrigin) arm.enumName = enumName;
+        }
         if (arm.isOtherwise) {
           hasOtherwise = true;
           continue;
@@ -1345,21 +1444,28 @@ bool thesis::resultTagOf(const Expr &e, bool &isOk) {
 
 /// 推断入口。顺序有讲究:枚举编号 → 变体形状 → 函数签名 → 函数体,
 /// 因为后面的每一步都会引用前面那一步建好的表。
-Typed thesis::inferTypes(Program &program, bool requireExhaustive) {
+Typed thesis::inferTypes(Program &program, bool requireExhaustive, const ConstraintCheck &constraints) {
   Impl impl(program, requireExhaustive);
+  impl.constraints = constraints;
   Typed typed;
+  for (size_t i = 0; i < program.decls.size(); ++i) {
+    const auto &d = program.decls[i];
+    if (d.kind == Decl::Fn && !d.fn.typeParams.empty()) impl.genericFns[d.fn.name] = i;
+    if (d.kind == Decl::Enum && !d.en.typeParams.empty()) impl.genericEnums[d.en.name] = i;
+  }
 
   // 1. 先收集枚举变体编号,表达式里可能会引用
   for (size_t i = 0; i < program.decls.size(); ++i) {
     const Decl &d = program.decls[i];
     if (d.kind != Decl::Enum) continue;
+    if (!d.en.typeParams.empty()) continue;
     impl.enumNames.insert({d.en.name, i});
     for (const VariantDecl &v : d.en.variants) impl.variants.intern(d.en.name, v.name);
   }
 
   // 2. 枚举变体的形状(带不带字段、字段什么类型)要在检查前就位。
   for (const Decl &d : program.decls) {
-    if (d.kind != Decl::Enum) continue;
+    if (d.kind != Decl::Enum || !d.en.typeParams.empty()) continue;
     for (const VariantDecl &v : d.en.variants) {
       VariantInfo info;
       info.hasFields = !v.params.empty();
@@ -1376,6 +1482,7 @@ Typed thesis::inferTypes(Program &program, bool requireExhaustive) {
     const Decl &d = program.decls[i];
     if (d.kind != Decl::Fn) continue;
     const FnDecl &f = d.fn;
+    if (!f.typeParams.empty()) continue;
     FnSig sig;
     sig.ret = f.hasRet ? impl.resolve(f.ret) : Ty(Ty::Unit);
     for (const Param &p : f.params) sig.params.push_back(impl.resolve(p.ty));
@@ -1424,12 +1531,38 @@ Typed thesis::inferTypes(Program &program, bool requireExhaustive) {
   }
 
   // 4. 函数体(需要非 const 才能把类型写回节点)
-  for (Decl &d : program.decls) {
+  for (size_t i = 0; i < program.decls.size(); ++i) {
+    auto &d = program.decls[i];
     if (d.kind != Decl::Fn) continue;
-    // 循环深度是**函数内**的状态:上一个函数停在循环里(解析出错时才会)
-    // 不能影响下一个函数,否则 `break` 会在一个没有循环的函数里悄悄通过。
+    if (!d.fn.typeParams.empty()) {
+      Scope independent = impl.globals;
+      std::function<void(Expr &)> validate = [&](Expr &e) {
+        if (!dependsOnGeneric(impl, e, independent)) { implInfer(impl, e, independent); return; }
+        for (auto &child : e.children) validate(child);
+      };
+      // Generic examples remain on the template; each call selects its own instance.
+      for (auto &ex : d.fn.examples) {
+        implInfer(impl, ex.call, impl.globals);
+        implInfer(impl, ex.expected, impl.globals, &ex.call.ty);
+      }
+      for (auto &s : d.fn.prelude) {
+        validate(s.expr);
+        if (s.isBinding() && s.expr.hasTy) independent[s.name] = s.expr.ty;
+      }
+      for (auto &c : d.fn.clauses) {
+        if (c.kind == Clause::When) {
+          validate(c.cond);
+          if (c.cond.hasTy && c.cond.ty.kind != Ty::Bool)
+            throw impl.err(DiagCode::GuardNotBool, "generic condition must be Bool", c.line);
+        }
+        validate(c.body);
+      }
+      continue;
+    }
     impl.loopEnv.depth = 0;
     impl.checkFn(d.fn);
+    typed.fnRet[i] = impl.fnSig.at(d.fn.name).ret;
+    typed.fnParams[i] = impl.fnSig.at(d.fn.name).params;
   }
 
   typed.variants = impl.variants;

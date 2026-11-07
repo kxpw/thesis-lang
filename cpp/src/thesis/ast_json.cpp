@@ -36,7 +36,7 @@ class Out {
   }
 
   template <typename T, typename F>
-  void arr(const std::vector<T> &items, F f) {
+  void arr(const T &items, F f) {
     if (items.empty()) {
       buf_ += "[]";
       return;
@@ -288,6 +288,10 @@ void expr(Out &o, const Expr &e) {
               [](Out &o, const Expr &b) { expr(o, b); });
         break;
     }
+    if (!e.typeArgs.empty()) {
+      o.field(&first, "typeArgs");
+      o.arr(e.typeArgs, [](Out &out, const TypeRef &t) { typeRef(out, t); });
+    }
     lineField(o, &first, e.line);
   });
 }
@@ -350,6 +354,18 @@ void decl(Out &o, const Decl &d) {
     o.field(&first, "kind");
     o.text(d.kindName());
     if (d.isPublic) { o.field(&first, "public"); o.raw("true"); }
+    const auto &typeParams = d.kind == Decl::Fn ? d.fn.typeParams : d.en.typeParams;
+    if (!typeParams.empty()) {
+      o.field(&first, "typeParams");
+      o.arr(typeParams, [](Out &out, const TypeParameter &p) {
+        out.obj([&](Out &obj) {
+          bool field = true;
+          obj.field(&field, "name"); obj.text(p.name);
+          obj.field(&field, "constraints");
+          obj.arr(p.constraints, [](Out &o, const TypeRef &t) { typeRef(o, t); });
+        });
+      });
+    }
     if (d.kind == Decl::Fn) {
       const FnDecl &f = d.fn;
       o.field(&first, "name");

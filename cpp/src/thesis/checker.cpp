@@ -74,7 +74,7 @@ Checked check(const Program &program, const Source &src) {
     const Decl &d = program.decls[idx];
     if (d.kind != Decl::Fn) continue;
     const FnDecl &f = d.fn;
-    out.fns.push_back(idx);
+    if (f.typeParams.empty()) out.fns.push_back(idx);
 
     if (!f.hasIntent || isBlank(f.intent.text)) {
       throw err(DiagCode::MissingIntent, "函数 " + f.name + " 没有 intent",

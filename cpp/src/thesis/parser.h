@@ -114,6 +114,7 @@ struct Parser {
   std::vector<Stmt> parseLoopBody(const char *what);
   std::vector<Param> parseParams();
   TypeRef parseType();
+  std::vector<TypeParameter> parseTypeParameters();
 
   Expr parseExpr(size_t minPrec);
   Expr parseUnary();

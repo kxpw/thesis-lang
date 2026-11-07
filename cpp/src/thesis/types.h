@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "thesis/ast.h"
+#include "thesis/generics.h"
 #include "thesis/ty.h"
 
 namespace thesis {
@@ -67,7 +68,7 @@ struct Typed {
 /// 分支必须同时给出 `Ok` 和 `Err`(或者用 `otherwise` 兜底)。默认关,
 /// 因为现有样例里 `Result` 被当成「整数或错误编号」直接写在 `example` 里,
 /// 打开会把它们判错。`check` 会用打开的那一次。
-Typed inferTypes(Program &program, bool requireExhaustive = false);
+Typed inferTypes(Program &program, bool requireExhaustive = false, const ConstraintCheck &constraints = {});
 
 /// 两个 Result 分支合并成一个表示;合不了返回 nullopt。
 std::optional<Ty> mergeResultBranches(const Ty &a, const Ty &b);

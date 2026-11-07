@@ -18,6 +18,7 @@
 //   5. 循环出口块不能提前补终结指令:循环之后的 `otherwise → …` 还要发在这里。
 
 #include "thesis/emit.h"
+#include "thesis/generics.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -78,6 +79,8 @@ struct EnumLayout {
   std::map<std::string, std::vector<Ty>> fields;
   /// 变体名 → 编号。
   std::map<std::string, long long> tags;
+  std::map<std::string, std::vector<unsigned>> indices;
+  bool building = false;
 };
 
 /// `Ok` / `Err` 的目标类型表:AST 节点 → 上下文给出的 `Result<A, B>`。
@@ -293,25 +296,34 @@ llvm::Type *Emitter::slotType(const std::string &enumName) {
   if (it != slotCache_.end()) return it->second;
   const auto en = enums_.find(enumName);
   if (en == enums_.end()) bug("没有布局的枚举 " + enumName);
-  // 取「最宽那一支」的负载。宽窄按分配大小算;大小相同时结构体 > 指针 > 整数。
-  llvm::Type *best = i64_;
-  unsigned bestRank = 1;
-  uint64_t bestSize = 8;
+  if (en->second.building) throw ThesisError("recursive enum layout requires indirection");
+  en->second.building = true;
+  // Share only fields at the same position with the exact LLVM type. No byte punning.
+  std::vector<llvm::Type *> parts{i64_};
+  std::map<std::pair<size_t, llvm::Type *>, unsigned> lanes;
   for (const auto &kv : en->second.fields) {
-    llvm::Type *t = payloadType(kv.second);
-    const uint64_t size = mod_.getDataLayout().getTypeAllocSize(t);
-    const unsigned rank = t->isStructTy() ? 3 : t->isPointerTy() ? 2 : 1;
-    if (size > bestSize || (size == bestSize && rank > bestRank)) {
-      best = t;
-      bestRank = rank;
-      bestSize = size;
+    auto &indices = en->second.indices[kv.first];
+    for (size_t i = 0; i < kv.second.size(); ++i) {
+      llvm::Type *type = kv.second[i].isUnit() ? i8_ : llvmType(kv.second[i]);
+      auto inserted = lanes.emplace(std::make_pair(i, type), static_cast<unsigned>(parts.size()));
+      if (inserted.second) parts.push_back(type);
+      indices.push_back(inserted.first->second);
     }
   }
-  slotCache_[enumName] = best;
-  return best;
+  auto *type = llvm::StructType::get(ctx_, parts);
+  en->second.building = false;
+  slotCache_[enumName] = type;
+  return type;
 }
 
 Ty Emitter::resolveTypeRef(const TypeRef &t) {
+  std::vector<TypeRef> identities;
+  for (const auto &a : t.args) identities.push_back(typeIdentity(program_, a));
+  for (const auto &d : program_.decls) {
+    if (d.kind == Decl::Enum && d.en.genericOrigin == t.name && !d.en.genericOrigin.empty() &&
+        d.en.name == specializationName(d.en.canonicalIdentity.empty() ? t.name : d.en.canonicalIdentity, identities)) return Ty::variant(d.en.name, "");
+    if (d.kind == Decl::Enum && d.en.name == t.name && d.en.typeParams.empty()) return Ty::variant(t.name, "");
+  }
   if (t.name == "Unit") return Ty(Ty::Unit);
   if (t.name == "Int") return Ty(Ty::Int);
   if (t.name == "Bool") return Ty(Ty::Bool);
@@ -379,6 +391,8 @@ llvm::Type *Emitter::llvmType(const Ty &t) {
 const EnumLayout &Emitter::layoutOf(const std::string &enumName) {
   auto it = enums_.find(enumName);
   if (it == enums_.end()) bug("没有布局的枚举 " + enumName);
+  if (!it->second.type)
+    it->second.type = llvm::StructType::get(ctx_, {i64_, slotType(enumName)});
   return it->second;
 }
 
@@ -573,8 +587,10 @@ void Emitter::emitRuntime() {
 }
 
 void Emitter::collectEnums() {
+  for (const Decl &d : program_.decls)
+    if (d.kind == Decl::Enum && d.en.typeParams.empty()) enums_[d.en.name] = EnumLayout{};
   for (const Decl &d : program_.decls) {
-    if (d.kind != Decl::Enum) continue;
+    if (d.kind != Decl::Enum || !d.en.typeParams.empty()) continue;
     EnumLayout layout;
     for (const VariantDecl &v : d.en.variants) {
       std::vector<Ty> fields;
@@ -590,12 +606,7 @@ void Emitter::collectEnums() {
     enums_[d.en.name] = layout;
   }
   // 布局要在所有枚举都登记之后才算 —— 负载槽可能引用另一个枚举。
-  for (auto &kv : enums_) {
-    llvm::StructType *st = llvm::StructType::get(ctx_, {i64_, slotType(kv.first)});
-    kv.second.type = st;
-    // 预先缓存:llvmType(Variant) 要走 layoutOf(enumName).type。
-    slotCache_[kv.first] = st->getElementType(1);
-  }
+  for (auto &kv : enums_) layoutOf(kv.first);
 }
 
 size_t Emitter::functionIndex(const std::string &name) const {
@@ -608,9 +619,10 @@ size_t Emitter::functionIndex(const std::string &name) const {
 
 void Emitter::collectFunctions() {
   for (const Decl &d : program_.decls) {
-    if (d.kind != Decl::Fn) continue;
+    if (d.kind != Decl::Fn || !d.fn.typeParams.empty()) continue;
     std::vector<llvm::Type *> params;
-    for (const Param &p : d.fn.params) params.push_back(llvmType(resolveTypeRef(p.ty)));
+    const size_t declIndex = functionIndex(d.fn.name);
+    for (const auto &p : typed_.fnParams.at(declIndex)) params.push_back(llvmType(p));
     // 返回 Unit 的函数返回 void —— Unit 不进调用约定。
     const size_t index = functionIndex(d.fn.name);
     const Ty ret = typed_.fnRet.count(index) ? typed_.fnRet.at(index) : Ty(Ty::Unit);
@@ -868,7 +880,7 @@ llvm::Value *Emitter::emitProj(const Expr &e) {
   const EnumLayout &layout = layoutOf(e.childAt(0).ty.enumName);
   llvm::Value *payload = builder_.CreateExtractValue(base, 1, "payload");
   // 负载是同构结构体 `{ i64, fields... }`;字段从下标 1 开始。
-  return builder_.CreateExtractValue(payload, static_cast<unsigned>(e.intValue) + 1, e.text);
+  return builder_.CreateExtractValue(payload, layout.indices.at(e.childAt(0).ty.variantName).at(static_cast<size_t>(e.intValue)), e.text);
 }
 
 llvm::Value *Emitter::emitList(const Expr &e) {
@@ -1015,7 +1027,7 @@ llvm::Value *Emitter::emitMatch(const Expr &e) {
       llvm::Value *pl = builder_.CreateExtractValue(payload, 1, "match.payload");
       for (size_t f = 0; f < arm.binders.size() && f < fields.size(); ++f) {
         if (arm.binders[f] == "_") continue;
-        llvm::Value *fv = option ? pl : builder_.CreateExtractValue(pl, static_cast<unsigned>(f) + 1, "field");
+        llvm::Value *fv = option ? pl : builder_.CreateExtractValue(pl, layout->indices.at(arm.variant).at(f), "field");
         if (fields[f].isUnit()) continue;
         llvm::Value *slot = createEntryAlloca(llvmType(fields[f]), arm.binders[f]);
         builder_.CreateStore(fv, slot);
@@ -1203,31 +1215,15 @@ llvm::Value *Emitter::emitCall(const Expr &e) {
     if (tag == layout.tags.end()) bug("没有编号的变体 " + enumNode.text + "." + callee.text);
     const std::vector<Ty> &fields = layout.fields.at(callee.text);
     if (fields.size() != e.argCount()) bug("枚举构造器字段数与声明不一致");
-    llvm::Value *payload = llvm::UndefValue::get(payloadType(fields));
-    payload = builder_.CreateInsertValue(payload, llvm::ConstantInt::get(i64_, tag->second), 0,
-                                         "variant.tag");
+    llvm::Value *slot = llvm::Constant::getNullValue(slotType(enumNode.text));
+    slot = builder_.CreateInsertValue(slot, llvm::ConstantInt::get(i64_, tag->second), 0);
     for (size_t i = 0; i < fields.size(); ++i) {
-      payload = builder_.CreateInsertValue(payload, emitExpr(e.argAt(i)),
-                                           static_cast<unsigned>(i) + 1, "variant.field");
+      auto *value = emitExpr(e.argAt(i));
+      if (fields[i].isUnit()) value = llvm::ConstantInt::get(i8_, 0);
+      slot = builder_.CreateInsertValue(slot, value, layout.indices.at(callee.text).at(i), "variant.field");
     }
-    llvm::Value *out = llvm::UndefValue::get(layout.type);
-    out = builder_.CreateInsertValue(out, llvm::ConstantInt::get(i64_, tag->second), 0,
-                                     "variant.tag");
-    llvm::Value *slot = payload;
-    if (slot->getType() != slotType(enumNode.text)) {
-      if (slot->getType()->isStructTy() && slotType(enumNode.text)->isStructTy()) {
-        // 枚举统一负载槽的字段类型按最大分支布局;较小分支用零初始化再填充公共字段。
-        llvm::Value *wide = llvm::Constant::getNullValue(slotType(enumNode.text));
-        for (size_t i = 0; i < fields.size(); ++i)
-          wide = builder_.CreateInsertValue(wide,
-              builder_.CreateExtractValue(payload, static_cast<unsigned>(i) + 1),
-              static_cast<unsigned>(i) + 1);
-        slot = wide;
-      } else {
-        slot = coerceSlot(payload, Ty::payload(enumNode.text, callee.text, fields),
-                          Ty::variant(enumNode.text, ""));
-      }
-    }
+    llvm::Value *out = llvm::Constant::getNullValue(layout.type);
+    out = builder_.CreateInsertValue(out, llvm::ConstantInt::get(i64_, tag->second), 0, "variant.tag");
     out = builder_.CreateInsertValue(out, slot, 1, "variant.payload");
     return out;
   }
@@ -2056,10 +2052,11 @@ void Emitter::emitGlobalConsts() {
         payload[0] = llvm::ConstantInt::get(i64_, layout.tags.at(callee.text));
         for (size_t i = 0; i < e.argCount(); ++i) {
           llvm::Constant *value = constant(e.argAt(i));
-          if (i + 1 >= payload.size() || value->getType() != slot->getElementType(i + 1))
+          const unsigned field = layout.indices.at(callee.text).at(i);
+          if (field >= payload.size() || value->getType() != slot->getElementType(field))
             throw ThesisError("顶层 const 的变体负载与枚举布局不兼容")
                 .withCode(DiagCode::ArgTypeMismatch).withFile(program_.file).at(e.line, 1);
-          payload[i + 1] = value;
+          payload[field] = value;
         }
         return llvm::ConstantStruct::get(layout.type, {
             llvm::ConstantInt::get(i64_, layout.tags.at(callee.text)),
@@ -2067,7 +2064,8 @@ void Emitter::emitGlobalConsts() {
       }
       case ExprKind::Proj: {
         llvm::Constant *base = constant(e.childAt(0));
-        return base->getAggregateElement(1u)->getAggregateElement(static_cast<unsigned>(e.intValue) + 1);
+        const auto &layout = layoutOf(e.childAt(0).ty.enumName);
+        return base->getAggregateElement(1u)->getAggregateElement(layout.indices.at(e.childAt(0).ty.variantName).at(static_cast<size_t>(e.intValue)));
       }
       case ExprKind::Field: {
         const auto &layout = layoutOf(e.childAt(0).text);
@@ -2149,7 +2147,7 @@ void Emitter::run(const std::vector<const Expr *> &calls) {
   // 顶层 const 要在函数体之前发:引用它们的地方可能在任何函数里。
   emitGlobalConsts();
   for (const Decl &d : program_.decls) {
-    if (d.kind == Decl::Fn) emitFunction(d.fn);
+    if (d.kind == Decl::Fn && d.fn.typeParams.empty()) emitFunction(d.fn);
   }
   if (!calls.empty()) emitTestDriver(calls);
   emitCFunctions();

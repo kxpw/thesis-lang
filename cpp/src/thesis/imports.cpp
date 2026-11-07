@@ -57,9 +57,21 @@ struct Resolver {
     throw error(code, prefix + name, line, file);
   }
 
+  mutable std::set<std::string> typeParameters;
   void type(TypeRef &t) const {
+    if (typeParameters.count(t.name)) {
+      if (!t.args.empty() || !t.ret.empty()) throw ThesisError("type parameter cannot take type arguments");
+      return;
+    }
     static const std::set<std::string> builtins = {"Unit", "Int", "Bool", "Text",
         "Path", "Result", "Option", "List", "Fn"};
+    if ((t.name == "List" || t.name == "Option") && t.args.size() != 1)
+      throw ThesisError(t.name + " 需要一个类型参数");
+    if (t.name == "Result" && t.args.size() != 2) throw ThesisError("Result 需要两个类型参数");
+    if (t.name == "Fn" && t.ret.size() != 1) throw ThesisError("Fn 需要返回类型");
+    if (builtins.count(t.name) && t.name != "List" && t.name != "Option" &&
+        t.name != "Result" && t.name != "Fn" && !t.args.empty())
+      throw ThesisError("primitive type has type arguments");
     if (names.count(t.name) || (!builtins.count(t.name) && !Ty::isCollectionName(t.name))) {
       Symbol s = lookup(t.name, t.line, DiagCode::UnknownType);
       if (s.kind != Decl::Enum) throw error(DiagCode::UnknownType, "不认识的类型 " + t.name, t.line, file);
@@ -70,11 +82,13 @@ struct Resolver {
   }
 
   void expr(Expr &e, std::set<std::string> locals, bool callee = false) const {
+    for (auto &t : e.typeArgs) type(t);
     if ((e.kind == ExprKind::Field || e.kind == ExprKind::Proj) &&
         e.children[0].kind == ExprKind::Ident) {
       const std::string base = e.children[0].text;
       if (locals.count(base)) {
         e.kind = ExprKind::Proj;
+        expr(e.children[0], locals);
         return;
       }
       auto a = aliases.find(base);
@@ -142,6 +156,11 @@ struct Resolver {
   }
 
   void decl(Decl &d) const {
+    typeParameters.clear();
+    const auto &params = d.kind == Decl::Fn ? d.fn.typeParams : d.en.typeParams;
+    for (const auto &p : params) {
+      if (!typeParameters.insert(p.name).second) throw ThesisError("duplicate type parameter: " + p.name);
+    }
     if (d.kind == Decl::Enum) {
       for (auto &v : d.en.variants) for (auto &p : v.params) {
         type(p.ty);
@@ -253,6 +272,9 @@ struct Loader {
     for (auto &d : self.program.decls) {
       if (d.kind == Decl::Import) continue;
       const auto s = own.at(d.name());
+      const auto identity = canon.generic_string() + "#" + d.name();
+      if (d.kind == Decl::Fn) d.fn.canonicalIdentity = identity;
+      if (d.kind == Decl::Enum) d.en.canonicalIdentity = identity;
       resolver.decl(d);
       if (d.kind == Decl::Fn) { d.fn.sourceName = d.fn.name; d.fn.name = s.name; }
       else if (d.kind == Decl::Enum) d.en.name = s.name;

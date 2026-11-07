@@ -14,6 +14,7 @@
 // 但闭包的参数不能有默认值 —— 语法上就不认。
 #pragma once
 
+#include <deque>
 #include <string>
 #include <vector>
 
@@ -85,6 +86,11 @@ struct TypeRef {
   size_t line = 0;
 };
 
+struct TypeParameter {
+  std::string name;
+  std::vector<TypeRef> constraints;
+};
+
 struct ParamLite {
   std::string name;
   TypeRef ty;
@@ -128,6 +134,7 @@ struct Expr {
   std::string text;
   // Source spelling survives namespace resolution for example output.
   std::string sourceText;
+  std::vector<TypeRef> typeArgs;
   std::vector<Expr> children;
 
   /// 类型推断的结果;未推断时为 Unit 且 `hasTy == false`。
@@ -303,6 +310,10 @@ struct LetBinding {
 
 struct FnDecl {
   std::string name;
+  std::string canonicalIdentity;
+  std::vector<TypeParameter> typeParams;
+  std::string genericOrigin;
+  std::vector<TypeRef> typeArgs;
   std::string sourceName;
   std::vector<Param> params;
   bool hasRet = false;
@@ -333,6 +344,10 @@ struct VariantDecl {
 
 struct EnumDecl {
   std::string name;
+  std::string canonicalIdentity;
+  std::vector<TypeParameter> typeParams;
+  std::string genericOrigin;
+  std::vector<TypeRef> typeArgs;
   std::vector<VariantDecl> variants;
   size_t line = 0;
 };
@@ -403,7 +418,8 @@ struct Decl {
 };
 
 struct Program {
-  std::vector<Decl> decls;
+  // Appending specializations must preserve expression/example references.
+  std::deque<Decl> decls;
   std::string file;
   // Resolved executable entry identity; independent of whether main is exported.
   std::string entryFunction;

@@ -1,4 +1,5 @@
 #include "thesis/format.h"
+#include "thesis/generics.h"
 
 #include <cstdio>
 #include <vector>
@@ -111,7 +112,7 @@ std::string formatExpr(const Expr &e) {
       return "[" + join(parts, ", ") + "]";
     }
     case ExprKind::Ident:
-      return e.sourceText.empty() ? e.text : e.sourceText;
+      return (e.sourceText.empty() ? e.text : e.sourceText) + formatTypeArguments(e.typeArgs);
     case ExprKind::Unary:
       return e.text == "?" ? "(" + formatExpr(e.childAt(0)) + "?)" : "(" + e.text + formatExpr(e.childAt(0)) + ")";
     case ExprKind::Binary:
@@ -122,7 +123,7 @@ std::string formatExpr(const Expr &e) {
       return formatExpr(e.callee()) + "(" + join(parts, ", ") + ")";
     }
     case ExprKind::Field:
-      return formatExpr(e.childAt(0)) + "." + e.text;
+      return formatExpr(e.childAt(0)) + "." + e.text + formatTypeArguments(e.typeArgs);
     case ExprKind::Proj:
       return formatExpr(e.childAt(0)) + "." + e.text;
     case ExprKind::Template: {
