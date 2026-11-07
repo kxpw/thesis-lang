@@ -1,5 +1,6 @@
 #include "thesis/run.h"
 
+#include <atomic>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -152,8 +153,10 @@ std::string buildExecutable(Compiled &compiled) {
 
   std::string stem = std::filesystem::path(compiled.file).stem().string();
   if (stem.empty()) stem = "out";
+  static std::atomic<unsigned long long> nextBuild{0};
   std::filesystem::path dir = std::filesystem::temp_directory_path() /
-                              ("thesis-build-" + std::to_string(currentProcessId()));
+                              ("thesis-build-" + std::to_string(currentProcessId()) + "-" +
+                               std::to_string(nextBuild.fetch_add(1)));
   std::error_code ec;
   std::filesystem::create_directories(dir, ec);
   if (ec) {

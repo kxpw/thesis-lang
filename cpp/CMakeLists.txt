@@ -24,7 +24,30 @@ message(STATUS "Found LLVM ${LLVM_PACKAGE_VERSION} at ${LLVM_DIR}")
 separate_arguments(LLVM_DEFINITIONS_LIST NATIVE_COMMAND ${LLVM_DEFINITIONS})
 add_definitions(${LLVM_DEFINITIONS_LIST})
 
-file(GLOB THESIS_FRONTEND_SOURCES CONFIGURE_DEPENDS src/thesis/*.cpp)
+set(THESIS_FRONTEND_SOURCES
+  src/thesis/ast.cpp
+  src/thesis/ast_json.cpp
+  src/thesis/checker.cpp
+  src/thesis/cli.cpp
+  src/thesis/codegen.cpp
+  src/thesis/codes.cpp
+  src/thesis/emit.cpp
+  src/thesis/error.cpp
+  src/thesis/format.cpp
+  src/thesis/host.cpp
+  src/thesis/jit.cpp
+  src/thesis/lexer.cpp
+  src/thesis/out.cpp
+  src/thesis/parser.cpp
+  src/thesis/run.cpp
+  src/thesis/toolchain.cpp
+  src/thesis/ty.cpp
+  src/thesis/types.cpp
+  src/thesis/utf8.cpp)
+
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
+set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
 
 # 官方 Windows 预编译包不带 zlib / zstd,LLVMSupport.lib 却仍然引用它们的 C 符号
 # （压缩只在写 bitcode / 调试信息时才用到）。占位实现里 crc32 是真的

@@ -37,6 +37,8 @@ namespace thesis {
 
 namespace {
 
+fs::path normalizedPath(fs::path path) { return path.lexically_normal(); }
+
 /// 诊断的三种渲染形状。放在最前面是因为 `check` 也要按它选输出 ——
 /// 它的失败发生在 `mainCli` 的 catch 之外(逐文件继续),得自己 render。
 enum class ErrorFormat { Human, Short, Json };
@@ -95,7 +97,7 @@ void filesIn(const fs::path &target, std::vector<fs::path> &out) {
 
 std::vector<fs::path> filesFor(const std::vector<std::string> &targets) {
   std::vector<fs::path> all;
-  for (const std::string &t : targets) filesIn(fs::path(t), all);
+  for (const std::string &t : targets) filesIn(normalizedPath(fs::path(t)), all);
   return all;
 }
 
@@ -230,7 +232,8 @@ void expandImports(const fs::path &file, Program &out, std::vector<fs::path> &ch
   }
 }
 
-Compiled load(const fs::path &file) {
+Compiled load(const fs::path &input) {
+  const fs::path file = normalizedPath(input);
   Program program;
   std::vector<fs::path> chain;
   std::set<fs::path> loaded;
