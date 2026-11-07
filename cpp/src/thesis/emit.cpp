@@ -37,6 +37,7 @@
 #include "llvm/IR/Function.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/Instructions.h"
+#include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Verifier.h"
 
@@ -758,8 +759,25 @@ llvm::Value *Emitter::emitBinary(const Expr &e) {
   if (op == "+") return builder_.CreateAdd(l, r, "add");
   if (op == "-") return builder_.CreateSub(l, r, "sub");
   if (op == "*") return builder_.CreateMul(l, r, "mul");
-  if (op == "/") return builder_.CreateSDiv(l, r, "div");
-  if (op == "%") return builder_.CreateSRem(l, r, "rem");
+  if (op == "/" || op == "%") {
+    // ponytail: zero is a fatal trap, not an implicit Result; a checked division
+    // API needs a named error type and explicit caller handling first.
+    llvm::Function *fn = builder_.GetInsertBlock()->getParent();
+    auto *failed = llvm::BasicBlock::Create(ctx_, "div.zero", fn);
+    auto *ok = llvm::BasicBlock::Create(ctx_, "div.ok", fn);
+    builder_.CreateCondBr(builder_.CreateICmpEQ(r, llvm::ConstantInt::get(i64_, 0)), failed, ok);
+    builder_.SetInsertPoint(failed);
+    builder_.CreateCall(llvm::Intrinsic::getOrInsertDeclaration(&mod_, llvm::Intrinsic::trap));
+    builder_.CreateUnreachable();
+    builder_.SetInsertPoint(ok);
+    // LLVM sdiv AND srem are undefined for MIN / -1. Use MIN / 1 instead:
+    // quotient wraps to MIN and remainder is zero, without executing unsafe IR.
+    llvm::Value *overflow = builder_.CreateAnd(
+        builder_.CreateICmpEQ(l, llvm::ConstantInt::get(ctx_, llvm::APInt::getSignedMinValue(64))),
+        builder_.CreateICmpEQ(r, llvm::ConstantInt::getSigned(i64_, -1)), "div.overflow");
+    llvm::Value *divisor = builder_.CreateSelect(overflow, llvm::ConstantInt::get(i64_, 1), r, "div.safe");
+    return op == "/" ? builder_.CreateSDiv(l, divisor, "div") : builder_.CreateSRem(l, divisor, "rem");
+  }
   bug("没有处理的二元运算符 " + op);
 }
 
