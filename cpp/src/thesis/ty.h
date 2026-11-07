@@ -31,6 +31,7 @@ struct Ty {
     Payload, ///< 带字段的变体实例:编号 + 字段({ i64, … })
     Closure, ///< Fn<…> -> R,运行期是 { 函数指针, 环境指针 } 两个机器字
     List,    ///< List<T>,运行期是 { 长度, 元素指针 } —— 元素在堆上连续存放
+    Path,    ///< UTF-8 path represented as text at runtime
     Collection, ///< 有类型参数的可变集合；运行期为受运行时管理的句柄
   };
 

@@ -17,6 +17,7 @@ struct CollectionBuiltin {
 
 inline const CollectionBuiltin *collectionBuiltin(const std::string &name) {
   static const std::vector<CollectionBuiltin> builtins = [] {
+
     std::vector<CollectionBuiltin> out;
     const char *prefix[] = {"map", "set", "stack", "queue", "deque", "linked_list", "tree", "graph"};
     const char *types[] = {"Map", "Set", "Stack", "Queue", "Deque", "LinkedList", "Tree", "Graph"};
@@ -57,5 +58,11 @@ inline const CollectionBuiltin *collectionBuiltin(const std::string &name) {
   for (const auto &b : builtins) if (b.name == name) return &b;
   return nullptr;
 }
+
+inline bool isPathBuiltin(const std::string &name) {
+  return name == "path_join" || name == "path_name";
+}
+
+inline bool isEnvBuiltin(const std::string &name) { return name == "env_get"; }
 
 }  // namespace thesis

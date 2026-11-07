@@ -313,6 +313,8 @@ Ty Emitter::resolveTypeRef(const TypeRef &t) {
   if (t.name == "Int") return Ty(Ty::Int);
   if (t.name == "Bool") return Ty(Ty::Bool);
   if (t.name == "Text") return Ty(Ty::Text);
+  if (t.name == "Path") return Ty(Ty::Path);
+
   if (t.name == "Result" && t.args.size() >= 2)
     return Ty::result(resolveTypeRef(t.args[0]), resolveTypeRef(t.args[1]));
   if (t.name == "List" && !t.args.empty()) return Ty::list(resolveTypeRef(t.args[0]));
@@ -347,7 +349,9 @@ llvm::Type *Emitter::llvmType(const Ty &t) {
     case Ty::Bool:
       return i1_;
     case Ty::Text:
+    case Ty::Path:
       return ptr_;
+
     case Ty::Variant:
     case Ty::Payload:
       return layoutOf(t.enumName).type;
@@ -499,6 +503,14 @@ void Emitter::emitRuntime() {
   {
     llvm::FunctionType *ft = llvm::FunctionType::get(ptr_, {ptr_, ptr_}, false);
     runtimeFn("thesis_concat", ft);
+  }
+  // Path and environment APIs use the same stable C ABI as collections.
+  {
+    llvm::FunctionType *ft = llvm::FunctionType::get(ptr_, {ptr_, ptr_}, false);
+    runtimeFn("thesis_env_get", ft);
+    runtimeFn("thesis_path_join", ft);
+    llvm::FunctionType *one = llvm::FunctionType::get(ptr_, {ptr_}, false);
+    runtimeFn("thesis_path_name", one);
   }
   // `printf`:打印走 C 的,不自己发 syscall。
   {
@@ -1175,12 +1187,18 @@ llvm::Value *Emitter::emitCall(const Expr &e) {
   if (callee.kind == ExprKind::Ident) {
     const std::string &name = callee.text;
     if (name == "Ok" || name == "Err") return emitCtor(e, name == "Ok");
+    if (name == "path_join" || name == "path_name" || name == "env_get") {
+      llvm::Value *a = emitExpr(e.argAt(0));
+      if (name == "path_name") return builder_.CreateCall(mod_.getFunction("thesis_path_name"), {a}, "path.name");
+      llvm::Value *b = emitExpr(e.argAt(1));
+      return builder_.CreateCall(mod_.getFunction(name == "path_join" ? "thesis_path_join" : "thesis_env_get"), {a, b}, "stdlib.text");
+    }
     if (name == "println") {
       for (size_t i = 0; i < e.argCount(); ++i) {
         llvm::Value *v = emitExpr(e.argAt(i));
         const Ty t = e.argAt(i).ty;
         llvm::Function *printfFn = mod_.getFunction("printf");
-        if (t.kind == Ty::Text) {
+        if (t.kind == Ty::Text || t.kind == Ty::Path) {
           llvm::Value *fmt =
               stringConstant(i + 1 == e.argCount() ? "%s\n" : "%s");
           builder_.CreateCall(printfFn, {fmt, v});
