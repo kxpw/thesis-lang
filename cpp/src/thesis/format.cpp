@@ -1,9 +1,11 @@
 #include "thesis/format.h"
 
 #include <cstdio>
+#include <cstdio>
 #include <vector>
 
 #include "thesis/types.h"
+
 #include "thesis/utf8.h"
 
 namespace thesis {
@@ -233,4 +235,6 @@ std::string jsonQuote(const std::string &s) {
   return out;
 }
 
+
 }  // namespace thesis
+

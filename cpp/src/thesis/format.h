@@ -27,8 +27,9 @@ class Variants;
 /// 期望值和实际值必须用同一套规矩渲染,否则永远对不上。
 std::string describeExpr(const Expr &e, const Variants &variants);
 
-/// 把 AST 表达式渲染成源码形式,用于 `test` 的输出(`greet("world")`)。
+/// 把 AST 表达式渲染成源码形式,用于 example 输出。
 std::string formatExpr(const Expr &e);
+
 
 /// 把字符串包成带引号的形式,转义规则和源码字面量一致。
 std::string quote(const std::string &s);

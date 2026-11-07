@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
-#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <set>
@@ -486,6 +485,25 @@ int cmdRun(const std::string &file, const Style &st, std::ostream &out, const st
   return runInJit(compiled, arg0);
 }
 
+int cmdFormat(const std::string &file, std::ostream &out) {
+  std::ifstream in(file, std::ios::binary);
+  if (!in) throw ThesisError("读不了文件:打开 " + file + " 失败").withFile(file);
+  std::ostringstream source;
+  source << in.rdbuf();
+  Program parsed = parse(source.str(), file);
+  const std::string formatted = formatProgram(parsed);
+  // ponytail: formatter 的上限是 AST 保真；注释暂不在 AST 中，保留到 lexer/parser 支持注释节点后升级。
+  if (parse(formatted, file).decls.size() != parsed.decls.size())
+    throw ThesisError("格式化结果无法重新解析").withFile(file);
+  if (formatProgram(parse(formatted, file)) != formatted)
+    throw ThesisError("格式化结果不是幂等的").withFile(file);
+  std::ofstream write(file, std::ios::binary | std::ios::trunc);
+  if (!write) throw ThesisError("写不了文件:" + file).withFile(file);
+  write << formatted;
+  out << "formatted    " << label(file) << "\n";
+  return 0;
+}
+
 /* ---------- 调试 ---------- */
 
 int cmdTokens(const std::string &file, const Style &st, std::ostream &out) {
@@ -605,7 +623,8 @@ const char *const kUsage =
     "  test     跑文件里所有的 example（需要 LLVM）\n"
     "  build    构建项目到 build/\n"
     "  run      编译并执行 main（需要 LLVM）\n"
-    "  emit     打印生成的 LLVM IR\n"
+    "  format   格式化源码（原地写回）\n"
+  "  emit     打印生成的 LLVM IR\n"
     "  tokens   打印 token 流（调试）\n"
     "  ast      打印 AST（调试）\n"
     "  codes    列出全部诊断码\n"
@@ -647,6 +666,7 @@ int runCli(const std::vector<std::string> &argv, std::ostream &out, ErrorFormat 
   if (cmd == "test") return cmdTest(args, st, out);
   if (cmd == "build") return cmdBuild(args[0], st, out);
   if (cmd == "run") return cmdRun(args[0], st, out, arg0);
+  if (cmd == "format") return cmdFormat(args[0], out);
   if (cmd == "tokens") return cmdTokens(args[0], st, out);
   if (cmd == "ast") return cmdAst(args[0], out);
   if (cmd == "emit") return cmdEmit(args[0], out);
