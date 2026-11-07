@@ -303,6 +303,13 @@ fn value() -> Int
     if (again.program.decls.back().fn.name != symbol) throw std::runtime_error("unstable symbol");
     auto traitProgram = thesis::compileFrontend(trait + intImpl + constrained +
         "fn value() -> Int\n  intent \"native trait contract\"\n  otherwise → measured(41)\n", "traits.ths");
+    bool rejectedByNativeConstraint = false;
+    auto missingImpl = thesis::compileFrontend(trait +
+        "fn measured<T: Measure>(x: T) -> Int\n  intent \"require the bound without a method call\"\n  otherwise → 0\n" +
+        "fn value() -> Int\n  intent \"check hook cannot bypass user trait\"\n  otherwise → measured(41)\n", "traits.ths");
+    try { thesis::inferTypes(missingImpl.program, false, [](const thesis::TypeParameter &, const thesis::TypeRef &) {}); }
+    catch (const thesis::ThesisError &) { rejectedByNativeConstraint = true; }
+    if (!rejectedByNativeConstraint) throw std::runtime_error("constraint hook bypassed declared user trait");
     thesis::inferTypes(traitProgram.program);
     const auto declarationCount = traitProgram.program.decls.size();
     thesis::inferTypes(traitProgram.program);
