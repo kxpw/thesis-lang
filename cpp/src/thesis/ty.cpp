@@ -121,6 +121,18 @@ Ty Ty::result(Ty okTy, Ty errTy) {
   return t;
 }
 
+Ty Ty::option(Ty value) {
+  Ty t(Option);
+  t.element = std::make_shared<Ty>(std::move(value));
+  return t;
+}
+
+Ty Ty::none() {
+  Ty t(Option);
+  t.elementUnknown = true;
+  return t;
+}
+
 Ty Ty::closure(std::vector<Ty> params, Ty retTy) {
   Ty t(Closure);
   t.params = std::move(params);
@@ -171,6 +183,7 @@ const char *Ty::llvmName() const {
     case Payload: return "{ i64, … }";
     case Closure: return "{ ptr, ptr }";
     case List: return "{ i64, ptr }";
+    case Option: return "{ i8, typed payload }";
   }
   return "void";
 }
@@ -184,6 +197,8 @@ std::string Ty::displayName() const {
     case Path: return "Path";
     case Variant: return enumName + "." + variantName;
 
+    case Option:
+      return "Option<" + (elementUnknown ? std::string("?") : element->displayName()) + ">";
     case Result:
       return "Result<" + (ok ? ok->displayName() : std::string("Unit")) + ", " +
              (err ? err->displayName() : std::string("Unit")) + ">";
@@ -221,6 +236,10 @@ std::string Ty::displayName() const {
 
 bool Ty::operator==(const Ty &o) const {
   if (kind != o.kind) return false;
+  if (kind == Option) {
+    return elementUnknown == o.elementUnknown &&
+        (elementUnknown || (element && o.element && *element == *o.element));
+  }
   if (kind == Result) {
     if (ok == nullptr || err == nullptr || o.ok == nullptr || o.err == nullptr) {
       return ok == o.ok && err == o.err;

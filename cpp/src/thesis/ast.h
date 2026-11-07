@@ -145,6 +145,7 @@ struct Expr {
   /// `closureParams` 和 `children` 里的体下标一起解释,不存在默认值,也就没有默认表达式。
   std::vector<ParamLite> closureParams;
   std::vector<std::string> captures;
+  std::vector<Ty> captureTypes;
 
   /// Template 节点专用:交替的文本段和表达式段。
   /// 用 `std::vector<TemplatePart>` 而不是「文本 + 子节点」两张表,是因为

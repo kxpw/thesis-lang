@@ -1,0 +1,175 @@
+enum Failure
+  Missing
+
+const GLOBAL_OPTION: Option<Text> = Some("global")
+const GLOBAL_COPY: Option<Text> = GLOBAL_OPTION
+const GLOBAL_NONE: Option<Text> = None
+const GLOBAL_TEXT = "text"
+const GLOBAL_ENUM = Failure.Missing
+
+fn pick(n: Int) -> Option<Int>
+  intent "Keep positive values."
+  when n > 0 → Some(n)
+  otherwise → none
+
+fn unwrap_or(value: Option<Int>) -> Int
+  intent "Read an optional integer with a fallback."
+  example unwrap_or(Some(7)) => 7
+  example unwrap_or(None) => 0
+  otherwise → match value
+    Option.Some(x) → x
+    Option.None → 0
+
+fn option_add(n: Int) -> Option<Int>
+  intent "Stop before adding when the input is absent."
+  let value = pick(n)?
+  otherwise → Some(value + 2)
+
+fn option_values() -> Int
+  intent "Infer None from annotations and parameters."
+  example option_values() => 14
+  let empty: Option<Int> = None
+  let selected = when true → Some(4) otherwise → None
+  otherwise → unwrap_or(empty) + unwrap_or(selected) + unwrap_or(option_add(8))
+
+fn nested(n: Int) -> Option<Int>
+  intent "Unwrap nested options in an expression."
+  otherwise → Some(Some(pick(n))?? + pick(2)?)
+
+fn closure_option(n: Int) -> Int
+  intent "Return None from the closure and continue in its caller."
+  example closure_option(0) => 30
+  example closure_option(5) => 36
+  let apply = |input: Int| → Some(pick(input)? + 1)
+  otherwise → 30 + unwrap_or(apply(n))
+
+fn checked(n: Int) -> Result<Int, Failure>
+  intent "Keep the existing Result representation."
+  when n > 0 → Ok(n)
+  otherwise → Err(Failure.Missing)
+
+fn result_add(n: Int) -> Result<Int, Failure>
+  intent "Propagate errors from an expression and a condition."
+  example result_add(0) => Err(Failure.Missing)
+  example result_add(4) => Ok(7)
+  when checked(n)? > 2 → Ok(checked(n)? + checked(3)?)
+  otherwise → Ok(0)
+
+fn early_option(n: Int) -> Option<Int>
+  intent "Skip subsequent effects after None."
+  let value = pick(n)?
+  println("option continued")
+  otherwise → Some(value)
+
+fn early_result(n: Int) -> Result<Int, Failure>
+  intent "Skip subsequent effects after Err."
+  let value = checked(n)?
+  println("result continued")
+  otherwise → Ok(value)
+
+fn typed_payload() -> Text
+  intent "Keep text payloads typed."
+  example typed_payload() => "hello"
+  let value: Option<Text> = Some("hello")
+  otherwise → match value
+    Option.Some(text) → text
+    Option.None → "missing"
+
+fn nested_values() -> Int
+  intent "Exercise nested success and failure paths."
+  example nested_values() => 5
+  otherwise → unwrap_or(nested(3)) + unwrap_or(nested(0))
+
+fn optional_bool(value: Bool) -> Option<Bool>
+  intent "Keep false as a present payload."
+  example optional_bool(false) => Some(false)
+  example optional_bool(true) => Some(true)
+  otherwise → Some(value)
+
+fn optional_text(value: Text) -> Option<Text>
+  intent "Construct an optional value from a parameter."
+  example optional_text("hello") => Some("hello")
+  otherwise → Some(value)
+
+fn optional_list(value: List<Int>) -> Option<List<Int>>
+  intent "Print the whole optional list on one line."
+  example optional_list([1, 2]) => Some([1, 2])
+  example optional_list([]) => Some([])
+  otherwise → Some(value)
+
+fn optional_enum(value: Failure) -> Option<Failure>
+  intent "Keep an enum payload in its original representation."
+  example optional_enum(Failure.Missing) => Some(Failure.Missing)
+  otherwise → Some(value)
+
+fn optional_nested() -> Option<Option<Int>>
+  intent "Print nested presence tags."
+  example optional_nested() => Some(Some(3))
+  otherwise → Some(Some(3))
+
+fn absent_text() -> Option<Text>
+  intent "Infer None from the return annotation."
+  example absent_text() => None
+  otherwise → Option.None
+
+fn absent_arg(value: Option<Bool>) -> Option<Bool>
+  intent "Infer lowercase none from the parameter annotation."
+  example absent_arg(none) => None
+  otherwise → value
+
+fn capture_globals() -> Text
+  intent "Capture global options, text and enums with their checked types."
+  example capture_globals() => "globaltext"
+  let read = || → when GLOBAL_ENUM == Failure.Missing → Some(GLOBAL_COPY? + GLOBAL_TEXT) otherwise → GLOBAL_NONE
+  otherwise → match read()
+    Option.Some(value) → value
+    Option.None → "missing"
+
+fn capture_payloads(value: Option<List<Int>>, text: Text, flag: Bool, code: Failure) -> Int
+  intent "Keep parameter and nested closure captures typed."
+  example capture_payloads(Some([2, 3]), "hello", true, Failure.Missing) => 2
+  example capture_payloads(None, "hello", true, Failure.Missing) => 0
+  let outer = || → (|| → Some(when flag and text == "hello" and code == Failure.Missing → len(value?) otherwise → 0))()
+  otherwise → unwrap_or(outer())
+
+fn closure_result(n: Int) -> Result<Int, Failure>
+  intent "Infer the closure error type and return from its own frame."
+  example closure_result(0) => Err(Failure.Missing)
+  example closure_result(4) => Ok(7)
+  let apply = |input: Int| → Ok(checked(checked(input)?)? + checked(3)?)
+  otherwise → apply(n)
+
+fn different_payload(n: Int) -> Option<Bool>
+  intent "Propagate None even when the caller payload has another type."
+  example different_payload(0) => None
+  example different_payload(5) => Some(true)
+  otherwise → Some(pick(n)? > 0)
+
+fn expression_cfg(n: Int) -> Option<Int>
+  intent "Use propagation in nested conditions and both value arms."
+  example expression_cfg(0) => None
+  example expression_cfg(1) => Some(2)
+  example expression_cfg(3) => Some(4)
+  let value = when pick(n)? > 2 → pick(4)? otherwise → pick(2)?
+  when Some(true)? and value > 0 → Some(value)
+  otherwise → None
+
+fn forbidden_effect() -> Int
+  intent "Expose an effect that early propagation must skip."
+  println("forbidden effect")
+  otherwise → 100
+
+fn closure_effects() -> Int
+  intent "Closure failure returns to the caller and skips later operands."
+  let option_closure = || → Some(pick(0)? + forbidden_effect())
+  let result_closure = || → Ok(checked(0)? + forbidden_effect())
+  let skipped_option = option_closure()
+  let skipped_result = result_closure()
+  otherwise → 1
+
+fn main() -> Unit
+  intent "Only the outer completion effect should execute."
+  let stopped_option = early_option(0)
+  let stopped_result = early_result(0)
+  let continued_caller = closure_effects()
+  otherwise → println("finished")

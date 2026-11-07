@@ -539,6 +539,9 @@ Expr Parser::parsePostfix() {
       expect(TokenKind::Op, ")");
       const size_t line = e.line;
       e = mkCall(std::move(e), std::move(args), line);
+    } else if (atOp("?")) {
+      const Token op = nextTok();
+      e = mkUnary("?", std::move(e), op.line);
     } else if (atOp(".")) {
       nextTok();
       const Token field = expect(TokenKind::Ident, nullptr);

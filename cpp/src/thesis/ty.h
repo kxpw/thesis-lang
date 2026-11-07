@@ -28,6 +28,7 @@ struct Ty {
     Text,    ///< ptr,NUL 结尾
     Variant, ///< 枚举变体,本身就是编号(i64),没有字段
     Result,  ///< Result<Ok, Err>,运行期用一个 tag 加一个值(见 llvmName)
+    Option,  ///< Option<T>: explicit presence tag and a typed payload
     Payload, ///< 带字段的变体实例:编号 + 字段({ i64, … })
     Closure, ///< Fn<…> -> R,运行期是 { 函数指针, 环境指针 } 两个机器字
     List,    ///< List<T>,运行期是 { 长度, 元素指针 } —— 元素在堆上连续存放
@@ -77,6 +78,8 @@ struct Ty {
   static Ty variant(std::string enumName, std::string variantName, std::vector<Ty> fields);
   static Ty payload(std::string enumName, std::string variantName, std::vector<Ty> fields);
   static Ty result(Ty okTy, Ty errTy);
+  static Ty option(Ty value);
+  static Ty none();
   static Ty closure(std::vector<Ty> params, Ty ret);
   /// `List<T>`。元素类型未知时用 `elementUnknown` 标出来。
   static Ty list(Ty elem);
