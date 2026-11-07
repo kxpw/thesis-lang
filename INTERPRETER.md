@@ -5,9 +5,23 @@
 v0 是一个**编译器**：前端纯 C++17（MSVC，零第三方依赖），后端直接调 LLVM 的 C++ API。
 `thesis run` 把程序编译成原生 exe 再执行，没有树遍历求值这一步，也没有手写 IR 文本。
 
-能跑：
+`thesis.toml` 定义一个本地项目：入口默认是 `src/main.ths`，可选 `[package] entry = "..."` 覆盖；`[dependencies]` 中的值是相对 manifest 的本地包目录。`thesis run`、`check`、`emit` 接受项目目录或 manifest；`thesis build` 将原生程序写入项目的 `build/`。循环依赖和逃出包根目录的入口会报错。旧式 `thesis run file.ths` 保持不变。
 
-```thesis
+```toml
+[package]
+name = "app"
+
+[dependencies]
+math = "../math"
+```
+
+```bash
+thesis check .
+thesis run .
+thesis build .
+```
+
+`thesis run` 把程序编译成原生 exe 再执行，没有树遍历求值这一步，也没有手写 IR 文本。
 fn greet(name: Text) -> Text
   intent "返回一行问候。"
   example greet("world") => "hello, world"

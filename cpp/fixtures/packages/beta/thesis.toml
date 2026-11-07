@@ -1,0 +1,5 @@
+[package]
+name = "beta"
+
+[dependencies]
+shared = "../shared"

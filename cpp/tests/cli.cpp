@@ -387,9 +387,20 @@ void error_format_selects_the_renderer() {
   if (!contains(unknown.stderrText, "未知选项 --nope")) report("stderr:\n" + unknown.stderrText);
 }
 
-}  // namespace
+void package_manifest_resolves_local_graph() {
+  g_case = "package_manifest_resolves_local_graph";
+  Run r = run({"emit", "fixtures/packages/app"});
+  if (r.code != 0) report("退出码 " + std::to_string(r.code) + ",stderr: " + r.stderrText);
+  if (!contains(r.stdoutText, "define internal ptr @main")) report("stdout:\n" + r.stdoutText);
+  if (!contains(r.stdoutText, "define internal ptr @shared_value")) report("缺少传递依赖:\n" + r.stdoutText);
 
-int main(int argc, char **argv) {
+  Run cycle = run({"emit", "fixtures/packages/cycle-a"});
+  if (cycle.code == 0 || !contains(cycle.stderrText, "包依赖循环")) report("循环依赖未诊断:\n" + cycle.stderrText);
+  Run escape = run({"emit", "fixtures/packages/escape"});
+  if (escape.code == 0 || !contains(escape.stderrText, "包入口越界")) report("路径越界未诊断:\n" + escape.stderrText);
+}
+
+}  // namespace
   if (argc < 2) {
     std::printf("用法: cli_tests <thesis 可执行文件路径>\n");
     return 2;
@@ -414,6 +425,7 @@ int main(int argc, char **argv) {
   codes_command_lists_the_table();
   explain_command_prints_one_code();
   error_format_selects_the_renderer();
+  package_manifest_resolves_local_graph();
 
   if (g_failures == 0) {
     std::printf("命令行集成测试通过\n");
