@@ -119,7 +119,9 @@ class Emitter {
   size_t functionIndex(const std::string &name) const;
   void emitFunction(const FnDecl &fn);
   void emitTestDriver(const std::vector<const Expr *> &calls);
-  void emitListTestValue(llvm::Value *list, const Ty &listTy, const std::string &prefix);
+  void emitOptionValue(llvm::Value *value, const Ty &type);
+  void emitListTestValue(llvm::Value *list, const Ty &listTy, const std::string &prefix,
+                         bool newline = true);
   void emitCFunctions();
 
   /* ---------- 类型 ---------- */
@@ -252,6 +254,7 @@ class Emitter {
   const CtorIntended *intended_ = nullptr;
   llvm::AllocaInst *resultSlot_ = nullptr;
   llvm::Type *resultTy_ = nullptr;
+  Ty returnType_;
 };
 
 /* ==================================================================== */
@@ -315,6 +318,7 @@ Ty Emitter::resolveTypeRef(const TypeRef &t) {
   if (t.name == "Text") return Ty(Ty::Text);
   if (t.name == "Path") return Ty(Ty::Path);
 
+  if (t.name == "Option" && t.args.size() == 1) return Ty::option(resolveTypeRef(t.args[0]));
   if (t.name == "Result" && t.args.size() >= 2)
     return Ty::result(resolveTypeRef(t.args[0]), resolveTypeRef(t.args[1]));
   if (t.name == "List" && !t.args.empty()) return Ty::list(resolveTypeRef(t.args[0]));
@@ -358,6 +362,10 @@ llvm::Type *Emitter::llvmType(const Ty &t) {
     case Ty::Result:
       if (t.resultRep() == Ty::SAME) return llvmType(*t.ok);
       return resultStruct(t);
+    case Ty::Option:
+      if (t.elementUnknown || !t.element) throw ThesisError("无法推导 None 的 Option 元素类型")
+          .withCode(DiagCode::UnknownType).withFile(program_.file);
+      return llvm::StructType::get(ctx_, {i8_, t.element->isUnit() ? i8_ : llvmType(*t.element)});
     case Ty::Closure:
       return closureTy_;
     case Ty::List:
@@ -379,6 +387,16 @@ llvm::Type *Emitter::resultSlotType(const Ty &t) {
   // i64;Text 配数字明确报错(types.cpp 已经在推断阶段拒掉了)。
   if (t.ok != nullptr && t.ok->kind == Ty::Text && t.err != nullptr && t.err->kind == Ty::Text) {
     return ptr_;
+  }
+  for (const Ty *branch : {t.ok, t.err}) {
+    bool scalar = branch && (branch->kind == Ty::Int || branch->kind == Ty::Bool);
+    if (branch && branch->kind == Ty::Variant) {
+      scalar = true;
+      for (const auto &variant : layoutOf(branch->enumName).fields)
+        if (!variant.second.empty()) scalar = false;
+    }
+    if (!scalar) throw ThesisError("现有 Result ABI 不支持此聚合 payload；请使用 Option")
+        .withCode(DiagCode::ArgTypeMismatch).withFile(program_.file);
   }
   return i64_;
 }
@@ -612,6 +630,17 @@ void Emitter::collectFunctions() {
 /* ==================================================================== */
 
 llvm::Value *Emitter::emitExpr(const Expr &e) {
+  if (e.ty.kind == Ty::Option && (e.resultTag == 2 || e.resultTag == -2 ||
+      (e.kind == ExprKind::Ident && (e.text == "None" || e.text == "none")) ||
+      (e.kind == ExprKind::Field && e.childAt(0).text == "Option" && e.text == "None"))) {
+    llvm::Value *value = llvm::Constant::getNullValue(llvmType(e.ty));
+    if (e.resultTag == 2) {
+      llvm::Value *payload = emitExpr(e.argAt(0));
+      value = builder_.CreateInsertValue(value, llvm::ConstantInt::get(i8_, 1), 0);
+      if (!e.ty.element->isUnit()) value = builder_.CreateInsertValue(value, payload, 1);
+    }
+    return value;
+  }
   switch (e.kind) {
     case ExprKind::Int:
       return llvm::ConstantInt::get(i64_, static_cast<uint64_t>(e.intValue), true);
@@ -795,6 +824,27 @@ llvm::Value *Emitter::emitBinary(const Expr &e) {
 
 llvm::Value *Emitter::emitUnary(const Expr &e) {
   llvm::Value *v = emitExpr(e.childAt(0));
+  if (e.text == "?") {
+    const Ty &source = e.childAt(0).ty;
+    if (source.kind == Ty::Result && source.resultRep() == Ty::SAME) return v;
+    llvm::Function *fn = builder_.GetInsertBlock()->getParent();
+    llvm::BasicBlock *success = llvm::BasicBlock::Create(ctx_, nextLabel("try.ok"), fn);
+    llvm::BasicBlock *failure = llvm::BasicBlock::Create(ctx_, nextLabel("try.fail"), fn);
+    llvm::Value *tag = builder_.CreateExtractValue(v, 0, "try.tag");
+    builder_.CreateCondBr(builder_.CreateICmpNE(tag, llvm::ConstantInt::get(i8_, 0)), success, failure);
+    builder_.SetInsertPoint(failure);
+    llvm::Value *out = llvm::Constant::getNullValue(llvmType(returnType_));
+    if (source.kind == Ty::Result) {
+      llvm::Value *error = builder_.CreateExtractValue(v, 1, "try.error");
+      if (returnType_.resultRep() == Ty::SAME) out = slotValue(error, *returnType_.err, *returnType_.err);
+      else out = builder_.CreateInsertValue(out, error, 1);
+    }
+    builder_.CreateRet(out);
+    builder_.SetInsertPoint(success);
+    if (e.ty.isUnit()) return nullptr;
+    llvm::Value *payload = builder_.CreateExtractValue(v, 1, "try.value");
+    return source.kind == Ty::Option ? payload : slotValue(payload, *source.ok, *source.ok);
+  }
   if (e.text == "-") return builder_.CreateNSWNeg(v, "neg");
   if (e.text == "not") return builder_.CreateNot(v, "not");
   bug("没有处理的一元运算符 " + e.text);
@@ -884,8 +934,10 @@ llvm::Value *Emitter::emitWhen(const Expr &e) {
       builder_.SetInsertPoint(hit);
       llvm::Value *value = emitExpr(e.childAt(2 * i + 1));
       llvm::BasicBlock *valueEnd = builder_.GetInsertBlock();
-      if (valueEnd->getTerminatorOrNull() == nullptr) builder_.CreateBr(end);
-      if (!ty.isUnit() && value != nullptr) incoming.push_back({value, valueEnd, e.childAt(2 * i + 1).ty});
+      if (valueEnd->getTerminatorOrNull() == nullptr) {
+        if (!ty.isUnit() && value != nullptr) incoming.push_back({coerceSlot(value, e.childAt(2*i+1).ty, ty), valueEnd, ty});
+        builder_.CreateBr(end);
+      }
       current = end;
       break;
     }
@@ -899,8 +951,10 @@ llvm::Value *Emitter::emitWhen(const Expr &e) {
     builder_.SetInsertPoint(hit);
     llvm::Value *value = emitExpr(e.childAt(2 * i + 1));
     llvm::BasicBlock *valueEnd = builder_.GetInsertBlock();
-    if (valueEnd->getTerminatorOrNull() == nullptr) builder_.CreateBr(end);
-    if (!ty.isUnit() && value != nullptr) incoming.push_back({value, valueEnd, e.childAt(2 * i + 1).ty});
+    if (valueEnd->getTerminatorOrNull() == nullptr) {
+      if (!ty.isUnit() && value != nullptr) incoming.push_back({coerceSlot(value, e.childAt(2*i+1).ty, ty), valueEnd, ty});
+      builder_.CreateBr(end);
+    }
     current = next;
   }
 
@@ -910,7 +964,7 @@ llvm::Value *Emitter::emitWhen(const Expr &e) {
   if (ty.isUnit()) return nullptr;
   llvm::PHINode *phi = builder_.CreatePHI(llvmType(ty), incoming.size(), "when");
   for (const auto &entry : incoming)
-    phi->addIncoming(coerceSlot(entry.value, entry.type, ty), entry.block);
+    phi->addIncoming(entry.value, entry.block);
   return phi;
 }
 
@@ -918,7 +972,8 @@ llvm::Value *Emitter::emitMatch(const Expr &e) {
   // `match` 拆开带字段的变体:按 tag 走 switch,每支把字段绑到名字上,
   // 最后 phi 归一 —— 和 `when` 是同一套形状,只是条件换成编号。
   const Ty subjTy = e.childAt(0).ty;
-  const EnumLayout &layout = layoutOf(subjTy.enumName);
+  const bool option = subjTy.kind == Ty::Option;
+  const EnumLayout *layout = option ? nullptr : &layoutOf(subjTy.enumName);
   llvm::Value *subject = emitExpr(e.childAt(0));
   llvm::Value *tag = builder_.CreateExtractValue(subject, 0, "tag");
   // 带字段的值要能读字段,所以放一份到栈槽里,再按字段下标取。
@@ -938,14 +993,14 @@ llvm::Value *Emitter::emitMatch(const Expr &e) {
     if (arm.isOtherwise) {
       otherwise = bb;
     } else {
-      cases.push_back({bb, static_cast<int>(layout.tags.at(arm.variant))});
+      cases.push_back({bb, option ? (arm.variant == "Some" ? 1 : 0) : static_cast<int>(layout->tags.at(arm.variant))});
     }
   }
   llvm::BasicBlock *miss = otherwise != nullptr
                               ? otherwise
                               : llvm::BasicBlock::Create(ctx_, nextLabel("match.miss"), fn);
   llvm::SwitchInst *sw = builder_.CreateSwitch(tag, miss, cases.size());
-  for (const auto &c : cases) sw->addCase(llvm::cast<llvm::ConstantInt>(llvm::ConstantInt::get(i64_, c.second)), c.first);
+  for (const auto &c : cases) sw->addCase(llvm::cast<llvm::ConstantInt>(llvm::ConstantInt::get(option ? i8_ : i64_, c.second)), c.first);
   if (otherwise == nullptr) {
     builder_.SetInsertPoint(miss);
     builder_.CreateUnreachable();
@@ -958,12 +1013,13 @@ llvm::Value *Emitter::emitMatch(const Expr &e) {
     builder_.SetInsertPoint(arms[i]);
     if (!arm.isOtherwise) {
       // 先把要用的字段读出来,再绑定名字 —— 体里那些名字是值,不是栈槽。
-      const std::vector<Ty> &fields = layout.fields.at(arm.variant);
+      const std::vector<Ty> fields = option ? (arm.variant == "Some" ? std::vector<Ty>{*subjTy.element} : std::vector<Ty>{}) : layout->fields.at(arm.variant);
       llvm::Value *payload = builder_.CreateLoad(llvmType(subjTy), subjSlot, "match.v");
       llvm::Value *pl = builder_.CreateExtractValue(payload, 1, "match.payload");
       for (size_t f = 0; f < arm.binders.size() && f < fields.size(); ++f) {
         if (arm.binders[f] == "_") continue;
-        llvm::Value *fv = builder_.CreateExtractValue(pl, static_cast<unsigned>(f) + 1, "field");
+        llvm::Value *fv = option ? pl : builder_.CreateExtractValue(pl, static_cast<unsigned>(f) + 1, "field");
+        if (fields[f].isUnit()) continue;
         llvm::Value *slot = createEntryAlloca(llvmType(fields[f]), arm.binders[f]);
         builder_.CreateStore(fv, slot);
         slots_[arm.binders[f]] = slot;
@@ -972,9 +1028,9 @@ llvm::Value *Emitter::emitMatch(const Expr &e) {
     }
     llvm::Value *v = emitExpr(e.childAt(1 + i));
     llvm::BasicBlock *armEnd = builder_.GetInsertBlock();
-    if (armEnd->getTerminatorOrNull() == nullptr) builder_.CreateBr(end);
-    if (phi != nullptr && v != nullptr) {
-      phi->addIncoming(coerceSlot(v, e.childAt(1 + i).ty, ty), armEnd);
+    if (armEnd->getTerminatorOrNull() == nullptr) {
+      if (phi != nullptr && v != nullptr) phi->addIncoming(coerceSlot(v, e.childAt(1+i).ty, ty), armEnd);
+      builder_.CreateBr(end);
     }
   }
   builder_.SetInsertPoint(end);
@@ -987,21 +1043,15 @@ llvm::Value *Emitter::emitClosure(const Expr &e) {
   //   2. 发 thunk —— 它是另一个函数,会把插入点搬走;
   //   3. 填充 `{ fn, env }` 两个字段。
   // 两条 insertvalue 必须在 thunk 之后成对处理,否则第二条会落进 thunk 的终结块。
-  const Ty sig = e.hasTy ? e.ty : Ty::closure({}, Ty(Ty::Unit));
+  if (e.captureTypes.size() != e.captures.size()) bug("闭包捕获类型与名字数量不一致");
   std::vector<llvm::Type *> captureTys;
-  for (const std::string &name : e.captures) {
-    Ty t = slotTy_.count(name) ? slotTy_[name] : Ty(Ty::Int);
-    captureTys.push_back(llvmType(t));
-  }
+  for (const Ty &type : e.captureTypes) captureTys.push_back(llvmType(type));
   std::vector<llvm::Value *> capturedValues;
-  std::vector<Ty> capturedTypes;
   capturedValues.reserve(e.captures.size());
-  capturedTypes.reserve(e.captures.size());
   for (const std::string &name : e.captures) {
     // 捕获可写名字时,捕获的是**执行到那一刻**的值(重新读一次栈槽),
     // 而不是声明处的初值。
     capturedValues.push_back(emitIdentValue(makeIdent(name, e.line)));
-    capturedTypes.push_back(slotTy_.count(name) ? slotTy_[name] : Ty(Ty::Int));
   }
 
   llvm::Type *envTy = nullptr;
@@ -1025,7 +1075,6 @@ llvm::Value *Emitter::emitClosure(const Expr &e) {
   value = builder_.CreateInsertValue(value, env == nullptr ? llvm::Constant::getNullValue(ptr_)
                                                          : builder_.CreateBitCast(env, ptr_),
                                      1, "closure.env");
-  (void)sig;
   return value;
 }
 
@@ -1058,6 +1107,7 @@ llvm::Function *Emitter::thunkFor(const Expr &closure) {
   const CtorIntended *savedIntended = intended_;
   auto savedResultSlot = resultSlot_;
   auto savedResultTy = resultTy_;
+  const Ty savedReturnType = returnType_;
   scope_.clear();
   slots_.clear();
   slotTy_.clear();
@@ -1066,14 +1116,14 @@ llvm::Function *Emitter::thunkFor(const Expr &closure) {
   continueStack_.clear();
   resultSlot_ = nullptr;
   resultTy_ = nullptr;
+  returnType_ = sig.ret ? *sig.ret : Ty();
 
   builder_.SetInsertPoint(entry);
 
   /* ---- 环境:bitcast 回自己的结构体,再按捕获清单填进名字 ---- */
   std::vector<llvm::Type *> envParts;
-  for (const std::string &cap : closure.captures) {
-    envParts.push_back(llvmType(savedSlotTy.count(cap) ? savedSlotTy[cap] : Ty(Ty::Int)));
-  }
+  if (closure.captureTypes.size() != closure.captures.size()) bug("闭包捕获类型与名字数量不一致");
+  for (const Ty &type : closure.captureTypes) envParts.push_back(llvmType(type));
   if (!closure.captures.empty()) {
     llvm::StructType *envTy = llvm::StructType::get(ctx_, envParts);
     llvm::Value *env = thunk->arg_begin();
@@ -1081,8 +1131,9 @@ llvm::Function *Emitter::thunkFor(const Expr &closure) {
       const std::string &cap = closure.captures[i];
       llvm::Value *at = builder_.CreateStructGEP(envTy, env, static_cast<unsigned>(i),
                                                  cap + ".p");
-      const Ty ct = savedSlotTy.count(cap) ? savedSlotTy[cap] : Ty(Ty::Int);
+      const Ty &ct = closure.captureTypes[i];
       scope_[cap] = builder_.CreateLoad(llvmType(ct), at, cap);
+      slotTy_[cap] = ct;
     }
   }
 
@@ -1092,6 +1143,7 @@ llvm::Function *Emitter::thunkFor(const Expr &closure) {
   for (size_t i = 0; i < closure.closureParams.size(); ++i, ++arg) {
     arg->setName(closure.closureParams[i].name);
     scope_[closure.closureParams[i].name] = &*arg;
+    slotTy_[closure.closureParams[i].name] = sig.params[i];
   }
 
   /* ---- 函数体:闭包体就是 `children[0]` ---- */
@@ -1115,15 +1167,13 @@ llvm::Function *Emitter::thunkFor(const Expr &closure) {
   intended_ = savedIntended;
   resultSlot_ = savedResultSlot;
   resultTy_ = savedResultTy;
+  returnType_ = savedReturnType;
   return thunk;
 }
 
 llvm::Value *Emitter::emitCtor(const Expr &e, bool isOk) {
-  // `Ok(x)` / `Err(x)`:目标类型来自上下文(签名上的 Result<A, B>)。
-  // 拿不到就退回节点自己的半成品类型 —— 那时候两支同表示,没有 tag 可发。
-  Ty target = e.ty;
-  auto it = intended().find(&e);
-  if (it != intended().end()) target = it->second;
+  // The checker resolves constructor context before emission, including call arguments.
+  const Ty &target = e.ty;
   const Ty inner = e.argAt(0).ty;
   llvm::Value *v = emitExpr(e.argAt(0));
   if (target.kind != Ty::Result) return v;
@@ -1198,7 +1248,10 @@ llvm::Value *Emitter::emitCall(const Expr &e) {
         llvm::Value *v = emitExpr(e.argAt(i));
         const Ty t = e.argAt(i).ty;
         llvm::Function *printfFn = mod_.getFunction("printf");
-        if (t.kind == Ty::Text || t.kind == Ty::Path) {
+        if (t.kind == Ty::Option) {
+      emitOptionValue(v, t);
+      builder_.CreateCall(printfFn, {stringConstant(i + 1 == e.argCount() ? "\n" : " ")});
+    } else if (t.kind == Ty::Text || t.kind == Ty::Path) {
           llvm::Value *fmt =
               stringConstant(i + 1 == e.argCount() ? "%s\n" : "%s");
           builder_.CreateCall(printfFn, {fmt, v});
@@ -1712,6 +1765,7 @@ void Emitter::emitFunction(const FnDecl &fn) {
   for (const Param &p : fn.params) {
     arg->setName(p.name);
     scope_[p.name] = &*arg;
+    slotTy_[p.name] = resolveTypeRef(p.ty);
     ++arg;
   }
 
@@ -1720,18 +1774,8 @@ void Emitter::emitFunction(const FnDecl &fn) {
   const Ty ret = typed_.fnRet.count(functionIndex(fn.name))
                      ? typed_.fnRet.at(functionIndex(fn.name))
                      : Ty(Ty::Unit);
-  if (ret.kind == Ty::Result) {
-    std::function<void(const Expr &)> visit = [&](const Expr &e) {
-      if (e.kind == ExprKind::Call && e.resultTag != 0) intended[&e] = ret;
-      for (const Expr &child : e.children) visit(child);
-      for (const TemplatePart &part : e.parts) (void)part;
-    };
-    for (const Stmt &st : fn.prelude) visit(st.expr);
-    for (const Clause &cl : fn.clauses) {
-      visit(cl.cond);
-      visit(cl.body);
-    }
-  }
+  const Ty savedReturnType = returnType_;
+  returnType_ = ret;
   intended_ = &intended;
 
   /* ---- prelude ---- */
@@ -1816,6 +1860,7 @@ void Emitter::emitFunction(const FnDecl &fn) {
   continueStack_ = std::move(savedContinues);
   resultSlot_ = savedResultSlot;
   resultTy_ = savedResultTy;
+  returnType_ = savedReturnType;
   intended_ = nullptr;
 }
 
@@ -1823,8 +1868,39 @@ void Emitter::emitFunction(const FnDecl &fn) {
 /* 测试驱动                                                            */
 /* ==================================================================== */
 
+void Emitter::emitOptionValue(llvm::Value *value, const Ty &type) {
+  llvm::Function *fn = builder_.GetInsertBlock()->getParent();
+  llvm::Function *print = mod_.getFunction("printf");
+  llvm::BasicBlock *some = llvm::BasicBlock::Create(ctx_, nextLabel("option.some"), fn);
+  llvm::BasicBlock *none = llvm::BasicBlock::Create(ctx_, nextLabel("option.none"), fn);
+  llvm::BasicBlock *end = llvm::BasicBlock::Create(ctx_, nextLabel("option.print.end"), fn);
+  llvm::Value *tag = builder_.CreateExtractValue(value, 0);
+  builder_.CreateCondBr(builder_.CreateICmpNE(tag, llvm::ConstantInt::get(i8_, 0)), some, none);
+  builder_.SetInsertPoint(none);
+  builder_.CreateCall(print, {stringConstant("None")});
+  builder_.CreateBr(end);
+  builder_.SetInsertPoint(some);
+  builder_.CreateCall(print, {stringConstant("Some(")});
+  llvm::Value *payload = builder_.CreateExtractValue(value, 1);
+  const Ty &inner = *type.element;
+  if (inner.kind == Ty::Option) emitOptionValue(payload, inner);
+  else if (inner.kind == Ty::List) emitListTestValue(payload, inner, "", false);
+  else if (inner.kind == Ty::Unit) builder_.CreateCall(print, {stringConstant("()")});
+  else if (inner.kind == Ty::Text || inner.kind == Ty::Path)
+    builder_.CreateCall(print, {stringConstant("\"%s\""), payload});
+  else if (inner.kind == Ty::Bool)
+    builder_.CreateCall(print, {stringConstant("%s"), builder_.CreateSelect(payload, stringConstant("true"), stringConstant("false"))});
+  else if (inner.kind == Ty::Int || inner.kind == Ty::Variant || inner.kind == Ty::Payload)
+    builder_.CreateCall(print, {stringConstant("%lld"), coerceSlot(payload, inner, Ty(Ty::Int))});
+  else throw ThesisError("不支持打印 Option payload " + inner.displayName())
+      .withCode(DiagCode::ArgTypeMismatch).withFile(program_.file);
+  builder_.CreateCall(print, {stringConstant(")")});
+  builder_.CreateBr(end);
+  builder_.SetInsertPoint(end);
+}
+
 void Emitter::emitListTestValue(llvm::Value *list, const Ty &listTy,
-                                  const std::string &prefix) {
+                                  const std::string &prefix, bool newline) {
   const Ty elem = (listTy.element && !listTy.elementUnknown) ? *listTy.element : Ty(Ty::Int);
   llvm::Function *fn = builder_.GetInsertBlock()->getParent();
   llvm::Function *printfFn = mod_.getFunction("printf");
@@ -1846,19 +1922,26 @@ void Emitter::emitListTestValue(llvm::Value *list, const Ty &listTy,
   llvm::Value *sep = builder_.CreateSelect(builder_.CreateICmpEQ(iv, llvm::ConstantInt::get(i64_, 0)),
                                            stringConstant(""), stringConstant(", "));
   builder_.CreateCall(printfFn, {stringConstant("%s"), sep});
-  if (elem.kind == Ty::Text) {
-    builder_.CreateCall(printfFn, {stringConstant("%s"), v});
+  if (elem.kind == Ty::Option) {
+    emitOptionValue(v, elem);
+  } else if (elem.kind == Ty::List) {
+    emitListTestValue(v, elem, "", false);
+  } else if (elem.kind == Ty::Text || elem.kind == Ty::Path) {
+    builder_.CreateCall(printfFn, {stringConstant("\"%s\""), v});
   } else if (elem.kind == Ty::Bool) {
     builder_.CreateCall(printfFn, {stringConstant("%s"), builder_.CreateSelect(v, stringConstant("true"), stringConstant("false"))});
-  } else {
+  } else if (elem.kind == Ty::Int || elem.kind == Ty::Variant || elem.kind == Ty::Payload) {
     llvm::Value *n = v;
     if (elem.kind == Ty::Variant || elem.kind == Ty::Payload) n = builder_.CreateExtractValue(v, 0);
     builder_.CreateCall(printfFn, {stringConstant("%lld"), n});
+  } else {
+    throw ThesisError("不支持打印 List 元素 " + elem.displayName())
+        .withCode(DiagCode::ArgTypeMismatch).withFile(program_.file);
   }
   builder_.CreateStore(builder_.CreateAdd(iv, llvm::ConstantInt::get(i64_, 1)), i);
   builder_.CreateBr(cond);
   builder_.SetInsertPoint(end);
-  builder_.CreateCall(printfFn, {stringConstant("]\n")});
+  builder_.CreateCall(printfFn, {stringConstant(newline ? "]\n" : "]")});
 }
 
 void Emitter::emitTestDriver(const std::vector<const Expr *> &calls) {
@@ -1876,7 +1959,11 @@ void Emitter::emitTestDriver(const std::vector<const Expr *> &calls) {
     const Ty ty = call.hasTy ? call.ty : Ty(Ty::Unit);
     llvm::Value *v = emitExpr(call);
     std::string fmt = std::to_string(i) + "\t";
-    if (ty.kind == Ty::Int || ty.kind == Ty::Variant || ty.kind == Ty::Payload) {
+    if (ty.kind == Ty::Option) {
+      builder_.CreateCall(printfFn, {stringConstant(fmt)});
+      emitOptionValue(v, ty);
+      builder_.CreateCall(printfFn, {stringConstant("\n")});
+    } else if (ty.kind == Ty::Int || ty.kind == Ty::Variant || ty.kind == Ty::Payload) {
       fmt += "%lld\n";
       builder_.CreateCall(printfFn, {stringConstant(fmt),
                                      coerceSlot(v, ty, Ty(Ty::Int))});
@@ -1927,6 +2014,16 @@ void Emitter::emitCFunctions() {
 
 void Emitter::emitGlobalConsts() {
   std::function<llvm::Constant *(const Expr &)> constant = [&](const Expr &e) -> llvm::Constant * {
+    if (e.ty.kind == Ty::Option) {
+      auto *type = llvm::cast<llvm::StructType>(llvmType(e.ty));
+      if (e.resultTag == 2) {
+        llvm::Constant *payload = e.ty.element->isUnit() ? llvm::ConstantInt::get(i8_, 0) : constant(e.argAt(0));
+        return llvm::ConstantStruct::get(type, {llvm::ConstantInt::get(i8_, 1), payload});
+      }
+      if (e.resultTag == -2 || (e.kind == ExprKind::Ident && (e.text == "none" || e.text == "None")) ||
+          (e.kind == ExprKind::Field && e.childAt(0).text == "Option" && e.text == "None"))
+        return llvm::Constant::getNullValue(type);
+    }
     switch (e.kind) {
       case ExprKind::Int:
         return llvm::ConstantInt::get(i64_, static_cast<uint64_t>(e.intValue), true);
@@ -1934,6 +2031,11 @@ void Emitter::emitGlobalConsts() {
         return llvm::ConstantInt::get(i1_, e.boolValue ? 1 : 0);
       case ExprKind::Text:
         return llvm::cast<llvm::Constant>(stringConstant(e.text));
+      case ExprKind::Field: {
+        const auto &layout = layoutOf(e.childAt(0).text);
+        return llvm::ConstantStruct::get(layout.type, {llvm::ConstantInt::get(i64_, layout.tags.at(e.text)),
+            llvm::Constant::getNullValue(slotType(e.childAt(0).text))});
+      }
       case ExprKind::Ident: {
         auto it = globals_.find(e.text);
         if (it != globals_.end()) {
@@ -1976,12 +2078,14 @@ void Emitter::emitGlobalConsts() {
           return llvm::ConstantStruct::get(listTy_, {llvm::ConstantInt::get(i64_, 0),
                                                     llvm::Constant::getNullValue(ptr_)});
         }
-        bug("顶层 const 列表需要静态缓冲区；请在函数内定义");
+        throw ThesisError("顶层 const 非空列表尚不支持；请在函数内定义")
+            .withCode(DiagCode::ArgTypeMismatch).withFile(program_.file).at(e.line, 1);
       }
       default:
         break;
     }
-    bug("顶层 const 的初值不是支持的常量表达式");
+    throw ThesisError("顶层 const 的初值不是支持的常量表达式")
+        .withCode(DiagCode::ArgTypeMismatch).withFile(program_.file).at(e.line, 1);
   };
 
   for (const Decl &d : program_.decls) {

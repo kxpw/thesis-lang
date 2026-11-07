@@ -31,6 +31,17 @@ bool isTagCall(const Expr &e, const Expr *&inner) {
 }  // namespace
 
 std::string describeExpr(const Expr &e, const Variants &variants) {
+  if (e.kind == ExprKind::Call) {
+    const Expr &callee = e.callee();
+    const bool optionPath = callee.kind == ExprKind::Field && callee.childAt(0).text == "Option";
+    if (e.argCount() == 1 && ((callee.kind == ExprKind::Ident && callee.text == "Some") ||
+        (optionPath && callee.text == "Some")))
+      return "Some(" + describeExpr(e.argAt(0), variants) + ")";
+    if (e.argCount() == 0 && ((callee.kind == ExprKind::Ident && (callee.text == "None" || callee.text == "none")) ||
+        (optionPath && callee.text == "None"))) return "None";
+  }
+  if ((e.kind == ExprKind::Ident && (e.text == "None" || e.text == "none")) ||
+      (e.kind == ExprKind::Field && e.childAt(0).text == "Option" && e.text == "None")) return "None";
   switch (e.kind) {
     case ExprKind::Int:
       return std::to_string(e.intValue);
@@ -96,7 +107,7 @@ std::string formatExpr(const Expr &e) {
     case ExprKind::Ident:
       return e.text;
     case ExprKind::Unary:
-      return "(" + e.text + formatExpr(e.childAt(0)) + ")";
+      return e.text == "?" ? "(" + formatExpr(e.childAt(0)) + "?)" : "(" + e.text + formatExpr(e.childAt(0)) + ")";
     case ExprKind::Binary:
       return "(" + formatExpr(e.childAt(0)) + " " + e.text + " " + formatExpr(e.childAt(1)) + ")";
     case ExprKind::Call: {

@@ -450,6 +450,89 @@ void assigns_distinct_variant_numbers() {
 
 /* ---------- Result 是独立类型 ---------- */
 
+void option_inference_and_typed_payloads() {
+  g_case = "types: option_inference_and_typed_payloads";
+  auto prog = p(R"(fn keep(value: Option<Text>) -> Option<Text>
+  intent "identity"
+  otherwise → value
+fn build() -> Option<Text>
+  intent "context"
+  let empty: Option<Text> = none
+  let mixed = when true → None otherwise → Some("text")
+  let copied = keep(None)
+  otherwise → mixed
+)");
+  inferTypes(prog);
+  const auto &prelude = prog.decls[1].fn.prelude;
+  REQUIRE_EQ(prelude[0].expr.ty, Ty::option(Ty(Ty::Text)));
+  REQUIRE_EQ(prelude[1].expr.ty, Ty::option(Ty(Ty::Text)));
+  REQUIRE_EQ(prelude[1].expr.childAt(1).ty, Ty::option(Ty(Ty::Text)));
+  REQUIRE_EQ(prelude[2].expr.argAt(0).ty, Ty::option(Ty(Ty::Text)));
+  Compiled c = compileFrontend(R"(fn build() -> Option<List<Int>>
+  intent "nonliteral payload"
+  let items = [1, 2]
+  otherwise → Option.Some(items)
+)", "option.ths");
+  const std::string ir = compileIR(c);
+  REQUIRE(ir.find("{ i8, { i64, ptr } }") != std::string::npos);
+}
+
+void option_and_propagation_diagnostics() {
+  g_case = "types: option_and_propagation_diagnostics";
+  const std::vector<std::pair<std::string, DiagCode>> cases = {
+    {"fn f() -> Option<Missing>\n  otherwise → none\n", DiagCode::UnknownType},
+    {"fn f() -> Option<Int, Text>\n  otherwise → none\n", DiagCode::ArgTypeMismatch},
+    {"fn f() -> Int\n  let absent = None\n  otherwise → 1\n", DiagCode::UnknownType},
+    {"fn f() -> Option<Int>\n  otherwise → Some(\"bad\")\n", DiagCode::ArgTypeMismatch},
+    {"fn f() -> Int\n  otherwise → Unknown.Some(1)\n", DiagCode::UnknownTypeName},
+    {"fn f(x: Option<Int>) -> Int\n  otherwise → x?\n", DiagCode::ReturnTypeMismatch},
+    {"fn f() -> Option<Int>\n  otherwise → Some(1?)\n", DiagCode::UnaryNotApplicable},
+    {"fn f(x: Option<Int>) -> Int\n  let closure = |v: Int| → x? + v\n  otherwise → 1\n", DiagCode::ReturnTypeMismatch},
+    {"enum E\n  Bad\nenum F\n  Bad\nfn f(x: Result<Int, E>) -> Result<Int, F>\n  otherwise → Ok(x?)\n", DiagCode::ReturnTypeMismatch},
+    {"fn f(x: Option<Int>) -> Int\n  otherwise → match x\n    Option.Some(v) → v\n", DiagCode::MatchNotExhaustive},
+    {"fn f(x: Option<Int>) -> Int\n  otherwise → match x\n    Option.Some → 1\n    Option.None → 0\n", DiagCode::MatchBinderArity},
+    {"fn f(x: Option<Int>) -> Int\n  otherwise → match x\n    Option.Some(v) → v\n    Option.None(v) → v\n", DiagCode::MatchBinderArity},
+    {"fn f(x: Option<Int>) -> Int\n  otherwise → match x\n    Option.Some(v) → v\n    Option.Some(w) → w\n    Option.None → 0\n", DiagCode::MatchRepeatedVariant},
+    {"fn f(x: Option<Int>) -> Int\n  otherwise → match x\n    Other.Some(v) → v\n    Option.None → 0\n", DiagCode::MatchVariantMismatch},
+    {"fn f(x: Result<Int, Int>) -> Result<Int, Int>\n  otherwise → Ok(x?)\n", DiagCode::UnaryNotApplicable},
+    {"fn f() -> Result<List<Int>, Bool>\n  otherwise → Ok([1, 2])\n", DiagCode::ArgTypeMismatch},
+    {"fn f(x: Option<Int>) -> Bool\n  otherwise → x == x\n", DiagCode::BinaryNotApplicable}
+  };
+  for (const auto &test : cases) {
+    Caught got = captureError([&] { auto prog = p(test.first); inferTypes(prog); });
+    REQUIRE(got.threw);
+    REQUIRE_EQ(got.code, test.second);
+    if (got.code != test.second) report(__FILE__, __LINE__, test.first + got.message);
+  }
+}
+
+void unsupported_option_output_has_a_diagnostic() {
+  g_case = "emit: unsupported_option_output_has_a_diagnostic";
+  for (const std::string &source : {
+      "fn main() -> Unit\n  intent \"unsupported closure output\"\n  otherwise → println(Some(|x: Int| → x))\n",
+      "fn main() -> Unit\n  intent \"unsupported nested output\"\n  otherwise → println(Some([|x: Int| → x]))\n",
+      "const VALUES: Option<List<Int>> = Some([1, 2])\n"}) {
+    Caught got = captureError([&] { auto c = compileFrontend(source, "unsupported.ths"); compileIR(c); });
+    REQUIRE(got.threw);
+    REQUIRE_EQ(got.code, DiagCode::ArgTypeMismatch);
+    REQUIRE(got.message.find("后端 bug") == std::string::npos);
+  }
+}
+
+void propagation_keeps_nested_cfg_valid() {
+  g_case = "emit: propagation_keeps_nested_cfg_valid";
+  Compiled c = compileFrontend(R"(fn f(x: Option<Int>) -> Option<Int>
+  intent "nested control flow"
+  let apply = |n: Int| → Some(x? + n)
+  let value = when x? > 0 → apply(2)? otherwise → x?
+  when value > 1 and Some(true)? → Some(value)
+  otherwise → None
+)", "option.ths");
+  const std::string ir = compileIR(c);
+  REQUIRE(ir.find("try.fail") != std::string::npos);
+  REQUIRE(ir.find("f__closure_") != std::string::npos);
+}
+
 void result_keeps_both_branches() {
   g_case = "types: result_keeps_both_branches";
   // v0.1 之前 resolve() 会把 Result<Int, E> 融化成「分支 A」,
@@ -1493,6 +1576,10 @@ const Case kCases[] = {
     {"rejects_when_condition_that_is_not_bool", rejects_when_condition_that_is_not_bool},
     {"rejects_unknown_name", rejects_unknown_name},
     {"assigns_distinct_variant_numbers", assigns_distinct_variant_numbers},
+    {"option_inference_and_typed_payloads", option_inference_and_typed_payloads},
+    {"option_and_propagation_diagnostics", option_and_propagation_diagnostics},
+    {"unsupported_option_output_has_a_diagnostic", unsupported_option_output_has_a_diagnostic},
+    {"propagation_keeps_nested_cfg_valid", propagation_keeps_nested_cfg_valid},
     {"result_keeps_both_branches", result_keeps_both_branches},
     {"ok_and_err_reach_a_result_returning_signature", ok_and_err_reach_a_result_returning_signature},
     {"result_is_not_an_int", result_is_not_an_int},

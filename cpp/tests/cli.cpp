@@ -147,6 +147,29 @@ void run_command_executes_main() {
   if (r.stdoutText != want) report("stdout 不等:\n  实际:" + r.stdoutText + "\n  期望:" + want);
 }
 
+void options_and_propagation_run_end_to_end() {
+  g_case = "options_and_propagation_run_end_to_end";
+  Run examples = run({"test", "../examples/option.ths"});
+  if (examples.code != 0) report(examples.stderrText + examples.stdoutText);
+  for (const std::string &expected : {"option_values() => 14", "closure_option(0) => 30",
+       "closure_option(5) => 36", "result_add(0) => Err(0)",
+       "result_add(4) => Ok(7)", "typed_payload() => \"hello\"", "nested_values() => 5",
+       "optional_bool(false) => Some(false)", "optional_text(\"hello\") => Some(\"hello\")",
+       "optional_list([1, 2]) => Some([1, 2])", "optional_list([]) => Some([])",
+       "optional_enum(Failure.Missing) => Some(0)", "optional_nested() => Some(Some(3))",
+       "capture_globals() => \"globaltext\"", "closure_result(0) => Err(0)",
+       "closure_result(4) => Ok(7)", "different_payload(0) => None",
+       "expression_cfg(3) => Some(4)",
+       "capture_payloads(Some([2, 3]), \"hello\", true, Failure.Missing) => 2"})
+    if (!contains(examples.stdoutText, expected)) report("missing " + expected + "\n" + examples.stdoutText);
+  Run program = run({"run", "../examples/option.ths"});
+  if (program.code != 0) report(program.stderrText);
+  if (!contains(program.stdoutText, "finished\n")) report(program.stdoutText);
+  if (contains(program.stdoutText, "option continued\n") || contains(program.stdoutText, "result continued\n") ||
+      contains(program.stdoutText, "forbidden effect\n"))
+    report("an effect ran after propagation: " + program.stdoutText);
+}
+
 void local_bindings_run_end_to_end() {
   g_case = "local_bindings_run_end_to_end";
   std::string bin;
@@ -537,6 +560,7 @@ int main(int argc, char **argv) {
   g_exe = argv[1];
 
   test_command_runs_every_example();
+  options_and_propagation_run_end_to_end();
   local_bindings_run_end_to_end();
   closures_run_end_to_end();
   assignments_run_end_to_end();
