@@ -62,6 +62,9 @@ pub fn measured<T: Measure>(x: T) -> Int
   check("duplicate impl through aliases", "import traits as a\nimport traits as b\nimpl b.Measure for a.Number\n  fn measure(self: a.Number) -> Int\n    intent \"duplicate\"\n    otherwise → 0\n", "duplicate or overlapping");
   put("private_trait.ths", "trait Hidden\n  fn value(self: Self) -> Int\npub " + fn("visible", "1"));
   check("private trait alias inaccessible", "import private_trait as a\nfn local<T: a.Hidden>(x: T) -> Int\n  intent \"private\"\n  otherwise → 0\n", "没有导出的名字");
+  check("independent same-name trait impls coexist", "import traits as a\nimport othertraits as b\nfn value() -> Int\n  intent \"distinct nominal traits\"\n  example value() => 42\n  otherwise → a.measured(a.Number.Value(20)) + b.measured(b.Number.Value(22))\n", "", "test", "value() => 42");
+  check("external impl uses exported nominal trait", "import traits (Measure) as a\nenum Local\n  Value(value: Int)\nimpl a.Measure for Local\n  fn measure(self: Local) -> Int\n    intent \"external nominal implementation\"\n    otherwise → match self\n      Local.Value(value) → value\nfn value() -> Int\n  intent \"external implementation dispatch\"\n  example value() => 42\n  otherwise → a.Measure.measure(Local.Value(42))\n", "", "test", "value() => 42");
+  check("trait ast preserves declarations", "import traits as a\n" + traitValue, "", "ast", "\"methods\"");
   put("a.ths", "const SECRET = 10\n" + fn("helper", "SECRET") +
       "pub const VALUE = 2\npub enum Kind\n  One\n  Two\npub enum Box\n  Item(value: Int)\n" +
       "pub " + fn("value", "helper() + VALUE") +

@@ -81,6 +81,19 @@ fn value() -> Int
   test("trait duplicate methods", trait + "  fn measure(self: Self) -> Int\n", "duplicate trait method", false);
   test("generic impl rejected", trait + "impl<T> Measure for T\n  fn measure(self: T) -> Int\n    intent \"blanket\"\n    otherwise → 0\n", "generic or blanket impls", false);
   test("dynamic trait explicit rejected", trait + "fn value(x: dyn Measure) -> Int\n  intent \"dynamic\"\n  otherwise → 0\n", "dynamic trait objects", false);
+  test("recursive trait static dispatch", "trait Count\n  fn count(self: Self) -> Int\nimpl Count for Int\n  fn count(self: Int) -> Int\n    intent \"recurse through the same static implementation\"\n    when self <= 0 → 0\n    otherwise → 1 + Count.count(self - 1)\nfn value<T: Count>(x: T) -> Int\n  intent \"constrained recursive dispatch\"\n  example value(5) => 5\n  otherwise → Count.count(x)\n", "value(5) => 5");
+  test("same specialization constrained recursion", trait + intImpl + "fn recurse<T: Measure>(x: T, n: Int) -> Int\n  intent \"reuse a constrained specialization\"\n  when n <= 0 → Measure.measure(x)\n  otherwise → recurse(x, n - 1)\nfn value() -> Int\n  intent \"recursive generic traits\"\n  example value() => 42\n  otherwise → recurse(41, 5)\n", "value() => 42");
+  test("duplicate impl methods", trait + "impl Measure for Int\n  fn measure(self: Int) -> Int\n    intent \"first\"\n    otherwise → self\n  fn measure(self: Int) -> Int\n    intent \"second\"\n    otherwise → self\n", "重复定义", false);
+  test("non-generic trait arguments rejected", trait + "fn value<T: Measure<Int>>(x: T) -> Int\n  intent \"invalid constraint\"\n  otherwise → 0\n", "non-generic trait", false);
+  test("trait first parameter required", "trait Measure\n  fn measure(x: Int) -> Int\n", "self: Self", false);
+  test("trait signature nested arity", "trait Measure\n  fn measure(self: Self) -> Option<Int, Self>\n", "一个类型参数", false);
+  test("impl default forbidden", trait + "impl Measure for Int\n  fn measure(self: Int = 0) -> Int\n    intent \"default receiver\"\n    otherwise → self\n", "parameter type mismatch", false);
+  test("dependent method requires a bound", trait + intImpl +
+      "fn unbounded<T>(x: T) -> Int\n  intent \"must declare a bound\"\n  otherwise → Measure.measure(x)\nfn value() -> Int\n  intent \"reject unbounded dispatch\"\n  otherwise → unbounded(1)\n", "requires trait bound", false);
+  test("unused trait method name checked", trait +
+      "fn unused<T: Measure>(x: T) -> Int\n  intent \"unknown method in template\"\n  otherwise → Measure.absent(x)\n", "unknown trait method", false);
+  test("unused trait method arity checked", trait +
+      "fn unused<T: Measure>(x: T) -> Int\n  intent \"wrong arity in template\"\n  otherwise → Measure.measure(x, x)\n", "trait method argument count", false);
   const std::string identity = "fn identity<T>(x: T) -> T\n  intent \"return the input\"\n  otherwise → x\n";
   test("identity inference", identity +
        "fn value() -> Int\n  intent \"infer a type\"\n  example value() => 42\n  otherwise → identity(42)\n", "value() => 42");
@@ -287,6 +300,17 @@ fn value() -> Int
 )THS", "cache.ths");
     thesis::inferTypes(again.program);
     if (again.program.decls.back().fn.name != symbol) throw std::runtime_error("unstable symbol");
+    auto traitProgram = thesis::compileFrontend(trait + intImpl + constrained +
+        "fn value() -> Int\n  intent \"native trait contract\"\n  otherwise → measured(41)\n", "traits.ths");
+    thesis::inferTypes(traitProgram.program);
+    const auto declarationCount = traitProgram.program.decls.size();
+    thesis::inferTypes(traitProgram.program);
+    if (traitProgram.program.decls.size() != declarationCount) throw std::runtime_error("trait inference duplicated declarations");
+    const auto traitSource = trait + intImpl + constrained;
+    const auto traitFormatted = thesis::formatSource(traitSource, "traits.ths");
+    if (thesis::formatSource(traitFormatted, "traits.ths") != traitFormatted) throw std::runtime_error("trait format round trip");
+    auto traitParsed = thesis::compileFrontend(traitFormatted, "traits.ths");
+    if (traitParsed.program.decls[2].fn.typeParams[0].constraints[0].name != "Measure") throw std::runtime_error("formatter lost trait constraint");
     const std::string source = identity + R"THS(fn value() -> Int
   intent "format explicit syntax"
   example value() => 2
