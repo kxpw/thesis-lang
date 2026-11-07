@@ -338,11 +338,6 @@ class StdioCapture {
   }
 
   std::string end() {
-    // 顺序是关键:先 flush,再恢复。
-    //
-    // 程序的 printf 用的是宿主的 CRT 缓冲。缓冲区里的字节只有在它自己 flush
-    // 时才真正落到当时的 fd 上。如果先 restore 再 flush,这些字节会被写回
-    // 原来的 NUL,临时文件里什么也没有——这正是「退出码对、输出为空」的成因。
     restore();
     std::string text;
     if (!path_.empty()) {

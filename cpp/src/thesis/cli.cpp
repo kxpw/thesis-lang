@@ -572,6 +572,13 @@ std::vector<std::string> stripFlags(const std::vector<std::string> &argv, ErrorF
             .withHint("例子：thesis check --error-format=json a.ths");
       continue;
     }
+    if (a == "--jit") {
+      continue;
+    }
+    if (a == "--no-jit") {
+      continue;
+    }
+
     // `--jit-host` 是命令本身,不是选项:它必须原样留着给 runCli 分派到宿主模式。
     if (a == kJitHostCommand) {
       rest.push_back(a);
