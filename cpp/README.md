@@ -20,10 +20,10 @@ cd F:\thesis-lang\cpp
 
 build.cmd                              # 库 + thesis + 三个测试
 ctest --test-dir build                 # 或者用 CTest 跑全部三层
-./build/thesis.exe test ../examples/   # 74 个例子通过
-./build/thesis.exe run  ../examples/main.ths
-./build/thesis.exe emit ../examples/greet.ths   # 打印 IR（不需要 LLVM）
-./build/thesis.exe codes                        # 诊断码表；explain T0101 看某一条
+./build/bin/thesis.exe test ../examples/   # 103 个例子通过
+./build/bin/thesis.exe run  ../examples/main.ths
+./build/bin/thesis.exe emit ../examples/greet.ths   # 打印 IR（不需要 LLVM）
+./build/bin/thesis.exe codes                        # 诊断码表；explain T0101 看某一条
 ```
 
 ---
@@ -414,8 +414,8 @@ chcp 65001                     # 当前窗口切到 UTF-8（永久：注册表 A
 
 ```bash
 cd F:\thesis-lang\cpp                       # 必须在项目根目录跑：快照里的路径是相对的
-THESIS_BLESS=1 ./build/golden_tests.exe ./build/thesis.exe   # 重刷快照
-./build/golden_tests.exe ./build/thesis.exe                  # 断言每条诊断还是原来的样子
+THESIS_BLESS=1 ./build/bin/golden_tests.exe ./build/bin/thesis.exe   # 重刷快照
+./build/bin/golden_tests.exe ./build/bin/thesis.exe                  # 断言每条诊断还是原来的样子
 ```
 
 **什么时候该重刷**：只在你**有意**改了诊断文案或输出格式的时候。刷完先看 diff 再提交——
@@ -533,7 +533,7 @@ thesis explain T0101    # 某一条的说明和改法
 - **`Text` 是不变值**。`+` 每次都 `malloc` 一块新的、`memcpy` 两份再返回。
   没有原地追加，也没有回收——循环里拼字符串是 O(n²)，而且内存只涨不还。
   v0 接受这个，因为有 GC 的话 `Ty::Text` 就不再是一个裸 `ptr` 了。
-- **源代码 formatter 尚未实现。** `format.cpp` 是运行期文本格式化（诊断、example 比对和 JSON 转义）共用的实现，不是 `.ths` 源码重排工具；LANGUAGE.md 中的 formatter 仍是设计目标。
+- **源码 formatter 已实现。** `source_format.cpp` 提供 `format` 与 `format --check`，规范缩进和字符串/注释外空白，保留 intent 原文且不写源文件；详见 [FORMATTER.md](FORMATTER.md)。`format.cpp` 继续负责诊断、example 比对和 JSON 转义。Option 与 `?` 的类型和打印限制见 [Option 文档](docs/option.md)。
 - **模块级 O2，别的一律不做。** 常量折叠、寄存器分配、内联都来自
   `buildPerModuleDefaultPipeline(OptimizationLevel::O2)`，发射器自己不做任何优化。
   过程间优化靠的是**链接性**而不是管线：`declareFn` 把用户函数发成 `internal`，
@@ -633,3 +633,7 @@ thesis explain T0101    # 某一条的说明和改法
    控制台，单次 `run` 会变成两分钟。
 
 没有 benchmark 套件，上面是手工测的一两个样本，够用来判断方向，不够当结论。
+
+### Header dependency encoding on Windows
+
+`build.cmd` sets the console code page to UTF-8 and selects a stable compiler language before CMake detection. This prevents localized MSVC `/showIncludes` output from being misread by Ninja. If an older build cache recorded zero header dependencies, clean that generated cache or regenerate compiler detection before rebuilding. A fresh configure and an AST-header touch/rebuild were verified during integration; `parser.cpp.obj` tracks `ast.h` and its other frontend headers.

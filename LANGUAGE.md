@@ -5,7 +5,7 @@
 **状态**：草案 0.1 · 立场先行，实现是它的子集。这份文档不是语法手册，是**依据**——每一条语法存在的理由，以及我们刻意不做的事。
 
 已经落地的：`fn` / `intent` / `example` / `when` / `otherwise` / `enum`（含带字段的变体）/ `Result`（`Ok`、`Err`，独立类型）/ 默认参数 / 三引号 `intent`。
-本文的示例仍包含尚未落地的业务模型能力：字段访问（如 `user.suspended`）、链式组合子（如 `.collect().map_err(…)`）、命名实参（如 `where(user: user)`）和 `none`。源代码 formatter 也尚未实现；这里的“格式化器”是设计目标，不是当前已有的 CLI 能力。基础语言已支持 `match`（见第 4 节）、模块导入、字符串插值、括号内跨行表达式、列表 `for ... in`、`Path` 和本地包。逐条差距和补齐顺序见 [INTERPRETER.md](INTERPRETER.md) §5。
+本文的示例仍包含尚未落地的业务模型能力：字段访问（如 `user.suspended`）、链式组合子（如 `.collect().map_err(…)`）、命名实参（如 `where(user: user)`）。`Option<T>` 的 `Some`、`None`/`none`、`?` 传播及源码 formatter 已实现，见 [Option](cpp/docs/option.md) 和 [formatter](cpp/FORMATTER.md)。基础语言已支持 `match`（见第 4 节）、模块导入、字符串插值、括号内跨行表达式、列表 `for ... in`、`Path` 和本地包。逐条差距和补齐顺序见 [INTERPRETER.md](INTERPRETER.md) §5。
 
 ---
 
@@ -415,7 +415,7 @@ enum Request
 
 不带字段的变体在机器码里就是一个编号；带字段的是「编号 + 字段」。这也是语言里第一个需要内存布局的类型——`Request.Get("/")` 和 `Request.Stop` 在同一个形参位置上是同宽的值。
 
-文档历史状态说明：早期 v0.1 没有 `match`；当前草案已包含 `match`，带字段的变体可以在匹配分支中解构。**当前未完成项（实现状态）**：独立 `namespace` 声明、向上引用 `../`、`Option` / `none` / `?`、`match` 分支条件、命名实参、字段访问、链式组合子、源代码 formatter、远程 registry 与版本约束。`Path`、列表 `for ... in`、本地 `thesis.toml` 包依赖已经实现；`run` / `test` / `build` 均走目标文件和 `clang` 链接；常驻 ORC JIT 的 IPC 身份校验、运行时符号和输出契约尚未完成，CLI 已禁用宿主入口。
+文档历史状态说明：早期 v0.1 没有 `match`；当前草案已包含 `match`，带字段的变体可以在匹配分支中解构。**当前未完成项（实现状态）**：独立 `namespace` 声明、向上引用 `../`、`match` 分支条件、命名实参、字段访问、链式组合子、远程 registry 与版本约束。`Path`、列表 `for ... in`、本地 `thesis.toml` 包依赖已经实现；`run` / `test` / `build` 均走目标文件和 `clang` 链接；常驻 ORC JIT 的 IPC 身份校验、运行时符号和输出契约尚未完成，CLI 已禁用宿主入口。
 
 ### 4.3 没有异常
 
@@ -568,7 +568,7 @@ otherwise → total
 
 诚实列出来，这些还没有答案：
 
-1. **`Option` 与 `?` 传播尚未实现。** 当前只有独立的 `Result<T, E>`、`Ok` 和 `Err`；没有 `Option<T>`、`none`，也没有错误传播运算符 `?`。本次整合不改变现有不采用 `?` 的设计裁决，理由见 [design-rulings.md](design-rulings.md) §1。任何新方案都须先定义构造、匹配、传播规则与 ABI，并通过完整垂直回归。
+1. **`Option` 与 `?` 已实现。** Option 使用显式存在标签及带类型负载，`Some(value)` 构造值；`None`/`none` 从参数、返回、注解或另一分支推导类型。match 支持 `Option.Some(x)` / `Option.None` 并要求穷尽。`value?` 成功取值，失败立即返回最近函数或闭包；Option 只能向 Option 返回，Result 要求兼容错误类型。无标签 `Result<T,T>` 无法恢复构造身份，因此拒绝 `?`，不改变既有 ABI。详见 [Option 文档](cpp/docs/option.md)。这取代 [历史裁决](design-rulings.md) §1 对 `?` 的否决。
 2. **`let` 能不能改**：已确定可以（v0.3）。可变绑定一旦存在，「这个名字在各分支里
    是不是同一个值」就得重新回答——答案是：分支之前按顺序改，分支里只读。
    **分支里不做赋值**，而且这不是「还没来得及做」，是决定不做：函数体是一张「条件 → 结果」

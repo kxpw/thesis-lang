@@ -5,7 +5,7 @@
 v0 是一个**编译器**：前端纯 C++17（MSVC，零第三方依赖），后端直接调 LLVM 的 C++ API。
 `thesis run` 把程序编译成原生 exe 再执行，没有树遍历求值这一步，也没有手写 IR 文本。
 
-`thesis.toml` 定义一个本地项目：入口默认是 `src/main.ths`，可选 `[package] entry = "..."` 覆盖；`[dependencies]` 中的值是相对 manifest 的本地包目录。`thesis run`、`check`、`emit` 接受项目目录或 manifest；`thesis build` 将原生程序写入项目的 `build/`。依赖图支持递归解析、循环检测和入口边界检查。工作区边界固定为顶层包目录的父目录，允许 `../math` 这样的兄弟包；规范化后的依赖及 manifest 必须留在该边界内，入口必须留在各自包根目录内。拒绝绝对路径、重复键、未知段和越界符号链接；路径使用 `/`，manifest 最大 64 KiB，依赖深度最多 64、包数最多 256。远程 registry、版本约束和 `pub` / `namespace` 仍未完成。旧式 `thesis run file.ths` 保持不变。
+`thesis.toml` 定义一个本地项目：入口默认是 `src/main.ths`，可选 `[package] entry = "..."` 覆盖；`[dependencies]` 中的值是相对 manifest 的本地包目录。`thesis run`、`check`、`emit` 接受项目目录或 manifest；`thesis build` 将原生程序写入项目的 `build/`。依赖图支持递归解析、循环检测和入口边界检查。工作区边界固定为顶层包目录的父目录，允许 `../math` 这样的兄弟包；规范化后的依赖及 manifest 必须留在该边界内，入口必须留在各自包根目录内。拒绝绝对路径、重复键、未知段和越界符号链接；路径使用 `/`，manifest 最大 64 KiB，依赖深度最多 64、包数最多 256。`pub` 和 alias 命名空间已实现；远程 registry、版本约束和独立 `namespace` 声明仍未完成。旧式 `thesis run file.ths` 保持不变。
 
 ```toml
 [package]
@@ -29,7 +29,7 @@ fn greet(name: Text) -> Text
 ```
 
 ```bash
-$ cd cpp && ./build/thesis.exe test ../examples/
+$ cd cpp && ./build/bin/thesis.exe test ../examples/
 16 个例子通过
 ```
 
@@ -467,7 +467,7 @@ Rust 那边得靠 `llvm-sys` / `inkwell` 这类绑定贴着一份特定版本走
 | 2.5 | ~~`let` 可赋值~~ | 已完成（v0.3）：prelude 按书写顺序执行，可写名字的权威值只在栈槽里、每次读重新 `load`；赋值只改已存在的 `let`（`T0425`）、类型不变（`T0426`）、形参和捕获值不可赋值（`T0427`）、裸表达式独占一行报 `T0428`。做法见 §2.4 |
 | 2.6 | ~~`const`~~ | 已完成（v0.3）：顶层与函数体两个位置共用一套语义，`const` 一次绑定、不能赋值（`T0429`）、只能写在分支之前（`T0430`）。局部 `const` 的 IR 与 `let` 同形，顶层发成 `internal constant` |
 | 3 | ~~`check` 也要跑类型检查~~ | 已完成（v0.1）：`check` 现在对每个文件跑 `inferTypes(..., requireExhaustive=true)`，诊断走同一套 `render` |
-| 4 | ~~`match` 让 `Ok`/`Err` 可观测~~ | 已完成（v0.4）：`match` 支持带字段变体的全名分支、绑定和穷尽性检查；`Result` 的 match / 传播尚未实现；现有 `match` 只支持枚举带字段变体。`match` 分支条件仍未完成 |
+| 4 | ~~`match` 让 `Ok`/`Err` 可观测~~ | 已完成（v0.4）：`match` 支持带字段变体的全名分支、绑定和穷尽性检查；`Result` 的 match 尚未实现，但支持 `?` 传播；`match` 支持枚举及 `Option.Some`/`Option.None`。`match` 分支条件仍未完成 |
 | 5 | ~~`Result` 的穷尽性~~ | 已完成（v0.1，`T0419`）；只在 `check` 路径打开，`test`/`run` 为兼容旧样例默认不查 |
 | 5.5 | ~~`match` 解构~~ | 已完成（v0.4）：每一支写全名 `Enum.Variant(bind…)`，`_` 表示不要这个字段；漏一支报 `T0431`、同一支写两次报 `T0432`、绑定名个数不符报 `T0433`。`otherwise` 只在每支都点名时可以省。取字段由 `slotValue` 还原槽里的值（§2.4） |
 | 5.6 | ~~`when` 表达式~~ | 已完成（v0.4）：`when c1 → v1 when c2 → v2 otherwise → v3` 是一个值，能写在 `let` 右边。条件必须是 `Bool`（`T0406`），各支类型要合并得掉（`T0445`） |
@@ -484,7 +484,7 @@ Rust 那边得靠 `llvm-sys` / `inkwell` 这类绑定贴着一份特定版本走
 | 9 | 自举 | 用 thesis 写 thesis 的编译器——远期，但值得写在墙上 |
 
 每一项做完都要跑一遍 `ctest --test-dir build`，并且**要么**证明诊断快照没变、**要么**重跑
-`THESIS_BLESS=1 ./build/golden_tests.exe ./build/thesis.exe` 并 review diff——它是上面每一项的验收条件之一。
+`THESIS_BLESS=1 ./build/bin/golden_tests.exe ./build/bin/thesis.exe` 并 review diff——它是上面每一项的验收条件之一。
 
 ---
 
@@ -494,12 +494,12 @@ Rust 那边得靠 `llvm-sys` / `inkwell` 这类绑定贴着一份特定版本走
 
 ```bash
 cd cpp
-./build/thesis.exe check  ../examples/            # 只检查
-./build/thesis.exe test   ../examples/            # 跑所有 example（需要 LLVM）
-./build/thesis.exe run    ../examples/main.ths    # 编译并执行（需要 LLVM）
-./build/thesis.exe emit   ../examples/greet.ths   # 打印前端生成的 LLVM IR（不需要 LLVM）
-./build/thesis.exe tokens ../examples/greet.ths   # 调试：token 流
-./build/thesis.exe ast    ../examples/greet.ths   # 调试：AST
+./build/bin/thesis.exe check  ../examples/            # 只检查
+./build/bin/thesis.exe test   ../examples/            # 跑所有 example（需要 LLVM）
+./build/bin/thesis.exe run    ../examples/main.ths    # 编译并执行（需要 LLVM）
+./build/bin/thesis.exe emit   ../examples/greet.ths   # 打印前端生成的 LLVM IR（不需要 LLVM）
+./build/bin/thesis.exe tokens ../examples/greet.ths   # 调试：token 流
+./build/bin/thesis.exe ast    ../examples/greet.ths   # 调试：AST
 ```
 
 `test` 的退出码是 CI 友好的：有失败就是 1。

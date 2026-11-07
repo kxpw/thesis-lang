@@ -20,9 +20,9 @@ thesis-lang/
 cd F:\thesis-lang\cpp
 
 build.cmd                                    # 配置 + 编译（库、thesis、三个测试）
-./build/thesis.exe test ../examples/         # 跑所有 example
-./build/thesis.exe run  ../examples/main.ths
-./build/thesis.exe check ../examples/        # 只做检查
+./build/bin/thesis.exe test ../examples/         # 跑所有 example
+./build/bin/thesis.exe run  ../examples/main.ths
+./build/bin/thesis.exe check ../examples/        # 只做检查
 ```
 
 输出：
@@ -113,7 +113,7 @@ fn shout(name: Text) -> List<Text>
 
 集合支持：`List<T>` 的 `len` / `list_get` / `list_append`，以及 `Map`、`Set`、栈、队列、双端队列、链表、有序搜索树、有向图的构造与基本操作，详见 [集合 API](cpp/docs/collections.md) 和 [可运行样例](examples/collections.ths)。
 
-还不支持：模块向上引用与独立 `namespace` 声明；`match` 里写条件支；`Option` 与 `?` 传播；源代码 formatter；远程 registry。当前包支持 `thesis.toml`、默认 `src/main.ths`、本地 `[dependencies]` 和依赖拓扑排序，但不解析远程依赖。`Path`、`for item in items` 列表遍历已经支持。完整清单和顺序见 [INTERPRETER.md](INTERPRETER.md) §5。
+`Option<T>`、`Some`、`None`/`none` 和 `?` 早退已实现，见 [Option 文档](cpp/docs/option.md)。`thesis format` 与 `format --check` 已支持保留原文的格式化，见 [formatter 文档](cpp/FORMATTER.md)。还不支持：模块向上引用、独立 `namespace` 声明、`match` 条件支和远程 registry。当前包支持 `thesis.toml`、默认 `src/main.ths`、本地 `[dependencies]` 和依赖拓扑排序，但不解析远程依赖。`Path`、`for item in items` 列表遍历已经支持。完整清单和顺序见 [INTERPRETER.md](INTERPRETER.md) §5。
 
 ## 实现
 
@@ -172,8 +172,8 @@ python -m http.server 8000
 cd cpp
 build.cmd                                            # 一次编出三个测试二进制
 ctest --test-dir build --output-on-failure           # 65 条
-./build/unit_tests.exe                               # 或者分别跑
-THESIS_BLESS=1 ./build/golden_tests.exe ./build/thesis.exe   # 改过诊断文案之后重刷快照
+./build/bin/unit_tests.exe                               # 或者分别跑
+THESIS_BLESS=1 ./build/bin/golden_tests.exe ./build/bin/thesis.exe   # 改过诊断文案之后重刷快照
 ```
 
 三个二进制对应三层，都要在 `cpp/` 目录下跑（相对路径写进快照，也写进诊断文本）：

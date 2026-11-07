@@ -113,6 +113,107 @@ int main(int argc, char **argv) {
   package(false, "重复定义");
   put("pkg/src/main.ths", "pub " + fn("main", "helper()"));
   package(false, "没有定义的函数 helper");
+  put("optional.ths", R"(pub fn keep(value: Int) -> Option<Int>
+  intent "Export an optional result."
+  when value > 0 → Option.Some(value)
+  otherwise → Option.None
+)");
+  const std::string propagated = R"(fn adjusted(value: Int) -> Option<Int>
+  intent "Propagate an imported optional result."
+  example adjusted(4) => Some(5)
+  example adjusted(0) => None
+  otherwise → Some(m.keep(value)? + 1)
+fn read(value: Option<Int>) -> Int
+  intent "Match an optional value after name resolution."
+  example read(m.keep(4)) => 4
+  example read(none) => 0
+  otherwise → match value
+    Option.Some(found) → found
+    Option.None → 0
+)";
+  check("module Option propagation", "import optional as m\n" + propagated, "", "test", "adjusted(4) => Some(5)");
+  check("formatter with pub and Option", "import optional as m\n" + propagated, "", "format", "m.keep(value)?");
+  check("while optional condition CFG", R"(fn loop(value: Option<Bool>) -> Option<Int>
+  intent "Propagate before entering the loop."
+  example loop(None) => None
+  example loop(Some(false)) => Some(1)
+  example loop(Some(true)) => Some(1)
+  while value?
+    break
+  otherwise → Some(1)
+)", "", "test", "3 个例子通过");
+  check("while short circuit CFG", R"(fn loop(value: Bool) -> Int
+  intent "Evaluate a compound loop condition."
+  example loop(false) => 2
+  example loop(true) => 2
+  while value and true
+    break
+  otherwise → 2
+)", "", "test", "2 个例子通过");
+  check("Option constructor names may be local values", R"(fn identity(none: Option<Int>) -> Option<Int>
+  intent "Return the supplied local value."
+  example identity(Some(8)) => Some(8)
+  example identity(None) => None
+  let Some = |n: Int| → none
+  otherwise → Some(1)
+fn identity_upper(None: Option<Text>) -> Option<Text>
+  intent "Keep an uppercase local identifier."
+  example identity_upper(Some("kept")) => Some("kept")
+  otherwise → None
+)", "", "test", "3 个例子通过");
+  check("user Option enum stays nominal", R"(enum Option
+  Some(value: Int)
+  None
+fn read() -> Int
+  intent "Construct and match a user enum named Option."
+  example read() => 3
+  otherwise → match Option.Some(3)
+    Option.Some(n) → n
+    Option.None → 0
+)", "", "test", "read() => 3");
+  check("Option fallback and append inference", R"(fn read() -> Option<Int>
+  intent "Infer absent values from known list element types."
+  example read() => Some(2)
+  let xs = list_append([Some(2)], None)
+  otherwise → list_get(xs, 0, None)
+fn absent() -> Option<Int>
+  intent "Use the inferred absent fallback."
+  example absent() => None
+  otherwise → list_get([Some(2)], 9, None)
+)", "", "test", "2 个例子通过");
+  check("list context does not hide mismatched values",
+      fn("bad", "list_get([1], 0, true)"), "列表元素类型不匹配");
+  check("private executable entry", R"(pub const VALUE = 3
+fn main() -> Unit
+  intent "Run a private entry despite other public declarations."
+  otherwise → println("PRIVATE_ENTRY_RAN")
+)", "", "run", "PRIVATE_ENTRY_RAN");
+  check("global aggregate field projection", R"(enum Box
+  Item(value: Int)
+const BOX = Box.Item(9)
+fn read() -> Int
+  intent "Read a concrete global aggregate field."
+  example read() => 9
+  otherwise → BOX.value
+)", "", "test", "read() => 9");
+  check("aliased default argument sees declaration globals",
+      "import a as m\nfn read() -> Int\n  intent \"Use the exported declaration default.\"\n  example read() => 10\n  otherwise → m.defaulted()\n",
+      "", "test", "read() => 10");
+  check("dependent defaults use earlier arguments once", R"(fn add(first: Int, second: Int = first + 1) -> Int
+  intent "Bind defaults in declaration parameter order."
+  otherwise → first + second
+fn read() -> Int
+  intent "Supply a default from the earlier argument."
+  example read() => 9
+  otherwise → add(4)
+)", "", "test", "read() => 9");
+  check("missing required argument is a frontend error", R"(fn needs(value: Int) -> Int
+  intent "Require an explicit argument."
+  otherwise → value
+fn read() -> Int
+  intent "Reject an omitted required value."
+  otherwise → needs()
+)", "缺少必填参数");
   put("cycle.ths", "import main\n");
   check("module cycle", "import cycle\n", "模块循环导入");
   std::error_code ec;

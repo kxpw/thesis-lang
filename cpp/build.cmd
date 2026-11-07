@@ -1,4 +1,7 @@
 @echo off
+rem Keep compiler dependency prefixes and CMake detection in the same encoding.
+chcp 65001 >nul
+set VSLANG=1033
 rem Configure and build with MSVC Build Tools plus the CMake/Ninja shipped inside VS.
 rem The official LLVM prebuilt package uses exactly this toolchain and ABI, so MinGW will not link.
 rem Keep this file ASCII-only: cmd.exe reads it with the OEM codepage and mangles UTF-8 comments.

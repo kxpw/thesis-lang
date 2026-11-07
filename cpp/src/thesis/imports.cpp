@@ -29,7 +29,7 @@ void bind(Names &names, const std::string &name, const Symbol &symbol, size_t li
 }
 
 bool builtin(const std::string &name) {
-  static const std::set<std::string> names = {"println", "Ok", "Err", "len",
+  static const std::set<std::string> names = {"println", "Ok", "Err", "Some", "None", "none", "len",
       "list_get", "list_append", "path_join", "path_name", "env_get"};
   return names.count(name) || collectionBuiltin(name);
 }
@@ -59,7 +59,7 @@ struct Resolver {
 
   void type(TypeRef &t) const {
     static const std::set<std::string> builtins = {"Unit", "Int", "Bool", "Text",
-        "Path", "Result", "List", "Fn"};
+        "Path", "Result", "Option", "List", "Fn"};
     if (names.count(t.name) || (!builtins.count(t.name) && !Ty::isCollectionName(t.name))) {
       Symbol s = lookup(t.name, t.line, DiagCode::UnknownType);
       if (s.kind != Decl::Enum) throw error(DiagCode::UnknownType, "不认识的类型 " + t.name, t.line, file);
@@ -86,14 +86,17 @@ struct Resolver {
         e.children.clear();
         return;
       }
+      if (base == "Option" && !names.count(base)) return;
       Symbol s = lookup(base, e.line, DiagCode::UnknownTypeName);
-      if (s.kind != Decl::Enum)
+      if (s.kind != Decl::Enum && s.kind != Decl::Const)
         throw error(DiagCode::UnknownTypeName, "没有定义的类型名 " + base, e.line, file);
       e.children[0].sourceText = base;
       e.children[0].text = s.name;
-      e.kind = ExprKind::Field;
+      e.kind = s.kind == Decl::Const ? ExprKind::Proj : ExprKind::Field;
       return;
     }
+    if (e.kind == ExprKind::Ident && (e.text == "None" || e.text == "none") &&
+        !locals.count(e.text) && !names.count(e.text)) return;
     if (e.kind == ExprKind::Ident || e.kind == ExprKind::Assign) {
       if (!locals.count(e.text) && !(callee && builtin(e.text) && !names.count(e.text))) {
         Symbol s = lookup(e.text, e.line, callee ? DiagCode::UnknownFunction : DiagCode::UnknownName);
@@ -122,7 +125,7 @@ struct Resolver {
       expr(e.children[0], locals);
       for (size_t i = 0; i < e.matchArms.size(); ++i) {
         auto &arm = e.matchArms[i];
-        if (!arm.isOtherwise)
+        if (!arm.isOtherwise && !(arm.enumName == "Option" && !names.count(arm.enumName)))
           arm.enumName = lookup(arm.enumName, arm.line, DiagCode::UnknownTypeName).name;
         auto inner = locals;
         inner.insert(arm.binders.begin(), arm.binders.end());
@@ -174,7 +177,7 @@ struct Loader {
   Names packages;
   size_t nextId = 0;
 
-  Names expandImports(const fs::path &file, bool packageEntry = false) {
+  Names expandImports(const fs::path &file, bool packageEntry = false, bool executableEntry = false) {
     std::error_code ec;
     const fs::path canon = fs::weakly_canonical(file, ec);
     if (ec) throw ThesisError("无法解析导入路径: " + file.string());
@@ -202,6 +205,7 @@ struct Loader {
       const Symbol s{packageEntry && exported ? name : prefix + name, d.kind, moduleId};
       bind(visible, name, s, d.line(), file.string());
       own.emplace(name, s);
+      if (executableEntry && d.kind == Decl::Fn && name == "main") program.entryFunction = s.name;
       if (exported) exports.emplace(name, s);
     }
     for (const auto &d : self.program.decls) {
@@ -265,7 +269,7 @@ struct Loader {
 Compiled loadImports(const std::vector<fs::path> &entries, const fs::path &entry) {
   Loader loader;
   for (const auto &file : entries) {
-    Names exports = loader.expandImports(file, true);
+    Names exports = loader.expandImports(file, true, file == entry);
     for (const auto &s : exports) bind(loader.packages, s.first, s.second, 1, file.string());
   }
   Compiled result;

@@ -630,9 +630,7 @@ void Emitter::collectFunctions() {
 /* ==================================================================== */
 
 llvm::Value *Emitter::emitExpr(const Expr &e) {
-  if (e.ty.kind == Ty::Option && (e.resultTag == 2 || e.resultTag == -2 ||
-      (e.kind == ExprKind::Ident && (e.text == "None" || e.text == "none")) ||
-      (e.kind == ExprKind::Field && e.childAt(0).text == "Option" && e.text == "None"))) {
+  if (e.ty.kind == Ty::Option && (e.resultTag == 2 || e.resultTag == -2)) {
     llvm::Value *value = llvm::Constant::getNullValue(llvmType(e.ty));
     if (e.resultTag == 2) {
       llvm::Value *payload = emitExpr(e.argAt(0));
@@ -883,9 +881,8 @@ llvm::Value *Emitter::emitList(const Expr &e) {
   if (n > 0) {
     llvm::Function *alloc = mod_.getFunction("thesis_list_allocate");
     if (alloc == nullptr) bug("运行时还没有发 thesis_list_allocate");
-    const uint64_t elemSize = mod_.getDataLayout().getTypeAllocSize(elemTy);
-    buffer = builder_.CreateCall(
-        alloc, {count, llvm::ConstantInt::get(i64_, elemSize)}, "list.buf");
+    llvm::Constant *elemSize = llvm::ConstantExpr::getSizeOf(elemTy);
+    buffer = builder_.CreateCall(alloc, {count, elemSize}, "list.buf");
     // `[a, b, c]` 发一次 malloc,再逐元素 store。
     llvm::Value *ptr = buffer;
     for (size_t i = 0; i < n; ++i) {
@@ -1323,6 +1320,24 @@ llvm::Value *Emitter::emitFunctionCall(const Expr &e, llvm::Function *fn) {
     }
   }
   for (size_t i = 0; i < e.argCount(); ++i) args.push_back(emitExpr(e.argAt(i)));
+  if (decl && args.size() < decl->params.size()) {
+    pushScope();
+    scope_.clear();
+    slots_.clear();
+    slotTy_.clear();
+    writable_.clear();
+    const auto &params = typed_.fnParams.at(functionIndex(decl->name));
+    for (size_t i = 0; i < decl->params.size(); ++i) {
+      const Param &param = decl->params[i];
+      if (i >= args.size()) {
+        if (!param.hasDefault) bug("缺少必填参数 " + param.name);
+        args.push_back(emitExpr(param.defaultExpr));
+      }
+      scope_[param.name] = args[i];
+      slotTy_[param.name] = params[i];
+    }
+    popScope();
+  }
   if (fn->getFunctionType()->getNumParams() != args.size()) {
     bug("调用 " + e.callee().text + " 的实参个数和签名不一致");
   }
@@ -1385,9 +1400,8 @@ llvm::Value *Emitter::emitBuiltin(const Expr &e, const std::string &name) {
     llvm::Value *data = builder_.CreateExtractValue(list, 1, "list.data");
     llvm::Value *newCount = builder_.CreateAdd(count, llvm::ConstantInt::get(i64_, 1), "list.n");
     llvm::Function *alloc = mod_.getFunction("thesis_list_allocate");
-    const uint64_t elemSize = mod_.getDataLayout().getTypeAllocSize(elemTy);
-    llvm::Value *buffer = builder_.CreateCall(
-        alloc, {newCount, llvm::ConstantInt::get(i64_, elemSize)}, "list.buf");
+    llvm::Constant *elemSize = llvm::ConstantExpr::getSizeOf(elemTy);
+    llvm::Value *buffer = builder_.CreateCall(alloc, {newCount, elemSize}, "list.buf");
     // 逐元素拷过去。这是 O(n),因为列表是连续的裸缓冲区 —— 换成 vector 的
     // 摊还 O(1) 需要「容量」这个概念,而列表的表示已经定为 `{ 个数, 指针 }`。
     llvm::Value *countIsZero = builder_.CreateICmpEQ(count, llvm::ConstantInt::get(i64_, 0));
@@ -1582,9 +1596,7 @@ void Emitter::emitWhile(const Expr &e) {
   builder_.CreateBr(cond);
   builder_.SetInsertPoint(cond);
   llvm::Value *test = emitExpr(e.childAt(0));
-  // 条件求值可能自己开块(短路 and/or),插入点因此不在 `cond` 上 ——
-  // 必须重新钉一次,否则 CreateCondBr 会把分支写进那个 join 块。
-  builder_.SetInsertPoint(cond);
+  // Short-circuit and propagation expressions leave the builder at their CFG exit.
   builder_.CreateCondBr(test, body, after);
 
   pushScope();
@@ -2005,7 +2017,11 @@ void Emitter::emitCFunctions() {
   llvm::IRBuilderBase::InsertPointGuard guard(builder_);
   builder_.SetInsertPoint(entry);
   llvm::Function *target = mod_.getFunction("__thesis_test");
-  if (target == nullptr) target = mod_.getFunction("thesis_main");
+  if (target == nullptr) {
+    const std::string name = program_.entryFunction.empty() ? "main" : program_.entryFunction;
+    auto entry = fns_.find(name);
+    if (entry != fns_.end()) target = entry->second;
+  }
   if (target != nullptr) {
     builder_.CreateCall(target, {});
   }
@@ -2020,8 +2036,7 @@ void Emitter::emitGlobalConsts() {
         llvm::Constant *payload = e.ty.element->isUnit() ? llvm::ConstantInt::get(i8_, 0) : constant(e.argAt(0));
         return llvm::ConstantStruct::get(type, {llvm::ConstantInt::get(i8_, 1), payload});
       }
-      if (e.resultTag == -2 || (e.kind == ExprKind::Ident && (e.text == "none" || e.text == "None")) ||
-          (e.kind == ExprKind::Field && e.childAt(0).text == "Option" && e.text == "None"))
+      if (e.resultTag == -2)
         return llvm::Constant::getNullValue(type);
     }
     switch (e.kind) {
@@ -2031,6 +2046,29 @@ void Emitter::emitGlobalConsts() {
         return llvm::ConstantInt::get(i1_, e.boolValue ? 1 : 0);
       case ExprKind::Text:
         return llvm::cast<llvm::Constant>(stringConstant(e.text));
+      case ExprKind::Call: {
+        const Expr &callee = e.callee();
+        if (callee.kind != ExprKind::Field) break;
+        const auto &layout = layoutOf(callee.childAt(0).text);
+        auto *slot = llvm::cast<llvm::StructType>(slotType(callee.childAt(0).text));
+        std::vector<llvm::Constant *> payload;
+        for (llvm::Type *field : slot->elements()) payload.push_back(llvm::Constant::getNullValue(field));
+        payload[0] = llvm::ConstantInt::get(i64_, layout.tags.at(callee.text));
+        for (size_t i = 0; i < e.argCount(); ++i) {
+          llvm::Constant *value = constant(e.argAt(i));
+          if (i + 1 >= payload.size() || value->getType() != slot->getElementType(i + 1))
+            throw ThesisError("顶层 const 的变体负载与枚举布局不兼容")
+                .withCode(DiagCode::ArgTypeMismatch).withFile(program_.file).at(e.line, 1);
+          payload[i + 1] = value;
+        }
+        return llvm::ConstantStruct::get(layout.type, {
+            llvm::ConstantInt::get(i64_, layout.tags.at(callee.text)),
+            llvm::ConstantStruct::get(slot, payload)});
+      }
+      case ExprKind::Proj: {
+        llvm::Constant *base = constant(e.childAt(0));
+        return base->getAggregateElement(1u)->getAggregateElement(static_cast<unsigned>(e.intValue) + 1);
+      }
       case ExprKind::Field: {
         const auto &layout = layoutOf(e.childAt(0).text);
         return llvm::ConstantStruct::get(layout.type, {llvm::ConstantInt::get(i64_, layout.tags.at(e.text)),
@@ -2095,7 +2133,7 @@ void Emitter::emitGlobalConsts() {
     llvm::Constant *c = constant(d.co.value);
     auto *gv = new llvm::GlobalVariable(mod_, t, true, llvm::GlobalValue::InternalLinkage,
                                         c, d.co.name);
-    gv->setAlignment(llvm::Align(mod_.getDataLayout().getTypeAllocSize(t)));
+    gv->setAlignment(mod_.getDataLayout().getABITypeAlign(t));
     globals_[d.co.name] = gv;
   }
 }

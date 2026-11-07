@@ -133,8 +133,8 @@ struct Expr {
   /// 类型推断的结果;未推断时为 Unit 且 `hasTy == false`。
   Ty ty;
   bool hasTy = false;
-  /// Call 节点专用:`Ok(...)` / `Err(...)` 是同一个 Result 类型的两个分支,
-  /// 类型本身说明不了是哪一支,所以标签单独记。0 = 不知道,1 = Ok,-1 = Err。
+  /// 构造器标记:`Ok(...)` / `Err(...)` 是 Result 的两个分支,
+  /// 0 = 普通节点,1 = Ok,-1 = Err,2 = Some,-2 = None（含标识符形式）。
   int resultTag = 0;
 
   /// Closure 节点专用:参数表和捕获列表。
@@ -405,6 +405,8 @@ struct Decl {
 struct Program {
   std::vector<Decl> decls;
   std::string file;
+  // Resolved executable entry identity; independent of whether main is exported.
+  std::string entryFunction;
 
   /// 这个文件导入的模块,已经**展开**进 `decls` 之后剩下的一份索引:
   /// 模块名 → 那个模块 `decls` 的区间。导入之后名字在顶层是平的

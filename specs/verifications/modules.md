@@ -17,5 +17,6 @@ Baseline: 43f9b13. Scope: pub/import semantics in the fixed thesis-finish-module
 - PASS clarity: namespace resolution is isolated in one loader; local bindings are never renamed by text substitution.
 - Existing functions exceed the skill's suggested 20-line heuristic: retained cohesive AST traversal and loader rather than introducing unrequested abstractions. No repository CONVENTIONS.md or epic gate exists.
 
-## Known baseline issue
-A missing default argument passes frontend checking but fails native emission with an argument/signature mismatch. Observed with an aliased function taking a defaulted Int parameter; no namespace dependency causes it. Module regressions pass the argument explicitly. Default-argument lowering is outside this change.
+## Subsequent integration
+
+The integration regression suite now covers omitted default arguments, declaration-scope defaults, private main entry identity, global aggregate projection and Option/module/formatter interactions. The earlier default-argument lowering gap is fixed in the integration patch. See FINISH-INTEGRATION.md for final test evidence.

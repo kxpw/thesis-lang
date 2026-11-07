@@ -473,13 +473,17 @@ void implCheckFn(Impl &impl, FnDecl &f) {
   Scope scope = impl.globals;
   for (Param &p : f.params) scope[p.name] = impl.resolve(p.ty);
   // 默认值也要推断:发射时在调用点补默认值,得知道它是什么类型。
+  Scope defaultScope = impl.globals;
   for (Param &p : f.params) {
+    const Ty parameterType = impl.resolve(p.ty);
     if (p.hasDefault) {
-      const Ty expected = impl.resolve(p.ty);
-      const Ty actual = implInfer(impl, p.defaultExpr, scope, &expected);
+      const Ty expected = parameterType;
+      const Ty actual = implInfer(impl, p.defaultExpr, defaultScope, &expected);
       if (!resultCompatible(actual, expected)) throw impl.err(DiagCode::ArgTypeMismatch, "默认参数类型不相容", p.line);
       requireKnown(impl, p.defaultExpr);
+      checkPropagation(impl, Ty(), p.line);
     }
+    defaultScope[p.name] = parameterType;
   }
 
   // example 的期望值(右边)也要推
@@ -698,10 +702,14 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
       break;
     }
     case ExprKind::Ident: {
-      if (e.text == "none" || e.text == "None") { result = Ty::none(); break; }
       auto it = scope.find(e.text);
       if (it != scope.end()) {
         result = it->second;
+        break;
+      }
+      if ((e.text == "none" || e.text == "None") && !impl.fnSig.count(e.text)) {
+        e.resultTag = -2;
+        result = Ty::none();
         break;
       }
       auto fn = impl.fnSig.find(e.text);
@@ -843,9 +851,12 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
     case ExprKind::Call: {
       const Expr &callee = e.callee();
       const size_t argc = e.argCount();
-      const bool optionPath = callee.kind == ExprKind::Field && callee.childAt(0).text == "Option";
-      const bool some = (callee.kind == ExprKind::Ident && callee.text == "Some") || (optionPath && callee.text == "Some");
-      const bool none = (callee.kind == ExprKind::Ident && (callee.text == "None" || callee.text == "none")) || (optionPath && callee.text == "None");
+      const bool optionPath = callee.kind == ExprKind::Field &&
+          callee.childAt(0).text == "Option" && !impl.enumNames.count("Option");
+      const bool builtinName = callee.kind == ExprKind::Ident &&
+          !scope.count(callee.text) && !impl.fnSig.count(callee.text);
+      const bool some = (builtinName && callee.text == "Some") || (optionPath && callee.text == "Some");
+      const bool none = (builtinName && (callee.text == "None" || callee.text == "none")) || (optionPath && callee.text == "None");
       if (some || none) {
         if (argc != (some ? 1u : 0u)) throw impl.err(DiagCode::WrongArgCount, "Option 构造器参数个数不正确", e.line);
         e.resultTag = some ? 2 : -2;
@@ -974,13 +985,15 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
         if (name == "len") { result = Ty(Ty::Int); break; }
         if (name == "list_get" && implInfer(impl, e.argAt(1), scope).kind != Ty::Int)
           throw impl.err(DiagCode::ArgTypeMismatch, "列表下标需要 Int", e.line);
-        Ty value = implInfer(impl, e.argAt(expected - 1), scope);
+        const Ty *element = !list.elementUnknown && list.element ? list.element.get() : nullptr;
+        Ty value = implInfer(impl, e.argAt(expected - 1), scope, element);
         if (value.isUnit())
           throw impl.err(DiagCode::ArgTypeMismatch, "列表操作需要有值的元素", e.line);
         if (!list.elementUnknown && list.element && !resultCompatible(value, *list.element))
           throw impl.err(DiagCode::ArgTypeMismatch, "列表元素类型不匹配", e.line);
         // Resolve [] from its fallback/appended value for safe element loads.
         if (list.elementUnknown) e.argAt(0).ty = Ty::list(value);
+        if (element) value = *element;
         result = name == "list_get" ? value : Ty::list(value);
         break;
       }
@@ -1046,6 +1059,12 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
                            std::to_string(argc) + " 个",
                        e.line);
       }
+      const FnDecl *declaration = nullptr;
+      for (const Decl &d : impl.program.decls)
+        if (d.kind == Decl::Fn && d.fn.name == name) { declaration = &d.fn; break; }
+      if (declaration) for (size_t i = argc; i < params.size(); ++i)
+        if (!declaration->params[i].hasDefault)
+          throw impl.err(DiagCode::WrongArgCount, name + " 缺少必填参数 " + declaration->params[i].name, e.line);
       for (size_t i = 0; i < argc; ++i) {
         const Ty &pt = params[i];
         const Ty at = implInfer(impl, e.argAt(i), scope, &pt);
@@ -1066,7 +1085,11 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
         throw impl.err(DiagCode::VariantPathExpected, "只有 枚举.变体 这种写法合法", e.line);
       }
       const std::string &enumName = target.text;
-      if (enumName == "Option" && e.text == "None") { result = Ty::none(); break; }
+      if (enumName == "Option" && e.text == "None" && !impl.enumNames.count(enumName)) {
+        e.resultTag = -2;
+        result = Ty::none();
+        break;
+      }
       if (!impl.enumNames.count(enumName)) {
         throw impl.err(DiagCode::UnknownTypeName, "没有定义的类型名 " + enumName, e.line);
       }

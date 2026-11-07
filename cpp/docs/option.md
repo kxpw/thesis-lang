@@ -28,3 +28,5 @@ Option equality is not implemented; use match. Option example output supports Un
 Global Option constants support None, Some with supported constant payloads, and references to earlier constants. Nonempty global lists and other unsupported constant expressions produce a compile diagnostic; initialize them in a function instead.
 
 `examples/option.ths` covers payload types, None inference, global and nested captures, both propagation families, nested expressions and skipped effects.
+
+Constructor spellings are not reserved identifiers. Local parameters and closures named Some, None or none take precedence; a user enum named Option follows ordinary enum resolution. The emitter consumes explicit constructor markers rather than guessing from identifier text. Known List<Option<T>> element types provide context for list_get fallbacks and list_append values, including None.
