@@ -119,6 +119,12 @@ void test_command_runs_every_example() {
   // 这里只剩一个光秃秃的 0 —— 「Result 是独立类型」正是从这一行看出来的。
   if (!contains(r.stdoutText, "ok    half(3) => Err(0)"))
     report("stdout 缺少 half(3):\n" + r.stdoutText);
+  // 列表基础能力走正式 examples 回归，不扩充 golden fixture 契约。
+  if (!contains(r.stdoutText, "ok    sum_items([2, 3, 5]) => 10")) report("stdout:\n" + r.stdoutText);
+  if (!contains(r.stdoutText, "ok    sum_items([]) => 0")) report("stdout:\n" + r.stdoutText);
+  if (!contains(r.stdoutText, "ok    lists() => 43")) report("stdout:\n" + r.stdoutText);
+  if (!contains(r.stdoutText, "ok    empty_list() => 7")) report("stdout:\n" + r.stdoutText);
+  if (!contains(r.stdoutText, "ok    list_boundaries() => true")) report("stdout:\n" + r.stdoutText);
   // 带字段的变体能一路走到代码生成:构造、传参、按编号比较。
   if (!contains(r.stdoutText, "ok    describe(Request.Stop) => \"stop\""))
     report("stdout 缺少 describe(Request.Stop):\n" + r.stdoutText);

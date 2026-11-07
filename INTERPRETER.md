@@ -119,7 +119,7 @@ example   := 'example' expr '=>' expr NEWLINE
 stmt      := binding NEWLINE | assign NEWLINE | loop
 loop      := whileStmt | forStmt | 'break' NEWLINE | 'continue' NEWLINE
 whileStmt := 'while' expr NEWLINE INDENT stmt* DEDENT
-forStmt   := 'for' IDENT 'in' expr '..' expr NEWLINE INDENT stmt* DEDENT
+forStmt   := 'for' IDENT 'in' expr ('..' expr)? NEWLINE INDENT stmt* DEDENT
 binding   := ('let' | 'const') IDENT (':' type)? '=' expr
 assign    := IDENT '=' expr
 clause    := 'when' expr '→' expr NEWLINE
@@ -463,7 +463,7 @@ Rust 那边得靠 `llvm-sys` / `inkwell` 这类绑定贴着一份特定版本走
 | 6 | ~~模块与导入~~ | 已完成（v0.4）：`import lib/math` 读同目录的 `lib/math.ths`，声明扁平合并；`(a, b)` 挑名字、`as m` 起别名；环报 `T0443`、名字不存在报 `T0441`、文件不存在报 `T0440` |
 | 6.5 | 模块的下一步 | 可见性（`pub`）、向上引用（`../`）、同名冲突除了报错还有没有出路——见 LANGUAGE.md §9 |
 | 6.5 | ~~循环~~ | 已完成（v0.6）：函数体变成「先语句、后分支表」；`while` 条件必须是 `Bool`（`T0448`），`for i in a..b` 两端必须是 `Int`（`T0449`）且**起点含、终点不含**；`break` / `continue` 只管最近一层，`break` 不带值，写在循环外报 `T0447`；循环当值用报 `T0446`。体是新作用域，体里的 `let` 发成 `Bind` 而不是 `Assign`。做法见 §2.4，取舍见 [cpp/docs/loop-design.md](cpp/docs/loop-design.md) |
-| 7 | 列表还不完整 | 现在只有字面量、传参、返回。下标、长度、`for` 遍历都不支持；加下标要先回答越界怎么表示 |
+| 7 | ~~列表基础操作与遍历~~ | 已完成：`len`、安全索引 `list_get`、不可变追加 `list_append`，以及 `for item in items`；越界、负索引和空列表通过 fallback 安全返回。列表元素必须同构，缓冲区只分配不回收（见 `memory-design.md`） |
 | 8 | 优化 | 链接性已经改对了（用户函数发成 `internal`，模块里只有 C 的 `main` 是外部符号），40 函数的样本从优化后 83 条指令降到 2 条；剩下的两处不在管线里：`Text` 和列表缓冲区都只 `malloc` 不回收（回收方案见 [memory-design.md](memory-design.md)）；`run` 每次要 spawn 一次 `clang`，实测约 0.46 s 固定开销 |
 | 8.5 | 编译时间预算 | **待落地**：把「`test` 一个 40 函数的样本 < 0.5 s（含 `clang`）」写进 CI 并在超预算时报错。理由：Rust 2024 调查把编译慢列为限制生产力的首要因素，而这一类问题只会以渗漏的方式恶化，必须钉成数字。取舍与证据见 [design-rulings.md](design-rulings.md) §3 |
 | 8.6 | 诊断引用 `intent` | **待落地**：LANGUAGE.md §6 已承诺「诊断信息引用 `intent`」，实现里还没有。先做 `T0431`（match 漏支）与 `T0406`（when 非 Bool）两处作为样板，这是 thesis 独有原料的第一次兑现，见 [design-rulings.md](design-rulings.md) §5 |

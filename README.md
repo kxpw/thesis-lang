@@ -111,10 +111,9 @@ fn shout(name: Text) -> List<Text>
 列表字面量 `[1, 2, 3]` 与 `List<T>` / `import`（同目录、路径字面量、声明扁平合并）/
 `while` / `for … in` / `break` / `continue` / 基本表达式 / 内置 `println`。
 
-集合支持：`List<T>` 的 `len` / `list_get` / `list_append`，以及 `Map`、`Set`、栈、队列、双端队列、链表、有序搜索树、有向图的构造与基本操作，详见 [集合 API](cpp/docs/collections.md) 和 [可运行样例](examples/collections.ths)。
+集合支持：`List<T>` 的 `len` / `list_get` / `list_append` 与 [`for item in items` 遍历](examples/for_list.ths)，以及 `Map`、`Set`、栈、队列、双端队列、链表、有序搜索树、有向图的构造与基本操作，详见 [集合 API](cpp/docs/collections.md) 和 [可运行样例](examples/collections.ths)。
 
-还不支持：列表的 `for in` 遍历；
-模块的可见性与向上引用；`match` 里写条件支。完整清单和顺序见 [INTERPRETER.md](INTERPRETER.md) §5。
+还不支持：模块的可见性与向上引用；`match` 里写条件支。完整清单和顺序见 [INTERPRETER.md](INTERPRETER.md) §5。
 
 ## 实现
 

@@ -32,11 +32,11 @@
 
 ## 操作
 
-所有集合以及 List 使用 `len(collection)` 查询大小。以下修改操作返回 `Unit`。
+所有集合以及 List 使用 `len(collection)` 查询大小。`list_append` 返回新列表；其余修改操作返回 `Unit`。
 
 | 类型 | 操作 |
 | --- | --- |
-| List | `list_get(xs, index, fallback)`，`list_append(xs, value)` |
+| List | `len(xs)`，`list_get(xs, index, fallback)`，`list_append(xs, value)` |
 | Map | `map_put(m, key, value)`，`map_get(m, key, fallback)`，`map_contains(m, key)`，`map_remove(m, key)` |
 | Set | `set_add(s, value)`，`set_contains(s, value)`，`set_remove(s, value)` |
 | Stack | `stack_push(s, value)`，`stack_pop(s, fallback)`，`stack_get(s, index, fallback)`，`stack_contains(s, value)` |
@@ -54,4 +54,6 @@ Deque/LinkedList 的 `_push` 和 `_pop` 是尾部操作的别名。
 
 List 索引 O(1)，追加 O(n)。Map、Set、Tree 查找和修改 O(log n)。栈和双端队列常规端点操作为摊销 O(1)，链表端点操作 O(1)；链表按索引读取、Tree 排序索引读取为 O(n)。图邻接表使用有序容器；删除顶点需扫描其他顶点以清理入边。
 
-这些是第一版基础集合，不包含迭代器、List 的 `for in`、树的父子节点 API、图遍历/最短路、集合深比较或直接 println。请通过 `len`、`contains`、`get` 和业务函数返回的标量观察结果。完整可运行样例见 `examples/collections.ths`。
+List 已支持 `for item in items` 按顺序遍历，元素类型必须已知；有类型的空列表不执行循环体。可运行样例见 [for_list.ths](../../examples/for_list.ths)。
+
+这些是第一版基础集合，不包含通用迭代器、其他集合的 `for in`、树的父子节点 API、图遍历/最短路、集合深比较或直接 println。请通过 `len`、`contains`、`get` 和业务函数返回的标量观察结果。完整可运行样例见 `examples/collections.ths`。

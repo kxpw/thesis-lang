@@ -336,15 +336,17 @@ fn total(a: Int, b: Int) -> Int
 括号不配对（`(` 没关）报 `T0109` `UnclosedParen`，而不是在文件末尾给一句看不懂的
 「应该是 NEWLINE」。
 
-**列表：`[1, 2, 3]`。** 元素必须同构：
+**列表：`[1, 2, 3]`。** 元素必须同构；`len` 读取长度，`list_get(xs, index, fallback)` 对负数或越界索引返回 fallback，`list_append(xs, value)` 返回新列表且不改变原列表。列表也可以用 `for item in items` 按顺序遍历：
 
 ```thesis
-fn twice(n: Int) -> List<Int>
-
-  intent "造一个固定长度的小列表。"
-  example twice(3) => [3, 3]
-
-  otherwise → [n, n]
+fn sum_items(xs: List<Int>) -> Int
+  intent "遍历列表并累加元素。"
+  example sum_items([2, 3, 5]) => 10
+  example sum_items([]) => 0
+  let total = 0
+  for item in xs
+    total = total + item
+  otherwise → total
 ```
 
 - 元素类型由**第一个元素**定下来，后面的每个都得相容，否则 `T0436`
@@ -485,6 +487,7 @@ fn sum_range(n: Int) -> Int
 - **`while` 的条件必须是 `Bool`**（`T0448`）。数字不做真值：`while n` 是类型错，不是「非零即真」。
 - **`for 名字 in 起点..终点`** 的两端必须是 `Int`（`T0449`）。**起点含、终点不含**：`for i in 0..n` 走 `0 … n-1`，和常见语言的 `0 ≤ i < n` 一致。
 - 起点和终点**在进循环前只求值一次**：在体里改 `n` 不会让循环多走一轮。
+- **`for item in items`** 按列表顺序遍历，元素类型必须已知；空列表参数不执行循环体，裸 `for item in []` 无法推断元素类型。
 - 循环体是一层新的作用域：体里 `let` 的名字出了这一层就消失，每轮重新绑定。
 - **循环变量不可赋值**：改它不会让循环多走一轮，只会让体里的下标和实际位置对不上。要跟着变就另起一个 `let` 下标。
 
