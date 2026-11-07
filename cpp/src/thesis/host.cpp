@@ -581,29 +581,21 @@ bool spawnHost(const std::string &exePath, std::string &err) {
 #endif
 }
 
-/// 等宿主的地址出现(Windows 上是管道就绪,Unix 上是 socket 文件出现)。
-bool waitForHost(long pid, int millis) {
+/// 等宿主的地址出现:反复尝试连,连上就成功。
+///
+/// 这里不能「探测文件是否存在」了事:Windows 上管道只有 ConnectNamedPipe
+/// 之后才存在,而 POSIX 上 socket 文件先出现、listen 可能还差一拍。
+/// 统一做法就是真连一次——连上即就绪,顺带把连接交给调用方。
+bool waitForHost(long pid, int millis, Channel &ch) {
+  for (int waited = 0; waited < millis; waited += 5) {
+    if (connectHost(pid, ch)) return true;
 #ifdef _WIN32
-  const std::string name = hostAddressFor(pid);
-  for (int waited = 0; waited < millis; waited += 5) {
-    HANDLE h = CreateFileA(name.c_str(), GENERIC_READ | GENERIC_WRITE,
-                           FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
-                           FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == nullptr) {
-      CloseHandle(h);
-      return true;
-    }
     Sleep(5);
-  }
-  return false;
 #else
-  const std::string path = hostAddressFor(pid);
-  for (int waited = 0; waited < millis; waited += 5) {
-    if (std::filesystem::exists(path)) return true;
     ::usleep(5000);
+#endif
   }
   return false;
-#endif
 }
 
 std::string selfPath() {
@@ -667,10 +659,9 @@ JitRunResult runInHost(const std::string &exePathHint, llvm::Module &module) {
       result.code = 1;
       return result;
     }
-    // 宿主起来要一点时间(LLVM 目标初始化)。给它一秒,足够;
-    // 起不来就明确报「连不上」,而不是无限等。
-    (void)waitForHost(selfPid(), 1500);
-    if (!connectHost(selfPid(), ch)) {
+    // 宿主起来要一点时间(LLVM 目标初始化 + 建管道实例)。给它一秒半,
+    // 连上就把连接直接拿走——不再连第二次。
+    if (!waitForHost(selfPid(), 1500, ch)) {
       result.error = "JIT 宿主没有在规定时间里连上";
       result.code = 1;
       return result;
