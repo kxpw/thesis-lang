@@ -64,9 +64,17 @@ in `src/thesis/iterators.h`, parsed on demand and specialized by the existing
 `generics_impl.inc` kernel. They share its cache, canonical type identities,
 constraint-check hook and instance/depth limits. `iter` and the internal
 `_iterator_next`/`_iterator_collect` operations are typed compiler primitives.
-The public combinator names are reserved when this library is used. Module
-aliases can pass and return `Iterator<T>` through user generic functions.
-No traits, remote packages, concurrency or automatic JIT mode are added.
+User declarations keep their names when they overlap a combinator name.
+The compiler gives the corresponding library helper an internal name and
+rewrites library dependencies to that helper. A user `next` or `collect`
+cannot replace the operation called inside `map`, `filter` or `fold`.
+Combinators work inside impl bodies and examples, ordinary functions,
+default arguments and modules. Module aliases can pass and return
+`Iterator<T>` through constrained generic functions. A callback can call a
+constrained generic, for example `|x: Int| → measured(x)`. Named functions
+are not first-class values; wrap a generic call in an explicitly typed closure.
+See [static traits](traits.md) and `examples/phase3.ths` for the integrated API.
+No remote packages, concurrency or automatic JIT mode are added.
 
 The implementation favors a small correctness-first slice: each `iter` copies
 its input; map/filter currently build Lists with immutable `list_append` and

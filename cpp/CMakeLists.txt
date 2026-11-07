@@ -109,6 +109,9 @@ target_link_libraries(unit_tests PRIVATE thesis_lib)
 
 # 这两个是「跑真可执行文件」的集成测试,只需要工具层(找 clang、起子进程),
 # 但共用 thesis_lib 里的实现,免得平台代码写两遍。
+add_executable(phase3_tests tests/phase3.cpp)
+target_link_libraries(phase3_tests PRIVATE thesis_lib)
+
 add_executable(iterator_tests tests/iterators.cpp)
 target_link_libraries(iterator_tests PRIVATE thesis_lib)
 
@@ -128,6 +131,7 @@ add_executable(formatter_tests tests/formatter.cpp)
 target_link_libraries(formatter_tests PRIVATE thesis_lib)
 
 enable_testing()
+add_test(NAME phase3 COMMAND phase3_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME iterators COMMAND iterator_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME generics COMMAND generic_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME formatter COMMAND formatter_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})

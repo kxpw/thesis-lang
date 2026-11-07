@@ -1684,20 +1684,38 @@ Typed thesis::inferTypes(Program &program, bool requireExhaustive, const Constra
     }
     for (const auto &c : e.children) usesIterator(c);
   };
+  const auto usesFunction = [&](const FnDecl &f) {
+    for (const auto &p : f.params) if (p.hasDefault) usesIterator(p.defaultExpr);
+    for (const auto &ex : f.examples) { usesIterator(ex.call); usesIterator(ex.expected); }
+    for (const auto &s : f.prelude) usesIterator(s.expr);
+    for (const auto &c : f.clauses) { usesIterator(c.cond); usesIterator(c.body); }
+  };
   for (const auto &d : program.decls) {
     if (d.kind == Decl::Const) usesIterator(d.co.value);
-    if (d.kind != Decl::Fn) continue;
-    for (const auto &p : d.fn.params) if (p.hasDefault) usesIterator(p.defaultExpr);
-    for (const auto &ex : d.fn.examples) { usesIterator(ex.call); usesIterator(ex.expected); }
-    for (const auto &s : d.fn.prelude) usesIterator(s.expr);
-    for (const auto &c : d.fn.clauses) { usesIterator(c.cond); usesIterator(c.body); }
+    if (d.kind == Decl::Fn) usesFunction(d.fn);
+    if (d.kind == Decl::Implementation)
+      for (const auto &method : d.implementation.methods) usesFunction(method);
   }
   if (needed && !installed) {
     auto library = parse(iteratorLibrary(), "<iterator>");
-    for (auto &d : library.decls) {
+    std::map<std::string, std::string> names;
+    for (const auto &d : library.decls) {
+      names[d.fn.name] = d.fn.name;
       for (const auto &existing : program.decls)
-        if (existing.name() == d.name()) throw ThesisError("reserved iterator function: " + d.name());
+        if (existing.name() == d.fn.name) names[d.fn.name] = "$iterator$" + d.fn.name;
+    }
+    std::function<void(Expr &)> rename = [&](Expr &e) {
+      if (e.kind == ExprKind::Call && e.callee().kind == ExprKind::Ident) {
+        auto it = names.find(e.callee().text);
+        if (it != names.end()) e.callee().text = it->second;
+      }
+      for (auto &child : e.children) rename(child);
+    };
+    for (auto &d : library.decls) {
       d.fn.canonicalIdentity = "thesis.iterator." + d.fn.name;
+      d.fn.name = names.at(d.fn.name);
+      for (auto &s : d.fn.prelude) rename(s.expr);
+      for (auto &c : d.fn.clauses) { rename(c.cond); rename(c.body); }
       program.decls.push_back(std::move(d));
     }
   }

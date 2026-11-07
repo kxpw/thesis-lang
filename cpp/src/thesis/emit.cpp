@@ -135,7 +135,6 @@ class Emitter {
   Ty resolveTypeRef(const TypeRef &t);
   /// 合成一个 `Ident` 节点,给「捕获可写名字时重新读一次栈槽」这类场合用。
   static Expr makeIdent(const std::string &name, size_t line);
-  llvm::Type *payloadType(const std::vector<Ty> &fields);
   const EnumLayout &layoutOf(const std::string &enumName);
   /// 一个 `{ i64 tag, 负载 }` 里负载槽的类型。
   llvm::Type *slotType(const std::string &enumName);
@@ -228,8 +227,6 @@ class Emitter {
   /// 否则模块里会出现两个同名 thunk。
   std::map<const Expr *, llvm::Function *> thunks_;
   std::map<std::string, llvm::Function *> runtimeFns_;
-  std::map<std::pair<std::string, std::string>, llvm::StructType *> payloadCache_;
-  std::map<std::string, llvm::StructType *> resultCache_;
   std::map<std::string, llvm::Type *> slotCache_;
   std::map<std::string, llvm::GlobalVariable *> stringPool_;
 
@@ -276,21 +273,6 @@ std::string Emitter::nextLabel(const std::string &base) {
 /* ==================================================================== */
 /* 类型                                                                */
 /* ==================================================================== */
-
-llvm::Type *Emitter::payloadType(const std::vector<Ty> &fields) {
-  // 同构的负载共用同一个 StructType —— `StructType::get` 是 uniqued 的,
-  // 这里不用自己维护名字。
-  std::string key;
-  for (const Ty &f : fields) key += std::string(f.llvmName()) + ",";
-  auto it = payloadCache_.find({key, ""});
-  if (it != payloadCache_.end()) return it->second;
-  std::vector<llvm::Type *> parts;
-  parts.push_back(i64_);
-  for (const Ty &f : fields) parts.push_back(llvmType(f));
-  llvm::StructType *st = llvm::StructType::get(ctx_, parts);
-  payloadCache_.emplace(std::make_pair(key, std::string()), st);
-  return st;
-}
 
 llvm::Type *Emitter::slotType(const std::string &enumName) {
   auto it = slotCache_.find(enumName);
@@ -417,12 +399,7 @@ llvm::Type *Emitter::resultSlotType(const Ty &t) {
 }
 
 llvm::StructType *Emitter::resultStruct(const Ty &t) {
-  const std::string key = t.llvmName();
-  auto it = resultCache_.find(key);
-  if (it != resultCache_.end()) return it->second;
-  llvm::StructType *st = llvm::StructType::get(ctx_, {i8_, resultSlotType(t)});
-  resultCache_[key] = st;
-  return st;
+  return llvm::StructType::get(ctx_, {i8_, resultSlotType(t)});
 }
 
 llvm::Value *Emitter::coerceSlot(llvm::Value *v, const Ty &from, const Ty &to) {

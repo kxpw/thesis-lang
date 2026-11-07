@@ -1,0 +1,25 @@
+trait Measure
+  fn measure(self: Self) -> Int
+
+impl Measure for Int
+  fn measure(self: Int) -> Int
+    intent "Measure an integer"
+    otherwise → self + 1
+
+fn measured<T: Measure>(x: T) -> Int
+  intent "Dispatch a statically constrained implementation"
+  otherwise → Measure.measure(x)
+
+fn pipeline<T: Measure>(xs: List<T>) -> Iterator<Int>
+  intent "Evaluate constrained callbacks before returning a snapshot"
+  otherwise → map(iter(xs), |x: T| → measured(x))
+
+fn total() -> Int
+  intent "Combine generic constraints and typed iterator operations"
+  example total() => 42
+  otherwise → fold(pipeline([20, 20]), 0, |acc: Int, x: Int| → acc + x)
+
+fn main() -> Int
+  intent "Run the integrated Phase 3 example"
+  println(total())
+  otherwise → 0

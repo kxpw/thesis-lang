@@ -97,5 +97,14 @@ build/bin/thesis.exe test ../examples/traits.ths
 ctest --test-dir build --output-on-failure
 ```
 
+Constrained generic functions also work inside typed iterator callbacks, for
+example `map(iter([41]), |x: Int| → measured(x))`. Concrete generic enum
+implementations retain their nominal identity and exact nested Option/List
+storage through these pipelines. Callbacks run eagerly; returned snapshots
+retain values rather than a producer stack environment. Module aliases,
+private helpers and default arguments use the same generic/trait checks.
+See [iterators](iterators.md), `examples/phase3.ths` and the `phase3` CTest
+target for the integrated contract.
+
 See `cpp/tests/generics.cpp`, `cpp/tests/modules.cpp`, and
 `examples/traits.ths` for executable positive and negative cases.

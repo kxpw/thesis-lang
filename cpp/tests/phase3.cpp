@@ -1,0 +1,324 @@
+// Cross-feature behavior through this clone's native compiler.
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <random>
+#include <stdexcept>
+#include <string>
+#include "thesis/run.h"
+#include "thesis/types.h"
+#include "thesis/source_format.h"
+#include "thesis/toolchain.h"
+
+int main(int argc, char **argv) {
+  if (argc != 2) return 2;
+  const auto dir = std::filesystem::temp_directory_path() /
+      ("thesis-phase3-" + std::to_string(std::random_device{}()));
+  if (!std::filesystem::create_directory(dir)) return 2;
+  int failures = 0, cases = 0;
+  const auto put = [&](const char *name, const std::string &source) {
+    std::ofstream out(dir / name, std::ios::binary);
+    out << source;
+    if (!out.good()) throw std::runtime_error("cannot write native fixture");
+  };
+  const auto test = [&](const char *name, const std::string &source,
+                        const std::string &expected, bool good = true) {
+    ++cases;
+    put("main.ths", source);
+    const auto r = thesis::captureProcess(argv[1], {good ? "test" : "check", (dir / "main.ths").string()});
+    if ((good ? r.code != 0 : r.code == 0) ||
+        (r.stdoutText + r.stderrText).find(expected) == std::string::npos) {
+      ++failures;
+      std::printf("FAIL %s (%d)\n%s%s\n", name, r.code, r.stdoutText.c_str(), r.stderrText.c_str());
+    }
+  };
+  const std::string trait = R"THS(trait Measure
+  fn measure(self: Self) -> Int
+impl Measure for Int
+  fn measure(self: Int) -> Int
+    intent "Measure an integer"
+    otherwise → self + 1
+fn measured<T: Measure>(x: T) -> Int
+  intent "Dispatch the constrained implementation"
+  otherwise → Measure.measure(x)
+)THS";
+  test("constrained generic callback pipeline", trait + R"THS(fn value() -> Int
+  intent "Invoke constrained generics inside typed callbacks"
+  example value() => 42
+  let xs = map(iter([20, 20]), |x: Int| → measured(x))
+  otherwise → fold(filter(xs, |x: Int| → measured::<Int>(x) == 22), 0, |a: Int, x: Int| → a + x)
+)THS", "value() => 42");
+  test("user next and iterator library coexist", trait + R"THS(fn next<T: Measure>(x: T) -> Option<Int>
+  intent "Keep an existing user function named next"
+  otherwise → Some(measured(x))
+fn value() -> Option<Int>
+  intent "Use a user next alongside map and collect"
+  example value() => Some(42)
+  let xs = collect(map(iter([40]), |x: Int| → measured(x)))
+  otherwise → next(list_get(xs, 0, 0))
+)THS", "Some(42)");
+  for (const std::string name : {"next", "collect", "map", "filter", "fold"}) {
+    test(("user generic collision " + name).c_str(),
+        "fn " + name + R"THS(<T>(x: T) -> T
+  intent "Keep the user declaration and isolate library dependencies"
+  otherwise → x
+fn value() -> Int
+  intent "Invoke the user generic while using iterator helpers"
+  example value() => 42
+)THS" + (name == "collect" ?
+        "  let it = map(iter([41]), |x: Int| → x + 1)\n  otherwise → " + name + "(42)\n" :
+        "  let xs = collect(iter([41]))\n  otherwise → " + name + "(list_get(xs, 0, 0) + 1)\n"), "value() => 42");
+  }
+  test("iterator use only inside impl", R"THS(trait Total
+  fn total(self: Self) -> Int
+impl Total for Int
+  fn total(self: Int) -> Int
+    intent "Load combinators from an implementation body"
+    example total(20) => 42
+    otherwise → fold(map(iter([self, self]), |x: Int| → x + 1), 0, |a: Int, x: Int| → a + x)
+fn value() -> Int
+  intent "Call a static implementation containing iterators"
+  example value() => 42
+  otherwise → Total.total(20)
+)THS", "value() => 42");
+  const std::string packet = R"THS(pub enum Packet<T>
+  Data(value: T)
+  Empty
+pub trait Read
+  fn read(self: Self) -> Text
+fn word(xs: List<Option<Text>>) -> Text
+  intent "Read an optional word"
+  otherwise → match list_get(xs, 0, None)
+    Option.Some(value) → value
+    Option.None → "none"
+impl Read for Packet<List<Option<Text>>>
+  fn read(self: Packet<List<Option<Text>>>) -> Text
+    intent "Read a concrete nested generic payload"
+    otherwise → match self
+      Packet.Data(xs) → word(xs)
+      Packet.Empty → "empty"
+pub fn read<T: Read>(x: T) -> Text
+  intent "Use a concrete generic enum implementation"
+  otherwise → Read.read(x)
+)THS";
+  test("trait nested generic enum iterator payload", packet + R"THS(fn value() -> Text
+  intent "Preserve nested storage through every combinator"
+  example value() => "safe"
+  let packets = iter([Packet::<List<Option<Text>>>.Data([Some("safe")])])
+  let kept = filter(packets, |p: Packet<List<Option<Text>>>| → read(p) == "safe")
+  let words = collect(map(kept, |p: Packet<List<Option<Text>>>| → Some([read(p)])))
+  otherwise → match list_get(words, 0, None)
+    Option.Some(xs) → list_get(xs, 0, "bad")
+    Option.None → "bad"
+)THS", "value() => \"safe\"");
+  put("packets.ths", packet);
+  test("alias generic enum trait iterator nominal identity", R"THS(import packets as a
+import packets as b
+fn local<T: b.Read>(x: T) -> Text
+  intent "Share trait identity across aliases"
+  otherwise → b.Read.read(x)
+fn value() -> Text
+  intent "Import generic enum payloads and trait callbacks together"
+  example value() => "safe"
+  let xs = iter([a.Packet::<List<Option<Text>>>.Data([Some("safe")])])
+  let words = map(xs, |x: a.Packet<List<Option<Text>>>| → local(x))
+  otherwise → b.read(a.Packet::<List<Option<Text>>>.Data([Some(list_get(collect(words), 0, "bad"))]))
+)THS", "value() => \"safe\"");
+  test("forward trait implementation iterator callback", R"THS(impl Later for Int
+  fn measure(self: Int) -> Int
+    intent "Resolve the trait declared after its implementation"
+    otherwise → fold(iter([self]), 1, |a: Int, x: Int| → a + x)
+fn measured<T: Later>(x: T) -> Int
+  intent "Resolve the forward bound in an eager callback"
+  otherwise → Later.measure(x)
+trait Later
+  fn measure(self: Self) -> Int
+fn value() -> Int
+  intent "Keep trait declaration order independent"
+  example value() => 42
+  otherwise → list_get(collect(map(iter([41]), |x: Int| → measured(x))), 0, 0)
+)THS", "value() => 42");
+  test("mixed aggregate storage across specializations", R"THS(enum Box<T>
+  Value(value: T)
+  Empty
+fn readText(x: Box<Option<Text>>) -> Text
+  intent "Read exact optional text storage"
+  otherwise → match x
+    Box.Empty → "empty"
+    Box.Value(value) → textValue(value)
+fn textValue(x: Option<Text>) -> Text
+  intent "Read optional text"
+  otherwise → match x
+    Option.Some(value) → value
+    Option.None → "none"
+fn readInt(x: Box<Option<Int>>) -> Int
+  intent "Read exact optional integer storage"
+  otherwise → match x
+    Box.Value(value) → intValue(value)
+    Box.Empty → 0
+fn intValue(x: Option<Int>) -> Int
+  intent "Read optional integer"
+  otherwise → match x
+    Option.Some(value) → value
+    Option.None → 0
+fn value() -> Text
+  intent "Keep distinct storage layouts within one emitted module"
+  example value() => "safe"
+  let ints = map(iter([Box::<Option<Int>>.Value(Some(42))]), |x: Box<Option<Int>>| → readInt(x))
+  let texts = map(iter([Box::<Option<Text>>.Value(Some("safe"))]), |x: Box<Option<Text>>| → readText(x))
+  otherwise → when list_get(collect(ints), 0, 0) == 42 → list_get(collect(texts), 0, "bad") otherwise → "bad"
+)THS", "value() => \"safe\"");
+  test("returned snapshot captures constrained input safely", trait + R"THS(fn pipeline<T: Measure>(x: T) -> Iterator<Text>
+  intent "Finish captures before returning the snapshot"
+  let suffix = "!"
+  otherwise → map(iter([x]), |item: T| → when measured(item) == 42 → "safe" + suffix otherwise → "bad")
+fn value() -> Text
+  intent "Consume the result after the producer frame is gone"
+  example value() => "safe!"
+  otherwise → list_get(collect(pipeline(41)), 0, "bad")
+)THS", "value() => \"safe!\"");
+  test("trait Option propagation in iterator callback", R"THS(trait Successor
+  fn successor(self: Self) -> Option<Int>
+impl Successor for Int
+  fn successor(self: Int) -> Option<Int>
+    intent "Return an optional successor"
+    otherwise → Some(self + 1)
+fn optional<T: Successor>(x: T) -> Option<Int>
+  intent "Preserve Option propagation in a constrained generic"
+  otherwise → Some(Successor.successor(x)?)
+fn value() -> Option<Int>
+  intent "Read nested Option from next after a callback"
+  example value() => Some(42)
+  let it = map(iter([41]), |x: Int| → optional(x))
+  otherwise → match next(it)
+    Option.Some(item) → item
+    Option.None → None
+)THS", "Some(42)");
+  test("missing bound rejected inside callback", trait + R"THS(fn value() -> Int
+  intent "Never bypass trait bounds through a closure"
+  let xs = map(iter([true]), |x: Bool| → measured(x))
+  otherwise → len(collect(xs))
+)THS", "unsatisfied trait constraint", false);
+  test("trait cannot store callback environment in iterator", R"THS(trait Capture
+  fn capture(self: Self) -> Fn<Int> -> Int
+impl Capture for Int
+  fn capture(self: Int) -> Fn<Int> -> Int
+    intent "Create a captured callback"
+    otherwise → |x: Int| → x + self
+fn value() -> Int
+  intent "Reject a callback as a snapshot payload"
+  let xs = map(iter([1]), |x: Int| → Capture.capture(x))
+  otherwise → len(collect(xs))
+)THS", "cannot retain", false);
+  test("Result aggregate ABI inside trait callback rejected", R"THS(trait Wrap
+  fn wrap(self: Self) -> Result<List<Int>, Bool>
+impl Wrap for Int
+  fn wrap(self: Int) -> Result<List<Int>, Bool>
+    intent "Reject aggregate Result storage"
+    otherwise → Ok([self])
+fn value() -> Int
+  intent "Reject the invalid ABI before lowering"
+  let xs = map(iter([1]), |x: Int| → Wrap.wrap(x))
+  otherwise → len(collect(xs))
+)THS", "Result ABI", false);
+  put("helpers.ths", R"THS(pub trait Measure
+  fn measure(self: Self) -> Int
+impl Measure for Int
+  fn measure(self: Int) -> Int
+    intent "Dispatch through private helpers"
+    otherwise → adjust(self)
+fn adjust(x: Int) -> Int
+  intent "Keep a private concrete helper"
+  otherwise → x + 1
+fn hidden<T: Measure>(x: T) -> Int
+  intent "Keep a private constrained helper"
+  otherwise → Measure.measure(x)
+pub fn measured<T: Measure>(x: T) -> Int
+  intent "Export a constrained generic"
+  otherwise → hidden(x)
+pub fn snapshot<T: Measure>(xs: List<T>) -> Iterator<Int>
+  intent "Export eager results without escaping a closure environment"
+  otherwise → map(iter(xs), |x: T| → hidden(x))
+pub fn defaulted(xs: List<Int> = collect(map(iter([40]), |x: Int| → hidden(x)))) -> Int
+  intent "Use private constrained helpers inside a default callback"
+  otherwise → list_get(xs, 0, 0)
+)THS");
+  test("alias generic trait iterator private default", R"THS(import helpers as a
+import helpers as b
+fn local<T: a.Measure>(x: T) -> Int
+  intent "Use the alias bound from a callback"
+  otherwise → b.Measure.measure(x)
+fn value() -> Int
+  intent "Share nominal identity across aliases and defaults"
+  example value() => 124
+  let xs = a.snapshot([40])
+  otherwise → fold(xs, 0, |sum: Int, x: Int| → sum + local(x)) + b.defaulted() + a.measured::<Int>(40)
+)THS", "value() => 124");
+  test("selective generic retains hidden trait and helpers", R"THS(import helpers (snapshot, defaulted) as h
+fn value() -> Int
+  intent "Keep hidden dependencies reachable in selected exports"
+  example value() => 82
+  otherwise → fold(h.snapshot([40]), 0, |a: Int, x: Int| → a + x) + h.defaulted()
+)THS", "value() => 82");
+  test("private helper remains inaccessible", R"THS(import helpers as h
+fn value() -> Int
+  intent "Do not export dependencies of a generic"
+  otherwise → h.hidden(1)
+)THS", "没有导出的名字", false);
+  test("constrained callback growing specialization bounded", trait + R"THS(fn grow<T: Measure, U>(x: T, it: Iterator<U>) -> Int
+  intent "Keep a valid trait bound while growing iterator types"
+  let measuredValues = map(iter([x]), |item: T| → measured(item))
+  otherwise → grow(x, iter([collect(it)]))
+fn value() -> Int
+  intent "Reject recursive type growth with the shared guard"
+  otherwise → grow(1, iter([1]))
+)THS", "limit", false);
+  ++cases;
+  try {
+    std::string source = trait + R"THS(fn keep<T: Measure, U>(x: T, unused: U) -> Int
+  intent "Count distinct instances without unbounded type nesting"
+  otherwise → measured(x)
+)THS";
+    for (int i = 0; i < 130; ++i)
+      source += "enum Marker" + std::to_string(i) + "\n  Value\n";
+    source += "fn value() -> Int\n  intent \"Stop too many concrete specializations\"\n";
+    for (int i = 0; i < 130; ++i)
+      source += "  let x" + std::to_string(i) + " = keep(1, Marker" + std::to_string(i) + ".Value)\n";
+    source += "  otherwise → 0\n";
+    auto compiled = thesis::compileFrontend(source, "phase3-budget.ths");
+    bool rejected = false;
+    try { thesis::inferTypes(compiled.program); }
+    catch (const std::exception &e) {
+      rejected = std::string(e.what()).find("instantiation limit") != std::string::npos;
+    }
+    if (!rejected) throw std::runtime_error("distinct specialization budget was not enforced");
+  } catch (const std::exception &e) { ++failures; std::printf("FAIL instance budget: %s\n", e.what()); }
+  ++cases;
+  try {
+    const auto source = trait + R"THS(fn value() -> Int
+  intent "Reuse constrained specializations in iterator callbacks"
+  let a = map(iter([20]), |x: Int| → measured(x))
+  let b = map::<Int, Int>(iter([21]), |x: Int| → measured::<Int>(x))
+  otherwise → len(collect(a)) + len(collect(b))
+)THS";
+    auto compiled = thesis::compileFrontend(source, "phase3-cache.ths");
+    int checks = 0;
+    thesis::inferTypes(compiled.program, false, [&](const thesis::TypeParameter &p, const thesis::TypeRef &) {
+      if (p.name == "T" && !p.constraints.empty()) ++checks;
+    });
+    size_t measured = 0, maps = 0;
+    for (const auto &d : compiled.program.decls) if (d.kind == thesis::Decl::Fn) {
+      if (d.fn.genericOrigin == "measured") ++measured;
+      if (d.fn.genericOrigin == "map") ++maps;
+    }
+    if (measured != 1 || maps != 1 || checks != 1) throw std::runtime_error("shared specialization cache or constraint hook");
+    const auto count = compiled.program.decls.size();
+    thesis::inferTypes(compiled.program);
+    if (compiled.program.decls.size() != count) throw std::runtime_error("reinference duplicated specializations");
+    const auto formatted = thesis::formatSource(source, "phase3-format.ths");
+    if (thesis::formatSource(formatted, "phase3-format.ths") != formatted) throw std::runtime_error("cross-feature format round trip");
+  } catch (const std::exception &e) { ++failures; std::printf("FAIL cache/formatter: %s\n", e.what()); }
+  std::printf("%d phase3 cases, %d failures\n", cases, failures);
+  if (!failures) std::filesystem::remove_all(dir);
+  return failures ? 1 : 0;
+}

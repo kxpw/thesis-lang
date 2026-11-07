@@ -14,6 +14,18 @@ Unbound type parameters, conflicting inference, incorrect type-argument counts, 
 
 Existing Result representation restrictions remain in force. Generic substitution cannot bypass the scalar Result ABI or reinterpret aggregate payloads as machine integers. Enum storage retains the exact LLVM field types and variant field indices rather than byte-punning disparate payloads.
 
+## Traits and iterators together
+
+Typed iterator combinators use this same specialization kernel. Constrained
+generic functions can run inside an explicitly typed closure, such as
+`map(iter([41]), |x: Int| → measured(x))`. Inferred and explicit calls share
+the same cached instance, including calls from imported generic helpers.
+The compiler checks user trait obligations before emitting the callback.
+Generic enum, Option and List payloads keep their actual LLVM field types;
+diagnostic `Ty::llvmName()` strings are not semantic or layout cache keys.
+See [traits](traits.md), [iterators](iterators.md), `examples/phase3.ths` and
+the `phase3` native CTest target.
+
 ## Extension contract
 
 `TypeParameter { name, constraints }` and declaration `typeParams` represent binders. `Expr.typeArgs` holds explicit syntax. `generics.h/.cpp` supplies strict type-key encoding, canonical identities, type substitution and deterministic specialization names. `generics_impl.inc` implements `Impl::instantiate`, registers concrete signatures and caches them before recursive use.
