@@ -1,0 +1,20 @@
+fn repeat(word: Text, n: Int) -> Text
+  intent "反复给同一个 let 重新赋值：旧文本在这条路径上被释放。"
+  example repeat("ab", 0) => ""
+  example repeat("ab", 3) => "ababab"
+  let out = ""
+  for i in 0..n
+    out = out + word
+  otherwise → out
+
+fn keep_old(n: Int) -> Text
+  intent "闭包在重新赋值前扣住旧值，释放旧值不能让它悬垂。"
+  example keep_old(2) => "a|axx"
+  let s = "a" + ""
+  let show = |t: Text| → s + "|" + t
+  let i = 0
+  while i < n
+    s = s + "x"
+    s = s
+    i = i + 1
+  otherwise → show(s)

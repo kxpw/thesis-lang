@@ -28,6 +28,8 @@
 // 必须把地址显式注册给 JIT。这就是「宿主是 exe,所以它自己带着运行时」的落地。
 extern "C" {
 const char *thesis_concat(const char *, const char *);
+const char *thesis_retain(const char *);
+void thesis_release(const char *);
 int64_t thesis_text_equal(const char *, const char *);
 int64_t thesis_text_compare(const char *, const char *);
 void *thesis_list_allocate(int64_t, int64_t);
@@ -81,6 +83,8 @@ llvm::orc::SymbolMap runtimeSymbols(llvm::orc::ExecutionSession &es,
 
   // thesis 运行时(runtime/collections.cpp)。
   add("thesis_concat", reinterpret_cast<void *>(&thesis_concat));
+  add("thesis_retain", reinterpret_cast<void *>(&thesis_retain));
+  add("thesis_release", reinterpret_cast<void *>(&thesis_release));
   add("thesis_text_equal", reinterpret_cast<void *>(&thesis_text_equal));
   add("thesis_text_compare", reinterpret_cast<void *>(&thesis_text_compare));
   add("thesis_list_allocate", reinterpret_cast<void *>(&thesis_list_allocate));

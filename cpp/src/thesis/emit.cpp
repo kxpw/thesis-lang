@@ -198,6 +198,9 @@ class Emitter {
   std::string nextLabel(const std::string &base);
 
   llvm::Constant *stringConstant(const std::string &text);
+  static bool isText(const Ty &t);
+  /// Value about to be stored somewhere that outlives it: make it an owned reference.
+  llvm::Value *ownText(llvm::Value *v, const Ty &ty);
   llvm::Function *runtimeFn(const std::string &name, llvm::FunctionType *type);
   const CtorIntended &intended() const { return *intended_; }
 
@@ -228,7 +231,7 @@ class Emitter {
   std::map<const Expr *, llvm::Function *> thunks_;
   std::map<std::string, llvm::Function *> runtimeFns_;
   std::map<std::string, llvm::Type *> slotCache_;
-  std::map<std::string, llvm::GlobalVariable *> stringPool_;
+  std::map<std::string, llvm::Constant *> stringPool_;
 
   /* ---------- 当前函数的状态 ---------- */
 
@@ -485,16 +488,38 @@ void Emitter::closeTo(llvm::BasicBlock *target) {
 /* ==================================================================== */
 
 llvm::Constant *Emitter::stringConstant(const std::string &text) {
+  // memory-design.md §3.2/§3.4: `{ refs = -1 (permanent), size, bytes }`, pointer at bytes,
+  // so literals look like every other Text to the runtime but are never counted.
   auto it = stringPool_.find(text);
   if (it != stringPool_.end()) return it->second;
-  llvm::Constant *c = llvm::ConstantDataArray::getString(ctx_, text, true);
+  llvm::Constant *bytes = llvm::ConstantDataArray::getString(ctx_, text, true);
+  llvm::Constant *c = llvm::ConstantStruct::getAnon(
+      {llvm::ConstantInt::getSigned(i64_, -1), llvm::ConstantInt::get(i64_, text.size()), bytes});
   auto *gv = new llvm::GlobalVariable(mod_, c->getType(), true,
                                       llvm::GlobalValue::PrivateLinkage, c, ".str." + std::to_string(stringCounter_++));
-  gv->setAlignment(llvm::Align(1));
-  stringPool_[text] = gv;
-  return llvm::ConstantExpr::getInBoundsGetElementPtr(
+  gv->setAlignment(llvm::Align(8));
+  llvm::Constant *payload = llvm::ConstantExpr::getInBoundsGetElementPtr(
       c->getType(), gv, llvm::ArrayRef<llvm::Constant *>{
-                           llvm::ConstantInt::get(i64_, 0), llvm::ConstantInt::get(i64_, 0)});
+                           llvm::ConstantInt::get(i32_, 0), llvm::ConstantInt::get(i32_, 2),
+                           llvm::ConstantInt::get(i32_, 0)});
+  stringPool_[text] = payload;
+  return payload;
+}
+
+bool Emitter::isText(const Ty &t) { return t.kind == Ty::Text || t.kind == Ty::Path; }
+
+llvm::Value *Emitter::ownText(llvm::Value *v, const Ty &ty) {
+  // R2: whoever stores a Text owns one reference. Literals are permanent and fresh
+  // runtime results already carry refs == 1; everything else is borrowed, so retain.
+  if (v == nullptr || !isText(ty) || llvm::isa<llvm::Constant>(v)) return v;
+  if (auto *call = llvm::dyn_cast<llvm::CallInst>(v)) {
+    if (llvm::Function *f = call->getCalledFunction()) {
+      const llvm::StringRef n = f->getName();
+      if (n == "thesis_concat" || n == "thesis_path_join" || n == "thesis_path_name" ||
+          n == "thesis_env_get" || n == "thesis_collection_read_text") return v;
+    }
+  }
+  return builder_.CreateCall(mod_.getFunction("thesis_retain"), {v}, "text.own");
 }
 
 llvm::Function *Emitter::runtimeFn(const std::string &name, llvm::FunctionType *type) {
@@ -513,6 +538,8 @@ void Emitter::emitRuntime() {
   {
     llvm::FunctionType *ft = llvm::FunctionType::get(ptr_, {ptr_, ptr_}, false);
     runtimeFn("thesis_concat", ft);
+    runtimeFn("thesis_retain", llvm::FunctionType::get(ptr_, {ptr_}, false));
+    runtimeFn("thesis_release", llvm::FunctionType::get(voidTy_, {ptr_}, false));
   }
   // Path and environment APIs use the same stable C ABI as collections.
   {
@@ -623,7 +650,7 @@ llvm::Value *Emitter::emitExpr(const Expr &e) {
   if (e.ty.kind == Ty::Option && (e.resultTag == 2 || e.resultTag == -2)) {
     llvm::Value *value = llvm::Constant::getNullValue(llvmType(e.ty));
     if (e.resultTag == 2) {
-      llvm::Value *payload = emitExpr(e.argAt(0));
+      llvm::Value *payload = ownText(emitExpr(e.argAt(0)), *e.ty.element);
       value = builder_.CreateInsertValue(value, llvm::ConstantInt::get(i8_, 1), 0);
       if (!e.ty.element->isUnit()) value = builder_.CreateInsertValue(value, payload, 1);
     }
@@ -876,7 +903,7 @@ llvm::Value *Emitter::emitList(const Expr &e) {
     // `[a, b, c]` 发一次 malloc,再逐元素 store。
     llvm::Value *ptr = buffer;
     for (size_t i = 0; i < n; ++i) {
-      llvm::Value *item = emitExpr(e.childAt(i));
+      llvm::Value *item = ownText(emitExpr(e.childAt(i)), elem);
       llvm::Value *at = builder_.CreateGEP(
           elemTy, ptr, llvm::ConstantInt::get(i64_, i), "list.at");
       builder_.CreateStore(item, at);
@@ -1035,10 +1062,10 @@ llvm::Value *Emitter::emitClosure(const Expr &e) {
   for (const Ty &type : e.captureTypes) captureTys.push_back(llvmType(type));
   std::vector<llvm::Value *> capturedValues;
   capturedValues.reserve(e.captures.size());
-  for (const std::string &name : e.captures) {
+  for (size_t i = 0; i < e.captures.size(); ++i) {
     // 捕获可写名字时,捕获的是**执行到那一刻**的值(重新读一次栈槽),
-    // 而不是声明处的初值。
-    capturedValues.push_back(emitIdentValue(makeIdent(name, e.line)));
+    // 而不是声明处的初值。env 持有自己的一份引用,原名字之后被重新赋值也不会悬垂。
+    capturedValues.push_back(ownText(emitIdentValue(makeIdent(e.captures[i], e.line)), e.captureTypes[i]));
   }
 
   llvm::Type *envTy = nullptr;
@@ -1162,7 +1189,7 @@ llvm::Value *Emitter::emitCtor(const Expr &e, bool isOk) {
   // The checker resolves constructor context before emission, including call arguments.
   const Ty &target = e.ty;
   const Ty inner = e.argAt(0).ty;
-  llvm::Value *v = emitExpr(e.argAt(0));
+  llvm::Value *v = ownText(emitExpr(e.argAt(0)), inner);
   if (target.kind != Ty::Result) return v;
   if (target.resultRep() == Ty::SAME) return coerceSlot(v, inner, *target.ok);
 
@@ -1196,7 +1223,7 @@ llvm::Value *Emitter::emitCall(const Expr &e) {
     llvm::Value *slot = llvm::Constant::getNullValue(slotType(enumNode.text));
     slot = builder_.CreateInsertValue(slot, llvm::ConstantInt::get(i64_, tag->second), 0);
     for (size_t i = 0; i < fields.size(); ++i) {
-      auto *value = emitExpr(e.argAt(i));
+      auto *value = ownText(emitExpr(e.argAt(i)), fields[i]);
       if (fields[i].isUnit()) value = llvm::ConstantInt::get(i8_, 0);
       slot = builder_.CreateInsertValue(slot, value, layout.indices.at(callee.text).at(i), "variant.field");
     }
@@ -1452,7 +1479,7 @@ llvm::Value *Emitter::emitBuiltin(const Expr &e, const std::string &name) {
     const Ty elem = (ty.element != nullptr && !ty.elementUnknown) ? *ty.element : e.argAt(1).ty;
     llvm::Type *elemTy = llvmType(elem);
     llvm::Value *list = emitExpr(e.argAt(0));
-    llvm::Value *item = emitExpr(e.argAt(1));
+    llvm::Value *item = ownText(emitExpr(e.argAt(1)), elem);
     llvm::Value *count = builder_.CreateExtractValue(list, 0, "list.len");
     llvm::Value *data = builder_.CreateExtractValue(list, 1, "list.data");
     llvm::Value *newCount = builder_.CreateAdd(count, llvm::ConstantInt::get(i64_, 1), "list.n");
@@ -1584,8 +1611,17 @@ void Emitter::emitAssign(const Expr &e) {
   auto slot = slots_.find(e.text);
   if (slot == slots_.end()) bug("给不在栈槽里的名字赋值 " + e.text);
   const Ty ty = slotTy_.count(e.text) ? slotTy_[e.text] : e.ty;
+  if (!isText(ty)) {
+    builder_.CreateStore(v, slot->second);
+    return;
+  }
+  // R3, first real release: the slot owns its old value (every let store went through
+  // ownText), so drop it after the new one is owned. `x = x` stays balanced: retain, then release.
+  // ponytail: only reassignment releases; scope exit, loop rebinding and ret still leak.
+  v = ownText(v, ty);
+  llvm::Value *old = builder_.CreateLoad(ptr_, slot->second, e.text + ".old");
   builder_.CreateStore(v, slot->second);
-  (void)ty;
+  builder_.CreateCall(mod_.getFunction("thesis_release"), {old});
 }
 
 void Emitter::emitBind(const Expr &e) {
@@ -1595,7 +1631,7 @@ void Emitter::emitBind(const Expr &e) {
   llvm::Type *lt = llvmType(ty);
   if (lt == voidTy_) return;
   llvm::Value *slot = createEntryAlloca(lt, e.text);
-  builder_.CreateStore(v, slot);
+  builder_.CreateStore(ownText(v, ty), slot);
   slots_[e.text] = slot;
   slotTy_[e.text] = ty;
   writable_.insert(e.text);
@@ -1858,7 +1894,7 @@ void Emitter::emitFunction(const FnDecl &fn) {
       llvm::Type *lt = llvmType(ty);
       if (lt == voidTy_) continue;
       llvm::Value *slot = createEntryAlloca(lt, s.name);
-      builder_.CreateStore(v, slot);
+      builder_.CreateStore(ownText(v, ty), slot);
       slots_[s.name] = slot;
       slotTy_[s.name] = ty;
       writable_.insert(s.name);

@@ -16,6 +16,10 @@ const char* thesis_collection_read_text(void*, int64_t, int64_t, const char*, co
 int64_t thesis_collection_query(void*, int64_t, int64_t, const char*, int64_t, const char*);
 void* thesis_list_allocate(int64_t, int64_t);
 void thesis_collection_release(void*);
+const char* thesis_concat(const char*, const char*);
+const char* thesis_path_join(const char*, const char*);
+const char* thesis_retain(const char*);
+void thesis_release(const char*);
 }
 
 int main(int argc, char** argv) {
@@ -111,5 +115,23 @@ int main(int argc, char** argv) {
   buffer[0] = 42; buffer[1] = -1;
   assert(buffer[0] == 42 && buffer[1] == -1);
   assert(thesis_list_allocate(0, sizeof(int64_t)) == nullptr);
+
+  // Text RC (memory-design.md §3.2): `refs | size` sits right before the payload.
+  const char *joined = thesis_concat("ab", "cd");
+  const int64_t *header = reinterpret_cast<const int64_t *>(joined) - 2;
+  assert(std::strcmp(joined, "abcd") == 0 && header[0] == 1 && header[1] == 4);
+  assert(thesis_retain(joined) == joined && header[0] == 2);
+  thesis_release(joined);
+  assert(header[0] == 1);
+  const char *path = thesis_path_join("a", "b");
+  assert(std::strcmp(path, "a/b") == 0 && (reinterpret_cast<const int64_t *>(path) - 2)[0] == 1);
+  thesis_release(path);
+  thesis_release(joined);  // last reference: freed, must not crash
+  // Permanent (literal) header: refs == -1 is never counted.
+  struct { int64_t refs, size; char bytes[3]; } literal = {-1, 2, "hi"};
+  thesis_retain(literal.bytes);
+  thesis_release(literal.bytes);
+  thesis_release(literal.bytes);
+  assert(literal.refs == -1);
   return 0;
 }

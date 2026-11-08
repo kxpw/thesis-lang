@@ -15,29 +15,50 @@
 #include <variant>
 #include <vector>
 
+// memory-design.md §3.2: every Text is `refs | size | UTF-8 payload | NUL`, and the
+// pointer is the payload, so C-string helpers stay unchanged. Literals carry refs == -1
+// in .rodata (emitter's stringConstant) and are never counted or written.
+namespace {
+struct TextHeader { int64_t refs, size; };
+constexpr int64_t kPermanentText = -1;
+TextHeader *textHeader(const char *p) { return reinterpret_cast<TextHeader *>(const_cast<char *>(p)) - 1; }
+const char *textNew(const std::string &s) noexcept {
+  auto *h = static_cast<TextHeader *>(std::malloc(sizeof(TextHeader) + s.size() + 1));
+  if (!h) std::abort();
+  h->refs = 1;
+  h->size = static_cast<int64_t>(s.size());
+  std::memcpy(h + 1, s.c_str(), s.size() + 1);
+  return reinterpret_cast<const char *>(h + 1);
+}
+}
+
+extern "C" const char *thesis_retain(const char *p) noexcept {
+  if (p && textHeader(p)->refs != kPermanentText) ++textHeader(p)->refs;
+  return p;
+}
+extern "C" void thesis_release(const char *p) noexcept {
+  if (!p) return;
+  TextHeader *h = textHeader(p);
+  if (h->refs == kPermanentText) return;
+  if (h->refs <= 0) std::abort();
+  if (--h->refs == 0) std::free(h);
+}
 extern "C" const char *thesis_concat(const char *a, const char *b) noexcept {
-  static std::deque<std::string> values;
   if (!a || !b) std::abort();
-  values.emplace_back(a);
-  values.back() += b;
-  return values.back().c_str();
+  return textNew(std::string(a) + b);
 }
 extern "C" const char *thesis_env_get(const char *name, const char *fallback) noexcept {
   if (!name || !fallback) std::abort();
   const char *value = std::getenv(name);
-  return value ? value : fallback;
+  return textNew(value ? value : fallback);
 }
 extern "C" const char *thesis_path_join(const char *base, const char *child) noexcept {
   if (!base || !child) std::abort();
-  static std::deque<std::string> values;
-  values.push_back((std::filesystem::path(base) / std::filesystem::path(child)).generic_string());
-  return values.back().c_str();
+  return textNew((std::filesystem::path(base) / std::filesystem::path(child)).generic_string());
 }
 extern "C" const char *thesis_path_name(const char *path) noexcept {
   if (!path) std::abort();
-  static std::deque<std::string> values;
-  values.push_back(std::filesystem::path(path).filename().generic_string());
-  return values.back().c_str();
+  return textNew(std::filesystem::path(path).filename().generic_string());
 }
 
 extern "C" int64_t thesis_text_equal(const char *a, const char *b) noexcept {
@@ -62,9 +83,8 @@ struct Collection {
 std::map<void *, std::unique_ptr<Collection>> registry;
 struct Free { void operator()(void *p) const { std::free(p); } };
 std::vector<std::unique_ptr<void, Free>> listAllocations;
-// ponytail: retain handles, list buffers and returned strings until process exit;
+// ponytail: retain handles and list buffers until process exit;
 // reclaim them with reference counting, not a GC — see docs/../../memory-design.md §3.
-std::deque<std::string> strings;
 [[noreturn]] void fail(const char *message) {
   std::fprintf(stderr, "thesis collection error: %s\n", message);
   std::abort();
@@ -216,9 +236,8 @@ extern "C" const char *thesis_collection_read_text(void *handle, int64_t op, int
     auto &c = get(handle);
     if (c.valueType != 2 || !fallback) fail("expected text collection and fallback");
     Value out;
-    if (!read(c, op, a, at, out)) return fallback;
-    strings.push_back(std::get<std::string>(out));
-    return strings.back().c_str();
+    // Always a fresh reference, even on a miss: callers may own and release it.
+    return textNew(read(c, op, a, at, out) ? std::get<std::string>(out) : std::string(fallback));
   });
 }
 extern "C" int64_t thesis_collection_query(void *handle, int64_t op, int64_t a, const char *at, int64_t b, const char *bt) noexcept {
