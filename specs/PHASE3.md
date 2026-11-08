@@ -12,10 +12,13 @@ constrained generic enum construction/annotations. Round 2 found appended
 and fallback values could still lose their dependent alternatives. These
 findings are now covered by 131 phase3 regressions and repaired together.
 The final clean MSVC/LLVM 23.1.5 build passes all nine CTest targets and all
-115 examples. Independent round 3 is pending; no completed sign-off is
-claimed. See `specs/verifications/PHASE3-AUDIT-FIXES.md` and
+115 examples. Independent round 3 passed both reviewers: A completed 49 valid
+measured checks and B completed 41, with no confirmed must-fix findings.
+See `specs/verifications/PHASE3-FINAL-REVIEW.md`,
+`specs/verifications/PHASE3-AUDIT-FIXES.md` and
 `specs/bugs/BUG-PHASE3-SYMBOLIC-OBLIGATIONS.md` for evidence and limits.
-Main-workspace integration remains deferred pending review; dynamic traits, generic/blanket impls,
+The remaining local feature-branch integration may now proceed; remote push
+remains excluded. Dynamic traits, generic/blanket impls,
 lazy iteration, Map/Graph iteration and the documented allocation/performance
 limits remain outside the delivered scope. Earlier status is retained as
 history, not as evidence that the audited commit was ready.
@@ -28,8 +31,11 @@ the authoritative common baseline is
 All integration changes and commits belong only to the independent clone
 `/mnt/f/thesis-phase3-integration-verified` on
 `feat/phase3-integration-verified`. The earlier worktree instructions and
-older baseline below are superseded. The main repository is not an edit or
-build target. No worktree metadata operations, push, or main merge are allowed.
+older baseline below are superseded. This isolation rule governed
+implementation and review. After the completed dual review, the main
+workspace's clean feature branch may receive a fast-forward-only local
+integration and its own build/test validation. No worktree metadata
+operations, remote push or protected-main merge are allowed.
 
 Fetch the actual traits and iterators branches from their independent clones.
 Inspect and cherry-pick only feature commits after the common baseline,

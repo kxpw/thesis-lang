@@ -1,6 +1,6 @@
 # Phase 3: enum and branch declaration obligations
 
-Status: confirmed round 1/2 findings repaired and clean-build verified; independent round 3 pending.
+Status: confirmed round 1/2 findings repaired and clean-build verified; independent round 3 passed both reviewers.
 Baseline: efde0df (current HEAD 11f2ad3 adds README only).
 Scope: independent integration clone; no main workspace writes or push before review passes.
 
@@ -32,4 +32,4 @@ The declaration visitor now retains distinct alternatives through conditional/li
 
 Clean MSVC/LLVM23.1.5 build: 47 steps, exit 0, 25.43 seconds, no compiler/link/CMake errors. Full CTest inventory was run in three disjoint groups to fit tool time limits: 2/2, 5/5 and 2/2, totaling 9/9 with no exclusions. Counts: phase3 131; iterators 45; generics 65; modules 69; unit 97; formatter 6069 across 25 files; golden 28; CLI and collection runtime pass. All 115 examples pass and native phase3 run prints 42. Logs: F:/thesis-phase3-final-review/round3 and round3-clean-build.log.
 
-Self-review: no new dependency, external IO, authentication or secret changes. Only declaration-local TypeRef propagation changed; AST/Ty layout, LLVM emission and runtime collection ABI are untouched. Existing type-key guards bound merged keys; existing concrete checker owns final type compatibility. git diff --check passes. Independent round 3 remains pending; no readiness claim or main-workspace mutation yet.
+Self-review: no new dependency, external IO, authentication or secret changes. Only declaration-local TypeRef propagation changed; AST/Ty layout, LLVM emission and runtime collection ABI are untouched. Existing type-key guards bound merged keys; existing concrete checker owns final type compatibility. git diff --check passes. Independent round 3 passed: A verified 49 usable checks (26 negatives, 23 native controls), B verified 41 (21 negatives, 20 native controls), each 100% with no confirmed must-fix findings. Parent parsed the raw evidence and excluded malformed/unsupported probes. See specs/verifications/PHASE3-FINAL-REVIEW.md. Main-workspace integration may now proceed locally; no remote push.
