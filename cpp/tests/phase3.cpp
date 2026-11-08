@@ -133,10 +133,13 @@ fn bounded<U: M>(x: U) -> Int
       "otherwise → bounded(when false → 0 otherwise → x)",
       "otherwise → M.measure(list_get([0, x], 1, x))",
       "otherwise → M.measure(list_get(when false → [0] otherwise → [x], 0, x))",
-      "let item = match Some(x)\n    Option.Some(value) → value\n    Option.None → 0\n  otherwise → M.measure(item)",
       "otherwise → M.measure(list_get(list_append([x], x), 0, x))",
       "otherwise → M.measure(list_get(list_append([], x), 0, x))",
       "otherwise → M.measure(list_get([], 0, x))",
+      "otherwise → M.measure(list_get(list_append([0], x), 1, 0))",
+      "otherwise → M.measure(list_get([0], 1, x))",
+      "otherwise → M.measure(stack_pop(stack_empty(0), x))",
+      "otherwise → M.measure(map_get(map_empty(\"key\", 0), \"key\", x))",
       "let total = 0\n  for items in [[], [x]]\n    for item in items\n      total = total + M.measure(item)\n  otherwise → total",
       "otherwise → M.measure(list_get(list_append(list_append([], x), x), 0, x))",
       "otherwise → bounded(list_get(list_append([x], x), 0, x))",
@@ -166,6 +169,18 @@ fn bounded<U: M>(x: U) -> Int
           bounded ? "value() => 42" : "requires trait bound", bounded);
     }
   }
+  test("unused conditional requires declared bound", obligation + R"THS(fn missing<T>(x: T) -> Int
+  intent "Check both conditional alternatives without a caller"
+  otherwise → M.measure(when false → 0 otherwise → x)
+)THS", "requires trait bound", false);
+  test("concrete conditional does not invent a bound", obligation + R"THS(fn scoped<T>(x: T) -> Int
+  intent "Keep concrete alternatives independent of T"
+  otherwise → M.measure(when true → 42 otherwise → 0)
+fn value() -> Int
+  intent "Execute with an unrelated type argument"
+  example value() => 42
+  otherwise → scoped(true)
+)THS", "value() => 42");
   const std::string constrainedBox = obligation + "enum Box<U: M>\n  Value(item: U)\n  Empty\n";
   for (const std::string body : {
       "let box = Box::<T>.Value(x)\n  otherwise → 42",
