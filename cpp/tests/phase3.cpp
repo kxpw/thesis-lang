@@ -128,6 +128,13 @@ fn bounded<U: M>(x: U) -> Int
   for (const std::string body : {
       "otherwise → fold(map(iter([x]), |item: T| → M.measure(item)), 0, |a: Int, n: Int| → a + n)",
       "otherwise → M.measure(id(x))",
+      "otherwise → M.measure(list_get(list_append([x], x), 0, x))",
+      "otherwise → M.measure(list_get(list_append([], x), 0, x))",
+      "otherwise → M.measure(list_get(list_append(list_append([], x), x), 0, x))",
+      "otherwise → bounded(list_get(list_append([x], x), 0, x))",
+      "let measure = |item: T| → M.measure(list_get(list_append([item], item), 0, item))\n  otherwise → measure(x)",
+      "let total = 0\n  for item in list_append([], x)\n    total = total + M.measure(item)\n  otherwise → total",
+      "otherwise → match Some(list_get(list_append([x], x), 0, x))\n    Option.Some(item) → M.measure(item)\n    Option.None → 0",
       "otherwise → M.measure((|item: T| → item)(x))",
       "otherwise → bounded(x)",
       "let total = 0\n  for item in [x]\n    total = total + M.measure(item)\n  otherwise → total",
@@ -147,6 +154,21 @@ fn bounded<U: M>(x: U) -> Int
   intent "Validate default obligations"
   otherwise → y
 )THS", "requires trait bound", false);
+  test("unused append still requires a bound", obligation + R"THS(fn missing<T>(x: T) -> Int
+  intent "Validate an unused generic declaration"
+  otherwise → M.measure(list_get(list_append([x], x), 0, x))
+)THS", "requires trait bound", false);
+  for (const std::string expression : {
+      "M.measure(list_get(list_append([x], x), 0, x))",
+      "(|item: T| → M.measure(list_get(list_append([item], item), 0, item)))(x)"}) {
+    for (const bool bounded : {false, true}) {
+      test("append default preserves trait obligations", obligation +
+          "fn scoped<T" + (bounded ? ": M" : "") +
+          ">(x: T, y: Int = " + expression + ") -> Int\n  intent \"Validate default obligations through append\"\n  otherwise → y\n" +
+          (bounded ? "fn value() -> Int\n  intent \"Execute the bounded default\"\n  example value() => 42\n  otherwise → scoped(42)\n" : ""),
+          bounded ? "value() => 42" : "requires trait bound", bounded);
+    }
+  }
   test("concrete closure does not invent a bound", obligation + R"THS(fn scoped<T>(x: T) -> Int
   intent "Use the concrete closure parameter type"
   let measure = |item: Int| → M.measure(item)
