@@ -201,6 +201,10 @@ class Emitter {
   static bool isText(const Ty &t);
   /// Value about to be stored somewhere that outlives it: make it an owned reference.
   llvm::Value *ownText(llvm::Value *v, const Ty &ty);
+  /// Register a `let` Text slot with the innermost scope; it starts null.
+  void ownSlot(llvm::AllocaInst *slot);
+  /// R3: release (and null) every owned slot in scopes `from..` of the current function.
+  void releaseScopes(size_t from);
   llvm::Function *runtimeFn(const std::string &name, llvm::FunctionType *type);
   const CtorIntended &intended() const { return *intended_; }
 
@@ -249,6 +253,10 @@ class Emitter {
     std::set<std::string> writable;
   };
   std::vector<SavedScope> scopeStack_;
+  /// Owned Text slots of the current function, one list per open scope (function, loop bodies).
+  std::vector<std::vector<llvm::AllocaInst *>> owned_;
+  /// `owned_` index of each enclosing loop body: what break/continue leave behind.
+  std::vector<size_t> loopOwned_;
   std::vector<llvm::BasicBlock *> breakStack_;
   std::vector<llvm::BasicBlock *> continueStack_;
   std::vector<std::string> labelStack_;
@@ -517,9 +525,30 @@ llvm::Value *Emitter::ownText(llvm::Value *v, const Ty &ty) {
       const llvm::StringRef n = f->getName();
       if (n == "thesis_concat" || n == "thesis_path_join" || n == "thesis_path_name" ||
           n == "thesis_env_get" || n == "thesis_collection_read_text") return v;
+      // User functions return Text as an owned reference (emitFunction retains before releasing).
+      for (const auto &entry : fns_) if (entry.second == f) return v;
     }
   }
   return builder_.CreateCall(mod_.getFunction("thesis_retain"), {v}, "text.own");
+}
+
+void Emitter::ownSlot(llvm::AllocaInst *slot) {
+  // Null in the entry block: an exit reached before this `let` runs releases null, a no-op.
+  if (owned_.empty()) return;  // outside a user function body (test driver): never released
+  llvm::IRBuilder<> at(slot->getParent(), std::next(slot->getIterator()));
+  at.CreateStore(llvm::Constant::getNullValue(ptr_), slot);
+  owned_.back().push_back(slot);
+}
+
+void Emitter::releaseScopes(size_t from) {
+  // Null after release so a later exit on another path (next iteration, break) can't free twice.
+  for (size_t i = owned_.size(); i-- > from;) {
+    for (llvm::AllocaInst *slot : owned_[i]) {
+      builder_.CreateCall(mod_.getFunction("thesis_release"),
+                          {builder_.CreateLoad(ptr_, slot, slot->getName() + ".drop")});
+      builder_.CreateStore(llvm::Constant::getNullValue(ptr_), slot);
+    }
+  }
 }
 
 llvm::Function *Emitter::runtimeFn(const std::string &name, llvm::FunctionType *type) {
@@ -854,6 +883,7 @@ llvm::Value *Emitter::emitUnary(const Expr &e) {
       if (returnType_.resultRep() == Ty::SAME) out = slotValue(error, *returnType_.err, *returnType_.err);
       else out = builder_.CreateInsertValue(out, error, 1);
     }
+    releaseScopes(0);  // early return leaves every scope of this function
     builder_.CreateRet(out);
     builder_.SetInsertPoint(success);
     if (e.ty.isUnit()) return nullptr;
@@ -1122,6 +1152,13 @@ llvm::Function *Emitter::thunkFor(const Expr &closure) {
   auto savedResultSlot = resultSlot_;
   auto savedResultTy = resultTy_;
   const Ty savedReturnType = returnType_;
+  // ponytail: thunk-level Text lets are never released (owned_ stays empty here, only
+  // loop bodies inside the thunk get scopes); add a scope + owned return like emitFunction
+  // once indirect calls are treated as returning owned Text.
+  auto savedOwned = std::move(owned_);
+  auto savedLoopOwned = std::move(loopOwned_);
+  owned_.clear();
+  loopOwned_.clear();
   scope_.clear();
   slots_.clear();
   slotTy_.clear();
@@ -1182,6 +1219,8 @@ llvm::Function *Emitter::thunkFor(const Expr &closure) {
   resultSlot_ = savedResultSlot;
   resultTy_ = savedResultTy;
   returnType_ = savedReturnType;
+  owned_ = std::move(savedOwned);
+  loopOwned_ = std::move(savedLoopOwned);
   return thunk;
 }
 
@@ -1615,9 +1654,8 @@ void Emitter::emitAssign(const Expr &e) {
     builder_.CreateStore(v, slot->second);
     return;
   }
-  // R3, first real release: the slot owns its old value (every let store went through
-  // ownText), so drop it after the new one is owned. `x = x` stays balanced: retain, then release.
-  // ponytail: only reassignment releases; scope exit, loop rebinding and ret still leak.
+  // R3: the slot owns its old value (every let store went through ownText), so drop it
+  // after the new one is owned. `x = x` stays balanced: retain, then release.
   v = ownText(v, ty);
   llvm::Value *old = builder_.CreateLoad(ptr_, slot->second, e.text + ".old");
   builder_.CreateStore(v, slot->second);
@@ -1630,7 +1668,8 @@ void Emitter::emitBind(const Expr &e) {
   const Ty ty = e.hasTy ? e.ty : e.childAt(0).ty;
   llvm::Type *lt = llvmType(ty);
   if (lt == voidTy_) return;
-  llvm::Value *slot = createEntryAlloca(lt, e.text);
+  llvm::AllocaInst *slot = createEntryAlloca(lt, e.text);
+  if (isText(ty)) ownSlot(slot);
   builder_.CreateStore(ownText(v, ty), slot);
   slots_[e.text] = slot;
   slotTy_[e.text] = ty;
@@ -1644,11 +1683,13 @@ void Emitter::emitBind(const Expr &e) {
 void Emitter::emitStmt(const Expr &e) {
   if (e.kind == ExprKind::Break) {
     if (breakStack_.empty()) bug("break 不在循环里");
+    releaseScopes(loopOwned_.back());
     builder_.CreateBr(breakStack_.back());
     return;
   }
   if (e.kind == ExprKind::Continue) {
     if (continueStack_.empty()) bug("continue 不在循环里");
+    releaseScopes(loopOwned_.back());
     builder_.CreateBr(continueStack_.back());
     return;
   }
@@ -1693,12 +1734,18 @@ void Emitter::emitWhile(const Expr &e) {
   builder_.CreateCondBr(test, body, after);
 
   pushScope();
+  owned_.emplace_back();
+  loopOwned_.push_back(owned_.size() - 1);
   breakStack_.push_back(after);
   continueStack_.push_back(cond);
   builder_.SetInsertPoint(body);
   emitBlock(e.loopBody());
+  // This round's bindings die here; break/continue released them on their own paths.
+  if (builder_.GetInsertBlock()->getTerminatorOrNull() == nullptr) releaseScopes(loopOwned_.back());
   breakStack_.pop_back();
   continueStack_.pop_back();
+  loopOwned_.pop_back();
+  owned_.pop_back();
   popScope();
 
   closeTo(cond);
@@ -1741,6 +1788,8 @@ void Emitter::emitFor(const Expr &e) {
   builder_.CreateCondBr(more, body, after);
 
   pushScope();
+  owned_.emplace_back();
+  loopOwned_.push_back(owned_.size() - 1);
   slots_[name] = itemSlot;
   slotTy_[name] = itemTy;
   breakStack_.push_back(after);
@@ -1753,8 +1802,11 @@ void Emitter::emitFor(const Expr &e) {
     builder_.CreateStore(cur, itemSlot);
   }
   emitBlock(e.loopBody());
+  if (builder_.GetInsertBlock()->getTerminatorOrNull() == nullptr) releaseScopes(loopOwned_.back());
   breakStack_.pop_back();
   continueStack_.pop_back();
+  loopOwned_.pop_back();
+  owned_.pop_back();
   popScope();
 
   closeTo(step);
@@ -1860,10 +1912,14 @@ void Emitter::emitFunction(const FnDecl &fn) {
   auto savedContinues = continueStack_;
   auto savedResultSlot = resultSlot_;
   auto savedResultTy = resultTy_;
+  auto savedOwned = std::move(owned_);
+  auto savedLoopOwned = std::move(loopOwned_);
   scope_.clear();
   slots_.clear();
   slotTy_.clear();
   writable_.clear();
+  owned_.assign(1, {});
+  loopOwned_.clear();
 
   // 形参不可赋值(T0427),所以进 `scope_` 而不是 `slots_`。
   auto arg = f->arg_begin();
@@ -1893,7 +1949,8 @@ void Emitter::emitFunction(const FnDecl &fn) {
       const Ty ty = s.expr.hasTy ? s.expr.ty : s.expr.ty;
       llvm::Type *lt = llvmType(ty);
       if (lt == voidTy_) continue;
-      llvm::Value *slot = createEntryAlloca(lt, s.name);
+      llvm::AllocaInst *slot = createEntryAlloca(lt, s.name);
+      if (isText(ty)) ownSlot(slot);
       builder_.CreateStore(ownText(v, ty), slot);
       slots_[s.name] = slot;
       slotTy_[s.name] = ty;
@@ -1930,7 +1987,7 @@ void Emitter::emitFunction(const FnDecl &fn) {
             stored = builder_.CreateInsertValue(stored,
                 coerceSlot(v, c.body.ty, *ret.err), 1);
           } else {
-            stored = coerceSlot(v, c.body.ty, ret);
+            stored = ownText(coerceSlot(v, c.body.ty, ret), ret);
           }
           builder_.CreateStore(stored, resSlot);
         }
@@ -1944,13 +2001,18 @@ void Emitter::emitFunction(const FnDecl &fn) {
     builder_.SetInsertPoint(hit);
     llvm::Value *v = emitExpr(c.body);
     if (builder_.GetInsertBlock()->getTerminatorOrNull() == nullptr) {
-      if (!unitRet) builder_.CreateStore(coerceSlot(v, c.body.ty, ret), resSlot);
+      if (!unitRet) builder_.CreateStore(ownText(coerceSlot(v, c.body.ty, ret), ret), resSlot);
       builder_.CreateBr(end);
     }
   }
   if (builder_.GetInsertBlock()->getTerminatorOrNull() == nullptr) builder_.CreateBr(end);
 
   builder_.SetInsertPoint(end);
+  // A Text result was owned above, so the caller gets its own reference (ownText trusts
+  // user calls); every let of this function dies here.
+  // ponytail: Text inside a returned Result/Option/enum, call results used only as
+  // temporaries, list buffers and env are still not released (memory-design.md §3.6 steps 3-4).
+  releaseScopes(0);
   if (unitRet) {
     builder_.CreateRetVoid();
   } else {
@@ -1966,6 +2028,8 @@ void Emitter::emitFunction(const FnDecl &fn) {
   resultSlot_ = savedResultSlot;
   resultTy_ = savedResultTy;
   returnType_ = savedReturnType;
+  owned_ = std::move(savedOwned);
+  loopOwned_ = std::move(savedLoopOwned);
   intended_ = nullptr;
 }
 
