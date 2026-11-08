@@ -140,6 +140,18 @@ extern "C" void *thesis_collection_new(int64_t kind, int64_t keyType, int64_t va
     return handle;
   });
 }
+// memory-design.md §3.6 step 1: unregister before destroying, so double release and
+// use-after-release hit get()'s "invalid collection handle" instead of freed memory.
+// ponytail: a later allocation may reuse the address and revive a stale handle; add a
+// generation counter to the handle if the emitter ever releases while copies remain.
+extern "C" void thesis_collection_release(void *handle) noexcept {
+  boundary([&] {
+    auto it = registry.find(handle);
+    if (it == registry.end()) fail("invalid collection handle");
+    auto owned = std::move(it->second);
+    registry.erase(it);
+  });
+}
 extern "C" void *thesis_list_allocate(int64_t count, int64_t elementSize) noexcept {
   return boundary([&]() -> void * {
     if (count < 0 || elementSize <= 0 || static_cast<uint64_t>(count) >

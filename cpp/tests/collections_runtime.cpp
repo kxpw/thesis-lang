@@ -3,7 +3,9 @@
 #endif
 #include <cassert>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
+#include <string>
 
 extern "C" {
 void* thesis_collection_new(int64_t, int64_t, int64_t);
@@ -13,9 +15,23 @@ int64_t thesis_collection_read_int(void*, int64_t, int64_t, const char*, int64_t
 const char* thesis_collection_read_text(void*, int64_t, int64_t, const char*, const char*);
 int64_t thesis_collection_query(void*, int64_t, int64_t, const char*, int64_t, const char*);
 void* thesis_list_allocate(int64_t, int64_t);
+void thesis_collection_release(void*);
 }
 
-int main() {
+int main(int argc, char** argv) {
+  if (argc > 1 && std::strcmp(argv[1], "double-release") == 0) {
+    auto h = thesis_collection_new(0, 2, 2);
+    thesis_collection_release(h);
+    thesis_collection_release(h);  // must abort, not touch freed memory
+    return 0;
+  }
+  {
+    auto h = thesis_collection_new(0, 2, 2);
+    thesis_collection_write(h, 0, 0, "k", 0, "v");
+    thesis_collection_release(h);
+    std::string cmd = std::string("\"") + argv[0] + "\" double-release 2>nul";
+    assert(std::system(cmd.c_str()) != 0);
+  }
   auto map = thesis_collection_new(0, 2, 2);
   thesis_collection_write(map, 0, 0, "key", 0, "old");
   thesis_collection_write(map, 0, 0, "key", 0, "new");
