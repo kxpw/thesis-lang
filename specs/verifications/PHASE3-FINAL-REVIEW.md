@@ -46,10 +46,22 @@ native `run ../examples/phase3.ths` printed 42. Logs remain outside Git at
 
 ## Delivery
 
-The dual independent review gate is PASS. The clean main working repository
-was verified at `2160b436cbd1a96abca2004a80fd46d49b51a04a` on feature branch
-`feat/restore-llvm-emitter`. That commit is an ancestor of the integration
-history, so local delivery can preserve every commit using fast-forward-only
-integration. Destination build/test results will be recorded separately.
-No protected-main merge, remote push, dependency installation or JIT
-enablement is part of this delivery.
+The dual independent review gate is PASS. On November 8, 2026, the clean
+main working repository at `2160b436cbd1a96abca2004a80fd46d49b51a04a`, feature
+branch `feat/restore-llvm-emitter`, fast-forwarded to `8429cb5` from the local
+independent clone. All implementation and test history was preserved; there
+was no conflict or merge commit.
+
+Only `F:/thesis-lang/cpp/build` was removed for destination verification.
+The main checkout rebuilt all 47 steps using MSVC Release + LLVM23.1.5 in
+35.36 seconds, exit 0, with no compiler/link/CMake error markers. Its own
+binaries passed all nine CTest targets in three disjoint runs: 2/2 in 55.56
+seconds, 5/5 in 34.21 seconds, and 2/2 in 24.49 seconds (114.26 total).
+Counts match the reviewed clone: 131 phase3, 45 iterator, 65 generic,
+69 module, 97 unit, 6069 formatter and 28 golden checks; CLI/runtime pass.
+All 115 examples pass and native phase3 run prints 42.
+
+Destination logs and machine-readable summaries remain outside Git at
+`F:/thesis-phase3-final-review/main-checkout`. No protected-main merge,
+remote push, dependency installation or JIT enablement occurred. The local
+remote-tracking feature ref remains `8f4877b`; this delivery is unpushed.

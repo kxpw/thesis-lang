@@ -17,8 +17,9 @@ measured checks and B completed 41, with no confirmed must-fix findings.
 See `specs/verifications/PHASE3-FINAL-REVIEW.md`,
 `specs/verifications/PHASE3-AUDIT-FIXES.md` and
 `specs/bugs/BUG-PHASE3-SYMBOLIC-OBLIGATIONS.md` for evidence and limits.
-The remaining local feature-branch integration may now proceed; remote push
-remains excluded. Dynamic traits, generic/blanket impls,
+Local feature branch `feat/restore-llvm-emitter` has fast-forwarded to the
+reviewed history at `8429cb5`. The main checkout's own clean build, all nine
+CTest targets and 115 examples pass. Remote push remains excluded. Dynamic traits, generic/blanket impls,
 lazy iteration, Map/Graph iteration and the documented allocation/performance
 limits remain outside the delivered scope. Earlier status is retained as
 history, not as evidence that the audited commit was ready.
@@ -33,8 +34,8 @@ All integration changes and commits belong only to the independent clone
 `feat/phase3-integration-verified`. The earlier worktree instructions and
 older baseline below are superseded. This isolation rule governed
 implementation and review. After the completed dual review, the main
-workspace's clean feature branch may receive a fast-forward-only local
-integration and its own build/test validation. No worktree metadata
+workspace's clean feature branch received a fast-forward-only local
+integration and passed its own clean build/test validation. No worktree metadata
 operations, remote push or protected-main merge are allowed.
 
 Fetch the actual traits and iterators branches from their independent clones.
