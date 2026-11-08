@@ -456,7 +456,8 @@ void Impl::validateTraitCalls(FnDecl &function) {
     if (e.kind == ExprKind::Int) return TypeRef{"Int"};
     if (e.kind == ExprKind::Bool) return TypeRef{"Bool"};
     if (e.kind == ExprKind::Text || e.kind == ExprKind::Template) return TypeRef{"Text"};
-    if (e.kind == ExprKind::List && !children.empty() && children[0]) return TypeRef{"List", {*children[0]}};
+    if (e.kind == ExprKind::List)
+      for (const auto &child : children) if (child) return TypeRef{"List", {*child}};
     if (e.kind == ExprKind::Unary && !children.empty() && children[0]) {
       if (e.text == "?" && !children[0]->args.empty()) return children[0]->args[0];
       return children[0];
@@ -519,6 +520,28 @@ void Impl::validateTraitCalls(FnDecl &function) {
       if (callee.text == "Some") return TypeRef{"Option", {*children[1]}};
       if (callee.text == "iter" && children[1]->args.size() == 1) return TypeRef{"Iterator", {children[1]->args[0]}};
       if (callee.text == "list_get" && children[1]->args.size() == 1) return children[1]->args[0];
+    }
+    if (callee.text == "list_append" && e.argCount() == 2) {
+      if (children[1] && children[1]->name == "List") return children[1];
+      if (children[2]) return TypeRef{"List", {*children[2]}};
+    }
+    if (callee.text == "list_get" && e.argCount() == 3) return children[3];
+    if (const auto *builtin = collectionBuiltin(callee.text)) {
+      if (e.argCount() != static_cast<size_t>(builtin->argc)) return std::nullopt;
+      if (builtin->action == 'n' || builtin->action == 'e') {
+        TypeRef collection{builtin->type};
+        for (size_t i = 1; i < children.size(); ++i) {
+          if (!children[i]) return std::nullopt;
+          collection.args.push_back(*children[i]);
+        }
+        return collection;
+      }
+      if (builtin->action == 'r') {
+        if (children[1] && children[1]->name == builtin->type && !children[1]->args.empty())
+          return children[1]->args.back();
+        return children.back();
+      }
+      return TypeRef{builtin->action == 'w' ? "Unit" : builtin->op == 2 ? "Int" : "Bool"};
     }
     return std::nullopt;
   };

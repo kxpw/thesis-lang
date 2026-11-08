@@ -2,8 +2,8 @@
 
 This report supersedes the readiness conclusions in PHASE3-INTEGRATION.md
 and the earlier integration status in PHASE3.md. The independent audit of
-`2bf48c89ad463e46b58e486b438181af636eb234` was NOT READY. All seven
-reported defects were reproduced and fixed in the writable independent clone
+`2bf48c89ad463e46b58e486b438181af636eb234` was NOT READY. Seven
+reported defects were addressed in the writable independent clone
 `/mnt/f/thesis-phase3-integration-verified`, branch
 `feat/phase3-integration-verified`. The starting commit and working tree were
 verified: exact audited commit, clean tree, ordinary clone with its own .git.
@@ -12,6 +12,57 @@ No source or Git operation targeted the main repository or the audit clone.
 The audit fixtures were read and executed using this integration clone's own
 compiler. No remote configuration changes, pushes, worktrees, dependency
 installation, automatic JIT enablement, or other directory cleanup occurred.
+
+## B3 follow-up review
+
+Independent review of `67665a3` rejected the previous B3 completion claim.
+The original scope traversal fix did not propagate `list_append` return types.
+Consequently `M.measure(list_get(list_append([x], x), 0, x))` still accepted
+an unbounded `T`, including in unused declarations, closures, loops, matches
+and default expressions. The final paragraph's earlier claim that no repair
+remained open was incorrect for that commit.
+
+Test-only commit `d38572b` added 19 CLI regression cases. Against the unchanged
+compiler, the 78-case phase3 target failed 10 missing-bound rejections;
+bounded native controls passed. The repair preserves the symbolic `List<T>`
+return of `list_append`, obtains its element from the appended value for an
+empty input, and uses the existing `list_get` fallback type when needed.
+Further paired empty-list/fallback cases and a concrete closure control
+cover empty input inference without inventing a bound for concrete values.
+An adjacent sweep then reproduced another loss for `[[], [x]]` in nested
+loops (82 cases, one failure before repair). List literals now take the
+first available symbolic element type rather than only inspecting index 0.
+The sweep also reproduced seven missing-bound failures through mutable
+collection reads (98 cases before repair). Existing `CollectionBuiltin`
+metadata now supplies constructor argument types and read result types,
+including Map's value type, without duplicating the builtin name table.
+All 98 phase3 cases pass. Test-only follow-up commit: `65fde98`.
+This changes declaration checking only; runtime fallback indexing and ABI
+remain unchanged.
+
+Follow-up verification with the repaired source:
+
+- Deleted only this clone's `cpp/build` again after the complete repair;
+  MSVC Release + LLVM 23.1.5 rebuilt all 47 steps in 38.37 seconds, exit 0,
+  with no compiler/link/CMake errors. LLVM header warnings remain.
+- Final-source verbose CTest: 9/9, exit 0, 119.56 seconds. Counts:
+  phase3 98, iterator 45, generic 65, module 69, unit 97, formatter 6069
+  checks across 25 corpus files, golden 28; CLI and collection runtime pass.
+  All targets came from the final clean build.
+- All 25 example files exited 0, totaling 115 passing examples. Native
+  `run examples/phase3.ths` exited 0 and printed 42.
+- All six original B3 review fixtures now exit 1 during check with
+  `dependent method requires trait bound: T: M`, including unused, closure,
+  loop, match and both default forms. Captured in `original-repro-results.json`.
+- Logs: `F:/thesis-phase3-b3-verify-tmp/clean-build-final.log`, `ctest.log`,
+  `mutable-green.log`, `verify-result.json` and per-example logs.
+
+Two independent follow-up reviewer runs were interrupted by upstream
+rejection/rate limits. The second reported that the original append/get
+reproductions now reject, but neither completed an independent sign-off.
+The adjacent sweep above was performed by the implementing agent.
+The following original verification section is historical evidence for
+`67665a3`, not proof that its B3 fix was complete.
 
 ## Reproduce and isolate
 
@@ -50,7 +101,7 @@ After fixes, original audit inputs using this clone's compiler produced:
 - B6 check: exit 1, Iterator cannot retain Unit or closure values.
 - B7 native three-pass and restored-constraint checks: pass.
 
-## Final verification
+## Original verification at 67665a3
 
 Only this clone's cpp/build was deleted before the final build. Windows
 cmd.exe ran build.cmd from its cpp directory with TEMP and TMP set to
@@ -109,4 +160,4 @@ Unit/closure payloads and Iterator output remain rejected. Mutable collections
 retain Int/Bool/Text storage. Map/filter still copy immutable Lists in O(n²)
 and snapshot allocation lasts for the process. Named generic functions are
 called through typed closures instead of passed as first-class function values.
-No reported in-scope repair remains open.
+The B3 follow-up above supersedes the original repair-complete conclusion.

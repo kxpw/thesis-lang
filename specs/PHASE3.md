@@ -4,13 +4,17 @@
 
 The independent audit of `2bf48c89ad463e46b58e486b438181af636eb234`
 was NOT READY and supersedes the earlier completion claim below. Its seven
-confirmed findings have now been reproduced and repaired in this independent
-clone, with 36 additional native regression cases (59 phase3 total). Final
-clean LLVM 23.1.5 build, CTest 9/9, all 115 examples and git diff --check pass.
-See `specs/verifications/PHASE3-AUDIT-FIXES.md` for per-finding evidence,
-red/green controls, exact counts and remaining supported-scope limits.
-No new independent readiness sign-off was performed in this repair session.
-The reported repairs are complete; dynamic traits, generic/blanket impls,
+confirmed findings were addressed in this independent clone at `67665a3`,
+but independent review found B3 still bypassable through `list_append`.
+The follow-up adds 39 regression cases (98 phase3 total), including empty
+and mutable collection intermediates. The original append cases failed 10
+missing-bound checks before repair; adjacent nested-list and mutable-read
+cases also failed before their repairs. The final clean MSVC/LLVM 23.1.5
+build passes CTest 9/9 and all 115 examples. Two independent reviewer runs
+were interrupted by upstream service rejection/rate limits, so no completed
+independent sign-off is claimed. See `specs/verifications/PHASE3-AUDIT-FIXES.md`
+for measured evidence and supported-scope limits. Main-workspace integration
+remains deferred pending review; dynamic traits, generic/blanket impls,
 lazy iteration, Map/Graph iteration and the documented allocation/performance
 limits remain outside the delivered scope. Earlier status is retained as
 history, not as evidence that the audited commit was ready.
