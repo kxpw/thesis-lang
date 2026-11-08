@@ -18,13 +18,16 @@ llvm::Module
 ```bash
 cd F:\thesis-lang\cpp
 
-build.cmd                              # 库 + thesis + 三个测试
-ctest --test-dir build                 # 或者用 CTest 跑全部三层
-./build/bin/thesis.exe test ../examples/   # 103 个例子通过
+build.cmd                              # 库 + thesis + 全部测试
+ctest --test-dir build                 # 9 个 CTest 测试目标
+./build/bin/thesis.exe test ../examples/   # 115 个例子通过
 ./build/bin/thesis.exe run  ../examples/main.ths
 ./build/bin/thesis.exe emit ../examples/greet.ths   # 打印 IR（不需要 LLVM）
 ./build/bin/thesis.exe codes                        # 诊断码表；explain T0101 看某一条
 ```
+
+第三阶段能力与限制见[泛型](docs/generics.md)、[静态 trait 与约束](docs/traits.md)和[迭代器](docs/iterators.md)。
+泛型使用静态单态化，trait 使用静态分派；迭代器采用立即求值的浅快照，副本共享游标，仅 `next` 推进游标。
 
 ---
 
@@ -65,7 +68,7 @@ $env:THESIS_LLVM_BIN = "$env\LLVM_ROOT\bin"
 
 ```
 cpp/
-├── CMakeLists.txt     thesis_lib + thesis + 三个测试；LLVM 组件清单；占位 target
+├── CMakeLists.txt     thesis_lib + thesis + 9 个测试目标；LLVM 组件清单；占位 target
 ├── build.cmd          vcvars64 → cmake -G Ninja → ninja
 ├── fixtures/          28 个样本：合法的、编译错的
 ├── src/
@@ -91,7 +94,7 @@ cpp/
 │   │   └── ast_json.h/.cpp   AST → JSON.stringify(ast, null, 2) 的等价物
 │   └── compat/compression_stubs.cpp   官方包缺的 zlib/zstd 符号（见 §4）
 └── tests/
-    ├── unit.cpp       89 条：每个模块的内部契约
+    ├── unit.cpp       97 条：每个模块的内部契约
     ├── cli.cpp         14 条：跑真可执行文件，断言退出码和输出
     ├── golden.cpp     28 条诊断快照（文本 + 诊断码）+ 夹具清单一致性 + 刷新工具
     └── diagnostics.golden.json
