@@ -128,6 +128,12 @@ fn bounded<U: M>(x: U) -> Int
   for (const std::string body : {
       "otherwise → fold(map(iter([x]), |item: T| → M.measure(item)), 0, |a: Int, n: Int| → a + n)",
       "otherwise → M.measure(id(x))",
+      "otherwise → M.measure(when false → 0 otherwise → x)",
+      "otherwise → M.measure(when true → x otherwise → 0)",
+      "otherwise → bounded(when false → 0 otherwise → x)",
+      "otherwise → M.measure(list_get([0, x], 1, x))",
+      "otherwise → M.measure(list_get(when false → [0] otherwise → [x], 0, x))",
+      "let item = match Some(x)\n    Option.Some(value) → value\n    Option.None → 0\n  otherwise → M.measure(item)",
       "otherwise → M.measure(list_get(list_append([x], x), 0, x))",
       "otherwise → M.measure(list_get(list_append([], x), 0, x))",
       "otherwise → M.measure(list_get([], 0, x))",
@@ -159,6 +165,35 @@ fn bounded<U: M>(x: U) -> Int
           "\nfn value() -> Int\n  intent \"Call a valid concrete implementation\"\n  example value() => 42\n  otherwise → scoped(42)\n",
           bounded ? "value() => 42" : "requires trait bound", bounded);
     }
+  }
+  const std::string constrainedBox = obligation + "enum Box<U: M>\n  Value(item: U)\n  Empty\n";
+  for (const std::string body : {
+      "let box = Box::<T>.Value(x)\n  otherwise → 42",
+      "let box = Box::<T>.Empty\n  otherwise → 42",
+      "let keep = |item: Box<T>| → 42\n  otherwise → keep(Box::<T>.Value(x))"}) {
+    for (const bool bounded : {false, true}) {
+      test("generic enum construction requires declared bound", constrainedBox +
+          "fn scoped<T" + (bounded ? ": M" : "") + ">(x: T) -> Int\n  intent \"Check enum obligations\"\n  " + body + "\n" +
+          (bounded ? "fn value() -> Int\n  intent \"Execute bounded enum construction\"\n  example value() => 42\n  otherwise → scoped(42)\n" : ""),
+          bounded ? "value() => 42" : "requires trait bound", bounded);
+    }
+  }
+  for (const std::string signature : {
+      "(box: Box<T>) -> Int", "(box: Option<Box<T>>) -> Int", "(box: Fn<Box<T>> -> Int) -> Int"}) {
+    test("generic enum annotation requires declared bound", constrainedBox +
+        "fn missing<T>" + signature + "\n  intent \"Check nested enum annotation\"\n  otherwise → 42\n",
+        "requires trait bound", false);
+  }
+  test("generic enum return annotation requires declared bound", constrainedBox + R"THS(fn missing<T>(box: T) -> Option<Box<T>>
+  intent "Check a dependent return annotation"
+  otherwise → None
+)THS", "requires trait bound", false);
+  for (const std::string parameters : {"T: M, U", "T, U: M", "T: M, U: M"}) {
+    const bool bounded = parameters == "T: M, U: M";
+    test("all conditional alternatives require declared bounds", obligation +
+        "fn choose<" + parameters + ">(a: T, b: U) -> Int\n  intent \"Preserve both dependent alternatives\"\n  otherwise → M.measure(when false → a otherwise → b)\n" +
+        (bounded ? "fn value() -> Int\n  intent \"Execute both bounded alternatives\"\n  example value() => 42\n  otherwise → choose(0, 42)\n" : ""),
+        bounded ? "value() => 42" : "requires trait bound", bounded);
   }
   test("default dependent trait obligation", obligation + R"THS(fn missing<T>(x: T, y: Int = M.measure(x)) -> Int
   intent "Validate default obligations"
