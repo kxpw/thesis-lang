@@ -372,17 +372,65 @@ void Impl::validateTraitCalls(FnDecl &function) {
   // the existing specialization path. Never resolve a dependent TypeRef here.
   using SymbolicScope = std::map<std::string, TypeRef>;
   using MaybeType = std::optional<TypeRef>;
-  const auto requireBound = [&](const TypeRef &receiver, const std::string &trait, size_t line) {
+  // Internal alternatives retain obligations until concrete specialization checks compatibility.
+  std::function<TypeRef(const TypeRef &, const TypeRef &)> mergeTypes;
+  mergeTypes = [&](const TypeRef &a, const TypeRef &b) -> TypeRef {
+    if (typeKey(a) == typeKey(b)) return a;
+    if (a.name == b.name && a.name != "$alternatives" &&
+        a.args.size() == b.args.size() && a.ret.size() == b.ret.size()) {
+      TypeRef result = a;
+      for (size_t i = 0; i < a.args.size(); ++i) result.args[i] = mergeTypes(a.args[i], b.args[i]);
+      for (size_t i = 0; i < a.ret.size(); ++i) result.ret[i] = mergeTypes(a.ret[i], b.ret[i]);
+      return result;
+    }
+    TypeRef result{"$alternatives"};
+    for (const auto *type : {&a, &b}) {
+      const auto alternatives = type->name == "$alternatives" ? type->args : std::vector<TypeRef>{*type};
+      for (const auto &alternative : alternatives) {
+        bool found = false;
+        for (const auto &existing : result.args) if (typeKey(existing) == typeKey(alternative)) found = true;
+        if (!found) result.args.push_back(alternative);
+      }
+    }
+    return result;
+  };
+  const auto mergeResult = [&](MaybeType &result, const MaybeType &next) {
+    if (next) result = result ? mergeTypes(*result, *next) : *next;
+  };
+  std::function<void(const TypeRef &, const std::string &, size_t)> requireBound;
+  requireBound = [&](const TypeRef &receiver, const std::string &trait, size_t line) {
+    if (receiver.name == "$alternatives") {
+      for (const auto &alternative : receiver.args) requireBound(alternative, trait, line);
+      return;
+    }
     for (const auto &p : function.typeParams) if (receiver.name == p.name) {
       for (const auto &c : p.constraints) if (c.name == trait) return;
       throw err(DiagCode::ArgTypeMismatch, "dependent method requires trait bound: " + p.name + ": " + trait, line);
     }
   };
+  std::function<void(const TypeRef &, size_t)> validateType;
+  validateType = [&](const TypeRef &type, size_t line) {
+    const auto found = genericEnums.find(type.name);
+    if (found != genericEnums.end()) {
+      const auto &params = program.decls[found->second].en.typeParams;
+      for (size_t i = 0; i < params.size() && i < type.args.size(); ++i)
+        for (const auto &constraint : params[i].constraints)
+          requireBound(type.args[i], constraint.name, line);
+    }
+    for (const auto &argument : type.args) validateType(argument, line);
+    for (const auto &result : type.ret) validateType(result, line);
+  };
   std::function<void(const TypeRef &, const TypeRef &, TypeBindings &, const std::vector<TypeParameter> &)> bindSymbolic;
   bindSymbolic = [&](const TypeRef &pattern, const TypeRef &actual, TypeBindings &bindings,
                      const std::vector<TypeParameter> &params) {
     for (const auto &p : params) if (pattern.name == p.name) {
-      bindings.emplace(p.name, actual);
+      const auto found = bindings.find(p.name);
+      if (found == bindings.end()) bindings.emplace(p.name, actual);
+      else found->second = mergeTypes(found->second, actual);
+      return;
+    }
+    if (actual.name == "$alternatives") {
+      for (const auto &alternative : actual.args) bindSymbolic(pattern, alternative, bindings, params);
       return;
     }
     if (pattern.name != actual.name || pattern.args.size() != actual.args.size() || pattern.ret.size() != actual.ret.size()) return;
@@ -391,6 +439,7 @@ void Impl::validateTraitCalls(FnDecl &function) {
   };
   std::function<MaybeType(Expr &, SymbolicScope &)> visit;
   visit = [&](Expr &e, SymbolicScope &scope) -> MaybeType {
+    for (const auto &argument : e.typeArgs) validateType(argument, e.line);
     if (e.kind == ExprKind::Ident) {
       const auto it = scope.find(e.text);
       return it == scope.end() ? MaybeType{} : MaybeType{it->second};
@@ -398,7 +447,11 @@ void Impl::validateTraitCalls(FnDecl &function) {
     if (e.kind == ExprKind::Closure) {
       auto inner = scope;
       TypeRef signature{"Fn"};
-      for (const auto &p : e.closureParams) { inner[p.name] = p.ty; signature.args.push_back(p.ty); }
+      for (const auto &p : e.closureParams) {
+        validateType(p.ty, e.line);
+        inner[p.name] = p.ty;
+        signature.args.push_back(p.ty);
+      }
       const auto result = visit(e.childAt(0), inner);
       if (!result) return std::nullopt;
       signature.ret.push_back(*result);
@@ -442,8 +495,7 @@ void Impl::validateTraitCalls(FnDecl &function) {
                 inner[arm.binders[j]] = substituteType(v.params[j].ty, bindings);
           }
         }
-        const auto branch = visit(e.children[i + 1], inner);
-        if (branch) result = branch;
+        mergeResult(result, visit(e.children[i + 1], inner));
       }
       return result;
     }
@@ -456,14 +508,27 @@ void Impl::validateTraitCalls(FnDecl &function) {
     if (e.kind == ExprKind::Int) return TypeRef{"Int"};
     if (e.kind == ExprKind::Bool) return TypeRef{"Bool"};
     if (e.kind == ExprKind::Text || e.kind == ExprKind::Template) return TypeRef{"Text"};
-    if (e.kind == ExprKind::List)
-      for (const auto &child : children) if (child) return TypeRef{"List", {*child}};
+    if (e.kind == ExprKind::List) {
+      MaybeType element;
+      for (const auto &child : children) mergeResult(element, child);
+      if (element) return TypeRef{"List", {*element}};
+    }
     if (e.kind == ExprKind::Unary && !children.empty() && children[0]) {
       if (e.text == "?" && !children[0]->args.empty()) return children[0]->args[0];
       return children[0];
     }
     if (e.kind == ExprKind::When) {
-      for (size_t i = 1; i < children.size(); i += 2) if (children[i]) return children[i];
+      MaybeType result;
+      for (size_t i = 1; i < children.size(); i += 2) mergeResult(result, children[i]);
+      return result;
+    }
+    if (e.kind == ExprKind::Field && e.childAt(0).kind == ExprKind::Ident) {
+      const auto &base = e.childAt(0);
+      if (!scope.count(base.text) && (genericEnums.count(base.text) || enumNames.count(base.text))) {
+        TypeRef result{base.text, base.typeArgs.empty() ? e.typeArgs : base.typeArgs};
+        validateType(result, e.line);
+        return result;
+      }
     }
     if (e.kind == ExprKind::Proj && !children.empty() && children[0]) {
       const auto &source = *children[0];
@@ -495,8 +560,8 @@ void Impl::validateTraitCalls(FnDecl &function) {
       }
       if (base.text == "Option" && !enumNames.count(base.text) && callee.text == "Some" &&
           e.argCount() == 1 && children[1]) return TypeRef{"Option", {*children[1]}};
-      if (genericEnums.count(base.text) || enumNames.count(base.text))
-        return TypeRef{base.text, base.typeArgs.empty() ? callee.typeArgs : base.typeArgs};
+      if (!scope.count(base.text) && (genericEnums.count(base.text) || enumNames.count(base.text)))
+        return children[0];
     }
     if (callee.kind == ExprKind::Closure && children[0] && children[0]->ret.size() == 1)
       return children[0]->ret[0];
@@ -514,18 +579,24 @@ void Impl::validateTraitCalls(FnDecl &function) {
         if (children[i + 1]) bindSymbolic(signature->params[i].ty, *children[i + 1], bindings, signature->typeParams);
       for (const auto &p : signature->typeParams) if (bindings.count(p.name))
         for (const auto &c : p.constraints) requireBound(bindings.at(p.name), c.name, e.line);
-      return signature->hasRet ? MaybeType{substituteType(signature->ret, bindings)} : MaybeType{TypeRef{"Unit"}};
+      if (!signature->hasRet) return TypeRef{"Unit"};
+      const auto result = substituteType(signature->ret, bindings);
+      validateType(result, e.line);
+      return result;
     }
     if (e.argCount() && children[1]) {
       if (callee.text == "Some") return TypeRef{"Option", {*children[1]}};
       if (callee.text == "iter" && children[1]->args.size() == 1) return TypeRef{"Iterator", {children[1]->args[0]}};
-      if (callee.text == "list_get" && children[1]->args.size() == 1) return children[1]->args[0];
     }
-    if (callee.text == "list_append" && e.argCount() == 2) {
-      if (children[1] && children[1]->name == "List") return children[1];
-      if (children[2]) return TypeRef{"List", {*children[2]}};
+    if ((callee.text == "list_append" && e.argCount() == 2) ||
+        (callee.text == "list_get" && e.argCount() == 3)) {
+      MaybeType element;
+      if (children[1] && children[1]->name == "List" && children[1]->args.size() == 1)
+        element = children[1]->args[0];
+      mergeResult(element, children.back());
+      if (callee.text == "list_get") return element;
+      if (element) return TypeRef{"List", {*element}};
     }
-    if (callee.text == "list_get" && e.argCount() == 3) return children[3];
     if (const auto *builtin = collectionBuiltin(callee.text)) {
       if (e.argCount() != static_cast<size_t>(builtin->argc)) return std::nullopt;
       if (builtin->action == 'n' || builtin->action == 'e') {
@@ -537,16 +608,20 @@ void Impl::validateTraitCalls(FnDecl &function) {
         return collection;
       }
       if (builtin->action == 'r') {
+        MaybeType value;
         if (children[1] && children[1]->name == builtin->type && !children[1]->args.empty())
-          return children[1]->args.back();
-        return children.back();
+          value = children[1]->args.back();
+        mergeResult(value, children.back());
+        return value;
       }
       return TypeRef{builtin->action == 'w' ? "Unit" : builtin->op == 2 ? "Int" : "Bool"};
     }
     return std::nullopt;
   };
   SymbolicScope locals;
+  if (function.hasRet) validateType(function.ret, function.line);
   for (auto &p : function.params) {
+    validateType(p.ty, p.line);
     if (p.hasDefault) visit(p.defaultExpr, locals);
     locals[p.name] = p.ty;
   }
@@ -554,8 +629,10 @@ void Impl::validateTraitCalls(FnDecl &function) {
     const auto type = visit(s.expr, locals);
     if (s.isBinding()) {
       locals.erase(s.name);
-      if (s.hasAnno) locals[s.name] = s.anno;
-      else if (type) locals[s.name] = *type;
+      if (s.hasAnno) {
+        validateType(s.anno, s.line);
+        locals[s.name] = s.anno;
+      } else if (type) locals[s.name] = *type;
     }
   }
   for (auto &c : function.clauses) { visit(c.cond, locals); visit(c.body, locals); }

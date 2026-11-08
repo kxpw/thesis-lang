@@ -64,6 +64,31 @@ The adjacent sweep above was performed by the implementing agent.
 The following original verification section is historical evidence for
 `67665a3`, not proof that its B3 fix was complete.
 
+## Independent rounds 1 and 2 follow-up
+
+Completed blind round 1 reviews rejected the remaining declaration checker:
+reviewer A confirmed conditional branch order hides a later dependent `T`;
+reviewer B confirmed constrained generic enum construction ignores missing
+caller bounds. Nested enum type annotations were covered in the repair.
+Round 2 reviewer B confirmed concrete container types still hid dependent
+append/fallback values. These are confirmed compiler defects with supported
+bounded native controls, not the earlier reviewer service interruptions.
+
+Repairs retain declaration-local symbolic alternatives through branch/list
+results and generic bindings, require every alternative's bounds, recursively
+validate constrained enum type positions, and merge append/fallback types.
+No runtime type representation or specialization engine was replaced.
+See `specs/bugs/BUG-PHASE3-SYMBOLIC-OBLIGATIONS.md` for the exact plan,
+fixture correction and red/green evidence.
+
+Final repaired-source verification: clean MSVC/LLVM23.1.5 build, 47 steps,
+25.43 seconds, exit 0 and no compiler/link/CMake error markers. All nine
+CTest targets pass in three disjoint runs (2 + 5 + 2), with 131 phase3,
+45 iterator, 65 generic, 69 module, 97 unit, 6069 formatter and 28 golden
+checks; CLI/runtime pass. All 115 examples pass and phase3 run prints 42.
+Logs: `F:/thesis-phase3-final-review/round3` and `round3-clean-build.log`.
+Independent round 3 is pending; main workspace and remote remain unchanged.
+
 ## Reproduce and isolate
 
 The original B1 through B6 inputs were run before changes with this clone's

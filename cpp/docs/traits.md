@@ -39,8 +39,11 @@ are checked when the body is instantiated, as in the generic core.
 
 Dependent trait calls must be justified by the generic declaration, including
 calls in closures, loop and match scopes, defaults, and intermediate generic
-return values. A concrete implementation at one call site does not supply an
-undeclared bound. Self substitution also supports Iterator<Self>; the concrete
+return values. Every dependent alternative in a conditional, list, appended
+value or fallback must carry the declared bound, regardless of branch order.
+Constrained generic enum construction and nested type annotations must also
+justify their dependent type arguments. A concrete implementation at one call
+site does not supply an undeclared bound. Self substitution also supports Iterator<Self>; the concrete
 substitution still passes the normal payload and ABI checks. Implementation
 examples use the same Iterator output restriction as ordinary functions.
 
