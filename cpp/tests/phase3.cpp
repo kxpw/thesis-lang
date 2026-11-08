@@ -130,8 +130,18 @@ fn bounded<U: M>(x: U) -> Int
       "otherwise → M.measure(id(x))",
       "otherwise → M.measure(list_get(list_append([x], x), 0, x))",
       "otherwise → M.measure(list_get(list_append([], x), 0, x))",
+      "otherwise → M.measure(list_get([], 0, x))",
+      "let total = 0\n  for items in [[], [x]]\n    for item in items\n      total = total + M.measure(item)\n  otherwise → total",
       "otherwise → M.measure(list_get(list_append(list_append([], x), x), 0, x))",
       "otherwise → bounded(list_get(list_append([x], x), 0, x))",
+      "otherwise → M.measure(stack_pop(stack_new(x), x))",
+      "otherwise → M.measure(queue_dequeue(queue_new(x), x))",
+      "otherwise → M.measure(deque_pop_front(deque_new(x), x))",
+      "otherwise → M.measure(linked_list_get(linked_list_new(x), 0, x))",
+      "otherwise → M.measure(tree_get(tree_new(x), 0, x))",
+      "otherwise → M.measure(map_get(map_new(\"key\", x), \"key\", x))",
+      "otherwise → bounded(stack_pop(stack_empty(x), x))",
+      "otherwise → match next(iter(set_new(x)))\n    Option.Some(item) → M.measure(item)\n    Option.None → 0",
       "let measure = |item: T| → M.measure(list_get(list_append([item], item), 0, item))\n  otherwise → measure(x)",
       "let total = 0\n  for item in list_append([], x)\n    total = total + M.measure(item)\n  otherwise → total",
       "otherwise → match Some(list_get(list_append([x], x), 0, x))\n    Option.Some(item) → M.measure(item)\n    Option.None → 0",
@@ -171,7 +181,7 @@ fn bounded<U: M>(x: U) -> Int
   }
   test("concrete closure does not invent a bound", obligation + R"THS(fn scoped<T>(x: T) -> Int
   intent "Use the concrete closure parameter type"
-  let measure = |item: Int| → M.measure(item)
+  let measure = |item: Int| → M.measure(list_get(list_append([], item), 0, item))
   otherwise → measure(42)
 fn value() -> Int
   intent "Keep outer type parameter unrelated"
