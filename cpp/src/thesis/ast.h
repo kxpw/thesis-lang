@@ -279,6 +279,10 @@ struct Param {
 struct Intent {
   std::string text;
   size_t line = 0;
+  /// `intent` 那一行的源码。诊断渲染「intent: …」时要把它摆在下面���
+  /// 在解析期存下来而不是渲染期重读文件:一是渲染层没有文件,二是模块
+  /// 导入后函数的 intent 来自另一个文件,「重读 program.file」会读错那个。
+  std::string sourceLine;
 };
 
 struct Example {

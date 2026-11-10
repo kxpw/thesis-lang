@@ -83,6 +83,46 @@ struct VariantInfo {
   std::vector<std::string> fieldNames;
 };
 
+/// `intent` 里有没有写到 `Enum.Variant` 这种分支全名。
+///
+/// 认得三种写法:
+///   `Shape.Rect`、`shape.rect`(大小写不敏感)、以及模块别名 `m.Shape.Rect`。
+/// 不认散文 ——「圆的」「方的」这种自然语言描述不在这一层的射程内。
+///
+/// 边界按标识符对齐:`Shape.Rectangle` 不算写了 `Rect`,`MyShape.Rect` 也不算
+/// 写了 `Shape.Rect`。这两个边界是这条检查能不能被信任的全部 —— 宽一点就会
+/// 误报(把别人的分支当成你的),窄一点就会漏报。
+bool intentNamesVariant(const std::string &intent, const std::string &variant) {
+  if (intent.empty() || variant.empty()) return false;
+  const auto lower = [](std::string s) {
+    for (char &c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+  };
+  const std::string hay = lower(intent);
+  const std::string needle = "." + lower(variant);
+  // `.` 前面必须是「点后面的名字」:标识符字符。`1.rect` 或 `.rect` 也是点分支,
+  // 但 `x.rect` 里 x 是一个变量名 —— 那不是枚举全名,不算提到分支。
+  // 这条限制会让 `obj.rect` 不触发检查(宁可漏报,不要误报)。
+  for (size_t at = hay.find(needle); at != std::string::npos; at = hay.find(needle, at + 1)) {
+    // 结尾:不能再接标识符字符,否则是 `RectX`。
+    const size_t after = at + needle.size();
+    if (after < hay.size() && (std::isalnum(static_cast<unsigned char>(hay[after])) || hay[after] == '_'))
+      continue;
+    // 前面:`Shape` 这一段必须是完整标识符。
+    size_t begin = at;
+    while (begin > 0 && (std::isalnum(static_cast<unsigned char>(hay[begin - 1])) || hay[begin - 1] == '_'))
+      --begin;
+    // 连枚举名一起看:`.rect` 前必须有名字,而且那个名字首字母大写才算「枚举名」。
+    // thesis 的枚举名和变体名约定大写开头,而变量和字段小写 —— 靠这一条
+    // 把 `shape.rect`(变量) 和 `Shape.Rect`(分支) 分开。
+    if (begin == at) return false;
+    // 大小写要看原始串:`hay` 已经全部小写,再在它上面判 `isupper` 永远是假,
+    // 这条检查就永远不触发。`tolower` 对 ASCII 逐字符保长,下标与 `intent` 对齐。
+    return std::isupper(static_cast<unsigned char>(intent[begin]));
+  }
+  return false;
+}
+
 struct Impl {
   Program &program;
   std::map<std::string, FnSig> fnSig;
@@ -160,8 +200,33 @@ struct Impl {
 
   Impl(Program &p, bool exhaustive) : program(p), requireExhaustive(exhaustive) {}
 
+  /// 现在正在推的是哪个函数。诊断要引用 `intent`,而 `intent` 挂在**函数**上,
+  /// 不在表达式上 —— 所以这个指针是整个函数体体检期间不变的常量,
+  /// 由 `implCheckFn` 进出时设好、退出时还原(闭包/嵌套推推断会重入)。
+  /// 为 nullptr 时只能拿到**当前声明**的 intent,拿不到就说拿不到。
+  const FnDecl *currentFn = nullptr;
+
+  /// 当前函数写下的 `intent` 原文。没有、为空、或处在 `intent` 自己那一行
+  /// (比如「intent 写得太短」这类诊断)时返回空串 —— 不引用自己当前在说的那句话。
+  std::string quotedIntent(size_t errorLine) const {
+    if (currentFn == nullptr || !currentFn->hasIntent) return std::string();
+    if (currentFn->intent.text.empty()) return std::string();
+    if (errorLine != 0 && currentFn->intent.line == errorLine) return std::string();
+    return currentFn->intent.text;
+  }
+
+  /// 把 `intent` 挂进一条诊断。挂不上就原样返回 —— 渲染层会看码表开关,
+  /// 所以不需要「这条码支不支持」的判断。
+  ThesisError withIntent(ThesisError e, size_t errorLine) const {
+    const std::string text = quotedIntent(errorLine);
+    if (text.empty()) return e;
+    return e.withIntent(text, currentFn->intent.line)
+        .withIntentSourceLine(currentFn->intent.sourceLine);
+  }
+
   ThesisError err(DiagCode code, const std::string &msg, size_t line) const {
-    return ThesisError(msg).withCode(code).withFile(program.file).at(line, 1);
+    return withIntent(
+        ThesisError(msg).withCode(code).withFile(program.file).at(line, 1), line);
   }
 
   /// 一个枚举声明了哪些变体,按声明顺序。`match` 的穷尽性判断要用它 ——
@@ -936,6 +1001,16 @@ void checkResultExhaustive(Impl &impl, const FnDecl &f, const Ty &ret) {
 /* ---------- 函数 ---------- */
 
 void implCheckFn(Impl &impl, FnDecl &f) {
+  // 整个函数体体检期间 ``currentFn`` 指向这个函数:诊断要能引它写下的 `intent`。
+  // RAII 还原而不是手动两行 —— 中途 throw 是常态(每条诊断都是一次 throw),
+  // 手动还原一定会漏一处,而漏了不会有症状,只会把别的函数的 intent 引错。
+  struct FnScope {
+    Impl &impl;
+    const FnDecl *saved;
+    FnScope(Impl &i, const FnDecl &fn) : impl(i), saved(i.currentFn) { impl.currentFn = &fn; }
+    ~FnScope() { impl.currentFn = saved; }
+  } fnScope(impl, f);
+
   const Ty ret = impl.fnSig.count(f.name) ? impl.fnSig[f.name].ret : Ty(Ty::Unit);
   impl.propagation.clear();
   // 参数作用域。先铺顶层常量,再让形参和局部覆盖 —— 这就是「内层优先」:
@@ -1774,6 +1849,30 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
               .withHint("按变体声明里的字段个数写绑定；不想用的那一位写 _");
         }
         ordered.push_back(&arm);
+      }
+
+      // `intent` 里点到、`match` 却没写的那几支。
+      //
+      // 这里只做一个**可判定**的推论:intent 里如果写明了某个分支的全名
+      // (`Shape.Rect`),而 match 没写它,那就是「没实现自己写下的意图」。
+      // 不做中文分词、不做语义猜测 —— 自然语言那部分是设计里画的目标
+      // (见 design-rulings.md §5),一条正则不该假装做到了;而「点名的分支
+      // 漏了」这种话被驳回时,能指着那个词说清楚为什么。
+      // `otherwise` 不豁免这条检查:一只 `otherwise` 正好能把「intent 说有三种
+      // 形状、代码只写了两种」整个盖住 —— 穷尽性那张表被填平了,意图的窟窿还在。
+      if (!option && !impl.quotedIntent(e.line).empty()) {
+        std::string unhandled;
+        for (const VariantDecl &v : impl.enumVariants(enumName)) {
+          if (seen.count(v.name)) continue;
+          if (!intentNamesVariant(impl.quotedIntent(e.line), v.name)) continue;
+          if (!unhandled.empty()) unhandled += "、";
+          unhandled += enumName + "." + v.name;
+        }
+        if (!unhandled.empty()) {
+          throw impl.err(DiagCode::IntentContradiction,
+                         "intent 提到了 " + unhandled + "，但 match 里没有这一支", e.line)
+              .withHint("补上这些分支，或者把 intent 改写成代码真正覆盖的范围");
+        }
       }
 
       // 穷尽性:要么每一支都写,要么以 otherwise 收尾。

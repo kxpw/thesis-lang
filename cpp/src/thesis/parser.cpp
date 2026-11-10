@@ -244,7 +244,8 @@ FnDecl Parser::parseFn() {
     nextTok();
     const Token s = expect(TokenKind::Str, nullptr);
     f.hasIntent = true;
-    f.intent = Intent{s.text(), s.line};
+    // 源码行随声明一起带走:渲染要它,而渲染期可能已经不在这个文件了(模块导入)。
+    f.intent = Intent{s.text(), s.line, src_.lineText(s.line)};
     expect(TokenKind::Newline, nullptr);
   }
 

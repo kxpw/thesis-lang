@@ -43,6 +43,15 @@ struct ThesisError : std::runtime_error {
   std::string source_line;
   /// 语言诊断的编号。`None` 表示「这不是语言的一部分」——后端 bug 和环境错误就是这种。
   DiagCode code = DiagCode::None;
+  /// 出错的那个函数自己写下的 `intent`(原文,含三引号或引号)与它所在的源码行。
+  ///
+  /// thesis 的报错可以不说「你没满足类型系统」,而说「你没实现自己写下的意图」——
+  /// 所以凡是「这段代码违背了它自己的规格」的诊断,都要把规格原样摆出来。
+  /// 只有带这一项的码才会渲染它(见 `codeQuotesIntent`),快照因此不会被无关的
+  /// intent 行污染。空串表示「这个函数没写 intent」或「这条码不引用」。
+  std::string intent;
+  size_t intent_line = 0;
+  std::string intent_source_line;
 
   explicit ThesisError(std::string m);
 
@@ -52,6 +61,14 @@ struct ThesisError : std::runtime_error {
   ThesisError &withHint(std::string h) { hint = std::move(h); return *this; }
   ThesisError &withCode(DiagCode c) { code = c; return *this; }
   ThesisError &withSourceLine(std::string s) { source_line = std::move(s); return *this; }
+  /// 挂上函数自己写下的 `intent`(`text` 是原文,带引号)。
+  ThesisError &withIntent(std::string text, size_t l = 0) {
+    intent = std::move(text);
+    intent_line = l;
+    return *this;
+  }
+  /// `intent` 那一段的源码行(不是出错行)。判空用 `intent` 判,所以越界可以留空。
+  ThesisError &withIntentSourceLine(std::string s) { intent_source_line = std::move(s); return *this; }
   /// 位置 + 该位置的源码行,一次配好(源码行越界时留空)。
   ThesisError &locate(const Source &src, size_t l, size_t c) {
     file = src.file;
@@ -61,10 +78,11 @@ struct ThesisError : std::runtime_error {
     return *this;
   }
 
-  /// `file:line:col: message` + 源码行 + 脱字符 + hint;末尾不带换行。
+  /// `file:line:col: message` + 源码行 + 脱字符 + intent + hint;末尾不带换行。
   ///
   /// 这是默认的渲染,也是诊断快照钉住的那一种。**带不带错误码都不改它**——
-  /// 快照的护栏作用全靠这一点。
+  /// 快照的护栏作用全靠这一点。是否渲染 `intent` 由码表决定(`codeQuotesIntent`),
+  /// 不由「能不能拿到」决定:拿得到但这条码不引用,就不渲染。
   std::string format() const;
 
   /// 一行、可 grep 的形式:`file:line:col: error[T0101]: message`。

@@ -1468,8 +1468,132 @@ void the_first_code_keeps_its_id() {
   REQUIRE_EQ(codeFromId("T0307"), DiagCode::ExampleArity);
 }
 
+/* ---------- intent 进诊断 ---------- */
+
+/// 码表开关是白名单,不是黑名单:新加的码默认**不**引用 intent。
+/// 这条测的是「谁能引用」本身 —— 它应该短,每条都能说清为什么。
+void only_named_codes_quote_intent() {
+  g_case = "intent: only named codes quote intent";
+  REQUIRE(codeQuotesIntent(DiagCode::MatchNotExhaustive));
+  REQUIRE(codeQuotesIntent(DiagCode::IntentContradiction));
+  // 一条典型的不该引用的:问题在代码,不在规格。
+  REQUIRE(!codeQuotesIntent(DiagCode::ArgTypeMismatch));
+  REQUIRE(!codeQuotesIntent(DiagCode::MissingIntent));
+  // 后端/环境错误没有码,自然也不引用。
+  REQUIRE(!codeQuotesIntent(DiagCode::None));
+}
+
+/// 渲染层:挂了 intent 的码才渲染那一段,而且位置在 hint 之前、脱字符之后。
+void intent_section_renders_between_source_and_hint() {
+  g_case = "intent: section renders between source and hint";
+  ThesisError err("match 漏了 Shape.Rect");
+  err.withCode(DiagCode::MatchNotExhaustive)
+      .withFile("fixtures/x.ths")
+      .at(9, 1)
+      .withSourceLine("  otherwise \u2192 match s")
+      .withIntent("\"Shape.Rect 也要覆盖。\"", 3)
+      .withIntentSourceLine("  intent \"Shape.Rect 也要覆盖。\"")
+      .withHint("补上缺的变体");
+  const std::string text = err.format();
+  REQUIRE(text.find("intent: \"Shape.Rect 也要覆盖。\"") != std::string::npos);
+  REQUIRE(text.find("hint: 补上缺的变体") != std::string::npos);
+  // 顺序:源码行 -> intent -> hint。顺序变了快照就得重刷,所以它是一条契约。
+  REQUIRE(text.find("intent:") < text.find("hint:"));
+  // 源码行按 2 空格缩进渲染,插入符再对齐到那个 `intent` 关键字上。
+  // 指关键字而不是指字符串:三引号跨行时关键字和文字不在同一行。
+  REQUIRE(text.find("\n    intent \"Shape.Rect 也要覆盖。\"\n") != std::string::npos);
+  REQUIRE(text.find("\n    ^\n") != std::string::npos);
+}
+
+/// 挂了 intent 但这条码不在白名单里:一个字都不渲染。
+/// 这条是「拿得到就渲染」那个本能做法没有胜出的全部理由。
+void codes_off_the_list_stay_silent_about_intent() {
+  g_case = "intent: codes off the list stay silent";
+  ThesisError err("默认参数类型不相容");
+  err.withCode(DiagCode::ArgTypeMismatch)
+      .withFile("fixtures/x.ths")
+      .at(4, 3)
+      .withIntent("\"不该出现。\"", 3)
+      .withIntentSourceLine("  intent \"不该出现。\"");
+  REQUIRE(err.format().find("intent") == std::string::npos);
+  REQUIRE(err.formatJson().find("\"intent\":null") != std::string::npos);
+}
+
+/// JSON 里 intent 是独立字段:工具不该从 rendered 里截字符串。
+void json_exposes_intent_as_its_own_field() {
+  g_case = "intent: json field";
+  ThesisError err("match 漏了 Shape.Rect");
+  err.withCode(DiagCode::MatchNotExhaustive).withFile("a.ths").at(9, 1).withIntent("\"x\"", 3);
+  REQUIRE(err.formatJson().find("\"intent\":\"\\\"x\\\"\"") != std::string::npos);
+  REQUIRE(err.formatJson().find("\"intent_line\":3") != std::string::npos);
+}
+
+/// 真正端到端的一条:intent 点了 Shape.Rect,match 没写 -> T0450。
+void intent_contradiction_names_the_unhandled_variant() {
+  g_case = "intent: contradiction names the variant";
+  const std::string program =
+      "enum Shape\n"
+      "  Circle(radius: Int)\n"
+      "  Rect(w: Int, h: Int)\n"
+      "\n"
+      "fn area(s: Shape) -> Int\n"
+      "  intent \"Shape.Circle 和 Shape.Rect 都要算。\"\n"
+      "  example area(Shape.Circle(2)) => 12\n"
+      "  otherwise \u2192 match s\n"
+      "    Shape.Circle(r) \u2192 r * r * 3\n";
+  Caught c = captureError([&] {
+    Program prog = parse(program, "t.ths");
+    inferTypes(prog, /*requireExhaustive=*/true);
+  });
+  REQUIRE(c.threw);
+  REQUIRE(c.code == DiagCode::IntentContradiction);
+  REQUIRE(c.message.find("Shape.Rect") != std::string::npos);
+}
+
+/// 反方向:intent 没点名的分支漏了,那是普通 T0431,不该变成「违背意图」。
+/// 这条防的是误报 —— 而误报会让整条特性不敢用。
+void unmentioned_variants_are_not_intent_contradictions() {
+  g_case = "intent: unmentioned variants are plain exhaustiveness";
+  const std::string program =
+      "enum Shape\n"
+      "  Circle(radius: Int)\n"
+      "  Rect(w: Int, h: Int)\n"
+      "\n"
+      "fn area(s: Shape) -> Int\n"
+      "  intent \"圆的按半径平方算。\"\n"
+      "  example area(Shape.Circle(2)) => 12\n"
+      "  otherwise \u2192 match s\n"
+      "    Shape.Circle(r) \u2192 r * r * 3\n";
+  Caught c = captureError([&] {
+    Program prog = parse(program, "t.ths");
+    inferTypes(prog, /*requireExhaustive=*/true);
+  });
+  REQUIRE(c.threw);
+  REQUIRE(c.code == DiagCode::MatchNotExhaustive);
+}
+
+/// 没有 intent 时不该崩,也不该误报:那是 T0302 的活,不是 T0450 的。
+void missing_intent_does_not_produce_intent_contradiction() {
+  g_case = "intent: missing intent stays T0302";
+  const std::string program =
+      "enum Shape\n"
+      "  Circle(radius: Int)\n"
+      "  Rect(w: Int, h: Int)\n"
+      "\n"
+      "fn area(s: Shape) -> Int\n"
+      "  example area(Shape.Circle(2)) => 12\n"
+      "  otherwise \u2192 match s\n"
+      "    Shape.Circle(r) \u2192 r * r * 3\n";
+  const Source src = srcFor(program, "t.ths");
+  Caught c = captureError([&] {
+    Program prog = parse(program, "t.ths");
+    check(prog, src);
+  });
+  REQUIRE(c.threw);
+  REQUIRE(c.code == DiagCode::MissingIntent);
+}
+
 void diagnostic_paths_use_snapshot_separators() {
-  g_case = "diagnostics: paths use snapshot separators";
   ThesisError err("bad path");
   err.withFile("fixtures\\err-tab-indent.ths").at(4, 1);
   REQUIRE_EQ(err.format(), std::string("fixtures/err-tab-indent.ths:4:1: bad path"));
@@ -1647,6 +1771,13 @@ const Case kCases[] = {
     {"code_table_is_a_contract", code_table_is_a_contract},
     {"the_first_code_keeps_its_id", the_first_code_keeps_its_id},
     {"diagnostic_paths_use_snapshot_separators", diagnostic_paths_use_snapshot_separators},
+    {"only_named_codes_quote_intent", only_named_codes_quote_intent},
+    {"intent_section_renders_between_source_and_hint", intent_section_renders_between_source_and_hint},
+    {"codes_off_the_list_stay_silent_about_intent", codes_off_the_list_stay_silent_about_intent},
+    {"json_exposes_intent_as_its_own_field", json_exposes_intent_as_its_own_field},
+    {"intent_contradiction_names_the_unhandled_variant", intent_contradiction_names_the_unhandled_variant},
+    {"unmentioned_variants_are_not_intent_contradictions", unmentioned_variants_are_not_intent_contradictions},
+    {"missing_intent_does_not_produce_intent_contradiction", missing_intent_does_not_produce_intent_contradiction},
     {"code_does_not_touch_the_human_rendering", code_does_not_touch_the_human_rendering},
     {"each_stage_carries_its_code", each_stage_carries_its_code},
 };

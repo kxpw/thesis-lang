@@ -1,6 +1,7 @@
 #include "thesis/error.h"
 
 #include <algorithm>
+#include <cctype>
 #include <string>
 
 #include "thesis/format.h"
@@ -25,6 +26,29 @@ std::string field(const char *key, const std::string &value) {
 
 std::string strField(const char *key, const std::string &value) {
   return field(key, jsonQuote(value));
+}
+
+/// `intent` 那一段的插入符列(0 起,按渲染后宽度算):从 `intent` 关键字
+/// 一直指到这行结尾,也就是「你写下的那句话」本身。
+///
+/// 为什么不用声明里的列:三引号 intent 跨行时,`intent` 关键字在首行、
+/// 文字却在后几行 —— 指关键字旁边那一列什么也没指着。按行文本定位才总是指向文字。
+size_t intent_column(const std::string &sourceLine, const std::string &text) {
+  if (sourceLine.empty()) return 0;
+  size_t width = 0;  // 渲染宽度:tab 展开成两个空格
+  size_t start = std::string::npos;
+  for (size_t i = 0; i + 6 <= sourceLine.size(); ++i) {
+    if (sourceLine.compare(i, 6, "intent") == 0) {
+      const bool leftOk = i == 0 || !std::isalnum(static_cast<unsigned char>(sourceLine[i - 1]));
+      const bool rightOk = i + 6 >= sourceLine.size() ||
+                           !std::isalnum(static_cast<unsigned char>(sourceLine[i + 6]));
+      if (leftOk && rightOk) break;
+    }
+    width += sourceLine[i] == '\t' ? 2 : 1;
+  }
+  if (width >= sourceLine.size()) return 0;
+  (void)text;
+  return width;
 }
 
 }  // namespace
@@ -54,6 +78,21 @@ std::string ThesisError::format() const {
       out += "  ";
       out += std::string(col - 1, ' ');
       out += "^\n";
+    }
+  }
+  if (!intent.empty() && codeQuotesIntent(code)) {
+    // 规格和代码摆在一起:出错那一行是「代码做了什么」,
+    // 这一段是「你说过要做什么」——读者一眼能看出两者差在哪。
+    out += "  intent: " + intent + "\n";
+    if (!intent_source_line.empty()) {
+      out += "  ";
+      for (char ch : intent_source_line) {
+        if (ch == '\t') out += "  ";
+        else out += ch;
+      }
+      out += "\n";
+      out += "  " + std::string(intent_column(intent_source_line, intent), ' ') +
+             "^\n";
     }
   }
   if (!hint.empty()) out += "  hint: " + hint + "\n";
@@ -88,6 +127,11 @@ std::string ThesisError::formatJson() const {
   out += field("line", num(line)) + ",";
   out += field("col", num(col)) + ",";
   out += field("hint", hint.empty() ? "null" : jsonQuote(hint)) + ",";
+  // 工具要能单独拿到规格,而不是从 rendered 里截字符串。
+  // 没挂 intent(或这条码不引用)时是 null:「没有」和「空串」不是一回事。
+  const bool quotes = !intent.empty() && codeQuotesIntent(code);
+  out += field("intent", quotes ? jsonQuote(intent) : "null") + ",";
+  out += field("intent_line", quotes ? num(intent_line) : "null") + ",";
   out += strField("rendered", format());
   out += "}";
   return out;
