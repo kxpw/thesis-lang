@@ -138,7 +138,7 @@ Text 操作：`text_len` / `text_slice` / `text_contains` / `text_from_int` / `t
 
 | 文件 | 内容 |
 |---|---|
-| [ROADMAP.md](ROADMAP.md) | 路线图：定位、裁决表、五个阶段及各自的出口、2026-11-11 审计结果 |
+| [ROADMAP.md](ROADMAP.md) | 路线图：定位与现状、裁决表、六个阶段的工作包与出口、关键路径、待裁决事项、2026-11-11 审计及逐条状态 |
 | [LANGUAGE.md](LANGUAGE.md) | 六条原则、语法速览、类型与错误、工具链约束、非目标、未定问题 |
 | [memory-design.md](memory-design.md) | 内存模型：为什么 thesis 不需要 GC、也不需要 Rust 的所有权；回收方案与落地进度（§3.6）、已知边界 |
 | [design-rulings.md](design-rulings.md) | 三语言痛点（Rust/Go/Python 官方调查与一线报告）→ 每条痛点的裁决、可检验的靶子、要还的债 |
