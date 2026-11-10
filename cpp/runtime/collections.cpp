@@ -78,13 +78,19 @@ using Graph = std::map<Value, Set>;
 using Storage = std::variant<Map, Set, std::vector<Value>, std::deque<Value>, std::list<Value>, Graph>;
 struct Collection {
   int64_t kind, keyType, valueType;
+  // 句柄就是对象地址,所以引用计数只能存在对象里(memory-design.md §3.6 第 4 步)。
+  // 计数归零 → 从 `registry` 摘掉并销毁,和 `Text` / 列表头同一套 R1/R2/R3。
+  int64_t refs = 1;
   Storage data;
 };
 std::map<void *, std::unique_ptr<Collection>> registry;
-struct Free { void operator()(void *p) const { std::free(p); } };
-std::vector<std::unique_ptr<void, Free>> listAllocations;
-// ponytail: retain handles and list buffers until process exit;
-// reclaim them with reference counting, not a GC — see docs/../../memory-design.md §3.
+// `listAllocations` 已经不存在了:列表缓冲区现在自带 `refs | count | elemKind` 头,
+// 用和 `Text` 同一套引用计数释放(memory-design.md §3.2 / §3.6 第 3 步)。
+//
+// `registry` 现在是个**临时表**,不是永久登记册:句柄计数归零就从这里摘掉
+// (`thesis_collection_release`)。发射器在作用域退出和函数返回时统一扫一遍,
+// 所以正常情况下进程退出时这里应该是空的 —— `thesis_collection_live` 就是
+// 给测试验证这一点的入口。
 [[noreturn]] void fail(const char *message) {
   std::fprintf(stderr, "thesis collection error: %s\n", message);
   std::abort();
@@ -164,25 +170,99 @@ extern "C" void *thesis_collection_new(int64_t kind, int64_t keyType, int64_t va
 // use-after-release hit get()'s "invalid collection handle" instead of freed memory.
 // ponytail: a later allocation may reuse the address and revive a stale handle; add a
 // generation counter to the handle if the emitter ever releases while copies remain.
+extern "C" void *thesis_collection_retain(void *handle) noexcept {
+  if (handle) ++get(handle).refs;
+  return handle;
+}
 extern "C" void thesis_collection_release(void *handle) noexcept {
+  // null 当做法是无操作,理由和 `free(nullptr)` 相同:这是公开的 C ABI。
+  // 发射器在所有退出路径上扫一遍句柄槽,那槽可能是 null(还没走到创建就退出了)。
+  // 真正的重复释放(非 null 句柄第二次进这里)仍然是错误。
+  if (handle == nullptr) return;
   boundary([&] {
+    Collection &c = get(handle);
+    if (c.refs <= 0) fail("invalid collection handle");
+    if (--c.refs != 0) return;
+    // 先从表里摘掉,再销毁:否则释放后残留的句柄会摸到野内存,而不是 `fail`。
     auto it = registry.find(handle);
-    if (it == registry.end()) fail("invalid collection handle");
     auto owned = std::move(it->second);
     registry.erase(it);
   });
 }
-extern "C" void *thesis_list_allocate(int64_t count, int64_t elementSize) noexcept {
+// memory-design.md §3.2/§3.6 step 3: list buffers carry a header too. The payload pointer
+// is still what `list.data` holds in IR, so every GEP/load the emitter emits stays as is.
+//
+// 头里直接存 `count` 和 `elemKind`,而不是照文档写的「refs | size」两个字:
+// 释放要递归,而递归时需要知道「这层有几个元素、元素是不是指针」。发射器知道
+// 类型,但只对**最外层**知道 —— 嵌套列表的内层类型不在任何运行期值里。
+// 把头写全,每一层就自描述,递归不需要任何反射(正是 §3.6 第 3 步要求的效果)。
+// 和 `registry` 分开一个匿名命名空间:下面那些 `extern "C"` 必须在全局作用域,
+// 而这个头和它的访问函数不该有外部链接。
+namespace {
+struct ListHeader {
+  int64_t refs;
+  int64_t count;
+  int64_t elemKind;  // 0 = 纯数据,1 = Text,2 = List(递归)
+};
+ListHeader *listHeader(void *p) {
+  return reinterpret_cast<ListHeader *>(static_cast<char *>(p)) - 1;
+}
+}
+
+// 返回 buffer 本身,理由和 `thesis_retain` 完全一样:发射器要在
+// `insertvalue` 里把「加过计数的那份」装回结构体,而 IR 里它是 `ptr @(ptr)`。
+// 声明成 `void` 会让发射器拿回一个垃圾指针 —— 那个值随后的每次 GEP 都会崩。
+extern "C" void *thesis_list_retain(void *buffer) noexcept {
+  if (buffer) ++listHeader(buffer)->refs;
+  return buffer;
+}
+// `elemKind` 决定要不要先递归释放元素,再释放自己。
+// 元素只在**最后一次** drop 时才放:共享缓冲区不会被另一个持有者读到已释放的元素。
+extern "C" void thesis_list_release(void *buffer) noexcept {
+  if (!buffer) return;  // 空列表的 data 就是 null,和 free(nullptr) 同理
+  ListHeader *h = listHeader(buffer);
+  if (h->refs <= 0) std::abort();
+  if (--h->refs != 0) return;
+  if (h->elemKind == 1) {
+    auto **items = static_cast<const char **>(buffer);
+    for (int64_t i = 0; i < h->count; ++i) thesis_release(items[i]);
+  } else if (h->elemKind == 2) {
+    // 嵌套列表的元素不是一个裸指针,而是 `List` 的运行期表示
+    // `{ i64 len, ptr data, i64 cursor }` —— 三个 i64 宽。要递归释放的是
+    // **第二个字**里的 `data`,不是结构体的首地址(那里面是长度)。
+    // 把首地址当指针传下去会立刻访问冲突。
+    // 这里不引用 emit.cpp 的迭代器布局,只按 `List` 的表示走:
+    // 元素步长是 3 个 int64,`data` 在第 1 个偏移上。
+    auto *items = static_cast<int64_t *>(buffer);
+    for (int64_t i = 0; i < h->count; ++i) {
+      auto *entry = items + i * 3;
+      thesis_list_release(reinterpret_cast<void *>(entry[1]));
+    }
+  }
+  std::free(h);
+}
+extern "C" void *thesis_list_new(int64_t count, int64_t elementSize, int64_t elemKind) noexcept {
   return boundary([&]() -> void * {
-    if (count < 0 || elementSize <= 0 || static_cast<uint64_t>(count) >
-        std::numeric_limits<size_t>::max() / static_cast<uint64_t>(elementSize)) fail("invalid list allocation size");
+    if (count < 0 || elementSize <= 0 || elemKind < 0 || elemKind > 2) fail("invalid list allocation size");
+    const uint64_t elements = static_cast<uint64_t>(count);
+    const uint64_t size = static_cast<uint64_t>(elementSize);
+    if (elements > std::numeric_limits<size_t>::max() / size ||
+        elements * size > std::numeric_limits<size_t>::max() - sizeof(ListHeader))
+      fail("invalid list allocation size");
     if (count == 0) return nullptr;
-    std::unique_ptr<void, Free> buffer(std::malloc(static_cast<size_t>(count) * elementSize));
-    if (!buffer) fail("out of memory");
-    void *result = buffer.get();
-    listAllocations.push_back(std::move(buffer));
-    return result;
+    auto *h = static_cast<ListHeader *>(std::malloc(sizeof(ListHeader) + elements * size));
+    if (!h) fail("out of memory");
+    h->refs = 1;
+    h->count = count;
+    h->elemKind = elemKind;
+    return static_cast<void *>(h + 1);
   });
+}
+// 活着的句柄数。存在的唯一理由是**测试**:引用计数漏掉一对 retain/release
+// 在功能上完全看不出来,只表现为内存只涨不停。有这个计数就能力断言
+// 「跑完这段循环,registry 回到 0」。生产路径不读它。
+extern "C" int64_t thesis_collection_live() noexcept {
+  return static_cast<int64_t>(registry.size());
 }
 extern "C" int64_t thesis_collection_size(void *handle) noexcept {
   return boundary([&]() { return static_cast<int64_t>(size(get(handle))); });

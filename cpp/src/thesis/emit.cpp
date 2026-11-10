@@ -201,6 +201,22 @@ class Emitter {
   static bool isText(const Ty &t);
   /// Value about to be stored somewhere that outlives it: make it an owned reference.
   llvm::Value *ownText(llvm::Value *v, const Ty &ty);
+  /// R2: 把一个 `List` 值(结构体 `{len,data}`)存进活得更久的槽 —— 对它的缓冲区加一。
+  /// 空列表的 `data` 是 null,运行期会跳过,所以不用先判空。
+  llvm::Value *ownList(llvm::Value *v, const Ty &ty);
+  /// R3: 对一个 `List` 值的缓冲区减一。和 `ownList` 严格成对。
+  void releaseList(llvm::Value *v, const Ty &ty);
+  /// `thesis_list_new` 的 `elemKind` 参数:决定运行期递归释放元素时该调哪个函数。
+  /// 元素类型在发射期已知(同构列表),所以这是一个编译期常量,不需要运行期反射。
+  llvm::Value *listElemKind(const Ty &elem);
+  /// 把一个 `List` 值的缓冲区登记为当前函数的 owned 槽(r3 在作用域/循环退出时释放)。
+  void ownListSlot(llvm::AllocaInst *slot);
+  /// 集合句柄槽。和 `ownSlot` 的差别:句柄已经带着 refs == 1(刚 `*_new` 出来),
+  /// 而槽自己也要持一份 —— 所以登记时 retain 一次、退出时 release 一次。
+  void ownHandleSlot(llvm::AllocaInst *slot);
+  /// 按类型把 `v` 变成「存进槽之后仍然有效」的拥有值:Text 加一、List 的 data 加一、
+  /// 集合句柄加一,其余原样返回。
+  llvm::Value *ownValue(llvm::Value *v, const Ty &ty);
   /// Register a `let` Text slot with the innermost scope; it starts null.
   void ownSlot(llvm::AllocaInst *slot);
   /// R3: release (and null) every owned slot in scopes `from..` of the current function.
@@ -254,7 +270,14 @@ class Emitter {
   };
   std::vector<SavedScope> scopeStack_;
   /// Owned Text slots of the current function, one list per open scope (function, loop bodies).
+  /// **集合句柄故意不在这里** —— 见 `ownedHandles_`。
   std::vector<std::vector<llvm::AllocaInst *>> owned_;
+  /// 同上,装的是 `List` 值的槽。和 `owned_` 分开存是因为释放函数不同(列表要对
+  /// `data` 调 `thesis_list_release`,Text 直接对槽值调 `thesis_release`)。
+  std::vector<std::vector<llvm::AllocaInst *>> ownedLists_;
+  /// 集合句柄槽。句柄会逃逸(`Iter` 包的就是句柄),所以登记时额外 `thesis_collection_retain`,
+  /// 槽本身只持有一份 —— 这样从函数返回的句柄仍然有效。
+  std::vector<std::vector<llvm::AllocaInst *>> ownedHandles_;
   /// `owned_` index of each enclosing loop body: what break/continue leave behind.
   std::vector<size_t> loopOwned_;
   std::vector<llvm::BasicBlock *> breakStack_;
@@ -532,6 +555,76 @@ llvm::Value *Emitter::ownText(llvm::Value *v, const Ty &ty) {
   return builder_.CreateCall(mod_.getFunction("thesis_retain"), {v}, "text.own");
 }
 
+llvm::Value *Emitter::listElemKind(const Ty &elem) {
+  // 运行期只看得到「元素是不是指针」,看不到具体类型 —— 这是枚举出来的三种情况。
+  // 嵌套列表归为 2(递归),因为它的元素本身又是一个 `{len,data}` 结构体,
+  // 而结构体里的 `data` 才是要递归释放的那个指针。
+  if (elem.kind == Ty::Text || elem.kind == Ty::Path) return llvm::ConstantInt::get(i64_, 1);
+  if (elem.kind == Ty::List) return llvm::ConstantInt::get(i64_, 2);
+  return llvm::ConstantInt::get(i64_, 0);
+}
+
+llvm::Value *Emitter::ownList(llvm::Value *v, const Ty &ty) {
+  // R2: 把一个 `List` 值交给活得更久的槽。计数挂在 `data` 上,
+  // 所以拆出来 retain 再装回去 —— 新建的缓冲区(`list_new` / `list_append`)
+  // 已经带着 refs == 1,不在这条路径上,所以不需要再判断是不是新鲜值。
+  if (v == nullptr || ty.kind != Ty::List) return v;
+  llvm::Value *data = builder_.CreateExtractValue(v, 1, "list.own.data");
+  llvm::Value *kept = builder_.CreateCall(mod_.getFunction("thesis_list_retain"), {data});
+  return builder_.CreateInsertValue(v, kept, 1);
+}
+
+void Emitter::releaseList(llvm::Value *v, const Ty &ty) {
+  // R3: 和 `ownList` 严格成对的减一。null 缓冲区由运行期跳过。
+  if (v == nullptr || ty.kind != Ty::List) return;
+  llvm::Value *data = builder_.CreateExtractValue(v, 1, "list.drop.data");
+  builder_.CreateCall(mod_.getFunction("thesis_list_release"), {data});
+}
+
+void Emitter::ownListSlot(llvm::AllocaInst *slot) {
+  if (ownedLists_.empty()) return;  // test driver: never released
+  // 和 `ownSlot` 一样先置空:在 `let` 真正赋值前就退出的路径读到的必须是
+  // 「空列表」而不是未初始化栈 —— 运行期把 null `data` 当作无操作。
+  llvm::IRBuilder<> at(slot->getParent(), std::next(slot->getIterator()));
+  at.CreateStore(llvm::Constant::getNullValue(listTy_), slot);
+  ownedLists_.back().push_back(slot);
+}
+
+void Emitter::ownHandleSlot(llvm::AllocaInst *slot) {
+  if (ownedHandles_.empty()) return;  // test driver: never released
+  // 句柄没有「永久」哨兵值,所以这里**不能**置空初始值 —— null 句柄是合法的
+  // 「还没赋值」,而运行期把 null 当成功释放。两者都能容忍提前退出。
+  llvm::IRBuilder<> at(slot->getParent(), std::next(slot->getIterator()));
+  at.CreateStore(llvm::Constant::getNullValue(ptr_), slot);
+  ownedHandles_.back().push_back(slot);
+}
+
+llvm::Value *Emitter::ownValue(llvm::Value *v, const Ty &ty) {
+  if (ty.kind == Ty::List) return ownList(v, ty);
+  if (ty.kind == Ty::Collection) {
+    // `Iterator<T>` 也是 `Ty::Collection`,但它的运行期表示**不是** registry 里的
+    // 句柄,而是 `emitIterator` 自己 malloc 的 `{count, buffer, cursor}` 状态。
+    // 两者类型系统里长得一样,必须靠 `enumName` 分开 —— 否则
+    // `thesis_collection_retain` 收到一个不在表里的指针,直接
+    // 「invalid collection handle」并 abort。
+    if (ty.enumName == "Iterator") return v;
+    if (v == nullptr || llvm::isa<llvm::Constant>(v)) return v;
+    // R1/R2 的分界线,和 `ownText` 里那条「新鲜调用」的判断同一个道理:
+    // `*_new` / `*_empty` 刚造出来的句柄已经带着 refs == 1,槽直接接管那一份就够了;
+    // 再 retain 一次就永远降不到零(每轮循环白增一个计数)。
+    if (auto *call = llvm::dyn_cast<llvm::CallInst>(v)) {
+      if (llvm::Function *f = call->getCalledFunction()) {
+        const llvm::StringRef n = f->getName();
+        if (n == "thesis_collection_new") return v;
+        // 用户函数返回的句柄也是拥有引用(emitFunction 在返回前统一 retain)。
+        for (const auto &entry : fns_) if (entry.second == f) return v;
+      }
+    }
+    return builder_.CreateCall(mod_.getFunction("thesis_collection_retain"), {v}, "coll.own");
+  }
+  return ownText(v, ty);
+}
+
 void Emitter::ownSlot(llvm::AllocaInst *slot) {
   // Null in the entry block: an exit reached before this `let` runs releases null, a no-op.
   if (owned_.empty()) return;  // outside a user function body (test driver): never released
@@ -545,6 +638,25 @@ void Emitter::releaseScopes(size_t from) {
   for (size_t i = owned_.size(); i-- > from;) {
     for (llvm::AllocaInst *slot : owned_[i]) {
       builder_.CreateCall(mod_.getFunction("thesis_release"),
+                          {builder_.CreateLoad(ptr_, slot, slot->getName() + ".drop")});
+      builder_.CreateStore(llvm::Constant::getNullValue(ptr_), slot);
+    }
+  }
+  // 列表槽:取出整个 `{len,data}` 结构体,只对 `data` 减一。
+  // 这必须发生在 Text 之后 —— 如果元素里装着本函数的 Text 临时值,
+  // 先放列表会把那些元素连同引用一起降掉,再放 Text 就是双重释放。
+  for (size_t i = ownedLists_.size(); i-- > from;) {
+    for (llvm::AllocaInst *slot : ownedLists_[i]) {
+      releaseList(builder_.CreateLoad(listTy_, slot, slot->getName() + ".drop"), Ty::emptyList());
+      builder_.CreateStore(llvm::Constant::getNullValue(listTy_), slot);
+    }
+  }
+  // 句柄槽:登记时 retain 过一份,这里成对 release。
+  // 句柄会逃逸(`Iter`),所以只要还有别的持有者就不会归零 —— 这正是引用计数
+  // 相对「作用域释放」的全部差别。
+  for (size_t i = ownedHandles_.size(); i-- > from;) {
+    for (llvm::AllocaInst *slot : ownedHandles_[i]) {
+      builder_.CreateCall(mod_.getFunction("thesis_collection_release"),
                           {builder_.CreateLoad(ptr_, slot, slot->getName() + ".drop")});
       builder_.CreateStore(llvm::Constant::getNullValue(ptr_), slot);
     }
@@ -583,11 +695,22 @@ void Emitter::emitRuntime() {
     llvm::FunctionType *ft = llvm::FunctionType::get(i32_, {ptr_}, true);
     runtimeFn("printf", ft);
   }
-  // 列表缓冲区:`thesis_list_allocate(count, elementSize) -> ptr`。
-  // 只分配不回收,和 Text 一样等内存模型定了再说。
+  // 列表缓冲区:`thesis_list_new(count, elementSize, elemKind) -> ptr`。
+  //
+  // 换了名字(原来是 `thesis_list_allocate`):它现在在缓冲区前面放一个
+  // `refs | count | elemKind` 头,和 `thesis_retain` / `thesis_release` 同一套计数。
+  // `data` 字段仍然指向 payload,所以所有 GEP / load 一个字都不用改。
   {
-    llvm::FunctionType *ft = llvm::FunctionType::get(ptr_, {i64_, i64_}, false);
-    runtimeFn("thesis_list_allocate", ft);
+    llvm::FunctionType *ft = llvm::FunctionType::get(ptr_, {i64_, i64_, i64_}, false);
+    runtimeFn("thesis_list_new", ft);
+  }
+  {
+    llvm::FunctionType *ft = llvm::FunctionType::get(ptr_, {ptr_}, false);
+    runtimeFn("thesis_list_retain", ft);
+  }
+  {
+    llvm::FunctionType *ft = llvm::FunctionType::get(voidTy_, {ptr_}, false);
+    runtimeFn("thesis_list_release", ft);
   }
   // 集合:句柄 + 三组读写 + 一次查询 + 一次大小。
   {
@@ -618,6 +741,30 @@ void Emitter::emitRuntime() {
         llvm::FunctionType::get(i64_, {ptr_, i64_, i64_, ptr_, i64_, ptr_}, false);
     runtimeFn("thesis_collection_query", ft);
   }
+  // 句柄的引用计数。和 `thesis_retain` 一样返回裸参数:
+  // 发射器要把「加过计数的那份」直接 `insertvalue` 回结构体。
+  {
+    llvm::FunctionType *ft = llvm::FunctionType::get(ptr_, {ptr_}, false);
+    runtimeFn("thesis_collection_retain", ft);
+  }
+  {
+    llvm::FunctionType *ft = llvm::FunctionType::get(voidTy_, {ptr_}, false);
+    runtimeFn("thesis_collection_release", ft);
+  }
+  // 句柄表的安全释放(memory-design.md §3.6 第 1 步):先从 `registry` 摘掉,
+  // 再销毁对象。重复释放 / 用到已释放的句柄都落进 `get()` 的检查。
+  //
+  // **这里故意不声明、不调用它。** 曾经发过「`let` 离开作用域就释放」,
+  // 131 个 phase3 case 里 7 个、45 个 iterator case 里 16 个立刻在
+  // `filter` / `Iter` 路径上炸 `invalid collection handle` —— 集合句柄**会逃逸**:
+  // `Iter` 外面包的就是一个句柄,它能作为返回值交给调用者、在另一个函数的
+  // `while` 里被读,而那时创建它的 `let` 已经出作用域了。`let b = a` 也是
+  // 同一份句柄的两个名字。句柄需要的不是「作用域退出就释放」,是引用计数
+  // (和 `Text` 同一套 R1/R2/R3 的 retain/release)。
+  //
+  // 所以在引用计数到位之前,`map_new` / `set_new` / `stack_new` 活到进程退出。
+  // 这是 memory-design.md §3.6 第 3–5 步的欠账(docs/collections.md 已写明),
+  // 不是漏发。
 }
 
 void Emitter::collectEnums() {
@@ -926,14 +1073,16 @@ llvm::Value *Emitter::emitList(const Expr &e) {
   llvm::Value *count = llvm::ConstantInt::get(i64_, n);
   llvm::Value *buffer = llvm::Constant::getNullValue(ptr_);
   if (n > 0) {
-    llvm::Function *alloc = mod_.getFunction("thesis_list_allocate");
-    if (alloc == nullptr) bug("运行时还没有发 thesis_list_allocate");
+    llvm::Function *alloc = mod_.getFunction("thesis_list_new");
+    if (alloc == nullptr) bug("运行时还没有发 thesis_list_new");
     llvm::Constant *elemSize = llvm::ConstantExpr::getSizeOf(elemTy);
-    buffer = builder_.CreateCall(alloc, {count, elemSize}, "list.buf");
+    buffer = builder_.CreateCall(alloc, {count, elemSize, listElemKind(elem)}, "list.buf");
     // `[a, b, c]` 发一次 malloc,再逐元素 store。
+    // 每个元素在存进去之前 own 一次(R2):缓冲区活得比求值临时值久。
     llvm::Value *ptr = buffer;
     for (size_t i = 0; i < n; ++i) {
-      llvm::Value *item = ownText(emitExpr(e.childAt(i)), elem);
+      llvm::Value *raw = emitExpr(e.childAt(i));
+      llvm::Value *item = elem.kind == Ty::List ? ownList(raw, elem) : ownText(raw, elem);
       llvm::Value *at = builder_.CreateGEP(
           elemTy, ptr, llvm::ConstantInt::get(i64_, i), "list.at");
       builder_.CreateStore(item, at);
@@ -1152,12 +1301,17 @@ llvm::Function *Emitter::thunkFor(const Expr &closure) {
   auto savedResultSlot = resultSlot_;
   auto savedResultTy = resultTy_;
   const Ty savedReturnType = returnType_;
-  // ponytail: thunk-level Text lets are never released (owned_ stays empty here, only
-  // loop bodies inside the thunk get scopes); add a scope + owned return like emitFunction
-  // once indirect calls are treated as returning owned Text.
+  // thunk 也是**函数**,所以它和 emitFunction 一样要有一个 owned 作用域:
+  // 体里的 `let`(Text / List / 集合句柄)在这里登记,返回前统一释放。
+  // 早先这里把三张表清空、不建作用域,于是闭包体里的 `let` 全部泄漏 ——
+  // `?` 的提前返回也走 `releaseScopes(0)`,所以那条路径同样覆盖。
   auto savedOwned = std::move(owned_);
+  auto savedOwnedLists = std::move(ownedLists_);
+  auto savedOwnedHandles = std::move(ownedHandles_);
   auto savedLoopOwned = std::move(loopOwned_);
-  owned_.clear();
+  owned_.assign(1, {});
+  ownedLists_.assign(1, {});
+  ownedHandles_.assign(1, {});
   loopOwned_.clear();
   scope_.clear();
   slots_.clear();
@@ -1201,10 +1355,16 @@ llvm::Function *Emitter::thunkFor(const Expr &closure) {
   llvm::Value *body = emitExpr(closure.childAt(0));
   // 体里最后一条可能是循环,插入点因此不在 `entry` 上 —— 以插入点为准。
   if (builder_.GetInsertBlock()->getTerminatorOrNull() == nullptr) {
+    // 返回值在释放本作用域**之前**求好:闭包体里若返回一个绑定名字,
+    // 先 release 会让返回的指针悬垂。`ret` 是 Text/List/句柄时,返回值的
+    // 所有权交给调用方(与 emitFunction 一致,由调用点决定是否 retain)。
     if (ret == voidTy_) {
+      releaseScopes(0);
       builder_.CreateRetVoid();
     } else {
-      builder_.CreateRet(body == nullptr ? llvm::Constant::getNullValue(ret) : body);
+      llvm::Value *out = body == nullptr ? llvm::Constant::getNullValue(ret) : body;
+      releaseScopes(0);
+      builder_.CreateRet(out);
     }
   }
 
@@ -1220,6 +1380,8 @@ llvm::Function *Emitter::thunkFor(const Expr &closure) {
   resultTy_ = savedResultTy;
   returnType_ = savedReturnType;
   owned_ = std::move(savedOwned);
+  ownedLists_ = std::move(savedOwnedLists);
+  ownedHandles_ = std::move(savedOwnedHandles);
   loopOwned_ = std::move(savedLoopOwned);
   return thunk;
 }
@@ -1405,12 +1567,46 @@ llvm::Value *Emitter::emitIterator(const Expr &e, const std::string &name) {
     auto *cursorPtr = builder_.CreateStructGEP(stateTy, source, 2);
     auto *cursor = builder_.CreateLoad(i64_, cursorPtr);
     if (name == "_iterator_collect") {
-      // The unused empty view keeps the original null buffer; no load is emitted.
-      auto *nonempty = builder_.CreateICmpULT(cursor, count);
-      auto *offset = builder_.CreateGEP(itemTy, data, cursor);
+      // 返回「剩余元素」的列表。以前这是**指向原缓冲区中间的视图**
+      // (`data + cursor`),长度是 `count - cursor`。那在新内存模型下不成立:
+      // 引用计数把头放在 payload 前面,视图的「头」算出来是原缓冲区的第 cursor 个
+      // 元素,减一读到的就是垃圾 —— release 会把任意字节当计数。
+      // 而且 `count - cursor` 不是那个缓冲区原本的长度,无法靠偏移修正。
+      // 所以改成拷贝:语义上仍然是「不推进游标的只读快照」,
+      // 代价是多一次 malloc,换来所有权干净。
+      auto *remaining = builder_.CreateSub(count, cursor, "collect.n");
+      auto *copy = builder_.CreateCall(
+          mod_.getFunction("thesis_list_new"),
+          {remaining, llvm::ConstantExpr::getSizeOf(itemTy), listElemKind(element)},
+          "collect.buf");
+      auto *fn = builder_.GetInsertBlock()->getParent();
+      auto *before = builder_.GetInsertBlock();
+      auto *cond = llvm::BasicBlock::Create(ctx_, nextLabel("collect.cond"), fn);
+      auto *body = llvm::BasicBlock::Create(ctx_, nextLabel("collect.body"), fn);
+      auto *done = llvm::BasicBlock::Create(ctx_, nextLabel("collect.done"), fn);
+      builder_.CreateBr(cond);
+      builder_.SetInsertPoint(cond);
+      auto *j = builder_.CreatePHI(i64_, 2);
+      j->addIncoming(constant(0), before);
+      builder_.CreateCondBr(builder_.CreateICmpULT(j, remaining), body, done);
+      builder_.SetInsertPoint(body);
+      auto *srcAt = builder_.CreateGEP(itemTy, data, builder_.CreateAdd(cursor, j));
+      auto *dstAt = builder_.CreateGEP(itemTy, copy, j);
+      // R2: 拷进新缓冲区的元素各持一份 —— 两个缓冲区会各自独立释放。
+      // Text 直接 retain 字符串,List 要拆出内层的 `data` 再加一。
+      llvm::Value *elem = builder_.CreateLoad(itemTy, srcAt);
+      elem = element.kind == Ty::List ? ownList(elem, element) : ownText(elem, element);
+      builder_.CreateStore(elem, dstAt);
+      // 自增必须在 `CreateBr` **之前**算好:IRBuilder 把新指令插在当前指令后面,
+      // 先发 br 再发 add 就会把 add 放到终结指令后面 —— 那个块的 br 不再是指令列的
+      // 最后一条,verifier 报 “does not have terminator”。
+      auto *nextJ = builder_.CreateAdd(j, constant(1));
+      builder_.CreateBr(cond);
+      j->addIncoming(nextJ, body);
+      builder_.SetInsertPoint(done);
       llvm::Value *list = llvm::Constant::getNullValue(listTy_);
-      list = builder_.CreateInsertValue(list, builder_.CreateSub(count, cursor), 0);
-      return builder_.CreateInsertValue(list, builder_.CreateSelect(nonempty, offset, data), 1);
+      list = builder_.CreateInsertValue(list, remaining, 0);
+      return builder_.CreateInsertValue(list, copy, 1);
     }
     auto *fn = builder_.GetInsertBlock()->getParent();
     auto *hit = llvm::BasicBlock::Create(ctx_, nextLabel("next.hit"), fn);
@@ -1434,8 +1630,9 @@ llvm::Value *Emitter::emitIterator(const Expr &e, const std::string &name) {
   llvm::Value *count;
   if (listInput) count = builder_.CreateExtractValue(source, 0);
   else count = builder_.CreateCall(mod_.getFunction("thesis_collection_size"), {source});
-  auto *allocate = mod_.getFunction("thesis_list_allocate");
-  auto *buffer = builder_.CreateCall(allocate, {count, llvm::ConstantExpr::getSizeOf(itemTy)});
+  auto *allocate = mod_.getFunction("thesis_list_new");
+  auto *buffer = builder_.CreateCall(
+      allocate, {count, llvm::ConstantExpr::getSizeOf(itemTy), listElemKind(element)});
   auto *fn = builder_.GetInsertBlock()->getParent();
   auto *before = builder_.GetInsertBlock();
   auto *cond = llvm::BasicBlock::Create(ctx_, nextLabel("snapshot.cond"), fn);
@@ -1465,7 +1662,12 @@ llvm::Value *Emitter::emitIterator(const Expr &e, const std::string &name) {
   builder_.CreateBr(cond);
   i->addIncoming(next, body);
   builder_.SetInsertPoint(done);
-  auto *state = builder_.CreateCall(allocate, {constant(1), llvm::ConstantExpr::getSizeOf(stateTy)});
+  // 迭代器状态本身也是堆对象,但它装的是 `{count, buffer, cursor}`,不是用户元素;
+  // 它由 `iter()` 拥有、由 `next()` 共享,生命周期由 iterators.h 那层决定,
+  // 不在本次 RC 范围内 —— 所以这里照样走 `thesis_list_new`,元素种类填 0
+  // (即使被误放也不会误递归)。ponytail: give Iter its own refcount later.
+  auto *state = builder_.CreateCall(
+      allocate, {constant(1), llvm::ConstantExpr::getSizeOf(stateTy), constant(0)});
   builder_.CreateStore(count, builder_.CreateStructGEP(stateTy, state, 0));
   builder_.CreateStore(buffer, builder_.CreateStructGEP(stateTy, state, 1));
   builder_.CreateStore(constant(0), builder_.CreateStructGEP(stateTy, state, 2));
@@ -1518,13 +1720,14 @@ llvm::Value *Emitter::emitBuiltin(const Expr &e, const std::string &name) {
     const Ty elem = (ty.element != nullptr && !ty.elementUnknown) ? *ty.element : e.argAt(1).ty;
     llvm::Type *elemTy = llvmType(elem);
     llvm::Value *list = emitExpr(e.argAt(0));
-    llvm::Value *item = ownText(emitExpr(e.argAt(1)), elem);
+    llvm::Value *item = elem.kind == Ty::List ? ownList(emitExpr(e.argAt(1)), elem)
+                                              : ownText(emitExpr(e.argAt(1)), elem);
     llvm::Value *count = builder_.CreateExtractValue(list, 0, "list.len");
     llvm::Value *data = builder_.CreateExtractValue(list, 1, "list.data");
     llvm::Value *newCount = builder_.CreateAdd(count, llvm::ConstantInt::get(i64_, 1), "list.n");
-    llvm::Function *alloc = mod_.getFunction("thesis_list_allocate");
+    llvm::Function *alloc = mod_.getFunction("thesis_list_new");
     llvm::Constant *elemSize = llvm::ConstantExpr::getSizeOf(elemTy);
-    llvm::Value *buffer = builder_.CreateCall(alloc, {newCount, elemSize}, "list.buf");
+    llvm::Value *buffer = builder_.CreateCall(alloc, {newCount, elemSize, listElemKind(elem)}, "list.buf");
     // 逐元素拷过去。这是 O(n),因为列表是连续的裸缓冲区 —— 换成 vector 的
     // 摊还 O(1) 需要「容量」这个概念,而列表的表示已经定为 `{ 个数, 指针 }`。
     llvm::Value *countIsZero = builder_.CreateICmpEQ(count, llvm::ConstantInt::get(i64_, 0));
@@ -1546,7 +1749,12 @@ llvm::Value *Emitter::emitBuiltin(const Expr &e, const std::string &name) {
       builder_.SetInsertPoint(body);
       llvm::Value *src = builder_.CreateGEP(elemTy, data, iv, "src.at");
       llvm::Value *dst = builder_.CreateGEP(elemTy, buffer, iv, "dst.at");
-      builder_.CreateStore(builder_.CreateLoad(elemTy, src), dst);
+      // R2: 逐元素拷过去时必须每个元素各持一份 —— 旧缓冲区和新缓冲区是两个
+      // 独立的堆对象,会各自调 `thesis_list_release`。按位拷贝而不加一的话,
+      // 同一份 Text / 内层列表会被降两次计数,变成双重释放。
+      llvm::Value *moved = builder_.CreateLoad(elemTy, src);
+      moved = elem.kind == Ty::List ? ownList(moved, elem) : ownText(moved, elem);
+      builder_.CreateStore(moved, dst);
       builder_.CreateStore(builder_.CreateAdd(iv, llvm::ConstantInt::get(i64_, 1)), i);
       builder_.CreateBr(cond);
       builder_.SetInsertPoint(done);
@@ -1650,6 +1858,26 @@ void Emitter::emitAssign(const Expr &e) {
   auto slot = slots_.find(e.text);
   if (slot == slots_.end()) bug("给不在栈槽里的名字赋值 " + e.text);
   const Ty ty = slotTy_.count(e.text) ? slotTy_[e.text] : e.ty;
+  if (ty.kind == Ty::Collection) {
+    // 句柄是引用语义:重赋值只换名字持有哪个对象,不影响旧对象本身。
+    // 所以 R2(retain 新值)+ R3(release 旧值)必须成对 —— `g = g` 也就自然平衡。
+    llvm::Function *retain = mod_.getFunction("thesis_collection_retain");
+    llvm::Function *release = mod_.getFunction("thesis_collection_release");
+    builder_.CreateCall(retain, {v}, "coll.own");
+    llvm::Value *old = builder_.CreateLoad(ptr_, slot->second, e.text + ".old");
+    builder_.CreateStore(v, slot->second);
+    builder_.CreateCall(release, {old});
+    return;
+  }
+  if (ty.kind == Ty::List) {
+    // 同上,但列表是**值语义** `{len,data}`:换的是整个结构体,
+    // 而计数挂在它的 `data` 缓冲区上,所以两边都要拆出 `data` 再动。
+    llvm::Value *owned = ownList(v, ty);
+    llvm::Value *old = builder_.CreateLoad(llvmType(ty), slot->second, e.text + ".old");
+    builder_.CreateStore(owned, slot->second);
+    releaseList(old, ty);
+    return;
+  }
   if (!isText(ty)) {
     builder_.CreateStore(v, slot->second);
     return;
@@ -1670,7 +1898,10 @@ void Emitter::emitBind(const Expr &e) {
   if (lt == voidTy_) return;
   llvm::AllocaInst *slot = createEntryAlloca(lt, e.text);
   if (isText(ty)) ownSlot(slot);
-  builder_.CreateStore(ownText(v, ty), slot);
+  if (ty.kind == Ty::List) ownListSlot(slot);
+  // `Iterator` 不是 registry 句柄(见 `ownValue`),不能登记到这个表里。
+  if (ty.kind == Ty::Collection && ty.enumName != "Iterator") ownHandleSlot(slot);
+  builder_.CreateStore(ownValue(v, ty), slot);
   slots_[e.text] = slot;
   slotTy_[e.text] = ty;
   writable_.insert(e.text);
@@ -1913,12 +2144,16 @@ void Emitter::emitFunction(const FnDecl &fn) {
   auto savedResultSlot = resultSlot_;
   auto savedResultTy = resultTy_;
   auto savedOwned = std::move(owned_);
+  auto savedOwnedLists = std::move(ownedLists_);
+  auto savedOwnedHandles = std::move(ownedHandles_);
   auto savedLoopOwned = std::move(loopOwned_);
   scope_.clear();
   slots_.clear();
   slotTy_.clear();
   writable_.clear();
   owned_.assign(1, {});
+  ownedLists_.assign(1, {});
+  ownedHandles_.assign(1, {});
   loopOwned_.clear();
 
   // 形参不可赋值(T0427),所以进 `scope_` 而不是 `slots_`。
@@ -1951,7 +2186,9 @@ void Emitter::emitFunction(const FnDecl &fn) {
       if (lt == voidTy_) continue;
       llvm::AllocaInst *slot = createEntryAlloca(lt, s.name);
       if (isText(ty)) ownSlot(slot);
-      builder_.CreateStore(ownText(v, ty), slot);
+      if (ty.kind == Ty::List) ownListSlot(slot);
+      if (ty.kind == Ty::Collection && ty.enumName != "Iterator") ownHandleSlot(slot);
+      builder_.CreateStore(ownValue(v, ty), slot);
       slots_[s.name] = slot;
       slotTy_[s.name] = ty;
       writable_.insert(s.name);
@@ -1987,7 +2224,7 @@ void Emitter::emitFunction(const FnDecl &fn) {
             stored = builder_.CreateInsertValue(stored,
                 coerceSlot(v, c.body.ty, *ret.err), 1);
           } else {
-            stored = ownText(coerceSlot(v, c.body.ty, ret), ret);
+            stored = ownValue(coerceSlot(v, c.body.ty, ret), ret);
           }
           builder_.CreateStore(stored, resSlot);
         }
@@ -2001,7 +2238,8 @@ void Emitter::emitFunction(const FnDecl &fn) {
     builder_.SetInsertPoint(hit);
     llvm::Value *v = emitExpr(c.body);
     if (builder_.GetInsertBlock()->getTerminatorOrNull() == nullptr) {
-      if (!unitRet) builder_.CreateStore(ownText(coerceSlot(v, c.body.ty, ret), ret), resSlot);
+      if (!unitRet)
+        builder_.CreateStore(ownValue(coerceSlot(v, c.body.ty, ret), ret), resSlot);
       builder_.CreateBr(end);
     }
   }
@@ -2029,6 +2267,8 @@ void Emitter::emitFunction(const FnDecl &fn) {
   resultTy_ = savedResultTy;
   returnType_ = savedReturnType;
   owned_ = std::move(savedOwned);
+  ownedLists_ = std::move(savedOwnedLists);
+  ownedHandles_ = std::move(savedOwnedHandles);
   loopOwned_ = std::move(savedLoopOwned);
   intended_ = nullptr;
 }

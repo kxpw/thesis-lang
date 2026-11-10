@@ -14,8 +14,12 @@ void thesis_collection_write(void*, int64_t, int64_t, const char*, int64_t, cons
 int64_t thesis_collection_read_int(void*, int64_t, int64_t, const char*, int64_t);
 const char* thesis_collection_read_text(void*, int64_t, int64_t, const char*, const char*);
 int64_t thesis_collection_query(void*, int64_t, int64_t, const char*, int64_t, const char*);
-void* thesis_list_allocate(int64_t, int64_t);
+void* thesis_list_new(int64_t, int64_t, int64_t);
+void* thesis_list_retain(void*);
+void thesis_list_release(void*);
 void thesis_collection_release(void*);
+void* thesis_collection_retain(void*);
+int64_t thesis_collection_live();
 const char* thesis_concat(const char*, const char*);
 const char* thesis_path_join(const char*, const char*);
 const char* thesis_retain(const char*);
@@ -36,6 +40,22 @@ int main(int argc, char** argv) {
     std::string cmd = std::string("\"") + argv[0] + "\" double-release 2>nul";
     assert(std::system(cmd.c_str()) != 0);
   }
+  // 句柄引用计数(memory-design.md §3.6 第 4 步)。
+  // 计数漏掉一对 retain/release 在功能上完全看不出来 —— 集合照样能读写,
+  // 只是内存只涨不停。所以这里用 `thesis_collection_live()` 断言 registry
+  // 真的回到 0,而不是只断言「没崩」。
+  {
+    const int64_t before = thesis_collection_live();
+    auto *h = thesis_collection_new(1, 0, 0);
+    assert(thesis_collection_live() == before + 1);
+    assert(thesis_collection_retain(h) == h);
+    thesis_collection_release(h);              // refs 2 -> 1,still live
+    assert(thesis_collection_live() == before + 1);
+    thesis_collection_size(h);                 // 还活着,所以这一步不能 abort
+    thesis_collection_release(h);              // refs 1 -> 0,unregistered
+    assert(thesis_collection_live() == before);
+  }
+
   auto map = thesis_collection_new(0, 2, 2);
   thesis_collection_write(map, 0, 0, "key", 0, "old");
   thesis_collection_write(map, 0, 0, "key", 0, "new");
@@ -111,10 +131,55 @@ int main(int argc, char** argv) {
     thesis_collection_read_text(queue, 2, 0, nullptr, "missing");
   }
   assert(std::strcmp(popped, "stable") == 0);
-  auto *buffer = static_cast<int64_t *>(thesis_list_allocate(2, sizeof(int64_t)));
+  auto *buffer = static_cast<int64_t *>(thesis_list_new(2, sizeof(int64_t), 0));
   buffer[0] = 42; buffer[1] = -1;
   assert(buffer[0] == 42 && buffer[1] == -1);
-  assert(thesis_list_allocate(0, sizeof(int64_t)) == nullptr);
+  {
+    // List RC (memory-design.md §3.6 step 3): `refs | count | elemKind` sits before the payload.
+    const int64_t *lh = reinterpret_cast<const int64_t *>(buffer) - 3;
+    assert(lh[0] == 1 && lh[1] == 2 && lh[2] == 0);
+    thesis_list_retain(buffer);
+    assert(lh[0] == 2);
+    thesis_list_release(buffer);
+    assert(lh[0] == 1);
+  }
+  thesis_list_release(buffer);
+  assert(thesis_list_new(0, sizeof(int64_t), 0) == nullptr);
+  // Text elements are dropped with the buffer.
+  {
+    const char *a = thesis_concat("x", "");
+    const char *b = thesis_concat("y", "");
+    auto **items = static_cast<const char **>(thesis_list_new(2, sizeof(char *), 1));
+    items[0] = a; items[1] = b;
+    const int64_t *ha = reinterpret_cast<const int64_t *>(a) - 2;
+    const int64_t *hb = reinterpret_cast<const int64_t *>(b) - 2;
+    assert(ha[0] == 1 && hb[0] == 1);
+    thesis_list_release(items);
+    // 元素计数在最后一次 drop 时被降掉 —— 这里只能断言「没崩」,
+    // 因为读已释放的头本身就是 use-after-free。
+    (void)ha; (void)hb;
+  }
+  // 嵌套列表(elemKind == 2)必须递归释放:外层 buffer 释放时,
+  // 里面每个 `{len, data}` 的 data 都是一块独立的缓冲区。
+  {
+    auto *inner = static_cast<int64_t *>(thesis_list_new(2, sizeof(int64_t), 0));
+    inner[0] = 7; inner[1] = 8;
+    auto *outer = static_cast<int64_t *>(thesis_list_new(1, sizeof(int64_t) * 3, 2));
+    // 元素布局就是 `{ i64 len, ptr data, i64 cursor }`,所以按 3 个 i64 写。
+    outer[0] = 2;
+    *reinterpret_cast<int64_t **>(&outer[1]) = inner;
+    outer[2] = 0;
+    // 先给内层多留一个引用,这样释放外层之后内层还活着 —— 才能**验证**
+    // 递归真的发生了:内层的 refs 必须从 2 掉到 1,而不是被 free 掉。
+    thesis_list_retain(inner);
+    const int64_t *ih = reinterpret_cast<const int64_t *>(inner) - 3;
+    assert(ih[0] == 2);
+    thesis_list_release(outer);
+    assert(ih[0] == 1);          // 外层那次 drop 递归到了内层
+    assert(ih[1] == 2);          // 内层内容没被动过
+    thesis_list_release(inner);  // 收尾:refs 1 -> 0
+  }
+  thesis_list_release(nullptr);  // free(nullptr) 语义:无操作
 
   // Text RC (memory-design.md §3.2): `refs | size` sits right before the payload.
   const char *joined = thesis_concat("ab", "cd");

@@ -32,13 +32,17 @@ const char *thesis_retain(const char *);
 void thesis_release(const char *);
 int64_t thesis_text_equal(const char *, const char *);
 int64_t thesis_text_compare(const char *, const char *);
-void *thesis_list_allocate(int64_t, int64_t);
+void *thesis_list_new(int64_t, int64_t, int64_t);
+void *thesis_list_retain(void *);
+void thesis_list_release(void *);
 void *thesis_collection_new(int64_t, int64_t, int64_t);
 int64_t thesis_collection_size(void *);
 void thesis_collection_write(void *, int64_t, int64_t, const char *, int64_t, const char *);
 int64_t thesis_collection_read_int(void *, int64_t, int64_t, const char *, int64_t);
 const char *thesis_collection_read_text(void *, int64_t, int64_t, const char *, const char *);
 int64_t thesis_collection_query(void *, int64_t, int64_t, const char *, int64_t, const char *);
+void *thesis_collection_retain(void *);
+void thesis_collection_release(void *);
 }
 
 namespace thesis {
@@ -87,13 +91,17 @@ llvm::orc::SymbolMap runtimeSymbols(llvm::orc::ExecutionSession &es,
   add("thesis_release", reinterpret_cast<void *>(&thesis_release));
   add("thesis_text_equal", reinterpret_cast<void *>(&thesis_text_equal));
   add("thesis_text_compare", reinterpret_cast<void *>(&thesis_text_compare));
-  add("thesis_list_allocate", reinterpret_cast<void *>(&thesis_list_allocate));
+  add("thesis_list_new", reinterpret_cast<void *>(&thesis_list_new));
+  add("thesis_list_retain", reinterpret_cast<void *>(&thesis_list_retain));
+  add("thesis_list_release", reinterpret_cast<void *>(&thesis_list_release));
   add("thesis_collection_new", reinterpret_cast<void *>(&thesis_collection_new));
   add("thesis_collection_size", reinterpret_cast<void *>(&thesis_collection_size));
   add("thesis_collection_write", reinterpret_cast<void *>(&thesis_collection_write));
   add("thesis_collection_read_int", reinterpret_cast<void *>(&thesis_collection_read_int));
   add("thesis_collection_read_text", reinterpret_cast<void *>(&thesis_collection_read_text));
   add("thesis_collection_query", reinterpret_cast<void *>(&thesis_collection_query));
+  add("thesis_collection_retain", reinterpret_cast<void *>(&thesis_collection_retain));
+  add("thesis_collection_release", reinterpret_cast<void *>(&thesis_collection_release));
 
   return symbols;
 }

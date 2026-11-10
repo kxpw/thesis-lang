@@ -61,6 +61,17 @@ if(WIN32)
   list(APPEND THESIS_COMPAT_SOURCES src/compat/compression_stubs.cpp)
 endif()
 
+# `/utf-8` 挂在**目录级**,不是逐个目标挂。
+#
+# 这个项目所有源码的注释都是中文。没有这个选项时 cl 按系统页(936/GBK)
+# 解字节,把中文尾字节误当成 `"`、`{`、`}` 或行尾,于是编译器看到的语法
+# 和文件里写的完全不是一回事 —— 报的错会指向根本不存在的成员。
+# 逐个目标挂过一次就漏一次(new 出来的测试目标又踩同一个坑),
+# 所以这里一次性覆盖本目录下所有目标。
+if(MSVC)
+  add_compile_options(/utf-8)
+endif()
+
 add_library(thesis_collections STATIC runtime/collections.cpp)
 add_executable(collections_runtime_tests tests/collections_runtime.cpp)
 target_link_libraries(collections_runtime_tests PRIVATE thesis_collections)
@@ -93,10 +104,10 @@ llvm_map_components_to_libnames(llvm_libs
   nvptxdesc nvptxinfo nvptxcodegen)
 target_link_libraries(thesis_lib PUBLIC ${llvm_libs})
 
-# /utf-8:源码和执行的字符集都是 UTF-8,中文诊断才不会变码。
 # /wd4624 /wd4265 /wd4291:LLVM 头文件在 MSVC 下的噪音。
+# (`/utf-8` 已经在上面按目录挂过了,这里不再重复。)
 if(MSVC)
-  target_compile_options(thesis_lib PUBLIC /utf-8 /wd4624 /wd4265 /wd4291)
+  target_compile_options(thesis_lib PUBLIC /wd4624 /wd4265 /wd4291)
 endif()
 
 add_executable(thesis src/main.cpp)

@@ -63,3 +63,15 @@ fn guarded_or(n: Int) -> Int
   otherwise → match guarded(n)
     Option.Some(x) → x
     Option.None → 0
+
+fn free_text(word: Text) -> Text
+  intent "拼接会分配 Text；返回时归调用者。"
+  example free_text("a") => "aa"
+  otherwise → word + word
+
+fn via_closure(word: Text) -> Text
+  intent "闭包体只能是表达式：调用一个会分配 Text 的函数，结果由调用者接住。"
+  example via_closure("ab") => "ababab"
+  let f = |w: Text| → free_text(w) + w
+  otherwise → f(word)
+
