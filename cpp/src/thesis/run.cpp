@@ -176,6 +176,34 @@ std::vector<std::string> outputLines(std::string text) {
 
 }  // namespace
 
+namespace {
+
+/// 临时目录的 RAII 看守。析构时默认清掉,`keep()` 之后才留着。
+///
+/// 规约是「只在失败时留现场」,但那条规约只对**写了 `.ll` 的失败**成立。
+/// `Toolchain::find()` 找不到 clang 时抛在 try 块之外,目录里什么都没有,
+/// 没有留下的价值 —— 原来那种「手动调用 discardBuildDir」的写法正好漏了这一路,
+/// 也漏了以后任何新增的异常点。把默认值改成「删」,想留就显式声明。
+class BuildDirGuard {
+ public:
+  explicit BuildDirGuard(std::filesystem::path dir) : dir_(std::move(dir)) {}
+  ~BuildDirGuard() {
+    if (!kept_) discardBuildDir(dir_);
+  }
+  BuildDirGuard(const BuildDirGuard &) = delete;
+  BuildDirGuard &operator=(const BuildDirGuard &) = delete;
+
+  /// 留下这个目录(里面已经有给用户看的现场)。
+  void keep() { kept_ = true; }
+  const std::filesystem::path &dir() const { return dir_; }
+
+ private:
+  std::filesystem::path dir_;
+  bool kept_ = false;
+};
+
+}  // namespace
+
 std::string compileIR(Compiled &compiled) {
   static const std::vector<const Expr *> noCalls;
   std::unique_ptr<Unit> unit = buildModule(compiled, noCalls);
@@ -188,6 +216,8 @@ std::string buildExecutable(Compiled &compiled) {
 
   std::string stem = std::filesystem::path(compiled.file).stem().string();
   if (stem.empty()) stem = "out";
+  // `build` 的产物要交给用户跑,目录从不自动删:成功时由调用方在跑完之后调
+  // `discardBuild` 决定,失败时 toExecutable 已经把 `.ll` 落进去了,那是现场。
   const std::filesystem::path dir = makeBuildDir("thesis-build-");
 
   std::filesystem::path exe;
@@ -200,20 +230,23 @@ std::vector<std::string> runExamples(Compiled &compiled,
   std::unique_ptr<Unit> unit = buildModule(compiled, calls);
 
   const std::filesystem::path dir = makeBuildDir("thesis-test-");
+  // 用例跑完就删;中途抛(用户程序非 0 退出),`discardBuildDir` 原来根本走不到。
+  BuildDirGuard cleanup(dir);
 
   std::filesystem::path exe;
   toExecutable(*unit, dir, "prog", exe);
 
   ProcResult r = captureProcess(exe.string(), {});
   if (r.code != 0) {
-    throw ThesisError("程序运行时异常退出（退出码 " + std::to_string(r.code) + "）")
+    // 失败时的 exe 是可复现的现场,和 build 路径同一个立场:留着。
+    cleanup.keep();
+    throw ThesisError("程序运行时异常退出（退出码 " + describeExitCode(r.code) + "）")
         .withHint("stderr: " + trimmed(r.stderrText));
   }
-  discardBuildDir(dir);
   return outputLines(r.stdoutText);
 }
 
-void discardBuild(const std::string &exePath, int exitCode) {
+void discardBuild(const std::string &exePath, int64_t exitCode) {
   // 用户程序非 0 退出时留着目录：那个 exe 还能重新跑，也可能已经落了 `.ll`。
   if (exitCode != 0) return;
   std::filesystem::path dir = std::filesystem::path(exePath).parent_path();

@@ -42,7 +42,7 @@ std::string buildExecutable(Compiled &compiled);
 int runInJit(Compiled &compiled, const std::string &arg0);
 
 /// 跑完之后的清理:成功就把临时目录删掉,非 0 退出留着当现场。
-void discardBuild(const std::string &exePath, int exitCode);
+void discardBuild(const std::string &exePath, int64_t exitCode);
 
 /// 生成「整个程序 + 一个测试驱动」并跑一遍,返回每行输出(已按 '\n' 切好)。
 ///

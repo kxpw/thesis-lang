@@ -71,6 +71,15 @@ struct Parser {
   std::vector<Token> toks_;
   size_t i_ = 0;
   Source src_;
+  /// 当前的前缀深度。
+  ///
+  /// `parseUnary` 的 `-` / `not` / 括号 / 列表全是**直接递归**,不经过
+  /// `parseExpr`:
+  /// `parseExpr(1)` 只在解析二元运算时才往下递归,而一串前缀不会碰到它。
+  /// 以前没上限,`-----…x` 这种输入带着一行就足够把栈打爆。
+  /// 这个数目比任何真实代码深得多(人写的嵌套表达式很少过 20 层)。
+  static constexpr size_t kMaxNesting = 256;
+  size_t nesting_ = 0;
 
   const Token &peek(size_t n) const;
   Token nextTok();
@@ -121,6 +130,27 @@ struct Parser {
   Expr parsePostfix();
   Expr parsePrimary();
   Expr parseClosure();
+
+  /// 递归深度的 RAII 计数。超限时抛语法错误,而不是让进程撞上栈溢位 ——
+  /// 那是没法给用户看的失败方式(`thesis check` 直接崩,没有任何诊断)。
+  class Nesting {
+   public:
+    Nesting(Parser &p, const Token &tok) : p_(p) {
+      if (++p_.nesting_ > kMaxNesting) {
+        --p_.nesting_;
+        throw p_.failAt(DiagCode::StatementNotValue,
+                        "表达式嵌套太深（超过 " + std::to_string(kMaxNesting) + " 层）",
+                        "写成一串前缀/括号的嵌套没有实际用处；把这个表达式拆成多个 `let`",
+                        tok);
+      }
+    }
+    ~Nesting() { --p_.nesting_; }
+    Nesting(const Nesting &) = delete;
+    Nesting &operator=(const Nesting &) = delete;
+
+   private:
+    Parser &p_;
+  };
 };
 
 }  // namespace thesis

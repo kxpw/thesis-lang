@@ -21,8 +21,10 @@
 #include "thesis/generics.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -136,6 +138,10 @@ class Emitter {
   /// 合成一个 `Ident` 节点,给「捕获可写名字时重新读一次栈槽」这类场合用。
   static Expr makeIdent(const std::string &name, size_t line);
   const EnumLayout &layoutOf(const std::string &enumName);
+  /// 变体字段的下标。`Expr::intValue` 是 `long long`,推断层保证它非负且小于
+  /// 字段个数;这里把那个不变量写成断言,以免将来静默变成天文数字的 `size_t`
+  /// 去喂 `.at()` —— 那是未被捕的 `out_of_range`,用户只看到 `terminate`。
+  unsigned fieldIndex(const Expr &e, const EnumLayout &layout) const;
   /// 一个 `{ i64 tag, 负载 }` 里负载槽的类型。
   llvm::Type *slotType(const std::string &enumName);
 
@@ -314,12 +320,22 @@ llvm::Type *Emitter::slotType(const std::string &enumName) {
   const auto en = enums_.find(enumName);
   if (en == enums_.end()) bug("没有布局的枚举 " + enumName);
   if (en->second.building) throw ThesisError("recursive enum layout requires indirection");
+  // 「正在构建」这个标记必须随作用域复位。循环体里的 llvmType() 会递归回到
+  // 这里,任何一处抛异常(递归枚举、bug()、未知类型)若把 building 留在 true,
+  // 后续每一次布局查询都会误报 "recursive enum layout",掩盖真正的诊断。
+  struct BuildingGuard {
+    bool &flag;
+    ~BuildingGuard() { flag = false; }
+  } guard{en->second.building};
   en->second.building = true;
+  // 同理,indices 先攒在本地表里,全部成功后再写回缓存 —— 否则抛异常会留下
+  // 一份填了一半的字段下标。
+  std::map<std::string, std::vector<unsigned>> builtIndices;
   // Share only fields at the same position with the exact LLVM type. No byte punning.
   std::vector<llvm::Type *> parts{i64_};
   std::map<std::pair<size_t, llvm::Type *>, unsigned> lanes;
   for (const auto &kv : en->second.fields) {
-    auto &indices = en->second.indices[kv.first];
+    auto &indices = builtIndices[kv.first];
     for (size_t i = 0; i < kv.second.size(); ++i) {
       llvm::Type *type = kv.second[i].isUnit() ? i8_ : llvmType(kv.second[i]);
       auto inserted = lanes.emplace(std::make_pair(i, type), static_cast<unsigned>(parts.size()));
@@ -328,7 +344,7 @@ llvm::Type *Emitter::slotType(const std::string &enumName) {
     }
   }
   auto *type = llvm::StructType::get(ctx_, parts);
-  en->second.building = false;
+  for (auto &kv : builtIndices) en->second.indices[kv.first] = std::move(kv.second);
   slotCache_[enumName] = type;
   return type;
 }
@@ -411,6 +427,18 @@ const EnumLayout &Emitter::layoutOf(const std::string &enumName) {
   if (!it->second.type)
     it->second.type = llvm::StructType::get(ctx_, {i64_, slotType(enumName)});
   return it->second;
+}
+
+unsigned Emitter::fieldIndex(const Expr &e, const EnumLayout &layout) const {
+  if (e.intValue < 0) bug("字段下标为负:" + std::to_string(e.intValue));
+  const auto &names = layout.indices;
+  auto it = names.find(e.childAt(0).ty.variantName);
+  if (it == names.end()) bug("变体没有字段下标表:" + e.childAt(0).ty.variantName);
+  const size_t index = static_cast<size_t>(e.intValue);
+  if (index >= it->second.size())
+    bug("字段下标越界:" + std::to_string(e.intValue) + " / " +
+        std::to_string(it->second.size()));
+  return it->second[index];
 }
 
 llvm::Type *Emitter::resultSlotType(const Ty &t) {
@@ -1037,7 +1065,9 @@ llvm::Value *Emitter::emitUnary(const Expr &e) {
     llvm::Value *payload = builder_.CreateExtractValue(v, 1, "try.value");
     return source.kind == Ty::Option ? payload : slotValue(payload, *source.ok, *source.ok);
   }
-  if (e.text == "-") return builder_.CreateNSWNeg(v, "neg");
+  // 不加 nsw:`Int` 的溢出语义是 wrapping(见上面二元算术的注释)。
+  // `nsw` 会把溢出变成 poison/UB,`-INT64_MIN` 在 -O2 下可能被折叠成任意值。
+  if (e.text == "-") return builder_.CreateNeg(v, "neg");
   if (e.text == "not") return builder_.CreateNot(v, "not");
   bug("没有处理的一元运算符 " + e.text);
 }
@@ -1062,7 +1092,7 @@ llvm::Value *Emitter::emitProj(const Expr &e) {
   const EnumLayout &layout = layoutOf(e.childAt(0).ty.enumName);
   llvm::Value *payload = builder_.CreateExtractValue(base, 1, "payload");
   // 负载是同构结构体 `{ i64, fields... }`;字段从下标 1 开始。
-  return builder_.CreateExtractValue(payload, layout.indices.at(e.childAt(0).ty.variantName).at(static_cast<size_t>(e.intValue)), e.text);
+  return builder_.CreateExtractValue(payload, fieldIndex(e, layout), e.text);
 }
 
 llvm::Value *Emitter::emitList(const Expr &e) {
@@ -2466,7 +2496,7 @@ void Emitter::emitGlobalConsts() {
       case ExprKind::Proj: {
         llvm::Constant *base = constant(e.childAt(0));
         const auto &layout = layoutOf(e.childAt(0).ty.enumName);
-        return base->getAggregateElement(1u)->getAggregateElement(layout.indices.at(e.childAt(0).ty.variantName).at(static_cast<size_t>(e.intValue)));
+        return base->getAggregateElement(1u)->getAggregateElement(fieldIndex(e, layout));
       }
       case ExprKind::Field: {
         const auto &layout = layoutOf(e.childAt(0).text);
@@ -2484,7 +2514,10 @@ void Emitter::emitGlobalConsts() {
       case ExprKind::Unary: {
         llvm::Constant *v = constant(e.childAt(0));
         if (auto *ci = llvm::dyn_cast<llvm::ConstantInt>(v)) {
-          if (e.text == "-") return llvm::ConstantInt::get(v->getType(), static_cast<uint64_t>(-ci->getSExtValue()), true);
+          // 先在无符号域取负:对 INT64_MIN 取负在 int64_t 里是 C++ UB,
+          // 而运行期的 CreateNeg 是回绕的 —— 两条路径必须一致。
+          if (e.text == "-") return llvm::ConstantInt::get(
+              v->getType(), uint64_t{0} - static_cast<uint64_t>(ci->getSExtValue()), true);
           if (e.text == "not") return llvm::ConstantInt::get(v->getType(), !ci->isZero());
         }
         break;
@@ -2496,11 +2529,25 @@ void Emitter::emitGlobalConsts() {
         auto *ri = llvm::dyn_cast<llvm::ConstantInt>(r);
         if (li != nullptr && ri != nullptr) {
           const int64_t a = li->getSExtValue(), b = ri->getSExtValue();
-          if (e.text == "+") return llvm::ConstantInt::get(i64_, static_cast<uint64_t>(a + b), true);
-          if (e.text == "-") return llvm::ConstantInt::get(i64_, static_cast<uint64_t>(a - b), true);
-          if (e.text == "*") return llvm::ConstantInt::get(i64_, static_cast<uint64_t>(a * b), true);
-          if (e.text == "/" && b != 0) return llvm::ConstantInt::get(i64_, static_cast<uint64_t>(a / b), true);
-          if (e.text == "%" && b != 0) return llvm::ConstantInt::get(i64_, static_cast<uint64_t>(a % b), true);
+          // 加减乘全程在无符号域算:a + b 在 int64_t 里溢出是 C++ UB,
+          // 事后再 static_cast<uint64_t> 已经晚了。
+          const uint64_t ua = static_cast<uint64_t>(a), ub = static_cast<uint64_t>(b);
+          if (e.text == "+") return llvm::ConstantInt::get(i64_, ua + ub, true);
+          if (e.text == "-") return llvm::ConstantInt::get(i64_, ua - ub, true);
+          if (e.text == "*") return llvm::ConstantInt::get(i64_, ua * ub, true);
+          // 除零保持原样:不折叠,交给运行期的 div.zero 陷阱。
+          // MIN / -1 在 C++ 里是 UB,但运行期路径(div.safe)把它回绕成 MIN、余数 0,
+          // 这里必须给出同一个答案,否则常量折叠和运行期语义分叉。
+          if (e.text == "/" && b != 0) {
+            if (a == std::numeric_limits<int64_t>::min() && b == -1)
+              return llvm::ConstantInt::get(i64_, ua, true);
+            return llvm::ConstantInt::get(i64_, static_cast<uint64_t>(a / b), true);
+          }
+          if (e.text == "%" && b != 0) {
+            if (a == std::numeric_limits<int64_t>::min() && b == -1)
+              return llvm::ConstantInt::get(i64_, uint64_t{0}, true);
+            return llvm::ConstantInt::get(i64_, static_cast<uint64_t>(a % b), true);
+          }
           if (e.text == "==") return llvm::ConstantInt::get(i1_, a == b);
           if (e.text == "!=") return llvm::ConstantInt::get(i1_, a != b);
           if (e.text == "<") return llvm::ConstantInt::get(i1_, a < b);

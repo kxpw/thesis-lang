@@ -1,6 +1,8 @@
 #include "thesis/toolchain.h"
 
+#include <csignal>
 #include <cstdlib>
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -19,6 +21,17 @@
 #include "thesis/error.h"
 
 namespace thesis {
+
+std::string describeExitCode(int64_t code) {
+  // Windows 的崩溃码是 0xC0000005 这类 32 位值,写成十六进制比十进制好搜。
+  if (code >= 0x80000000LL)
+    return std::to_string(code) + " / 0x" + [&] {
+      char buf[16];
+      std::snprintf(buf, sizeof(buf), "%08llX", static_cast<unsigned long long>(code));
+      return std::string(buf);
+    }();
+  return std::to_string(code);
+}
 
 namespace {
 
@@ -212,7 +225,12 @@ ProcResult captureProcess(const std::string &exe, const std::vector<std::string>
   sa.bInheritHandle = TRUE;
 
   HANDLE outR = nullptr, outW = nullptr, errR = nullptr, errW = nullptr;
-  if (!CreatePipe(&outR, &outW, &sa, 0) || !CreatePipe(&errR, &errW, &sa, 0)) {
+  // 分开判:短路 `||` 会让第一对管道在第二对失败时漏掉,而它们带着
+  // bInheritHandle = TRUE,会被后续每个子进程继续继承 —— 泄漏会放大。
+  if (!CreatePipe(&outR, &outW, &sa, 0)) return result;
+  if (!CreatePipe(&errR, &errW, &sa, 0)) {
+    CloseHandle(outR);
+    CloseHandle(outW);
     return result;
   }
   SetHandleInformation(outR, HANDLE_FLAG_INHERIT, 0);
@@ -257,7 +275,8 @@ ProcResult captureProcess(const std::string &exe, const std::vector<std::string>
   WaitForSingleObject(pi.hProcess, INFINITE);
   DWORD code = 1;
   GetExitCodeProcess(pi.hProcess, &code);
-  result.code = static_cast<int>(code);
+  // 不过 int:DWORD 是 32 位无符号,崩溃码 0xC0000005 在本进程里必须原样保留。
+  result.code = static_cast<int64_t>(code);
   CloseHandle(pi.hProcess);
   CloseHandle(pi.hThread);
   CloseHandle(outR);
@@ -265,7 +284,7 @@ ProcResult captureProcess(const std::string &exe, const std::vector<std::string>
   return result;
 }
 
-int inheritProcess(const std::string &exe, const std::vector<std::string> &args) {
+int64_t inheritProcess(const std::string &exe, const std::vector<std::string> &args) {
   std::string cmd = quoteArg(exe);
   for (const std::string &a : args) cmd += " " + quoteArg(a);
   std::vector<char> mutableCmd(cmd.begin(), cmd.end());
@@ -285,7 +304,7 @@ int inheritProcess(const std::string &exe, const std::vector<std::string> &args)
   GetExitCodeProcess(pi.hProcess, &code);
   CloseHandle(pi.hProcess);
   CloseHandle(pi.hThread);
-  return static_cast<int>(code);
+  return static_cast<int64_t>(code);
 }
 
 #else  // POSIX
@@ -293,7 +312,13 @@ int inheritProcess(const std::string &exe, const std::vector<std::string> &args)
 ProcResult captureProcess(const std::string &exe, const std::vector<std::string> &args) {
   ProcResult result;
   int outFd[2], errFd[2];
-  if (pipe(outFd) != 0 || pipe(errFd) != 0) return result;
+  // 同 Windows:分开判,第一对管道在第二对失败时不会漏。
+  if (pipe(outFd) != 0) return result;
+  if (pipe(errFd) != 0) {
+    close(outFd[0]);
+    close(outFd[1]);
+    return result;
+  }
 
   std::vector<char *> argv;
   argv.push_back(const_cast<char *>(exe.c_str()));
@@ -311,8 +336,9 @@ ProcResult captureProcess(const std::string &exe, const std::vector<std::string>
   if (pid == 0) {
     dup2(outFd[1], STDOUT_FILENO);
     dup2(errFd[1], STDERR_FILENO);
+    // 四个描述符全关掉:留着父侧写端会让父进程的 read 晚一个 EOF。
     close(outFd[0]);
-    close(errFd[1]);
+    close(outFd[1]);
     close(errFd[0]);
     close(errFd[1]);
     execvp(exe.c_str(), argv.data());
@@ -326,7 +352,11 @@ ProcResult captureProcess(const std::string &exe, const std::vector<std::string>
   fds[1] = {errFd[0], POLLIN, 0};
   int open = 2;
   while (open > 0) {
-    if (poll(fds, 2, -1) < 0) break;
+    // 被信号中断就重试;真出错才退出循环。
+    if (poll(fds, 2, -1) < 0) {
+      if (errno == EINTR) continue;
+      break;
+    }
     for (int i = 0; i < 2; ++i) {
       if (fds[i].revents == 0) continue;
       char buf[4096];
@@ -349,7 +379,7 @@ ProcResult captureProcess(const std::string &exe, const std::vector<std::string>
   return result;
 }
 
-int inheritProcess(const std::string &exe, const std::vector<std::string> &args) {
+int64_t inheritProcess(const std::string &exe, const std::vector<std::string> &args) {
   std::vector<char *> argv;
   argv.push_back(const_cast<char *>(exe.c_str()));
   for (const std::string &a : args) argv.push_back(const_cast<char *>(a.c_str()));

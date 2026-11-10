@@ -567,6 +567,7 @@ Expr Parser::parseExpr(size_t minPrec) {
 }
 
 Expr Parser::parseUnary() {
+  const Nesting guard(*this, peek(0));
   if (atOp("-")) {
     const Token t = nextTok();
     return mkUnary("-", parseUnary(), t.line);
@@ -756,6 +757,8 @@ Expr Parser::parseTemplate() {
 
 /// `( … )`:括号分组。跨行的 `(` 在词法层已经把换行吞掉了。
 Expr Parser::parseParen(size_t line) {
+  // `((((…))))` 也是直接递归:括号里的 `parseExpr(1)` 不经过上面的深度计量。
+  const Nesting guard(*this, peek(0));
   if (atOp(")")) {
     nextTok();
     return mkUnit(line);
@@ -767,6 +770,8 @@ Expr Parser::parseParen(size_t line) {
 
 /// `[a, b, c]`,允许尾逗号和跨行。
 Expr Parser::parseList(size_t line) {
+  // `[[[[…]]]]` 同理。
+  const Nesting guard(*this, peek(0));
   std::vector<Expr> items;
   if (!atOp("]")) {
     while (true) {

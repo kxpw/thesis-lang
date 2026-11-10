@@ -355,9 +355,10 @@ int cmdRun(const std::string &file, const Style &st, std::ostream &out, const st
   }
   out.flush();
   const std::string exe = buildExecutable(compiled);
-  const int code = inheritProcess(exe, {});
+  const int64_t code = inheritProcess(exe, {});
   discardBuild(exe, code);
-  return code;
+  // 命令行退出码要回到 int:用低 8 位以外的没有意义,直接截。
+  return static_cast<int>(code);
 }
 
 /* ---------- 调试 ---------- */

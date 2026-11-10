@@ -39,7 +39,7 @@ constexpr const char *kJitHostCommand = "--jit-host";
 
 /// 一次 `run` 的结果。
 struct JitRunResult {
-  int code = 0;
+  int64_t code = 0;
   std::string stdoutText;
   std::string stderrText;
   /// 客户端这边的诊断(连不上宿主、协议坏了)。空表示宿主正常应答了。

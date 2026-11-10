@@ -33,15 +33,24 @@ struct Toolchain {
 struct ProcResult {
   std::string stdoutText;
   std::string stderrText;
-  int code = -1;
+  /// 退出码。用 `int64_t` 而不是 `int`:Windows 的退出码是 32 位无符号,
+  /// 崩溃码 `0xC0000005` 这类型会溢出 int,显示成「退出码 -1073741819」。
+  int64_t code = -1;
 };
+
+/// 退出码的可读形式:小于 2^31 就直接打印,否则补一个十六进制
+/// (Windows 崩溃码 0xC0000005 这种写法更能直接搜)。
+std::string describeExitCode(int64_t code);
 
 /// 跑一个程序并**捕获** stdout/stderr(给 `test` 用:要比对输出)。
 ProcResult captureProcess(const std::string &exe, const std::vector<std::string> &args);
 
 /// 跑一个程序,stdout/stderr 直通终端(给 `run` 用:输出就是给用户看的),
 /// 返回它的退出码。启动失败返回 1。
-int inheritProcess(const std::string &exe, const std::vector<std::string> &args);
+///
+/// 返回 `int64_t` 而不是 `int`:Windows 的退出码是 32 位无符号,崩溃码
+/// 一行就超过 `int` 的正范围了。
+int64_t inheritProcess(const std::string &exe, const std::vector<std::string> &args);
 
 /// 当前进程 id。临时目录用它做区分,同一台机器上并行的两次编译不会互相覆盖。
 long currentProcessId();

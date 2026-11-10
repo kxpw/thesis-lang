@@ -883,7 +883,8 @@ JitRunResult runInHost(const std::string &exePathHint, llvm::Module &module) {
     result.error = result.stderrText;
     return result;
   }
-  result.code = static_cast<int>(status);
+  // status 是 uint32_t:不走 int,否则 0xC0000005 这种崩溃码会变成负数。
+  result.code = static_cast<int64_t>(status);
   return result;
 }
 
