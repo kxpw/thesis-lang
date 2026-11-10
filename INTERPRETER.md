@@ -30,7 +30,7 @@ fn greet(name: Text) -> Text
 
 ```bash
 $ cd cpp && ./build/bin/thesis.exe test ../examples/
-16 个例子通过
+126 个例子通过
 ```
 
 v0.6 相对 v0.5 的一处结构性变化：函数体从「分支表」变成「**先语句、后分支表**」，
@@ -233,13 +233,22 @@ v0.1 起 IR 里**不再全是标量**：`Result` 有真正的位，带字段的�
 复合值谁赢**，然后在读写两边做**互逆**的转换：`coerceSlot` 负责「声明类型 → 槽」，
 `slotValue` 负责「槽 → 声明类型」，两个函数必须严格互逆，否则同一个值在存进去和取出来之后不一样。
 
-**列表是同构的一块内存。** `[a, b, c]` 发一次 `malloc(3 × sizeof(T))`，再逐元素
+**列表是同构的一块内存。** `[a, b, c]` 发一次 `thesis_list_new(3, sizeof(T), elemKind)`
+（缓冲区前面多一个 `refs|count|elemKind` 头，指向 payload 的指针没变），再逐元素
 `store`；长度和指针包成 `{ i64, ptr }` 按值传。`List<T>` 的 LLVM 类型对**所有** `T`
 都是同一个 `{ i64, ptr }`——元素是同构的裸指针，读写都经过 GEP 和具体元素类型。
 这样不同元素类型的列表能出现在同一个 `phi` 里（`when c → [] otherwise → [1, 2]`）。
-代价是缓冲区只分配不回收：和 `Text` 一样，**回收机制已定为引用计数，但按设计延后到「自举」那一步才上线**
-（判据与理由见 [memory-design.md](memory-design.md) §0.5）。在那之前，泄漏量的上界是「一次运行的分配总量」，
-对 `example` / `run` 这种短命进程是有界的。
+回收已经从「延后」变成「在落地」：引用计数分六步走（[memory-design.md](memory-design.md) §3.6），
+第 1 步（集合句柄释放前先 `registry.erase`）已提交（`4487a17`），第 2–3 步（`Text` 的
+`refs|size` 头、列表缓冲的 `refs|count|elemKind` 头与递归释放）已在工作区实现、尚未提交。
+列表分配入口从 `thesis_list_allocate(count, size)` 改名为 `thesis_list_new(count, size, elemKind)`，
+`thesis_collection_retain` / `thesis_collection_release` 现在也对句柄计数，`registry` 变成临时表。
+**仍有明确未覆盖的泄漏点**：装在返回的 `Result`/`Option`/枚举里的 `Text`（`ownValue` 只对 `Text`/`List`/集合句柄动手，聚合按值返回）、
+临时（非 `let`）`Text`（`thesis_concat` 的结果没人 release）、闭包环境本身（`thunkFor` 已建作用域，但捕获清单那块 env 仍只分配不释放）、
+迭代器状态（`ponytail: give Iter its own refcount later`）；
+`Text` 拼接仍是 O(n²)。清单见 [memory-design.md](memory-design.md) §3.6。
+（闭包体只能是表达式、不能写 `let`，所以「闭包体内的 `Text` `let`」这条路径在当前语言里不可达；
+`thunkFor` 的作用域是同一套机制的前置铺垫，不是一条能观察到泄漏的用例。）
 
 **插值不走运行时。** `"hello, {name}!"` 在 IR 里就是几次 `thesis_concat` 的链，
 和手写 `"hello, " + name + "!"` 完全同形。没有格式串解析，没有反射，也没有
@@ -391,7 +400,7 @@ Rust 那边得靠 `llvm-sys` / `inkwell` 这类绑定贴着一份特定版本走
 
 代价要写清楚：**放弃了「加一个 `Expr` 变体，编译器会带你把所有 `match` 补全」这条保护**。
 所以 AST 刻意做成一个扁平结构 + `ExprKind` 枚举（见 `cpp/src/thesis/ast.h` 顶部注释），
-`kind` 漏处理不会编不过——这条保险由 38 条单元测试和诊断快照来出。
+`kind` 漏处理不会编不过——这条保险由 104 条单元测试和诊断快照来出。
 
 > **一段历史**：v0 最早是 JavaScript 写的，理由是「语法还会变，改起来最快」。
 > 后来补了一份等价的 Rust 实现，用 67 项逐字节差分证明两者一致，JS 版被移除；
@@ -477,10 +486,11 @@ Rust 那边得靠 `llvm-sys` / `inkwell` 这类绑定贴着一份特定版本走
 | 6 | ~~模块与导入~~ | 已完成（v0.4）：`import lib/math` 读同目录的 `lib/math.ths`，`(a, b)` 挑可见名字，`as m` 支持函数、常量、类型与枚举路径；有 `pub` 时显式导出，否则兼容旧全导出；可见名冲突报 `T0301`，私有 helper 按模块隔离；环报 `T0443`、名字不存在报 `T0441`、文件不存在报 `T0440` |
 | 6.5 | 模块的下一步 | 独立 `namespace` 声明、向上引用（`../`）；可见性（`pub`）与 alias 命名空间已完成——见 LANGUAGE.md §9 |
 | 6.5 | ~~循环~~ | 已完成（v0.6）：函数体变成「先语句、后分支表」；`while` 条件必须是 `Bool`（`T0448`），`for i in a..b` 两端必须是 `Int`（`T0449`）且**起点含、终点不含**；`break` / `continue` 只管最近一层，`break` 不带值，写在循环外报 `T0447`；循环当值用报 `T0446`。体是新作用域，体里的 `let` 发成 `Bind` 而不是 `Assign`。做法见 §2.4，取舍见 [loop-design.md](loop-design.md) |
-| 7 | ~~列表基础操作与遍历~~ | 已完成：`len`、安全索引 `list_get`、不可变追加 `list_append`，以及 `for item in items`；越界、负索引和空列表通过 fallback 安全返回。列表缓冲区只分配不回收（见 `memory-design.md`） |
-| 8 | 优化 | 链接性已经改对了（用户函数发成 `internal`，模块里只有 C 的 `main` 是外部符号），40 函数的样本从优化后 83 条指令降到 2 条；剩下的两处不在管线里：`Text` 和列表缓冲区都只 `malloc` 不回收（回收方案见 [memory-design.md](memory-design.md)）。`run` / `test` / `build` 均需 `clang` 链接；常驻 ORC JIT 暂时禁用，须先完成 IPC 身份校验、运行时符号注册和 stdout/stderr 契约验证 |
+| 7 | ~~列表基础操作与遍历~~ | 已完成：`len`、安全索引 `list_get`、不可变追加 `list_append`，以及 `for item in items`；越界、负索引和空列表通过 fallback 安全返回。列表缓冲区已进入引用计数（`refs\|count\|elemKind` 头 + 递归释放，见 [memory-design.md](memory-design.md) §3.6 第 3 步，未提交）；入口从 `thesis_list_allocate(count, size)` 改名为 `thesis_list_new(count, size, elemKind)`，另加 `thesis_list_retain` / `thesis_list_release` |
+| 8 | 优化 | 链接性已经改对了（用户函数发成 `internal`，模块里只有 C 的 `main` 是外部符号），40 函数的样本从优化后 83 条指令降到 2 条；剩下的两处不在管线里：集合句柄 / `Text` / 列表缓冲的引用计数正在落地（第 1 步已提交，第 2–3 步未提交），仍有闭包体 `Text`、返回聚合里的 `Text`、临时 `Text`、闭包环境、迭代器状态等泄漏，且 `Text` 拼接仍是 O(n²)——见 [memory-design.md](memory-design.md) §3.6。`run` / `test` / `build` 均需 `clang` 链接；常驻 ORC JIT 暂时禁用，须先完成 IPC 身份校验、运行时符号注册和 stdout/stderr 契约验证 |
 | 8.5 | 编译时间预算 | **待落地**：把「`test` 一个 40 函数的样本 < 0.5 s（含 `clang`）」写进 CI 并在超预算时报错。理由：Rust 2024 调查把编译慢列为限制生产力的首要因素，而这一类问题只会以渗漏的方式恶化，必须钉成数字。取舍与证据见 [design-rulings.md](design-rulings.md) §3 |
-| 8.6 | 诊断引用 `intent` | **待落地**：LANGUAGE.md §6 已承诺「诊断信息引用 `intent`」，实现里还没有。先做 `T0431`（match 漏支）与 `T0406`（when 非 Bool）两处作为样板，这是 thesis 独有原料的第一次兑现，见 [design-rulings.md](design-rulings.md) §5 |
+| 8.6 | ~~诊断引用 `intent`~~ | 已完成（新加）：新增 `T0450 IntentContradiction`——`intent` 点名了某个 `Enum.Variant`，而 `match` 没写这一支（`otherwise` 不豁免：它能把穷尽性填平，填不平意图的窟窿）；并把 `intent:` 一段渲染进人读诊断与 JSON。白名单目前是 `T0431`（match 漏支）与 `T0450` 两条，JSON 新增 `intent` / `intent_line` 字段。只认 `Shape.Rect` 这种完整分支名，不做分词——宁可漏报不误报。见 [design-rulings.md](design-rulings.md) §5 |
+| 8.7 | 引用计数落地 | **进行中**：§3.6 第 1 步已提交（`4487a17`），第 2–3 步（`Text`、列表缓冲与集合句柄计数）在工作区、未提交；第 4–6 步（闭包 env、唯一所有者免计、压力样例）未做。剩余泄漏见 [memory-design.md](memory-design.md) §3.6 |
 | 9 | 自举 | 用 thesis 写 thesis 的编译器——远期，但值得写在墙上 |
 
 每一项做完都要跑一遍 `ctest --test-dir build`，并且**要么**证明诊断快照没变、**要么**重跑
@@ -514,9 +524,9 @@ cd cpp
 
 ```
 cpp/
-├── CMakeLists.txt   thesis_lib + thesis + 三个测试；LLVM 组件清单
+├── CMakeLists.txt   thesis_lib + thesis + 9 个测试目标；LLVM 组件清单
 ├── build.cmd        vcvars64 → cmake -G Ninja → ninja
-├── fixtures/        14 个样本（ok- / okmis- / err-）
+├── fixtures/        28 个样本（ok- / okmis- / err-）
 ├── src/
 │   ├── main.cpp     入口：把整个 CLI 搬到 16 MB 栈的线程上
 │   └── thesis/
@@ -537,10 +547,16 @@ cpp/
 │       ├── cli.h/.cpp        check / test / run / emit / tokens / ast / codes / explain
 │       └── ast_json.h/.cpp   AST → JSON.stringify(ast, null, 2) 的等价物
 └── tests/
-    ├── unit.cpp              38 条 前端各段的内部契约 + 码表契约
-    ├── cli.cpp               13 条 命令行集成（需要 LLVM 的会跳过）
-    ├── golden.cpp            14 条 诊断快照（文本 + 诊断码）+ 夹具清单 + 快照刷新
+    ├── unit.cpp              104 条 前端各段的内部契约 + 码表契约
+    ├── cli.cpp               14 条 命令行集成（需要 LLVM 的会跳过）
+    ├── golden.cpp            28 条 诊断快照（文本 + 诊断码）+ 夹具清单 + 快照刷新
+    ├── phase3.cpp            131 条 phase3 回归
+    ├── generics.cpp          65 条 泛型
+    ├── iterators.cpp         45 条 迭代器
+    ├── modules.cpp           69 条 模块回归
+    ├── formatter.cpp         6595 项 formatter 检查（26 个文件语料）
+    ├── collections_runtime.cpp   集合运行时（句柄 / 列表 / Text 引用计数）
     └── diagnostics.golden.json
 
-examples/        四个能跑的文件：greet / sign / half / main
+examples/        25 个能跑的文件（共 126 条 example 断言：greet / sign / half / main / …）
 ```

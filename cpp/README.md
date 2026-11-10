@@ -20,7 +20,7 @@ cd F:\thesis-lang\cpp
 
 build.cmd                              # 库 + thesis + 全部测试
 ctest --test-dir build                 # 9 个 CTest 测试目标
-./build/bin/thesis.exe test ../examples/   # 115 个例子通过
+./build/bin/thesis.exe test ../examples/   # 126 个例子通过
 ./build/bin/thesis.exe run  ../examples/main.ths
 ./build/bin/thesis.exe emit ../examples/greet.ths   # 打印 IR（不需要 LLVM）
 ./build/bin/thesis.exe codes                        # 诊断码表；explain T0101 看某一条
@@ -94,9 +94,15 @@ cpp/
 │   │   └── ast_json.h/.cpp   AST → JSON.stringify(ast, null, 2) 的等价物
 │   └── compat/compression_stubs.cpp   官方包缺的 zlib/zstd 符号（见 §4）
 └── tests/
-    ├── unit.cpp       97 条：每个模块的内部契约
+    ├── unit.cpp       104 条：每个模块的内部契约
     ├── cli.cpp         14 条：跑真可执行文件，断言退出码和输出
     ├── golden.cpp     28 条诊断快照（文本 + 诊断码）+ 夹具清单一致性 + 刷新工具
+    ├── phase3.cpp    131 条 phase3 回归
+    ├── generics.cpp   65 条 泛型
+    ├── iterators.cpp  45 条 迭代器
+    ├── modules.cpp    69 条 模块回归
+    ├── formatter.cpp  6595 项 formatter 检查（26 个文件语料）
+    ├── collections_runtime.cpp   集合运行时：句柄 / 列表 / Text 引用计数
     └── diagnostics.golden.json
 ```
 
@@ -327,6 +333,8 @@ while.end:                               ; 出口:循环之后的语句发在这
 7. **头文件位置变了**：`llvm/Support/Host.h` → `llvm/TargetParser/Host.h`（取 triple 和宿主 CPU 名要用）。
 8. **`/utf-8` 不是可选项。** MSVC 默认按 OEM 码页读源文件，中文诊断会变成乱码，
    而且是从 `const char *` 字面量开始就错——到 `printf` 那一步根本查不出来。
+   它现在挂在 CMake 的**目录级**（`add_compile_options(/utf-8)`），不再逐个目标挂——
+   逐个挂就漏一次，新加的测试目标又踩同一个坑，所以一次性覆盖本目录下所有目标。
 
 ### 官方 Windows 包的两个打包缺陷
 
@@ -341,8 +349,18 @@ while.end:                               ; 出口:循环之后的语句发在这
 ### 递归深度
 
 `main.cpp` 把整个 CLI 搬到 16 MB 栈的线程上跑。递归下降 + Pratt 的深度由源码的嵌套程度决定，
-不该让 Windows 默认的 1 MB 栈成为语言的天花板。Rust 版当年是 `MAX_DEPTH` 人工兜底 + 同样的搬线程，
-现在没有限制：真正套进去几万个括号才可能爆，那时候报的也应该是词法/语法的错而不是栈溢出。
+不该让 Windows 默认的 1 MB 栈成为语言的天花板。
+搬线程还在，但不再是唯一保险：parser 现在对**表达式嵌套深度**设了上限 256
+（`parser.h` 的 `kMaxNesting`），超过就报一条语法错——
+`表达式嵌套太深（超过 256 层）`——而不是把栈耗尽崩掉（`thesis check` 直接崩、
+没有任何诊断，那是没法给用户看的失败方式）。
+
+### 崩溃退出码
+
+`thesis run` / `test` 拉起的子进程如果是被 Windows 的异常码带走的（访问冲突是 `0xC0000005`），
+退出码是一个高位为 1 的值。`toolchain.cpp` 的 `describeExitCode` 把这种值渲染成
+`十进制 / 0x十六进制`，而不是让用户对着一个看不出来源的数猜；正常退出码原样打。
+（父进程拿到的按 `DWORD` 重解释为 `int64` 的这一环没有专门用崩溃样本验证过。）
 
 ### 终端上的中文显示
 
@@ -402,7 +420,7 @@ chcp 65001                     # 当前窗口切到 UTF-8（永久：注册表 A
 
 好处没变：**不需要第二条求值路径**。example 的调用就是普通函数调用，
 走的是和 `run` 完全相同的代码生成，所以 `test` 顺带把代码生成也测了——
-`unit_tests` 全绿不代表 IR 是对的，这 16 个 example 才是。
+`unit_tests` 全绿不代表 IR 是对的，这 126 个 example 才是。
 
 期望值的形状也跟着类型模型走：`Int` 写 `2`，`Result` 写 `Ok(2)` / `Err(0)`。
 `Err(DivideError.Odd)` 里的变体在运行期是编号，所以写成 `Err(0)`——
@@ -459,6 +477,7 @@ THESIS_BLESS=1 ./build/bin/golden_tests.exe ./build/bin/thesis.exe   # 重刷快
 | `thesis check --error-format=json a.ths` | 工具 | `{"level":"error","code":"T0101",…,"rendered":"…"}` |
 
 JSON 的字段顺序写死；`code` / `line` / `col` / `hint` 没有值时是 `null`，不是缺字段；
+`intent` / `intent_line` 也一样（只有白名单上的码会填，见下面「码表」）；
 `rendered` 逐字节等于 human 那一份。非 human 的输出一律不带颜色——转义序列混进
 JSON 字符串里就没法解析了，所以 `mainCli` 只在 human 上套 `st.red()`。
 
@@ -478,7 +497,13 @@ JSON 字符串里就没法解析了，所以 `mainCli` 只在 human 上套 `st.r
 - 表里每一项都必须真的对应一条诊断。加一条不存在的码比漏一条更糟：用户 `explain` 到的
   会是一段编译器从来不发的说明。
 - 加码不许动 `format()`。`unit.cpp` 里 `code_does_not_touch_the_human_rendering`
-  和 18 条快照一起守这一条。
+  和 28 条快照一起守这一条。
+
+`codes.cpp` 里另有一张**白名单** `codeQuotesIntent`：名单上的码会把出错函数自己的 `intent`
+原样渲染进人读诊断（多一段 `intent:` + 原文），JSON 也多 `intent` / `intent_line` 两个字段；
+名单外的码这两个字段是 `null`，快照因此不会被无关的 `intent` 行污染。目前只有两条：
+`T0431`（match 漏支）和 `T0450`（`intent` 点名了 `Enum.Variant`，`match` 却没写这一支）。
+加进白名单之前先问一句：这条诊断是不是在说「你没实现自己写下的意图」？不是的话，`intent` 就是噪音。
 
 ```bash
 thesis codes            # 全表：定宽编号 + 标题
@@ -520,7 +545,7 @@ thesis explain T0101    # 某一条的说明和改法
   所以现在直接报一条明确的错误，而不是打出一个地址。要值请先 `match`。
 - **带字段的变体只能造、只能在 `match` 里拆**。`s.radius` 读不出字段：看签名只知道它是
   `Shape`，不知道是哪一支。同理，`when r == Request.Stop` 比的是**编号**，字段不参与比较。
-- **列表可以造、传、返回、索引、取长度和遍历**。`list_get` 越界、负索引和空列表通过 fallback 安全返回；`for item in items` 已经编译成列表遍历。缓冲区只 `malloc` 不回收。`test` 驱动能打印列表，但元素是 `Result` / 带字段的变体 / 闭包 / 列表时会明确报「打不出来」，而不是打一个地址。
+- **列表可以造、传、返回、索引、取长度和遍历**。`list_get` 越界、负索引和空列表通过 fallback 安全返回；`for item in items` 已经编译成列表遍历。缓冲区已带 `refs|count|elemKind` 头并走引用计数（`thesis_list_new` / `thesis_list_retain` / `thesis_list_release`，见 [../memory-design.md](../memory-design.md) §3.6 第 3 步），`let` 重赋值、作用域和循环体退出都会减一；`Text` 元素在最后一份释放时递归释放。仍有未覆盖的路径（临时 `Text`、返回聚合里的 `Text`、闭包环境本身、迭代器状态），这些照旧只涨不还。`test` 驱动能打印列表，但元素是 `Result` / 带字段的变体 / 闭包 / 列表时会明确报「打不出来」，而不是打一个地址。
 - **导入支持文件可见性与 alias 命名空间；包依赖支持本地 manifest。** `pub fn` / `pub enum` / `pub const` 开启显式导出；没有 `pub` 的旧模块保留全导出。`import lib (name) as m` 限制可见名字，支持 `m.name()`、常量、类型与枚举路径。私有 helper 保留且按模块隔离；局部绑定按作用域解析。未加 alias 的可见名冲突报 `T0301`。import 限制为当前目录及子目录，规范路径不能经链接越界，深度最多 64、模块数最多 256。`thesis.toml` 的本地依赖按拓扑顺序隐式导入导出名字；工作区边界是顶层包的父目录，入口不能离开各自包根。manifest 上限 64 KiB，包深度 64、包数 256；拒绝绝对路径、重复键、未知段。目录扫描拒绝链接，深度最多 64、文件数最多 4096。远程 registry、版本约束、独立 `namespace` 声明和向上引用仍未实现。
 - **`let` 的作用域是整个函数体**，没有嵌套块，也不能遮蔽（重名直接报 `T0301`）。
   这是因为函数体是一张「条件 → 结果」的表：分支里再开作用域，就让「这个名字在这里有没有定义」
@@ -534,8 +559,18 @@ thesis explain T0101    # 某一条的说明和改法
   `{ i64, ptr }`——不带字段的变体也跟着占两个机器字。这是 v0.1 为了「同一枚举的两支在
   签名位置上同宽」付出的代价，等有了泛型或按值传递的内存模型再收。
 - **`Text` 是不变值**。`+` 每次都 `malloc` 一块新的、`memcpy` 两份再返回。
-  没有原地追加，也没有回收——循环里拼字符串是 O(n²)，而且内存只涨不还。
-  v0 接受这个，因为有 GC 的话 `Ty::Text` 就不再是一个裸 `ptr` 了。
+  没有原地追加，所以循环里拼字符串是 O(n²)。
+  回收已在落地：`Text` 现在带 `refs|size` 头，字面量是 `refs == -1` 的永久块不计，
+  `let` 重赋值、作用域/循环退出、`break`/`continue`、`?` 早退和函数返回路径都会减一（第 2 步在工作区、未提交）。
+  但临时（非 `let`）`Text`、装在返回的 `Result`/`Option`/枚举里的 `Text`、闭包环境本身
+  仍然只涨不还，见 [../memory-design.md](../memory-design.md) §3.6。
+  （这条不是 GC 的问题：`Ty::Text` 仍然是一个裸 `ptr`，头在 payload 前面，`printf` / `strcmp` 那侧一个字节都没改。）
+- **集合句柄的计数挂在 `let` 槽上**。`emitBind` 把 `_new` 给出的计数 1 直接交给槽（不再 `retain`），
+  `emitAssign` 重赋值时 retain 新值、release 旧值，槽所在作用域退出时再 release 一次。
+  `Iter` 不在这套计数里——它的运行期表示是 `emitIterator` 自己 `malloc` 的 `{count, buffer, cursor}`，
+  不是 `registry` 里的句柄，代码里按 `enumName == "Iterator"` 显式跳过。
+  跑通的是 phase3 / iterator / module 的回归，但「句柄在别处被复制、副本活得比 `let` 久」这种形状
+  目前没有专门的反例夹具——漏掉一对 retain/release 功能上看不出来。
 - **源码 formatter 已实现。** `source_format.cpp` 提供 `format` 与 `format --check`，规范缩进和字符串/注释外空白，保留 intent 原文且不写源文件；详见 [FORMATTER.md](FORMATTER.md)。`format.cpp` 继续负责诊断、example 比对和 JSON 转义。Option 与 `?` 的类型和打印限制见 [Option 文档](docs/option.md)。
 - **模块级 O2，别的一律不做。** 常量折叠、寄存器分配、内联都来自
   `buildPerModuleDefaultPipeline(OptimizationLevel::O2)`，发射器自己不做任何优化。

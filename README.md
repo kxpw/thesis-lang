@@ -7,7 +7,7 @@ thesis-lang/
 ├── LANGUAGE.md      语言核心与设计思想（六条原则、语法、非目标）
 ├── INTERPRETER.md   实现笔记（流水线、关键决定、怎么加特性）
 ├── cpp/             编译器（C++17 前端 + LLVM C++ API 后端）
-├── examples/        十个能跑的 .ths 文件
+├── examples/        25 个能跑的 .ths 文件
 ├── preview.png      官网预览
 └── web/             官网（静态，可直接托管）
 ```
@@ -19,7 +19,7 @@ thesis-lang/
 ```bash
 cd F:\thesis-lang\cpp
 
-build.cmd                                    # 配置 + 编译（库、thesis、三个测试）
+build.cmd                                    # 配置 + 编译（库、thesis + 9 个测试目标）
 ./build/bin/thesis.exe test ../examples/         # 跑所有 example
 ./build/bin/thesis.exe run  ../examples/main.ths
 ./build/bin/thesis.exe check ../examples/        # 只做检查
@@ -33,7 +33,7 @@ examples\greet.ths
     ok    greet("world") => "hello, world"
     ok    greet("thesis") => "hello, thesis"
 
-25 个例子通过
+126 个例子通过
 ```
 
 `build.cmd` 已经按 Release 配置（`-DCMAKE_BUILD_TYPE=Release`），产物在 `cpp/build/thesis.exe`。
@@ -113,7 +113,7 @@ fn shout(name: Text) -> List<Text>
 
 集合支持：`List<T>` 的 `len` / `list_get` / `list_append`，以及 `Map`、`Set`、栈、队列、双端队列、链表、有序搜索树、有向图的构造与基本操作，详见 [集合 API](cpp/docs/collections.md) 和 [可运行样例](examples/collections.ths)。
 
-`Option<T>`、`Some`、`None`/`none` 和 `?` 早退已实现，见 [Option 文档](cpp/docs/option.md)。`thesis format` 与 `format --check` 已支持保留原文的格式化，见 [formatter 文档](cpp/FORMATTER.md)。还不支持：模块向上引用、独立 `namespace` 声明、`match` 条件支和远程 registry。当前包支持 `thesis.toml`、默认 `src/main.ths`、本地 `[dependencies]` 和依赖拓扑排序，但不解析远程依赖。`Path`、`for item in items` 列表遍历已经支持。完整清单和顺序见 [INTERPRETER.md](INTERPRETER.md) §5。
+`Option<T>`、`Some`、`None`/`none` 和 `?` 早退已实现，见 [Option 文档](cpp/docs/option.md)。`thesis format` 与 `format --check` 已支持保留原文的格式化，见 [formatter 文档](cpp/FORMATTER.md)。诊断会引用函数的 `intent`：新增 `T0450 IntentContradiction`（`intent` 点名了某个 `Enum.Variant`，`match` 却没写这一支）；白名单先放 `T0431`（match 漏支）和 `T0450` 两条，人读诊断多出 `intent:` 一段，JSON 多出 `intent` / `intent_line` 字段。还不支持：模块向上引用、独立 `namespace` 声明、`match` 条件支和远程 registry。当前包支持 `thesis.toml`、默认 `src/main.ths`、本地 `[dependencies]` 和依赖拓扑排序，但不解析远程依赖。`Path`、`for item in items` 列表遍历已经支持。完整清单和顺序见 [INTERPRETER.md](INTERPRETER.md) §5。
 
 ## 实现
 
@@ -122,10 +122,11 @@ fn shout(name: Text) -> List<Text>
 | 语言 | C++17（MSVC），前端零第三方依赖 |
 | 后端 | LLVM C++ API 直接建 IR，NewPM `-O2` + `TargetMachine` 出目标文件，`clang` 链接 |
 | 外部工具 | 只有 `clang`（不再有手拼的 IR 文本，也不再 fork `llc`） |
-| 实现规模 | 约 6800 行（含头文件） |
+| 实现规模 | 约 1.27 万行（`src/thesis` + `runtime`，含头文件） |
 | 结构 | 五段流水线：词法 → 语法 → 检查 → 类型推断 → 发射，加上代码生成、工具链、命令行 |
-| 诊断 | 每条报错带稳定 ID（`T0101`），三种渲染：人读 / `error[T…]` 一行 / JSON；`thesis codes` 与 `explain` |
-| 测试 | 65 条：38 单元 + 13 命令行集成 + 14 条诊断快照（文本 + 诊断码）+ 夹具清单校验 |
+| 诊断 | 每条报错带稳定 ID（`T0101`），三种渲染：人读 / `error[T…]` 一行 / JSON；`thesis codes` 与 `explain`；`T0431`/`T0450` 还会把函数的 `intent` 一起渲染出来 |
+| 测试 | 9 个 CTest 目标：单元 104 + 命令行集成 14 + 诊断快照 28 + phase3 131 + generic 65 + iterator 45 + module 69 + formatter 6595 项检查 + collections_runtime |
+| 回收 | 引用计数在落地：集合句柄 / `Text` / 列表缓冲已计数（[memory-design.md](memory-design.md) §3.6；第 1 步已提交，第 2–3 步未提交），闭包环境、迭代器状态和几条 `Text` 路径仍只涨不还 |
 
 实现在 [cpp/](cpp/)，细节见 [cpp/README.md](cpp/README.md)。
 
@@ -134,7 +135,7 @@ fn shout(name: Text) -> List<Text>
 | 文件 | 内容 |
 |---|---|
 | [LANGUAGE.md](LANGUAGE.md) | 六条原则、语法速览、类型与错误、工具链约束、非目标、未定问题 |
-| [memory-design.md](memory-design.md) | 内存模型：为什么 thesis 不需要 GC、也不需要 Rust 的所有权；回收方案、已知边界、落地顺序 |
+| [memory-design.md](memory-design.md) | 内存模型：为什么 thesis 不需要 GC、也不需要 Rust 的所有权；回收方案与落地进度（§3.6）、已知边界 |
 | [design-rulings.md](design-rulings.md) | 三语言痛点（Rust/Go/Python 官方调查与一线报告）→ 每条痛点的裁决、可检验的靶子、要还的债 |
 | [INTERPRETER.md](INTERPRETER.md) | 五段流水线、每个阶段的职责、关键取舍、怎么加一个特性、路线图 |
 | [cpp/README.md](cpp/README.md) | 装 LLVM、文件地图、类型模型、LLVM C++ API 的八条坑、诊断快照与诊断码怎么维护 |
@@ -170,22 +171,29 @@ python -m http.server 8000
 
 ```bash
 cd cpp
-build.cmd                                            # 一次编出三个测试二进制
-ctest --test-dir build --output-on-failure           # 65 条
-./build/bin/unit_tests.exe                               # 或者分别跑
+build.cmd                                            # 一次编出 thesis + 9 个测试二进制
+ctest --test-dir build --output-on-failure           # 9 个 CTest 目标
+./build/bin/unit_tests.exe                           # 或者分别跑
 THESIS_BLESS=1 ./build/bin/golden_tests.exe ./build/bin/thesis.exe   # 改过诊断文案之后重刷快照
 ```
 
-三个二进制对应三层，都要在 `cpp/` 目录下跑（相对路径写进快照，也写进诊断文本）：
+九个目标都要在 `cpp/` 目录下跑（相对路径写进快照，也写进诊断文本）。其中三个是核心层：
 
-1. **单元测试**（71 条，`tests/unit.cpp`）：每个模块的内部契约——词法、语法、检查、
+1. **单元测试**（104 条，`tests/unit.cpp`）：每个模块的内部契约——词法、语法、检查、
    推断、格式化、错误定位、AST JSON、码表契约，以及一小段「编译出来 IR 里应该有什么」。
 2. **命令行集成**（14 条，`tests/cli.cpp`）：跑真正的可执行文件，断言退出码和输出，
    包括 `--error-format=short|json` 三种渲染和 `codes` / `explain`。
    其中 `test` / `run` 那几条需要 LLVM，没装会打印跳过而不是失败。
-3. **诊断快照**（15 条 + 清单校验，`tests/golden.cpp`）：把 `fixtures/` 下 15 个样本的
+3. **诊断快照**（28 条 + 清单校验，`tests/golden.cpp`）：把 `fixtures/` 下 28 个样本的
    `check` 输出逐字节比对 `tests/diagnostics.golden.json`，每条另记诊断码，
    再确认夹具和快照一一对应。
+
+另外六个是按特性拆的回归套件：`phase3`（131 条）、`generic`（65 条）、`iterator`（45 条）、
+`module`（69 条回归）、`formatter`（26 个文件的 6595 项检查）和 `collections_runtime`（集合句柄 /
+列表缓冲 / `Text` 的引用计数）。
+
+example 本身也是一层：`cd cpp && ./build/bin/thesis.exe test ../examples` 跑 25 个顶层 `.ths`
+文件里的 126 条断言（`lib/math.ths` 是被 import 的模块）。
 
 覆盖的场景：所有 example 通过、缺 intent、缺 otherwise、参数个数、重名、整数除法、
 类型错误、`when` 条件、字符串拼接、`Result` 相等、缩进（含 tab 和 DEDENT 位置）、三引号字符串、
@@ -200,6 +208,14 @@ v0.1。语法还会变，所以实现刻意保持小：前端零第三方依赖�
 v0.1 相对 v0 的三处结构性变化写在 [INTERPRETER.md](INTERPRETER.md) §2.2 与 §2.4：
 `Result` 成了独立类型，枚举变体可以带字段（IR 里第一次出现结构体和内存布局），
 以及 `let` 局部绑定（第一次出现栈上地址）。
+
+内存回收已经不是远期项。引用计数分六步走（[memory-design.md](memory-design.md) §3.6）：
+第 1 步（集合句柄释放前先 `registry.erase`）已提交，第 2–3 步（`Text` 的 `refs|size` 头、
+列表缓冲的 `refs|count|elemKind` 头与递归释放，`thesis_list_new` 取代 `thesis_list_allocate`）
+已在工作区实现、尚未提交（也就是说，已提交的 HEAD 上 `Text` 与列表缓冲仍然只 `malloc`）。
+**仍然只涨不还的**：临时 `Text`、
+装在返回的 `Result`/`Option`/枚举里的 `Text`、闭包环境本身、迭代器状态；`Text` 拼接仍是 O(n²)。
+`registry` 现在只是临时表，不再是「活到进程退出」的登记册。现状速查见 [PHASE-RC-STATUS.md](specs/verifications/PHASE-RC-STATUS.md)。
 
 > 这份仓库的后端换过三次。最早有 JavaScript 参考实现 + Rust 版两份实现，
 > 用一个 67 项的差分测试逐字节对齐，JS 版删掉后留下了**诊断快照**；
