@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -59,6 +60,94 @@ extern "C" const char *thesis_path_join(const char *base, const char *child) noe
 extern "C" const char *thesis_path_name(const char *path) noexcept {
   if (!path) std::abort();
   return textNew(std::filesystem::path(path).filename().generic_string());
+}
+
+// ---- Text 操作 ----
+//
+// 索引一律按**码点**算,和前端 `utf8.cpp` 的 `decode` 逐字节对齐:同一段字节,
+// 前端算出的列数和这里算出的下标必须相等,否则 `text_slice` 会在多字节字符
+// 中间切一刀,把「半个汉字」交出去。非法字节按一个 U+FFFD(宽度 1)计,
+// 这也是 `decode` 的行为 —— 两份实现刻意写成同一个算法,不是巧合。
+namespace {
+// 位置 i 处一个码点的字节宽度。和 utf8.cpp 的 decode 分支一一对应。
+int64_t cpWidth(const char *s, int64_t i, int64_t n) noexcept {
+  const unsigned char b = static_cast<unsigned char>(s[i]);
+  auto cont = [&](int64_t k) { return k < n && (static_cast<unsigned char>(s[k]) & 0xC0) == 0x80; };
+  if (b < 0x80) return 1;
+  if ((b & 0xE0) == 0xC0 && cont(i + 1)) return 2;
+  if ((b & 0xF0) == 0xE0 && cont(i + 1) && cont(i + 2)) return 3;
+  if ((b & 0xF8) == 0xF0 && cont(i + 1) && cont(i + 2) && cont(i + 3)) return 4;
+  return 1;  // 非法字节:U+FFFD,宽 1
+}
+}  // namespace
+
+// 码点个数。和 `len(List)` 分开:列表的长度是元素数,文本的长度是字符数 ——
+// 一个汉字是一个字符、三个字节,用户要看的是前者。
+extern "C" int64_t thesis_text_len(const char *text) noexcept {
+  if (!text) std::abort();
+  const int64_t n = static_cast<int64_t>(std::strlen(text));
+  int64_t count = 0;
+  for (int64_t i = 0; i < n; i += cpWidth(text, i, n)) ++count;
+  return count;
+}
+
+// 码点区间 [begin, end) -> 新的 Text。
+// 越界**夹紧**而不是报错:和 `list_get` 用 fallback 兜底是同一条立场——
+// 错误是值,不是异常。begin > end 时得到空串,不中止进程。
+extern "C" const char *thesis_text_slice(const char *text, int64_t begin, int64_t end) noexcept {
+  if (!text) std::abort();
+  if (begin < 0) begin = 0;
+  if (end < 0) end = 0;
+  const int64_t n = static_cast<int64_t>(std::strlen(text));
+  int64_t i = 0, cp = 0;
+  int64_t from = n, to = n;
+  // 走到 begin 记下起点、走到 end 记下终点;两者都按码点计。
+  // 只在还没记下时赋值,所以 end < begin 时 to < from,下面返回空串。
+  while (i < n) {
+    if (cp == begin) from = i;
+    if (cp == end) { to = i; break; }
+    i += cpWidth(text, i, n);
+    ++cp;
+  }
+  if (cp == begin) from = i;
+  if (cp == end) to = i;
+  if (from > to) return textNew("");
+  return textNew(std::string(text).substr(static_cast<size_t>(from),
+                                          static_cast<size_t>(to - from)));
+}
+
+// 子串是否存在。按字节找就够了:UTF-8 的自同步性保证一个合法的 UTF-8 片段
+// 不会出现在另一个多字节字符的内部。
+//
+// 返回 `bool` 而不是 `int64_t`:`Bool` 在 IR 里是 `i1`。照 `thesis_text_equal`
+// 的 `i64` 写会在 `bitcast i64 -> i1` 上被 LLVM 的校验器拦下——那条路能走通
+// 只是因为 `emitBinary` 自己多补了一道 `ICmpNE`。
+extern "C" bool thesis_text_contains(const char *text, const char *needle) noexcept {
+  if (!text || !needle) std::abort();
+  return std::strstr(text, needle) != nullptr;
+}
+
+// Int -> Text。这是插值 `{n}` 缺的那一块:插值里只放 Text(T0437),
+// 而此前没有任何办法把数字变成文本,于是「打印」和「值」之间断了路。
+extern "C" const char *thesis_text_from_int(int64_t value) noexcept {
+  return textNew(std::to_string(value));
+}
+
+// Text -> Int,**严格解析**:整串必须正好是一个十进制整数。
+// 解析不了就给调用者给的 fallback —— 不用 0 当「解析失败」,因为 0 是合法值,
+// 那样会让 `text_to_int("abc", 0)` 和 `text_to_int("0", 0)` 分不开。
+// 和 `map_get` / `list_get` 的 fallback 约定一致。
+extern "C" int64_t thesis_text_int(const char *text, int64_t fallback) noexcept {
+  if (!text) std::abort();
+  const char *p = text;
+  if (*p == '+' || *p == '-') ++p;
+  if (*p == '\0') return fallback;              // "" / "+" / "-"
+  for (const char *q = p; *q; ++q)
+    if (*q < '0' || *q > '9') return fallback;  // 尾随垃圾、空白、"0x10" 一律拒绝
+  errno = 0;
+  const long long value = std::strtoll(text, nullptr, 10);
+  if (errno == ERANGE) return fallback;         // 超出 Int 的 64 位范围
+  return static_cast<int64_t>(value);
 }
 
 extern "C" int64_t thesis_text_equal(const char *a, const char *b) noexcept {

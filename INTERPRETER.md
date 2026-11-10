@@ -491,7 +491,10 @@ Rust 那边得靠 `llvm-sys` / `inkwell` 这类绑定贴着一份特定版本走
 | 8.5 | 编译时间预算 | **待落地**：把「`test` 一个 40 函数的样本 < 0.5 s（含 `clang`）」写进 CI 并在超预算时报错。理由：Rust 2024 调查把编译慢列为限制生产力的首要因素，而这一类问题只会以渗漏的方式恶化，必须钉成数字。取舍与证据见 [design-rulings.md](design-rulings.md) §3 |
 | 8.6 | ~~诊断引用 `intent`~~ | 已完成（新加）：新增 `T0450 IntentContradiction`——`intent` 点名了某个 `Enum.Variant`，而 `match` 没写这一支（`otherwise` 不豁免：它能把穷尽性填平，填不平意图的窟窿）；并把 `intent:` 一段渲染进人读诊断与 JSON。白名单目前是 `T0431`（match 漏支）与 `T0450` 两条，JSON 新增 `intent` / `intent_line` 字段。只认 `Shape.Rect` 这种完整分支名，不做分词——宁可漏报不误报。见 [design-rulings.md](design-rulings.md) §5 |
 | 8.7 | 引用计数落地 | **进行中**：§3.6 第 1 步已提交（`4487a17`），第 2–3 步（`Text`、列表缓冲与集合句柄计数）在工作区、未提交；第 4–6 步（闭包 env、唯一所有者免计、压力样例）未做。剩余泄漏见 [memory-design.md](memory-design.md) §3.6 |
-| 9 | 自举 | 用 thesis 写 thesis 的编译器——远期，但值得写在墙上 |
+| 9 | ~~Text 操作~~ | 已完成：`text_len` / `text_slice` / `text_contains` / `text_from_int` / `text_to_int` 五个内建，按码点算下标，越界夹紧、解析失败给 fallback。这是**标准库的第一层**：在此之前 `Text` 只能 `+` 和 `==`，`Int → Text` 根本不存在，所以插值里放不了数字，任何「解析」「切分」「查找」的库都写不出来。样例见 `examples/text.ths`（34 条 example） |
+| 9.5 | 聚合里的 `Text` | **待落地**：`ownValue` 不处理「装在 `Result` / `Option` / 枚举里的 `Text`」，所以返回值里的字符串只涨不还。任何 I/O、任何把响应体装进枚举的库都会踩这条，它是标准库第二层的门槛 |
+| 9.6 | 标准库 IO | **未设计**：没有读文件、没有 stdin、没有命令行参数（`mainTy` 是 `i32()` 无参）。`Result` 也不接受「`Text` + 具名枚举」的组合，所以最自然的 `Result<Text, IoError>` 现在写不出来。这两条要先裁决，才谈得上 HTTP |
+| 9.9 | 自举 | 用 thesis 写 thesis 的编译器——远期，但值得写在墙上 |
 
 每一项做完都要跑一遍 `ctest --test-dir build`，并且**要么**证明诊断快照没变、**要么**重跑
 `THESIS_BLESS=1 ./build/bin/golden_tests.exe ./build/bin/thesis.exe` 并 review diff——它是上面每一项的验收条件之一。

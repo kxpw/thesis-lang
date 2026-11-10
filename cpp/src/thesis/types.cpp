@@ -662,6 +662,12 @@ void Impl::validateTraitCalls(FnDecl &function) {
       if (callee.text == "list_get") return element;
       if (element) return TypeRef{"List", {*element}};
     }
+    // Text 操作:返回值与实参无关,所以只固定形状,不看 children。
+    if (callee.text == "text_len" && e.argCount() == 1) return TypeRef{"Int"};
+    if (callee.text == "text_slice" && e.argCount() == 3) return TypeRef{"Text"};
+    if (callee.text == "text_contains" && e.argCount() == 2) return TypeRef{"Bool"};
+    if (callee.text == "text_from_int" && e.argCount() == 1) return TypeRef{"Text"};
+    if (callee.text == "text_to_int" && e.argCount() == 2) return TypeRef{"Int"};
     if (const auto *builtin = collectionBuiltin(callee.text)) {
       if (e.argCount() != static_cast<size_t>(builtin->argc)) return std::nullopt;
       if (builtin->action == 'n' || builtin->action == 'e') {
@@ -1546,6 +1552,32 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
             throw impl.err(DiagCode::ArgTypeMismatch, name + " 参数需要 Text 或 Path", e.line);
         }
         result = name == "path_join" ? Ty(Ty::Path) : Ty(Ty::Text);
+        break;
+      }
+      // Text 操作。长的先判:这几个名字互不为前缀,但把 `text_slice` 写在
+      // `text_len` 前面可以避免以后加 `text_` 前缀时自己踩到自己的分支。
+      if (name == "text_len" || name == "text_slice" || name == "text_contains" ||
+          name == "text_from_int" || name == "text_to_int") {
+        const size_t expected = name == "text_slice" ? 3
+            : (name == "text_contains" || name == "text_to_int") ? 2 : 1;
+        if (argc != expected)
+          throw impl.err(DiagCode::WrongArgCount, name + " 参数数量错误", e.line);
+        const auto textAt = [&](size_t i, const char *what) {
+          const Ty arg = implInfer(impl, e.argAt(i), scope);
+          if (arg.kind != Ty::Text && arg.kind != Ty::Path)
+            throw impl.err(DiagCode::ArgTypeMismatch,
+                           name + " 的" + what + "需要 Text，给的是 " + arg.displayName(),
+                           e.line);
+        };
+        const auto intAt = [&](size_t i, const char *what) {
+          if (implInfer(impl, e.argAt(i), scope, &Ty(Ty::Int)).kind != Ty::Int)
+            throw impl.err(DiagCode::ArgTypeMismatch, name + " 的" + what + "需要 Int", e.line);
+        };
+        if (name == "text_len") { textAt(0, "参数"); result = Ty(Ty::Int); }
+        else if (name == "text_slice") { textAt(0, "参数"); intAt(1, "起点"); intAt(2, "终点"); result = Ty(Ty::Text); }
+        else if (name == "text_contains") { textAt(0, "参数"); textAt(1, "查找值"); result = Ty(Ty::Bool); }
+        else if (name == "text_from_int") { intAt(0, "参数"); result = Ty(Ty::Text); }
+        else { textAt(0, "参数"); intAt(1, "fallback"); result = Ty(Ty::Int); }
         break;
       }
       if (name == "iter" || name == "_iterator_next" || name == "_iterator_collect") {

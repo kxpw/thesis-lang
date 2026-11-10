@@ -575,7 +575,8 @@ llvm::Value *Emitter::ownText(llvm::Value *v, const Ty &ty) {
     if (llvm::Function *f = call->getCalledFunction()) {
       const llvm::StringRef n = f->getName();
       if (n == "thesis_concat" || n == "thesis_path_join" || n == "thesis_path_name" ||
-          n == "thesis_env_get" || n == "thesis_collection_read_text") return v;
+          n == "thesis_env_get" || n == "thesis_collection_read_text" ||
+          n == "thesis_text_slice" || n == "thesis_text_from_int") return v;
       // User functions return Text as an owned reference (emitFunction retains before releasing).
       for (const auto &entry : fns_) if (entry.second == f) return v;
     }
@@ -717,6 +718,19 @@ void Emitter::emitRuntime() {
     runtimeFn("thesis_path_join", ft);
     llvm::FunctionType *one = llvm::FunctionType::get(ptr_, {ptr_}, false);
     runtimeFn("thesis_path_name", one);
+  }
+  // Text 操作。参数与返回全是 ptr / i64,所以签名和上面的 path_* 同一族。
+  {
+    // text_len(ptr) -> i64
+    runtimeFn("thesis_text_len", llvm::FunctionType::get(i64_, {ptr_}, false));
+    // text_slice(ptr, i64, i64) -> ptr   —— 越界夹紧,总是返回新的 Text
+    runtimeFn("thesis_text_slice", llvm::FunctionType::get(ptr_, {ptr_, i64_, i64_}, false));
+    // text_contains(ptr, ptr) -> i1
+    runtimeFn("thesis_text_contains", llvm::FunctionType::get(i1_, {ptr_, ptr_}, false));
+    // text_from_int(i64) -> ptr
+    runtimeFn("thesis_text_from_int", llvm::FunctionType::get(ptr_, {i64_}, false));
+    // text_to_int(ptr, i64) -> i64   —— 解析失败给 fallback
+    runtimeFn("thesis_text_int", llvm::FunctionType::get(i64_, {ptr_, i64_}, false));
   }
   // `printf`:打印走 C 的,不自己发 syscall。
   {
@@ -1471,6 +1485,26 @@ llvm::Value *Emitter::emitCall(const Expr &e) {
       if (name == "path_name") return builder_.CreateCall(mod_.getFunction("thesis_path_name"), {a}, "path.name");
       llvm::Value *b = emitExpr(e.argAt(1));
       return builder_.CreateCall(mod_.getFunction(name == "path_join" ? "thesis_path_join" : "thesis_env_get"), {a, b}, "stdlib.text");
+    }
+    // Text 操作。全部返回**新鲜**值(text_* 都走 textNew,
+    // text_contains / text_len / text_to_int 是标量),所以调用方不用再 own
+    // ——`ownText` 里那条「新鲜调用」清单要把它们列进去。
+    if (name == "text_len" || name == "text_slice" || name == "text_contains" ||
+        name == "text_from_int" || name == "text_to_int") {
+      llvm::Value *a = emitExpr(e.argAt(0));
+      if (name == "text_len")
+        return builder_.CreateCall(mod_.getFunction("thesis_text_len"), {a}, "text.len");
+      if (name == "text_from_int")
+        return builder_.CreateCall(mod_.getFunction("thesis_text_from_int"), {a}, "text.of.int");
+      if (name == "text_contains") {
+        llvm::Value *b = emitExpr(e.argAt(1));
+        return builder_.CreateCall(mod_.getFunction("thesis_text_contains"), {a, b}, "text.has");
+      }
+      llvm::Value *b = emitExpr(e.argAt(1));
+      if (name == "text_to_int")
+        return builder_.CreateCall(mod_.getFunction("thesis_text_int"), {a, b}, "text.to.int");
+      llvm::Value *c = emitExpr(e.argAt(2));
+      return builder_.CreateCall(mod_.getFunction("thesis_text_slice"), {a, b, c}, "text.slice");
     }
     if (name == "println") {
       for (size_t i = 0; i < e.argCount(); ++i) {

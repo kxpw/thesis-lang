@@ -1653,12 +1653,127 @@ void each_stage_carries_its_code() {
   REQUIRE_EQ(typeErr.code, DiagCode::UnknownName);
 }
 
+void negative_int_literals_render_canonically() {
+  g_case = "format: negative_int_literals_render_canonically";
+  // 期望值必须渲染成运行期打印的形状。`-1` 和 `0 - 1` 都该是 "-1"，
+  // 否则 example 永远不等 —— 而这在文字上看起来像求值错误。
+  //
+  // 用真实的解析路径取节点：从函数的 example 右边拿，而不是另造一个入口。
+  const auto expectedOf = [](const char *exprSrc) -> std::string {
+    Program prog = p(std::string("fn f() -> Int\n  intent \"x\"\n  example f() => ") + exprSrc +
+                     "\n  otherwise → 0\n");
+    Variants none;
+    for (const Decl &d : prog.decls)
+      if (d.kind == Decl::Fn && !d.fn.examples.empty())
+        return describeExpr(d.fn.examples.front().expected, none);
+    return "<no example>";
+  };
+  REQUIRE_EQ(expectedOf("-1"), std::string("-1"));
+  REQUIRE_EQ(expectedOf("0 - 1"), std::string("-1"));
+  REQUIRE_EQ(expectedOf("2 * 3 - 7"), std::string("-1"));
+  REQUIRE_EQ(expectedOf("7"), std::string("7"));
+  // 含变量的表达式不能折叠：它不是常量。
+  Program withVar = p(
+      "fn f(n: Int) -> Int\n"
+      "  intent \"x\"\n"
+      "  example f(n) => n - 1\n"
+      "  otherwise → 0\n");
+  Variants none;
+  for (const Decl &d : withVar.decls)
+    if (d.kind == Decl::Fn && !d.fn.examples.empty()) {
+      const std::string rendered = describeExpr(d.fn.examples.front().expected, none);
+      if (rendered == "-1")
+        report(__FILE__, __LINE__, "含变量的表达式不应当被折叠成常量");
+    }
+}
+
 /* ---------- 清单 ---------- */
 
 struct Case {
   const char *name;
   void (*fn)();
 };
+
+void text_builtins_check_argument_count() {
+  g_case = "types: text_builtins_check_argument_count";
+  // 形状先钉死：参数个数错了就报 WrongArgCount，而不是在发射阶段才炸。
+  struct Case { const char *body; };
+  const struct { const char *src; DiagCode code; } cases[] = {
+      {"  otherwise → text_len()\n", DiagCode::WrongArgCount},
+      {"  otherwise → text_len(\"a\", \"b\")\n", DiagCode::WrongArgCount},
+      {"  otherwise → text_slice(\"a\", 0)\n", DiagCode::WrongArgCount},
+      {"  otherwise → text_from_int()\n", DiagCode::WrongArgCount},
+      {"  otherwise → text_to_int(\"1\")\n", DiagCode::WrongArgCount},
+  };
+  for (const auto &c : cases) {
+    Caught caught = captureError([&] {
+      Program prog = p(std::string("fn f() -> Int\n  intent \"x\"\n") + c.src);
+      inferTypes(prog);
+    });
+    REQUIRE(caught.threw);
+    REQUIRE_EQ(caught.code, c.code);
+  }
+}
+
+void text_builtins_reject_wrong_argument_types() {
+  g_case = "types: text_builtins_reject_wrong_argument_types";
+  // 每个位置都要真的看类型：text_len 收 Int 必须报，而不是当成 Text 发出去。
+  const char *bad[] = {
+      "  otherwise → text_len(1)\n",
+      "  otherwise → text_slice(1, 0, 1)\n",
+      "  otherwise → text_slice(\"a\", \"b\", 1)\n",
+      "  otherwise → text_contains(\"a\", 1)\n",
+      "  otherwise → text_from_int(\"a\")\n",
+      "  otherwise → text_to_int(1, 0)\n",
+      "  otherwise → text_to_int(\"a\", \"b\")\n",
+  };
+  for (const char *src : bad) {
+    Caught caught = captureError([&] {
+      Program prog = p(std::string("fn f() -> Int\n  intent \"x\"\n") + src);
+      inferTypes(prog);
+    });
+    REQUIRE(caught.threw);
+    REQUIRE_EQ(caught.code, DiagCode::ArgTypeMismatch);
+  }
+}
+
+void text_builtins_return_the_declared_types() {
+  g_case = "types: text_builtins_return_the_declared_types";
+  // 返回类型错了会在「声明 vs 实际」那条检查里报，所以这四条同时证明了：
+  // 名字被识别、返回类型被推断、结果能进 let 和插值。
+  const std::pair<const char *, const char *> good[] = {
+      {"Int", "  otherwise → text_len(\"abc\")\n"},
+      {"Text", "  otherwise → text_slice(\"abc\", 0, 1)\n"},
+      {"Bool", "  otherwise → text_contains(\"abc\", \"b\")\n"},
+      {"Int", "  otherwise → text_to_int(\"12\", 0)\n"},
+  };
+  for (const auto &[ret, body] : good) {
+    Caught caught = captureError([&] {
+      Program prog = p(std::string("fn f() -> ") + ret + "\n  intent \"x\"\n" + body);
+      inferTypes(prog);
+    });
+    if (caught.threw) report(__FILE__, __LINE__, std::string(body) + " 应当通过，却报: " + caught.message);
+  }
+  // text_from_int 的另一半：它返回 Text，所以可以直接进插值。
+  Caught caught = captureError([&] {
+    Program prog = p(
+        "fn f(n: Int) -> Text\n"
+        "  intent \"x\"\n"
+        "  otherwise → \"n={text_from_int(n)}\"\n");
+    inferTypes(prog);
+  });
+  if (caught.threw) report(__FILE__, __LINE__, "text_from_int 应当可用于插值，却报: " + caught.message);
+  // 反过来：text_to_int 返回 Int，插值会拒（T0437）—— 没有隐式 toString。
+  Caught rejected = captureError([&] {
+    Program prog = p(
+        "fn f(t: Text) -> Text\n"
+        "  intent \"x\"\n"
+        "  otherwise → \"n={text_to_int(t, 0)}\"\n");
+    inferTypes(prog);
+  });
+  REQUIRE(rejected.threw);
+  REQUIRE_EQ(rejected.code, DiagCode::InterpNotText);
+}
 
 const Case kCases[] = {
     {"collection_builtins_check_types_and_arity", collection_builtins_check_types_and_arity},
@@ -1768,8 +1883,7 @@ const Case kCases[] = {
     {"repeated_frontend_builds_are_byte_stable", repeated_frontend_builds_are_byte_stable},
     {"reports_the_first_compile_error", reports_the_first_compile_error},
 
-    {"code_table_is_a_contract", code_table_is_a_contract},
-    {"the_first_code_keeps_its_id", the_first_code_keeps_its_id},
+
     {"diagnostic_paths_use_snapshot_separators", diagnostic_paths_use_snapshot_separators},
     {"only_named_codes_quote_intent", only_named_codes_quote_intent},
     {"intent_section_renders_between_source_and_hint", intent_section_renders_between_source_and_hint},
@@ -1780,6 +1894,12 @@ const Case kCases[] = {
     {"missing_intent_does_not_produce_intent_contradiction", missing_intent_does_not_produce_intent_contradiction},
     {"code_does_not_touch_the_human_rendering", code_does_not_touch_the_human_rendering},
     {"each_stage_carries_its_code", each_stage_carries_its_code},
+    {"text_builtins_check_argument_count", text_builtins_check_argument_count},
+    {"text_builtins_reject_wrong_argument_types", text_builtins_reject_wrong_argument_types},
+    {"text_builtins_return_the_declared_types", text_builtins_return_the_declared_types},
+    {"negative_int_literals_render_canonically", negative_int_literals_render_canonically},
+    {"code_table_is_a_contract", code_table_is_a_contract},
+    {"the_first_code_keeps_its_id", the_first_code_keeps_its_id},
 };
 
 }  // namespace

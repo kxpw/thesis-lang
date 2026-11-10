@@ -31,6 +31,7 @@ void bind(Names &names, const std::string &name, const Symbol &symbol, size_t li
 bool builtin(const std::string &name) {
   static const std::set<std::string> names = {"println", "Ok", "Err", "Some", "None", "none", "len",
       "list_get", "list_append", "path_join", "path_name", "env_get",
+      "text_len", "text_slice", "text_contains", "text_from_int", "text_to_int",
       "iter", "next", "map", "filter", "fold", "collect", "_iterator_next", "_iterator_collect"};
   return names.count(name) || collectionBuiltin(name);
 }

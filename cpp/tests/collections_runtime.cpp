@@ -24,6 +24,11 @@ const char* thesis_concat(const char*, const char*);
 const char* thesis_path_join(const char*, const char*);
 const char* thesis_retain(const char*);
 void thesis_release(const char*);
+int64_t thesis_text_len(const char*);
+const char* thesis_text_slice(const char*, int64_t, int64_t);
+bool thesis_text_contains(const char*, const char*);
+const char* thesis_text_from_int(int64_t);
+int64_t thesis_text_int(const char*, int64_t);
 }
 
 int main(int argc, char** argv) {
@@ -192,6 +197,74 @@ int main(int argc, char** argv) {
   assert(std::strcmp(path, "a/b") == 0 && (reinterpret_cast<const int64_t *>(path) - 2)[0] == 1);
   thesis_release(path);
   thesis_release(joined);  // last reference: freed, must not crash
+
+  // ---- Text 操作 ----
+  //
+  // 下标按**码点**算。这两条是真正的风险点:切在多字节字符中间会把
+  // 半个汉字交给使用者,而那种 bug 在 ASCII 样例里完全看不出来。
+  {
+    // "你好" = 6 字节 / 2 码点;"héllo" 里的 é = 2 字节,所以是 6 字节 / 5 码点。
+    assert(thesis_text_len("") == 0);
+    assert(thesis_text_len("hello") == 5);
+    assert(thesis_text_len("\xE4\xBD\xA0\xE5\xA5\xBD") == 2);
+    assert(thesis_text_len("h\xC3\xA9llo") == 5);
+    // 4 字节 emoji:一个码点,四个字节。
+    assert(thesis_text_len("\xF0\x9F\x98\x80") == 1);
+
+    const char *cjk = "\xE4\xBD\xA0\xE5\xA5\xBD\xE4\xB8\x96";  // 你好世
+    const char *s = thesis_text_slice(cjk, 0, 2);
+    assert(std::strcmp(s, "\xE4\xBD\xA0\xE5\xA5\xBD") == 0);  // 你好,不是半个字
+    thesis_release(s);
+    s = thesis_text_slice(cjk, 1, 3);
+    assert(std::strcmp(s, "\xE5\xA5\xBD\xE4\xB8\x96") == 0);  // 好世
+    thesis_release(s);
+
+    // 越界一律夹紧:负数当 0,超长当串尾,起点在终点之后给空串。
+    s = thesis_text_slice("abcd", -5, 100);
+    assert(std::strcmp(s, "abcd") == 0);
+    thesis_release(s);
+    s = thesis_text_slice("abcd", 4, 2);
+    assert(std::strcmp(s, "") == 0);
+    thesis_release(s);
+    s = thesis_text_slice("abcd", 2, 2);
+    assert(std::strcmp(s, "") == 0);
+    thesis_release(s);
+    s = thesis_text_slice("", 0, 10);
+    assert(std::strcmp(s, "") == 0);
+    thesis_release(s);
+
+    // 一个合法 UTF-8 片段不会出现在另一个多字节字符内部 —— 子串可以按字节找。
+    assert(thesis_text_contains("hello world", "world"));
+    assert(!thesis_text_contains("hello", "xyz"));
+    assert(thesis_text_contains("hello", ""));      // 空串总在
+    assert(thesis_text_contains("\xE4\xBD\xA0\xE5\xA5\xBD", "\xE5\xA5\xBD"));  // 你好 含 好
+    // 合法片段不会在另一个字符的内部:含「好」的串里找不到「世」。
+    // (注意 cannot 断言「找不到半个字的字节」—— `\xE4\xBD` 本身不是合法
+    //  UTF-8,而 strstr 当然会按字节命中它。语言里也造不出这种 needle:
+    //  text_slice 永远切在码点边界上。)
+    assert(!thesis_text_contains("\xE4\xBD\xA0\xE5\xA5\xBD", "\xE4\xB8\x96"));  // 你好 不含 世
+
+    // Int -> Text -> Int 往返,包括符号和 64 位端点。
+    const char *n = thesis_text_from_int(-9223372036854775807LL);
+    assert(thesis_text_int(n, 0) == -9223372036854775807LL);
+    thesis_release(n);
+    assert(thesis_text_int(thesis_text_from_int(0), -1) == 0);
+    assert(thesis_text_int(thesis_text_from_int(42), -1) == 42);
+
+    // 严格解析:任何非十进制的东西都退回 fallback,不用 0 冒充失败。
+    assert(thesis_text_int("42", -1) == 42);
+    assert(thesis_text_int("-7", 0) == -7);
+    assert(thesis_text_int("+7", 0) == 7);
+    assert(thesis_text_int("0", -1) == 0);
+    assert(thesis_text_int("12 ", -1) == -1);   // 尾随空格
+    assert(thesis_text_int(" 12", -1) == -1);   // 前导空格
+    assert(thesis_text_int("0x10", -1) == -1);  // 十六进制
+    assert(thesis_text_int("", -1) == -1);
+    assert(thesis_text_int("+", -1) == -1);
+    assert(thesis_text_int("-", -1) == -1);
+    // 超范围必须退回 fallback,而不是静默截断。
+    assert(thesis_text_int("9223372036854775808", -1) == -1);
+  }
   // Permanent (literal) header: refs == -1 is never counted.
   struct { int64_t refs, size; char bytes[3]; } literal = {-1, 2, "hi"};
   thesis_retain(literal.bytes);

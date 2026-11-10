@@ -2,6 +2,7 @@
 #include "thesis/generics.h"
 
 #include <cstdio>
+#include <functional>
 #include <vector>
 
 #include "thesis/types.h"
@@ -32,6 +33,36 @@ bool isTagCall(const Expr &e, const Expr *&inner) {
 }  // namespace
 
 std::string describeExpr(const Expr &e, const Variants &variants) {
+  // 期望值必须渲染成**运行期打印的形状**，而不能是源码形状。
+  //
+  // 这里只处理整数常量：`-1` 和 `0 - 1` 都是程序员会写的、意思明确的常量，
+  // 但运行期打印的是 `-1`。以前它们被原样拿去比较，于是永远不等 ——
+  // 一个纯渲染问题被误读成求值错误。折叠仅限「字面量 + - * 字面量」，
+  // 碰到任何变量就返回 `nullopt`，编译器不当解释器。
+  const auto constantInt = [](const Expr &x, long long &out) -> bool {
+    std::function<bool(const Expr &, long long &)> go = [&](const Expr &node, long long &value) {
+      if (node.kind == ExprKind::Int) { value = node.intValue; return true; }
+      if (node.kind == ExprKind::Unary && node.text == "-" && node.children.size() == 1) {
+        long long inner = 0;
+        if (!go(node.childAt(0), inner)) return false;
+        value = -inner;
+        return true;
+      }
+      if (node.kind == ExprKind::Binary && node.children.size() == 2 &&
+          (node.text == "-" || node.text == "+" || node.text == "*")) {
+        long long a = 0, b = 0;
+        if (!go(node.childAt(0), a) || !go(node.childAt(1), b)) return false;
+        value = node.text == "-" ? a - b : node.text == "+" ? a + b : a * b;
+        return true;
+      }
+      return false;
+    };
+    return go(x, out);
+  };
+  {
+    long long folded = 0;
+    if (constantInt(e, folded)) return std::to_string(folded);
+  }
   if (e.hasTy && e.ty.kind == Ty::Option) {
     if (e.resultTag == 2) return "Some(" + describeExpr(e.argAt(0), variants) + ")";
     if (e.resultTag == -2) return "None";

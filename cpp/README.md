@@ -94,14 +94,14 @@ cpp/
 │   │   └── ast_json.h/.cpp   AST → JSON.stringify(ast, null, 2) 的等价物
 │   └── compat/compression_stubs.cpp   官方包缺的 zlib/zstd 符号（见 §4）
 └── tests/
-    ├── unit.cpp       104 条：每个模块的内部契约
+    ├── unit.cpp       108 条：每个模块的内部契约
     ├── cli.cpp         14 条：跑真可执行文件，断言退出码和输出
     ├── golden.cpp     28 条诊断快照（文本 + 诊断码）+ 夹具清单一致性 + 刷新工具
     ├── phase3.cpp    131 条 phase3 回归
     ├── generics.cpp   65 条 泛型
     ├── iterators.cpp  45 条 迭代器
     ├── modules.cpp    69 条 模块回归
-    ├── formatter.cpp  6595 项 formatter 检查（26 个文件语料）
+    ├── formatter.cpp  7300 项 formatter 检查（26 个文件语料）
     ├── collections_runtime.cpp   集合运行时：句柄 / 列表 / Text 引用计数
     └── diagnostics.golden.json
 ```
@@ -558,6 +558,12 @@ thesis explain T0101    # 某一条的说明和改法
 - **枚举的布局按「最宽那一支」算**。一个枚举里只要有一支带 `Text` 字段，整个枚举就是
   `{ i64, ptr }`——不带字段的变体也跟着占两个机器字。这是 v0.1 为了「同一枚举的两支在
   签名位置上同宽」付出的代价，等有了泛型或按值传递的内存模型再收。
+- **Text 的长度和下标按码点算。** `text_len` / `text_slice` / `text_contains` /
+  `text_from_int` / `text_to_int` 五个内建的名牌在 `imports.cpp`、签名在 `types.cpp`、
+  发射在 `emit.cpp`、符号在 `jit.cpp`、实现在 `runtime/collections.cpp` —— 和 `path_join`
+  同一条路，漏一处只在链接期或 `run` 时才炸。运行期用和 `utf8.cpp` 相同的宽度判定，
+  所以 `text_len("你好") == 2`；`text_contains` 返回 `bool` 而不是 `int64_t`，
+  因为 `Bool` 在 IR 里是 `i1`，返 `i64` 会在 bitcast 上被校验器拦下。
 - **`Text` 是不变值**。`+` 每次都 `malloc` 一块新的、`memcpy` 两份再返回。
   没有原地追加，所以循环里拼字符串是 O(n²)。
   回收已在落地：`Text` 现在带 `refs|size` 头，字面量是 `refs == -1` 的永久块不计，
