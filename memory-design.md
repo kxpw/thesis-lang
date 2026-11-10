@@ -1,5 +1,9 @@
 # thesis 内存模型：不要 GC
 
+> **后续**：这份文件的主结论（不要追踪式 GC、不要手动释放、用引用计数）不变。对象头的布局、「永久」的编码、
+> 值语义、环、以及多线程下怎么计数，已由 [concurrency-memory-design.md](concurrency-memory-design.md) 接着定下；
+> 两者的差别逐条列在那份文件的 §14，冲突时以那份为准。
+
 > 回答 [LANGUAGE.md](LANGUAGE.md) §9 第 5 条「GC 还是所有权？」，并回答三个前置问题：
 > **Rust 也不需要 GC，那它靠的是什么？** 三家语言各自怎么做？**thesis 到底需不需要回收？**
 >

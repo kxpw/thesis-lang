@@ -140,6 +140,7 @@ Text 操作：`text_len` / `text_slice` / `text_contains` / `text_from_int` / `t
 |---|---|
 | [ROADMAP.md](ROADMAP.md) | 路线图：定位与现状、「通用语言」的判据、裁决表、十个阶段的工作包与出口、关键路径、待裁决事项、1.0 前必须定下的设计问题、2026-11-11 审计及逐条状态 |
 | [LANGUAGE.md](LANGUAGE.md) | 六条原则、语法速览、类型与错误、工具链约束、非目标、未定问题 |
+| [concurrency-memory-design.md](concurrency-memory-design.md) | 内存模型与并发的完整设计（未实现）：主流语言对照、三态引用计数、对象头与类型表、写时复制、任务与调度、取消、资源、九步落地顺序 |
 | [memory-design.md](memory-design.md) | 内存模型：为什么 thesis 不需要 GC、也不需要 Rust 的所有权；回收方案与落地进度（§3.6）、已知边界 |
 | [design-rulings.md](design-rulings.md) | 三语言痛点（Rust/Go/Python 官方调查与一线报告）→ 每条痛点的裁决、可检验的靶子、要还的债 |
 | [INTERPRETER.md](INTERPRETER.md) | 五段流水线、每个阶段的职责、关键取舍、怎么加一个特性、路线图 |
