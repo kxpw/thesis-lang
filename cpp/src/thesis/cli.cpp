@@ -444,6 +444,10 @@ int cmdFormat(const std::vector<std::string> &args, std::ostream &out) {
   if (in.bad()) throw ThesisError("读取失败: " + file).withFile(file);
   const std::string source = buf.str();
   const std::string formatted = formatSource(source, file);
+  // 排版必须是不动点:再排一次还是它自己。否则 `--check` 永远报差异,
+  // 调用方写回文件也永远收敛不了 —— 这是一条便宜的不变量,值得每次断言。
+  if (formatSource(formatted, file) != formatted)
+    throw ThesisError("formatter 不是幂等的: " + file).withFile(file);
   if (check) return formatted == source ? 0 : 1;
 #ifdef _WIN32
   // Prevent CRT newline translation from changing CRLF inside raw literals.
