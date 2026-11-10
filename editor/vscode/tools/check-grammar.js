@@ -374,7 +374,7 @@ function runSemantic() {
     {
       file: "rich.ths",
       expect: [
-        // 声明处是 enum；`Result<Sign, Text>` 里作为类型参数出现，是 type。
+        // 声明处是 enum；`Result<Sign, Fail>` 里作为类型参数出现，是 type。
         ["Sign", "mixed"],
         ["Negative", "enumMember"],
         ["Zero", "enumMember"],
@@ -387,7 +387,7 @@ function runSemantic() {
       // mixed：允许同一名字在不同位置有不同分类，逐个位置断言。
       positions: [
         ["Sign", 7, "enum"], // enum Sign
-        ["Sign", 12, "type"], // -> Result<Sign, Text>
+        ["Sign", 12, "type"], // -> Result<Sign, Fail>
         ["Sign", 17, "enum"], // Ok(Sign.Negative)
       ],
     },

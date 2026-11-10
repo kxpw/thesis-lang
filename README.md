@@ -56,6 +56,8 @@ fn half(n: Int) -> Result<Int, DivideError>
 
 `Result` 是独立类型：成功和失败各占一支，`thesis test` 把它打印成 `Ok(2)` / `Err(0)`。
 （`Err(...)` 里是枚举的编号——打印名字需要一张运行期表，`v0.1` 还没有。）
+成功那一支可以是任何类型，失败那一支必须是 `enum`、可以带字段：
+`Result<List<Text>, QueryError>` 见 [examples/result_payloads.ths](examples/result_payloads.ths)。
 
 变体还可以带字段，那是语言里第一个需要内存布局的类型。带字段的变体只能**造**，
 要取字段就只能在 `match` 里拆开——你凭什么知道手里那个是圆的还是方的？

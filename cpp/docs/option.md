@@ -33,7 +33,7 @@ fn sum(a: Int, b: Int) -> Result<Int, Failure>
 
 A `Result` whose two branch types are not yet known (a bare `Ok(1)` with no annotation or declared return type) cannot be matched. `Result` values cannot be compared with `==`.
 
-The existing Result ABI is preserved. Tagged Results support Int, Bool and enums without fields. `Result<Text, Text>` retains its existing untagged representation. Because `Result<T, T>` has no tag, it cannot be matched: the constructor identity was discarded. Explicit aggregate Result signatures are rejected rather than truncated into the existing value slot. Use Option for typed aggregate payloads.
+`Result<T, E>` is stored as `{ i8 tag, T, E }`: each branch has its own typed lane, so `T` can be any type (Text, List, Option, an enum with fields, Unit) and `E` can be an enum with fields. `E` must be an enum; `Result<Int, Int>` and `Result<Text, Text>` are rejected with T0402, because an error is a named type. `Ok(x)` or `Err(x)` written where nothing says what the other branch is (for example `let r = Ok(1)` without an annotation) is rejected with T0403. See `examples/result_payloads.ths`.
 
 Option equality is not implemented; use match. Option example output supports Unit, Int, Bool, Text, Path, enum tags, nested Option and List payloads. Lists print on the same line as their enclosing Some. Closure, collection and Result payloads have no Option output format and produce a compile diagnostic when printed or used as example results. They can still be carried as typed payloads where their existing representation is supported.
 

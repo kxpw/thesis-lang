@@ -1,0 +1,7 @@
+enum E
+  A
+
+fn f(n: Int) -> Result<Text, E>
+  intent "成功那一支声明的是文本，给的是整数。"
+  example f(1) => Ok("a")
+  otherwise → Ok(n)

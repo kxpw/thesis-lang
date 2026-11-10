@@ -3,9 +3,10 @@
 // v0.1 起有两处和 v0 不同(理由写在 INTERPRETER.md §2.4):
 //
 //   1. **Result 是独立类型**,不再在 resolve() 里融化成「分支 A」。
-//      它记着三个类型:成功、失败、以及两者共用的那个运行期表示。表示见
-//      `llvmName()`;SAME 表示两者本来就一样,PAIR 表示一个是失败标签、
-//      另一个是值(`Result<Int, E>` 就是 PAIR)。
+//      它记着成功和失败两个类型,运行期是 `{ i8 标签, 成功值, 失败值 }`:
+//      两支各有自己带类型的位置,所以负载可以是任何类型(ROADMAP.md 阶段 1)。
+//      `Ok(x)` / `Err(x)` 在上下文给出另一支之前是「半成品」(`resultPartial`),
+//      半成品没有运行期表示 —— 走到发射之前必须被上下文补全。
 //
 //   2. **枚举变体可以带字段**。变体本身仍是一个 i64 编号(全程序唯一),但
 //      「变体 + 字段」的组合(`Payload`)是第一个需要内存布局的类型:tag 加
@@ -57,6 +58,10 @@ struct Ty {
   /// List:空列表 `[]` 还没有元素类型。它要等到上下文给出类型才能定下来,
   /// 判断相容时要认这种「半成品」—— 和 `isPlaceholderResult` 是同一类处理。
   bool elementUnknown = false;
+  /// Result:`Ok(x)` / `Err(x)` 只知道自己那一支。这时 `ok` 和 `err` 都装着 `x` 的
+  /// 类型,哪一支是真的由表达式节点上的 `resultTag` 说。以前靠「两支类型相同」来认
+  /// 半成品,于是声明出来的 `Result<E, E>` 和半成品分不开,也没有标签 —— 现在显式记。
+  bool resultPartial = false;
 
   Ty() = default;
   explicit Ty(Kind k) : kind(k) {}
@@ -78,6 +83,8 @@ struct Ty {
   static Ty variant(std::string enumName, std::string variantName, std::vector<Ty> fields);
   static Ty payload(std::string enumName, std::string variantName, std::vector<Ty> fields);
   static Ty result(Ty okTy, Ty errTy);
+  /// `Ok(x)` / `Err(x)` 的半成品:只知道 `x` 的类型。
+  static Ty partialResult(Ty known);
   static Ty option(Ty value);
   static Ty none();
   static Ty closure(std::vector<Ty> params, Ty ret);
@@ -86,18 +93,9 @@ struct Ty {
   /// `[]` —— 还没有元素类型的空列表。
   static Ty emptyList();
 
-  /// Result 的运行期表示:两者同表示时 `SAME`,否则 `PAIR`。
-  enum ResultRep { SAME, PAIR };
-
-  ResultRep resultRep() const {
-    return ok != nullptr && err != nullptr && *ok == *err ? SAME : PAIR;
-  }
-
-  /// 这个 Result 是不是「还不知道失败支是什么」的半成品 —— `Ok(x)` / `Err(x)`
-  /// 在上下文确定之前就是 Result<T, T>。参数和返回值判断相容时只认它。
-  bool isPlaceholderResult() const {
-    return kind == Result && ok != nullptr && err != nullptr && *ok == *err;
-  }
+  /// 这个 Result 是不是「还不知道另一支是什么」的半成品(见 `resultPartial`)。
+  /// 参数和返回值判断相容时只认它。
+  bool isPlaceholderResult() const { return kind == Result && resultPartial; }
 
   /// LLVM 类型名。Payload 打印成 `{ i64, … }` 的形状摘要,只给诊断用;
   /// 真正的结构体由发射器按同构规则建(名字里带别的信息会误导)。

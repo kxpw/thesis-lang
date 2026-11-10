@@ -1,0 +1,4 @@
+fn parse(n: Int) -> Result<Int, Text>
+  intent "错误类型必须是 enum，不能是一段文字。"
+  example parse(1) => Ok(1)
+  otherwise → Ok(n)

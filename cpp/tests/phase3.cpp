@@ -470,17 +470,17 @@ fn value() -> Int
   let xs = map(iter([1]), |x: Int| → Capture.capture(x))
   otherwise → len(collect(xs))
 )THS", "cannot retain", false);
-  test("Result aggregate ABI inside trait callback rejected", R"THS(trait Wrap
+  test("unnamed Result error inside trait callback rejected", R"THS(trait Wrap
   fn wrap(self: Self) -> Result<List<Int>, Bool>
 impl Wrap for Int
   fn wrap(self: Int) -> Result<List<Int>, Bool>
-    intent "Reject aggregate Result storage"
+    intent "Reject a Result whose error is not an enum"
     otherwise → Ok([self])
 fn value() -> Int
-  intent "Reject the invalid ABI before lowering"
+  intent "Reject the unnamed error type before lowering"
   let xs = map(iter([1]), |x: Int| → Wrap.wrap(x))
   otherwise → len(collect(xs))
-)THS", "Result ABI", false);
+)THS", "错误类型必须是 enum", false);
   put("helpers.ths", R"THS(pub trait Measure
   fn measure(self: Self) -> Int
 impl Measure for Int

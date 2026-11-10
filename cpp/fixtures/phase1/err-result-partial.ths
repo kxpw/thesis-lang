@@ -1,0 +1,8 @@
+enum E
+  A
+
+fn f(n: Int) -> Int
+  intent "只写了 Ok 那一支，另一支推不出来。"
+  example f(1) => 1
+  let r = Ok(n)
+  otherwise → n

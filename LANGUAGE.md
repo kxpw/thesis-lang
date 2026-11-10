@@ -455,6 +455,9 @@ fn sum(a: Int, b: Int) -> Result<Int, Failure>
 - `match` 可以嵌套：分支的结果本身可以是另一个 `match`。两层以上就该把后半段抽成一个函数——
   那个函数有自己的 `intent` 和 `example`。
 - `Result` 不能用 `==` 比（`T0411`），只能拆。
+- 成功那一支可以是任何类型（`Result<List<Text>, QueryError>`、`Result<Option<Int>, E>`、`Result<Unit, E>`）；
+  失败那一支必须是 `enum`（`T0402`），可以带字段——§4.2 的 `QueryError` 就是这么用的。
+  可运行的样例见 [examples/result_payloads.ths](examples/result_payloads.ths)。
 
 为什么不要 `?`：它从表达式中间返回，把一条失败出口藏在一个字符里；而且它是「同一件事的第二种写法」。
 取舍与代价见 [ROADMAP.md](ROADMAP.md) §2.2。

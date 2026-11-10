@@ -9,7 +9,7 @@ enum Sign
   Zero
   Positive
 
-fn classify(n: Int, label: Text = "sign") -> Result<Sign, Text>
+fn classify(n: Int, label: Text = "sign") -> Result<Sign, Fail>
   intent "把整数的符号分类。标签只用来演示默认参数。"
   example classify(-1) => Ok(Sign.Negative)
   example classify(0) => Ok(Sign.Zero)
@@ -31,3 +31,6 @@ fn block_intent(name: Text) -> Text
   """
   example block_intent("x") => "x"
   otherwise → name
+
+enum Fail
+  Bad

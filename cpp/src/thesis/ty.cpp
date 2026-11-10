@@ -39,7 +39,8 @@ Ty::Ty(const Ty &o)
       params(o.params),
       ret(o.ret),
       element(o.element),
-      elementUnknown(o.elementUnknown) {
+      elementUnknown(o.elementUnknown),
+      resultPartial(o.resultPartial) {
   copyResultFrom(o);
 }
 
@@ -53,6 +54,7 @@ Ty &Ty::operator=(const Ty &o) {
   ret = o.ret;
   element = o.element;
   elementUnknown = o.elementUnknown;
+  resultPartial = o.resultPartial;
   copyResultFrom(o);
   return *this;
 }
@@ -67,7 +69,8 @@ Ty::Ty(Ty &&o) noexcept
       params(std::move(o.params)),
       ret(std::move(o.ret)),
       element(std::move(o.element)),
-      elementUnknown(o.elementUnknown) {
+      elementUnknown(o.elementUnknown),
+      resultPartial(o.resultPartial) {
   o.ok = nullptr;
   o.err = nullptr;
 }
@@ -85,6 +88,7 @@ Ty &Ty::operator=(Ty &&o) noexcept {
   ret = std::move(o.ret);
   element = std::move(o.element);
   elementUnknown = o.elementUnknown;
+  resultPartial = o.resultPartial;
   o.ok = nullptr;
   o.err = nullptr;
   return *this;
@@ -118,6 +122,14 @@ Ty Ty::result(Ty okTy, Ty errTy) {
   Ty t(Result);
   t.ok = new Ty(std::move(okTy));
   t.err = new Ty(std::move(errTy));
+  return t;
+}
+
+Ty Ty::partialResult(Ty known) {
+  Ty t(Result);
+  t.ok = new Ty(known);
+  t.err = new Ty(std::move(known));
+  t.resultPartial = true;
   return t;
 }
 
@@ -179,7 +191,7 @@ const char *Ty::llvmName() const {
 
     case Variant: return "i64";
     // Result 的表示由两个分支决定,不印成固定字符串 —— 见 emit.cpp。
-    case Result: return resultRep() == SAME ? ok->llvmName() : "…";
+    case Result: return "{ i8, ok, err }";
     case Payload: return "{ i64, … }";
     case Closure: return "{ ptr, ptr }";
     case List: return "{ i64, ptr }";
@@ -244,7 +256,7 @@ bool Ty::operator==(const Ty &o) const {
     if (ok == nullptr || err == nullptr || o.ok == nullptr || o.err == nullptr) {
       return ok == o.ok && err == o.err;
     }
-    return *ok == *o.ok && *err == *o.err;
+    return resultPartial == o.resultPartial && *ok == *o.ok && *err == *o.err;
   }
   if (kind == Payload || kind == Collection) {
     return enumName == o.enumName && variantName == o.variantName && fields == o.fields;

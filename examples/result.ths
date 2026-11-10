@@ -1,8 +1,7 @@
 # Result 是独立类型:成功和失败各占一支,运行时带一个 tag。
 #
-# 和 half.ths 的区别:half 的两支都是 Int(`Err(DivideError.Odd)` 存进值槽时
-# 只要一个 64 位字),所以运行时是 { i8, i64 };这里成功支是 Text、失败支是
-# 错误枚举,值槽按指针那个宽度走,仍然是同一个结构体。
+# 运行时是 { i8 标签, 成功值, 失败值 }:两支各有自己带类型的位置。
+# 成功支装别的类型(Text、列表、Option)见 result_payloads.ths。
 
 enum DivError
   DivideByZero

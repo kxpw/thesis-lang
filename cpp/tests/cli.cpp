@@ -183,12 +183,15 @@ void phase0_audit_regressions() {
     if (!contains(escape.stdoutText, expected)) report("missing " + expected + "\n" + escape.stdoutText);
 
   const std::vector<std::pair<std::string, std::string>> rejected = {
-      {"err-list-eq.ths", "T0411"},          {"err-result-eq.ths", "T0411"},
-      {"err-recursive-enum.ths", "T0453"},   {"err-const-call.ths", "T0414"},
-      {"err-question-mark.ths", "T0202"},    {"err-generic-arity.ths", "T0451"},
-      {"err-result-match-missing.ths", "T0431"}};
+      {"phase0/err-list-eq.ths", "T0411"},          {"phase0/err-result-eq.ths", "T0411"},
+      {"phase0/err-recursive-enum.ths", "T0453"},   {"phase0/err-const-call.ths", "T0414"},
+      {"phase0/err-question-mark.ths", "T0202"},    {"phase0/err-generic-arity.ths", "T0451"},
+      {"phase0/err-result-match-missing.ths", "T0431"},
+      // 阶段 1 第 1 项:Result 的错误类型必须具名;半成品不能留到发射。
+      {"phase1/err-result-unnamed-error.ths", "T0402"}, {"phase1/err-result-same-types.ths", "T0402"},
+      {"phase1/err-result-partial.ths", "T0403"},       {"phase1/err-result-wrong-branch.ths", "T0414"}};
   for (const auto &c : rejected) {
-    const std::string file = "fixtures/phase0/" + c.first;
+    const std::string file = "fixtures/" + c.first;
     Run json = run({"check", "--error-format=json", file});
     if (json.code == 0) report(c.first + ": check 应该拒绝它");
     if (!contains(json.stderrText, "{\"level\":\"error\",\"code\":\"" + c.second + "\""))
@@ -201,6 +204,20 @@ void phase0_audit_regressions() {
     Run tested = run({"test", file});
     if (tested.code == 0) report(c.first + ": check 拒绝了，test 却通过了");
   }
+}
+
+/// ROADMAP.md 阶段 1 第 1 项:Result 的成功支可以是任何类型,失败支可以是带字段的枚举。
+/// 这些签名以前在类型层就被拒了(「现有 Result ABI 仅支持…」)。
+void results_carry_any_payload() {
+  g_case = "results_carry_any_payload";
+  Run r = run({"test", "../examples/result_payloads.ths"});
+  if (r.code != 0) report(r.stderrText + r.stdoutText);
+  for (const std::string &expected : {"ok    greeting(\"world\") => Ok(\"hello, world\")",
+       "ok    sessions(\"alice\", 2) => Ok([\"alice-1\", \"alice-2\"])",
+       "ok    summary(\"alice\", 0) => \"bad limit\"", "ok    summary(\"bob\", 2) => \"suspended: bob\"",
+       "ok    first_or(\"bob\", \"none\") => \"none\"", "ok    lookup(0) => Ok(None)",
+       "ok    lookup_or((-3)) => -3", "ok    touched(0) => false", "ok    pick(1) => Ok(\"one\")"})
+    if (!contains(r.stdoutText, expected)) report("missing " + expected + "\n" + r.stdoutText);
 }
 
 void local_bindings_run_end_to_end() {
@@ -596,6 +613,7 @@ int main(int argc, char **argv) {
   test_command_runs_every_example();
   options_and_results_run_end_to_end();
   phase0_audit_regressions();
+  results_carry_any_payload();
   local_bindings_run_end_to_end();
   closures_run_end_to_end();
   assignments_run_end_to_end();

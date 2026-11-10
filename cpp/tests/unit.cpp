@@ -499,7 +499,13 @@ void option_and_result_match_diagnostics() {
     {"fn f(x: Option<Int>) -> Int\n  otherwise → match x\n    Option.Some(v) → v\n    Option.None(v) → v\n", DiagCode::MatchBinderArity},
     {"fn f(x: Option<Int>) -> Int\n  otherwise → match x\n    Option.Some(v) → v\n    Option.Some(w) → w\n    Option.None → 0\n", DiagCode::MatchRepeatedVariant},
     {"fn f(x: Option<Int>) -> Int\n  otherwise → match x\n    Other.Some(v) → v\n    Option.None → 0\n", DiagCode::MatchVariantMismatch},
-    {"fn f() -> Result<List<Int>, Bool>\n  otherwise → Ok([1, 2])\n", DiagCode::ArgTypeMismatch},
+    // 错误类型必须是具名类型(LANGUAGE.md §1.4);成功那一支可以是任何类型。
+    {"fn f() -> Result<List<Int>, Bool>\n  otherwise → Ok([1, 2])\n", DiagCode::ResultBranchMismatch},
+    {"fn f() -> Result<Int, Int>\n  otherwise → Ok(1)\n", DiagCode::ResultBranchMismatch},
+    {"fn f() -> Result<Text, Text>\n  otherwise → Ok(\"a\")\n", DiagCode::ResultBranchMismatch},
+    // 只写了一支、上下文又没说另一支是什么:没有运行期表示,不能放过去。
+    {"enum E\n  Bad\nfn f(n: Int) -> Int\n  let r = Ok(n)\n  otherwise → n\n", DiagCode::UnknownType},
+    {"enum E\n  Bad\nfn f(n: Int) -> Result<Text, E>\n  otherwise → Ok(n)\n", DiagCode::ArgTypeMismatch},
     {"fn f(x: Option<Int>) -> Bool\n  otherwise → x == x\n", DiagCode::BinaryNotApplicable}
   };
   for (const auto &test : cases) {
@@ -539,7 +545,9 @@ fn f(x: Result<Int, E>, y: Result<Bool, E>) -> Result<Int, E>
 )", "result.ths");
   const std::string ir = compileIR(c);
   REQUIRE(ir.find("match.arm") != std::string::npos);
-  REQUIRE(ir.find("slot.bool") != std::string::npos);
+  REQUIRE(ir.find("result.field") != std::string::npos);
+  // 两支各有自己带类型的位置:`Result<Bool, E>` 的成功值就是一个 i1,不再挤进 i64。
+  REQUIRE(ir.find("{ i8, i1, { i64, { i64 } } }") != std::string::npos);
   REQUIRE(ir.find("try.fail") == std::string::npos);
 }
 

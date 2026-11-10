@@ -43,8 +43,8 @@ values shallowly: a mutable collection nested inside a List remains a shared
 handle; this is not a deep clone of its contents.
 
 Lists support concrete Bool/Text/Int/Path values and nested List, Option and
-enum payloads using their actual LLVM layouts. Existing Result restrictions
-still apply; this feature does not widen the Result ABI. Mutable collections
+enum payloads using their actual LLVM layouts. A Result error
+type must still be an enum. Mutable collections
 retain their existing scalar Int/Bool/Text ABI. Their integer slots are never
 interpreted as aggregate values. Unit and closure-valued elements, including
 closures nested in lists, options or enums, are rejected in the frontend.

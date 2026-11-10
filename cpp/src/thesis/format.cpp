@@ -102,8 +102,6 @@ std::string describeExpr(const Expr &e, const Variants &variants) {
       if (isTagCall(e, inner)) {
         const Expr &callee = e.callee();
         std::string body = inner == nullptr ? std::string() : describeExpr(*inner, variants);
-        // 只有 Result<A, B> 真有 tag 时才打印标签;两分支同表示时值本身就是结果。
-        if (e.hasTy && e.ty.kind == Ty::Result && e.ty.resultRep() == Ty::SAME) return body;
         // 没有类型信息时(`ast` / `tokens` 那条路径)按被包裹表达式的形状猜:
         // 枚举变体在机器码里就是编号,所以这里也写编号 —— 和运行期打印对齐。
         if (!e.hasTy && inner != nullptr && inner->kind == ExprKind::Field) {

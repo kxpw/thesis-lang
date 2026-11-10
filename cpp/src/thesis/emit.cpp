@@ -125,6 +125,8 @@ class Emitter {
   void emitFunction(const FnDecl &fn);
   void emitTestDriver(const std::vector<const Expr *> &calls);
   void emitOptionValue(llvm::Value *value, const Ty &type);
+  void emitResultValue(llvm::Value *value, const Ty &type);
+  void emitTestScalar(llvm::Value *payload, const Ty &inner, const char *what);
   void emitListTestValue(llvm::Value *list, const Ty &listTy, const std::string &prefix,
                          bool newline = true);
   void emitCFunctions();
@@ -145,12 +147,10 @@ class Emitter {
   /// 一个 `{ i64 tag, 负载 }` 里负载槽的类型。
   llvm::Type *slotType(const std::string &enumName);
 
-  /// Result 的运行期表示:`{ i8 tag, 值槽 }`。
-  ///
-  /// 两分支同表示时(`resultRep() == SAME`)没有 tag,值就是它本身 ——
-  /// 这是 `Result<Int, Int>` 这类«两支一样»的情况能零成本的原因。
+  /// Result 的运行期表示:`{ i8 tag, 成功值, 失败值 }`,两支各有自己的位置。
   llvm::StructType *resultStruct(const Ty &t);
-  llvm::Type *resultSlotType(const Ty &t);
+  /// 其中一支的位置类型(`Unit` 占一个字节)。
+  llvm::Type *resultSlotType(const Ty &branch);
 
   /* ---------- 表达式 ---------- */
 
@@ -407,7 +407,6 @@ llvm::Type *Emitter::llvmType(const Ty &t) {
     case Ty::Payload:
       return layoutOf(t.enumName).type;
     case Ty::Result:
-      if (t.resultRep() == Ty::SAME) return llvmType(*t.ok);
       return resultStruct(t);
     case Ty::Option:
       if (t.elementUnknown || !t.element) throw ThesisError("无法推导 None 的 Option 元素类型")
@@ -443,27 +442,20 @@ unsigned Emitter::fieldIndex(const Expr &e, const EnumLayout &layout) const {
   return it->second[index];
 }
 
-llvm::Type *Emitter::resultSlotType(const Ty &t) {
-  // 两支必须能映射到同一种机器表示:Int↔枚举、Int↔Bool、枚举↔枚举 都能合并成
-  // i64;Text 配数字明确报错(types.cpp 已经在推断阶段拒掉了)。
-  if (t.ok != nullptr && t.ok->kind == Ty::Text && t.err != nullptr && t.err->kind == Ty::Text) {
-    return ptr_;
-  }
-  for (const Ty *branch : {t.ok, t.err}) {
-    bool scalar = branch && (branch->kind == Ty::Int || branch->kind == Ty::Bool);
-    if (branch && branch->kind == Ty::Variant) {
-      scalar = true;
-      for (const auto &variant : layoutOf(branch->enumName).fields)
-        if (!variant.second.empty()) scalar = false;
-    }
-    if (!scalar) throw ThesisError("现有 Result ABI 不支持此聚合 payload；请使用 Option")
-        .withCode(DiagCode::ArgTypeMismatch).withFile(program_.file);
-  }
-  return i64_;
+llvm::Type *Emitter::resultSlotType(const Ty &branch) {
+  // 一支的位置就是它自己的类型;`Unit` 没有运行期表示,占一个字节的位。
+  return branch.isUnit() ? i8_ : llvmType(branch);
 }
 
 llvm::StructType *Emitter::resultStruct(const Ty &t) {
-  return llvm::StructType::get(ctx_, {i8_, resultSlotType(t)});
+  // `{ i8 标签, 成功值, 失败值 }`,标签 1 = Ok、0 = Err。两支各有自己带类型的位置:
+  // 不共用、不按位重解释,所以负载可以是 Text、列表、带字段的枚举……任何类型。
+  // 代价是结构体比「两支挤一个槽」宽一点;换来的是 `Result<List<Session>, DbError>`
+  // 这种签名第一次写得出来(ROADMAP.md 阶段 1 第 1 项)。
+  if (t.resultPartial || t.ok == nullptr || t.err == nullptr)
+    throw ThesisError("只写了 Result 的一支，另一支的类型推不出来")
+        .withCode(DiagCode::UnknownType).withFile(program_.file);
+  return llvm::StructType::get(ctx_, {i8_, resultSlotType(*t.ok), resultSlotType(*t.err)});
 }
 
 llvm::Value *Emitter::coerceSlot(llvm::Value *v, const Ty &from, const Ty &to) {
@@ -1246,10 +1238,9 @@ llvm::Value *Emitter::emitMatch(const Expr &e) {
       llvm::Value *pl = builder_.CreateExtractValue(payload, 1, "match.payload");
       for (size_t f = 0; f < arm.binders.size() && f < fields.size(); ++f) {
         if (arm.binders[f] == "_") continue;
-        // Result 的两支共用一个值槽(i64),取出来要按这一支的类型还原:
-        // Bool 缩回 i1,无字段枚举补回 `{ 编号, 零负载 }` —— 和 `emitCtor` 存进去时互逆。
+        // Result 的两支各有自己的位置:Ok 在下标 1,Err 在下标 2,取出来就是那一支的类型。
         llvm::Value *fv = option ? pl
-            : isResult ? slotValue(pl, fields[f], fields[f])
+            : isResult ? builder_.CreateExtractValue(payload, arm.variant == "Ok" ? 1 : 2, "result.field")
             : builder_.CreateExtractValue(pl, layout->indices.at(arm.variant).at(f), "field");
         if (fields[f].isUnit()) continue;
         llvm::Value *slot = createEntryAlloca(llvmType(fields[f]), arm.binders[f]);
@@ -1432,25 +1423,21 @@ llvm::Function *Emitter::thunkFor(const Expr &closure) {
 llvm::Value *Emitter::emitCtor(const Expr &e, bool isOk) {
   // The checker resolves constructor context before emission, including call arguments.
   const Ty &target = e.ty;
-  const Ty inner = e.argAt(0).ty;
-  llvm::Value *v = ownText(emitExpr(e.argAt(0)), inner);
-  if (target.kind != Ty::Result) return v;
-  if (target.resultRep() == Ty::SAME) return coerceSlot(v, inner, *target.ok);
-
-  llvm::StructType *st = resultStruct(target);
-  llvm::Value *out = llvm::UndefValue::get(st);
-  out = builder_.CreateInsertValue(out, llvm::ConstantInt::get(i8_, isOk ? 1 : 0), 0, "tag");
+  if (target.kind != Ty::Result) bug("Ok / Err 的类型不是 Result");
+  llvm::StructType *st = resultStruct(target);  // 半成品在这里报错
   const Ty branch = isOk ? *target.ok : *target.err;
-  llvm::Value *payload = nullptr;
-  if (branch.kind == Ty::Variant || branch.kind == Ty::Payload) {
-    payload = builder_.CreateExtractValue(v, 0, "result.variant");
-  } else if (branch.kind == Ty::Bool) {
-    payload = builder_.CreateZExt(v, i64_, "result.bool");
-  } else {
-    payload = v;
-  }
-  out = builder_.CreateInsertValue(out, payload, 1, "payload");
+  // 存进去的那一份自己占一份引用(R2):Result 会被返回、被存进别处。
+  llvm::Value *v = ownValue(emitExpr(e.argAt(0)), branch);
+  // 另一支的位置清零,而不是 undef:它是合法的「空」,以后按类型释放时读到的是 null。
+  llvm::Value *out = llvm::Constant::getNullValue(st);
   // tag 1 = Ok,0 = Err。
+  out = builder_.CreateInsertValue(out, llvm::ConstantInt::get(i8_, isOk ? 1 : 0), 0, "tag");
+  if (!branch.isUnit()) {
+    const unsigned lane = isOk ? 1 : 2;
+    if (v == nullptr || v->getType() != st->getElementType(lane))
+      bug("Result 这一支的值和声明的类型对不上:" + branch.displayName());
+    out = builder_.CreateInsertValue(out, v, lane, isOk ? "ok" : "err");
+  }
   return out;
 }
 
@@ -2281,10 +2268,10 @@ void Emitter::emitFunction(const FnDecl &fn) {
         if (!unitRet) {
           llvm::Value *stored = nullptr;
           if (ret.kind == Ty::Result && c.body.ty.kind != Ty::Result) {
-            stored = llvm::UndefValue::get(llvmType(ret));
+            stored = llvm::Constant::getNullValue(llvmType(ret));
             stored = builder_.CreateInsertValue(stored, llvm::ConstantInt::get(i8_, 0), 0);
             stored = builder_.CreateInsertValue(stored,
-                coerceSlot(v, c.body.ty, *ret.err), 1);
+                coerceSlot(v, c.body.ty, *ret.err), 2);
           } else {
             stored = ownValue(coerceSlot(v, c.body.ty, ret), ret);
           }
@@ -2339,6 +2326,44 @@ void Emitter::emitFunction(const FnDecl &fn) {
 /* 测试驱动                                                            */
 /* ==================================================================== */
 
+void Emitter::emitTestScalar(llvm::Value *payload, const Ty &inner, const char *what) {
+  // example 的结果里「一个值」怎么打印。Option、Result、列表互相嵌套时都走这里。
+  llvm::Function *print = mod_.getFunction("printf");
+  if (inner.kind == Ty::Option) emitOptionValue(payload, inner);
+  else if (inner.kind == Ty::Result) emitResultValue(payload, inner);
+  else if (inner.kind == Ty::List) emitListTestValue(payload, inner, "", false);
+  else if (inner.kind == Ty::Unit) builder_.CreateCall(print, {stringConstant("()")});
+  else if (inner.kind == Ty::Text || inner.kind == Ty::Path)
+    builder_.CreateCall(print, {stringConstant("\"%s\""), payload});
+  else if (inner.kind == Ty::Bool)
+    builder_.CreateCall(print, {stringConstant("%s"), builder_.CreateSelect(payload, stringConstant("true"), stringConstant("false"))});
+  else if (inner.kind == Ty::Int || inner.kind == Ty::Variant || inner.kind == Ty::Payload)
+    builder_.CreateCall(print, {stringConstant("%lld"), coerceSlot(payload, inner, Ty(Ty::Int))});
+  else throw ThesisError(std::string("不支持打印 ") + what + " " + inner.displayName())
+      .withCode(DiagCode::ArgTypeMismatch).withFile(program_.file);
+}
+
+void Emitter::emitResultValue(llvm::Value *value, const Ty &type) {
+  llvm::Function *fn = builder_.GetInsertBlock()->getParent();
+  llvm::Function *print = mod_.getFunction("printf");
+  llvm::BasicBlock *ok = llvm::BasicBlock::Create(ctx_, nextLabel("result.ok"), fn);
+  llvm::BasicBlock *err = llvm::BasicBlock::Create(ctx_, nextLabel("result.err"), fn);
+  llvm::BasicBlock *end = llvm::BasicBlock::Create(ctx_, nextLabel("result.print.end"), fn);
+  llvm::Value *tag = builder_.CreateExtractValue(value, 0);
+  builder_.CreateCondBr(builder_.CreateICmpNE(tag, llvm::ConstantInt::get(i8_, 0)), ok, err);
+  builder_.SetInsertPoint(ok);
+  builder_.CreateCall(print, {stringConstant("Ok(")});
+  emitTestScalar(builder_.CreateExtractValue(value, 1), *type.ok, "Result payload");
+  builder_.CreateCall(print, {stringConstant(")")});
+  builder_.CreateBr(end);
+  builder_.SetInsertPoint(err);
+  builder_.CreateCall(print, {stringConstant("Err(")});
+  emitTestScalar(builder_.CreateExtractValue(value, 2), *type.err, "Result payload");
+  builder_.CreateCall(print, {stringConstant(")")});
+  builder_.CreateBr(end);
+  builder_.SetInsertPoint(end);
+}
+
 void Emitter::emitOptionValue(llvm::Value *value, const Ty &type) {
   llvm::Function *fn = builder_.GetInsertBlock()->getParent();
   llvm::Function *print = mod_.getFunction("printf");
@@ -2353,18 +2378,7 @@ void Emitter::emitOptionValue(llvm::Value *value, const Ty &type) {
   builder_.SetInsertPoint(some);
   builder_.CreateCall(print, {stringConstant("Some(")});
   llvm::Value *payload = builder_.CreateExtractValue(value, 1);
-  const Ty &inner = *type.element;
-  if (inner.kind == Ty::Option) emitOptionValue(payload, inner);
-  else if (inner.kind == Ty::List) emitListTestValue(payload, inner, "", false);
-  else if (inner.kind == Ty::Unit) builder_.CreateCall(print, {stringConstant("()")});
-  else if (inner.kind == Ty::Text || inner.kind == Ty::Path)
-    builder_.CreateCall(print, {stringConstant("\"%s\""), payload});
-  else if (inner.kind == Ty::Bool)
-    builder_.CreateCall(print, {stringConstant("%s"), builder_.CreateSelect(payload, stringConstant("true"), stringConstant("false"))});
-  else if (inner.kind == Ty::Int || inner.kind == Ty::Variant || inner.kind == Ty::Payload)
-    builder_.CreateCall(print, {stringConstant("%lld"), coerceSlot(payload, inner, Ty(Ty::Int))});
-  else throw ThesisError("不支持打印 Option payload " + inner.displayName())
-      .withCode(DiagCode::ArgTypeMismatch).withFile(program_.file);
+  emitTestScalar(payload, *type.element, "Option payload");
   builder_.CreateCall(print, {stringConstant(")")});
   builder_.CreateBr(end);
   builder_.SetInsertPoint(end);
@@ -2448,15 +2462,12 @@ void Emitter::emitTestDriver(const std::vector<const Expr *> &calls) {
       builder_.CreateCall(printfFn, {stringConstant(fmt), v});
     } else if (ty.kind == Ty::List) {
       emitListTestValue(v, ty, fmt);
-    } else if (ty.kind == Ty::Result && ty.resultRep() == Ty::PAIR) {
-      // `Ok(2)` / `Err(0)`:标签在运行期真的存在,所以打印要带上。
-      fmt += "%s(%lld)\n";
-      llvm::Value *tag = builder_.CreateExtractValue(v, 0, "t");
-      llvm::Value *payload = builder_.CreateExtractValue(v, 1, "p");
-      llvm::Value *isOk = builder_.CreateICmpNE(tag, llvm::ConstantInt::get(i8_, 0));
-      llvm::Value *label =
-          builder_.CreateSelect(isOk, stringConstant("Ok"), stringConstant("Err"));
-      builder_.CreateCall(printfFn, {stringConstant(fmt), label, payload});
+    } else if (ty.kind == Ty::Result) {
+      // `Ok(2)` / `Err(0)`:标签在运行期真的存在,所以打印要带上;
+      // 括号里按那一支自己的类型打印。
+      builder_.CreateCall(printfFn, {stringConstant(fmt)});
+      emitResultValue(v, ty);
+      builder_.CreateCall(printfFn, {stringConstant("\n")});
     } else {
       fmt += "\n";
       builder_.CreateCall(printfFn, {stringConstant(fmt)});

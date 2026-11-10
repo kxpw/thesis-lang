@@ -53,7 +53,7 @@ Targets can be non-Unit primitive types or user enum types, including concrete
 generic enum types such as `Box<Int>`. Enum implementations can use `match`
 to extract payloads. `Self` can occur inside signature types, for example
 `Option<Self>`; substitution must still pass the existing type and ABI
-checks. `Result` retains its existing scalar payload restrictions and its
+checks. `Result` keeps its ordinary rule (the error type is an enum) and its
 existing matching restrictions. Option representation is unchanged.
 
 There is at most one implementation for each nominal trait and concrete

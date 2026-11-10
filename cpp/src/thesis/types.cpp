@@ -44,8 +44,8 @@ std::optional<Ty> binaryResult(const std::string &op, const Ty &lt, const Ty &rt
     // 这几种值的运行期表示是结构体或句柄,没有「按内容比」的实现:放过去只会
     // 在发射层变成一条非法的 icmp。结构相等是 ROADMAP.md 阶段 1 的事,在那之前明确拒绝。
     for (const Ty *t : {&lt, &rt}) {
-      if (t->kind == Ty::List || t->kind == Ty::Closure || t->kind == Ty::Collection) return std::nullopt;
-      if (t->kind == Ty::Result && t->resultRep() == Ty::PAIR) return std::nullopt;
+      if (t->kind == Ty::List || t->kind == Ty::Closure || t->kind == Ty::Collection ||
+          t->kind == Ty::Result) return std::nullopt;
     }
     if (lt == rt || sameEnum(lt, rt)) return Ty(Ty::Bool);
     return std::nullopt;
@@ -275,14 +275,13 @@ struct Impl {
         throw err(DiagCode::ResultArity, "Result 需要两个类型参数", t.line);
       }
       Ty ok = resolve(t.args[0]), error = resolve(t.args[1]);
-      auto scalar = [&](const Ty &value) {
-        if (value.kind == Ty::Int || value.kind == Ty::Bool) return true;
-        if (value.kind != Ty::Variant) return false;
-        for (const VariantDecl &v : enumVariants(value.enumName)) if (!v.params.empty()) return false;
-        return true;
-      };
-      if (!(scalar(ok) && scalar(error)) && !(ok.kind == Ty::Text && error.kind == Ty::Text))
-        throw err(DiagCode::ArgTypeMismatch, "现有 Result ABI 仅支持 Int、Bool、无字段枚举，或 Result<Text, Text>；聚合值请使用 Option", t.line);
+      // 成功那一支可以是任何类型;失败那一支必须是具名类型(LANGUAGE.md §1.4)。
+      // 运行期两支各有自己的位置,所以这里不再有「表示要相同」的限制。
+      if (error.kind != Ty::Variant && error.kind != Ty::Payload) {
+        throw err(DiagCode::ResultBranchMismatch,
+                  "Result 的错误类型必须是 enum，这里是 " + error.displayName(), t.line)
+            .withHint("声明一个 enum 当错误类型；要带上原因就给变体加字段");
+      }
       return Ty::result(std::move(ok), std::move(error));
     }
     if (t.name == "List") {
@@ -747,15 +746,16 @@ static bool resultCompatible(const Ty &a, const Ty &b) {
   }
   if (tyMatches(a, b)) return true;
   if (a.kind == Ty::Result && b.kind == Ty::Result) {
-    const bool direct = (tyMatches(*a.ok, *b.ok) || tyMatches(*a.ok, *b.err)) &&
-                        (tyMatches(*a.err, *b.err) || tyMatches(*a.err, *b.ok));
-    const bool swapped = (tyMatches(*a.ok, *b.err) || tyMatches(*a.ok, *b.ok)) &&
-                         (tyMatches(*a.err, *b.ok) || tyMatches(*a.err, *b.err));
-    // 其中一侧是「半成品」才算相容:两侧都是完整的 Result 时必须严格对上,
-    // 否则 Result<Int, Int> 会悄悄变成 Result<E, Int>。
-    const bool aPlaceholder = a.isPlaceholderResult();
-    const bool bPlaceholder = b.isPlaceholderResult();
-    return (aPlaceholder || bPlaceholder) && direct && swapped;
+    // 两侧都完整:两支分别相容(`Ok([])` 的 `List<?>` 要能喂给 `List<Int>`)。
+    if (!a.resultPartial && !b.resultPartial)
+      return resultCompatible(*a.ok, *b.ok) && resultCompatible(*a.err, *b.err);
+    // 两侧都是半成品:只有手里那一支能比。
+    if (a.resultPartial && b.resultPartial) return resultCompatible(*a.ok, *b.ok);
+    // 一侧半成品:类型里不记它是 Ok 还是 Err(那在表达式节点的 `resultTag` 上),
+    // 所以这里只问「能不能放进其中一支」;放进哪一支由 `contextualize` 按 tag 核对。
+    const Ty &partial = a.resultPartial ? a : b;
+    const Ty &full = a.resultPartial ? b : a;
+    return resultCompatible(*partial.ok, *full.ok) || resultCompatible(*partial.ok, *full.err);
   }
   return false;
 }
@@ -806,6 +806,8 @@ void contextualize(Impl &impl, Expr &e, const Ty &target) {
     if (!resultCompatible(e.argAt(0).ty, branch))
       throw impl.err(DiagCode::ArgTypeMismatch, "Result 分支类型不相容", e.line);
     e.ty = target;
+    // 负载自己也可能是半成品(`Ok(None)`、`Ok([])`、`Ok(Ok(1))`):一起补全。
+    contextualize(impl, e.argAt(0), branch);
   }
   if (e.ty.kind == Ty::List && target.kind == Ty::List && target.element && e.kind == ExprKind::List) {
     if (!resultCompatible(e.ty, target)) throw impl.err(DiagCode::ArgTypeMismatch, "列表元素类型不相容", e.line);
@@ -822,6 +824,10 @@ void contextualize(Impl &impl, Expr &e, const Ty &target) {
 void requireKnown(Impl &impl, const Expr &e) {
   if (e.hasTy && e.ty.kind == Ty::Option && e.ty.elementUnknown)
     throw impl.err(DiagCode::UnknownType, "无法推导 None 的 Option 元素类型", e.line);
+  // 半成品的 Result 没有运行期表示:`let r = Ok(1)` 不知道失败那一支是什么。
+  if (e.hasTy && e.ty.isPlaceholderResult())
+    throw impl.err(DiagCode::UnknownType, "只写了 Result 的一支，另一支的类型推不出来", e.line)
+        .withHint("给它一个类型注解，例如 let r: Result<Int, MyError> = Ok(1)");
   for (const Expr &child : e.children) requireKnown(impl, child);
 }
 
@@ -1651,10 +1657,19 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
           throw impl.err(DiagCode::WrongArgCount,
                          name + " 需要 1 个参数，给了 " + std::to_string(argc) + " 个", e.line);
         }
-        const Ty *branch = expected && expected->kind == Ty::Result ? (name == "Ok" ? expected->ok : expected->err) : nullptr;
+        const bool known = expected && expected->kind == Ty::Result && !expected->resultPartial;
+        const Ty *branch = known ? (name == "Ok" ? expected->ok : expected->err) : nullptr;
         const Ty inner = implInfer(impl, e.argAt(0), scope, branch);
         e.resultTag = name == "Ok" ? 1 : -1;
-        result = Ty::result(inner, inner);
+        // 上下文已经说了这是哪个 Result、而且这一支放得进去:直接就是它。
+        // 这样 `when c → Ok(1) otherwise → Err(E.A)` 的两支从一开始就是同一个类型。
+        // 放不进去时留成半成品,让下游按各自的规矩报错(返回类型不符、实参不符……)。
+        if (known && resultCompatible(inner, *branch)) {
+          contextualize(impl, e.argAt(0), *branch);
+          result = *expected;
+        } else {
+          result = Ty::partialResult(inner);
+        }
         break;
       }
       if (impl.genericFns.count(name)) {
@@ -1815,7 +1830,7 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
       // `Result` 和 `Option` 一样是内建的两支枚举:`Result.Ok(v)` / `Result.Err(e)`。
       // 这是 `Result` 唯一的出口 —— 语言没有 `?`,失败怎么传是表里写出来的一支。
       const bool isResult = subjTy.kind == Ty::Result;
-      if (isResult && subjTy.resultRep() == Ty::SAME) {
+      if (isResult && subjTy.isPlaceholderResult()) {
         throw impl.err(DiagCode::MatchNotEnum, "这个 Result 的两支类型还没定下来，没法拆", e.line)
             .withHint("先把它绑给一个带注解的 let，或者匹配一个声明了返回类型的调用");
       }

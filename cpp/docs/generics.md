@@ -12,7 +12,7 @@ Resource guards reject type nesting deeper than 32, oversized type keys and more
 
 Unbound type parameters, conflicting inference, incorrect type-argument counts, duplicate parameters and invalid free names produce compile diagnostics. Explicit arguments are needed when argument values do not determine a type, such as empty containers or zero-argument generic constructors. Primitive/container type arity is validated even in unused template signatures. Type-independent invalid expressions are rejected without requiring an instance; dependent expressions are checked when instantiated.
 
-Existing Result representation restrictions remain in force. Generic substitution cannot bypass the scalar Result ABI or reinterpret aggregate payloads as machine integers. Enum storage retains the exact LLVM field types and variant field indices rather than byte-punning disparate payloads.
+A substituted `Result<T, E>` follows the ordinary rule: `E` must resolve to an enum, `T` may be anything, and each branch keeps its own typed lane. Enum storage retains the exact LLVM field types and variant field indices rather than byte-punning disparate payloads.
 
 ## Traits and iterators together
 
