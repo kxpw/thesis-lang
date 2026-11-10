@@ -7,7 +7,7 @@ TypeRef Impl::typeRef(const Ty &t) {
     out.name = e.genericOrigin.empty() ? e.name : e.genericOrigin;
     out.args = e.typeArgs;
   } else if (t.kind == Ty::List || t.kind == Ty::Option) {
-    if (t.elementUnknown || !t.element) throw ThesisError("unbound type parameter from empty container");
+    if (t.elementUnknown || !t.element) throw ThesisError("unbound type parameter from empty container").withCode(DiagCode::TypeArgMismatch);
     out.name = t.kind == Ty::List ? "List" : "Option";
     out.args.push_back(typeRef(*t.element));
   } else if (t.kind == Ty::Collection) {
@@ -25,17 +25,17 @@ TypeRef Impl::typeRef(const Ty &t) {
 void Impl::bind(const TypeRef &pattern, const Ty &actual, TypeBindings &bindings,
                 const std::vector<TypeParameter> &params) {
   for (const auto &p : params) if (pattern.name == p.name) {
-    if (!pattern.args.empty() || !pattern.ret.empty()) throw ThesisError("type parameter cannot take type arguments");
+    if (!pattern.args.empty() || !pattern.ret.empty()) throw ThesisError("type parameter cannot take type arguments").withCode(DiagCode::TypeArgMismatch);
     if (actual.elementUnknown) return;
     auto found = bindings.find(p.name);
     if (found == bindings.end()) bindings[p.name] = typeRef(actual);
-    else if (resolve(found->second) != resolve(typeRef(actual))) throw ThesisError("inconsistent type argument: " + p.name);
+    else if (resolve(found->second) != resolve(typeRef(actual))) throw ThesisError("inconsistent type argument: " + p.name).withCode(DiagCode::TypeArgMismatch);
     return;
   }
   if (actual.elementUnknown) return;
   const auto concrete = typeRef(actual);
   if (pattern.name != concrete.name || pattern.args.size() != concrete.args.size() || pattern.ret.size() != concrete.ret.size())
-    throw ThesisError("generic argument type mismatch");
+    throw ThesisError("generic argument type mismatch").withCode(DiagCode::TypeArgMismatch);
   for (size_t i = 0; i < pattern.args.size(); ++i) bind(pattern.args[i], resolve(concrete.args[i]), bindings, params);
   for (size_t i = 0; i < pattern.ret.size(); ++i) bind(pattern.ret[i], resolve(concrete.ret[i]), bindings, params);
 }
@@ -61,7 +61,7 @@ size_t Impl::instantiate(const std::string &name, const std::vector<TypeRef> &ar
   const auto index = (isEnum ? genericEnums : genericFns).at(name);
   const auto &source = program.decls[index];
   const auto &params = isEnum ? source.en.typeParams : source.fn.typeParams;
-  if (params.size() != args.size()) throw ThesisError("generic type argument count mismatch");
+  if (params.size() != args.size()) throw ThesisError("generic type argument count mismatch").withCode(DiagCode::TypeArgMismatch);
   std::vector<TypeRef> canonical;
   for (const auto &a : args) { typeKey(a); canonical.push_back(typeRef(resolve(a))); }
   const auto &identity = isEnum ? source.en.canonicalIdentity : source.fn.canonicalIdentity;
@@ -71,7 +71,7 @@ size_t Impl::instantiate(const std::string &name, const std::vector<TypeRef> &ar
   auto cached = instances.find(symbol);
   if (cached != instances.end()) return cached->second;
   checkTypeConstraints(params, canonical, constraints);
-  if (instances.size() >= 128 || typeDepth >= 32) throw ThesisError("generic instantiation limit exceeded");
+  if (instances.size() >= 128 || typeDepth >= 32) throw ThesisError("generic instantiation limit exceeded").withCode(DiagCode::ResourceLimit);
   TypeBindings bindings;
   for (size_t i = 0; i < params.size(); ++i) bindings[params[i].name] = canonical[i];
   Decl concrete = source;

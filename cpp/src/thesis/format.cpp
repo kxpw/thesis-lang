@@ -145,7 +145,7 @@ std::string formatExpr(const Expr &e) {
     case ExprKind::Ident:
       return (e.sourceText.empty() ? e.text : e.sourceText) + formatTypeArguments(e.typeArgs);
     case ExprKind::Unary:
-      return e.text == "?" ? "(" + formatExpr(e.childAt(0)) + "?)" : "(" + e.text + formatExpr(e.childAt(0)) + ")";
+      return "(" + e.text + formatExpr(e.childAt(0)) + ")";
     case ExprKind::Binary:
       return "(" + formatExpr(e.childAt(0)) + " " + e.text + " " + formatExpr(e.childAt(1)) + ")";
     case ExprKind::Call: {

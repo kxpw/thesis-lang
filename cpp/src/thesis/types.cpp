@@ -41,6 +41,12 @@ std::optional<Ty> binaryResult(const std::string &op, const Ty &lt, const Ty &rt
   }
   if (op == "==" || op == "!=") {
     if (lt.kind == Ty::Option || rt.kind == Ty::Option) return std::nullopt;
+    // 这几种值的运行期表示是结构体或句柄,没有「按内容比」的实现:放过去只会
+    // 在发射层变成一条非法的 icmp。结构相等是 ROADMAP.md 阶段 1 的事,在那之前明确拒绝。
+    for (const Ty *t : {&lt, &rt}) {
+      if (t->kind == Ty::List || t->kind == Ty::Closure || t->kind == Ty::Collection) return std::nullopt;
+      if (t->kind == Ty::Result && t->resultRep() == Ty::PAIR) return std::nullopt;
+    }
     if (lt == rt || sameEnum(lt, rt)) return Ty(Ty::Bool);
     return std::nullopt;
   }
@@ -178,7 +184,6 @@ struct Impl {
   std::map<std::string, size_t> enumNames;
   std::map<std::pair<std::string, std::string>, VariantInfo> variantInfo;
   bool requireExhaustive = false;
-  std::vector<Ty> propagation;
   /// 当前函数里**可以**被赋值的名字。只有 `let` 建立的名字在这里;
   /// 形参和闭包捕获的值不在 —— 见 T0427。
   ///
@@ -548,6 +553,8 @@ void Impl::validateTraitCalls(FnDecl &function) {
         if (source && !arm.isOtherwise) {
           if (source->name == "Option" && arm.binders.size() == 1 && source->args.size() == 1)
             inner[arm.binders[0]] = source->args[0];
+          if (source->name == "Result" && arm.binders.size() == 1 && source->args.size() == 2)
+            inner[arm.binders[0]] = source->args[arm.variant == "Ok" ? 0 : 1];
           const auto en = genericEnums.count(source->name) ? genericEnums.find(source->name)->second :
               (enumNames.count(source->name) ? enumNames.find(source->name)->second : program.decls.size());
           if (en < program.decls.size()) {
@@ -578,10 +585,7 @@ void Impl::validateTraitCalls(FnDecl &function) {
       for (const auto &child : children) mergeResult(element, child);
       if (element) return TypeRef{"List", {*element}};
     }
-    if (e.kind == ExprKind::Unary && !children.empty() && children[0]) {
-      if (e.text == "?" && !children[0]->args.empty()) return children[0]->args[0];
-      return children[0];
-    }
+    if (e.kind == ExprKind::Unary && !children.empty() && children[0]) return children[0];
     if (e.kind == ExprKind::When) {
       MaybeType result;
       for (size_t i = 1; i < children.size(); i += 2) mergeResult(result, children[i]);
@@ -815,14 +819,6 @@ void contextualize(Impl &impl, Expr &e, const Ty &target) {
   if ((e.kind == ExprKind::When || e.kind == ExprKind::Match) && resultCompatible(e.ty, target)) e.ty = target;
 }
 
-void checkPropagation(Impl &impl, const Ty &target, size_t line) {
-  for (const Ty &source : impl.propagation) {
-    if (source.kind != target.kind ||
-        (source.kind == Ty::Result && !tyMatches(*source.err, *target.err)))
-      throw impl.err(DiagCode::ReturnTypeMismatch, "? 的失败类型与当前函数或闭包返回类型不相容", line);
-  }
-}
-
 void requireKnown(Impl &impl, const Expr &e) {
   if (e.hasTy && e.ty.kind == Ty::Option && e.ty.elementUnknown)
     throw impl.err(DiagCode::UnknownType, "无法推导 None 的 Option 元素类型", e.line);
@@ -1018,7 +1014,6 @@ void implCheckFn(Impl &impl, FnDecl &f) {
   } fnScope(impl, f);
 
   const Ty ret = impl.fnSig.count(f.name) ? impl.fnSig[f.name].ret : Ty(Ty::Unit);
-  impl.propagation.clear();
   // 参数作用域。先铺顶层常量,再让形参和局部覆盖 —— 这就是「内层优先」:
   // 同一个名字,近的那个赢。不靠控制流判断,只看缩进深度。
   Scope scope = impl.globals;
@@ -1032,7 +1027,6 @@ void implCheckFn(Impl &impl, FnDecl &f) {
       const Ty actual = implInfer(impl, p.defaultExpr, defaultScope, &expected);
       if (!resultCompatible(actual, expected)) throw impl.err(DiagCode::ArgTypeMismatch, "默认参数类型不相容", p.line);
       requireKnown(impl, p.defaultExpr);
-      checkPropagation(impl, Ty(), p.line);
     }
     defaultScope[p.name] = parameterType;
   }
@@ -1078,7 +1072,6 @@ void implCheckFn(Impl &impl, FnDecl &f) {
     }
   }
 
-  checkPropagation(impl, ret, f.line);
   if (impl.requireExhaustive) checkResultExhaustive(impl, f, ret);
 }
 
@@ -1289,17 +1282,8 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
         ps.push_back(pt);
         inner[p.name] = std::move(pt);
       }
-      auto outerPropagation = std::move(impl.propagation);
-      impl.propagation.clear();
       const Ty *bodyExpected = expected && expected->kind == Ty::Closure ? expected->ret.get() : nullptr;
       Ty body = implInfer(impl, e.childAt(0), inner, bodyExpected);
-      if (!bodyExpected && body.isPlaceholderResult() && !impl.propagation.empty() &&
-          impl.propagation.front().kind == Ty::Result && e.childAt(0).resultTag == 1) {
-        body = Ty::result(*body.ok, *impl.propagation.front().err);
-        contextualize(impl, e.childAt(0), body);
-      }
-      checkPropagation(impl, bodyExpected ? *bodyExpected : body, e.line);
-      impl.propagation = std::move(outerPropagation);
       // 捕获 = 体里用到的、外层有而参数里没有的名字(以及不是函数名)。
       // 发射时要按这份清单建环境结构体,所以现在就得算出来。
       std::vector<std::string> caps;
@@ -1370,14 +1354,7 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
     }
     case ExprKind::Unary: {
       const Ty t = implInfer(impl, e.childAt(0), scope);
-      if (e.text == "?") {
-        if (t.kind == Ty::Result && t.resultRep() == Ty::SAME)
-          throw impl.err(DiagCode::UnaryNotApplicable, "? 不能区分没有标签的 Result<T, T>；请使用不同的错误类型", e.line);
-        if ((t.kind != Ty::Option && t.kind != Ty::Result) || (t.kind == Ty::Option && t.elementUnknown))
-          throw impl.err(DiagCode::UnaryNotApplicable, "? 需要已知类型的 Option 或 Result", e.line);
-        impl.propagation.push_back(t);
-        result = t.kind == Ty::Option ? *t.element : *t.ok;
-      } else if (e.text == "-" && t.kind == Ty::Int) {
+      if (e.text == "-" && t.kind == Ty::Int) {
         result = Ty(Ty::Int);
       } else if (e.text == "not" && t.kind == Ty::Bool) {
         result = Ty(Ty::Bool);
@@ -1684,7 +1661,7 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
     const auto &f = impl.program.decls[impl.genericFns.at(name)].fn;
     TypeBindings bindings;
     if (!callee.typeArgs.empty()) {
-      if (f.typeParams.size() != callee.typeArgs.size()) throw ThesisError("generic type argument count mismatch");
+      if (f.typeParams.size() != callee.typeArgs.size()) throw ThesisError("generic type argument count mismatch").withCode(DiagCode::TypeArgMismatch);
       for (size_t i = 0; i < f.typeParams.size(); ++i) {
         impl.resolve(callee.typeArgs[i]);
         bindings[f.typeParams[i].name] = callee.typeArgs[i];
@@ -1829,18 +1806,31 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
     }
     case ExprKind::Match: {
       const Ty subjTy = implInfer(impl, e.childAt(0), scope);
-      if (subjTy.kind != Ty::Variant && subjTy.kind != Ty::Payload && subjTy.kind != Ty::Option) {
+      if (subjTy.kind != Ty::Variant && subjTy.kind != Ty::Payload && subjTy.kind != Ty::Option &&
+          subjTy.kind != Ty::Result) {
         throw impl.err(DiagCode::MatchNotEnum,
                        "match 的值是 " + subjTy.displayName() + "，不是枚举", e.line)
             .withHint("match 用来拆开枚举变体；比较标量请用 when x == 1 → …");
       }
+      // `Result` 和 `Option` 一样是内建的两支枚举:`Result.Ok(v)` / `Result.Err(e)`。
+      // 这是 `Result` 唯一的出口 —— 语言没有 `?`,失败怎么传是表里写出来的一支。
+      const bool isResult = subjTy.kind == Ty::Result;
+      if (isResult && subjTy.resultRep() == Ty::SAME) {
+        throw impl.err(DiagCode::MatchNotEnum, "这个 Result 的两支类型还没定下来，没法拆", e.line)
+            .withHint("先把它绑给一个带注解的 let，或者匹配一个声明了返回类型的调用");
+      }
       const bool option = subjTy.kind == Ty::Option;
-      const std::string enumName = option ? "Option" : subjTy.enumName;
+      const bool builtin = option || isResult;
+      const std::string enumName = option ? "Option" : isResult ? "Result" : subjTy.enumName;
       if (option && subjTy.elementUnknown) throw impl.err(DiagCode::UnknownType, "无法推导 None 的元素类型", e.line);
       auto variantFields = [&](const std::string &name) {
         if (option) return name == "Some" ? std::vector<Ty>{*subjTy.element} : std::vector<Ty>{};
+        if (isResult) return std::vector<Ty>{name == "Ok" ? *subjTy.ok : *subjTy.err};
         auto it = impl.variantInfo.find({enumName, name});
         return it == impl.variantInfo.end() ? std::vector<Ty>{} : it->second.fields;
+      };
+      auto builtinVariant = [&](const std::string &name) {
+        return option ? (name == "Some" || name == "None") : (name == "Ok" || name == "Err");
       };
 
       // 分支的合法性:变体属于这个枚举、字段个数对得上、没有重复分支。
@@ -1848,7 +1838,7 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
       bool hasOtherwise = false;
       std::vector<const MatchArm *> ordered;
       for (MatchArm &arm : e.matchArms) {
-        if (!option && !arm.isOtherwise && impl.enumNames.count(enumName)) {
+        if (!builtin && !arm.isOtherwise && impl.enumNames.count(enumName)) {
           const auto &en = impl.program.decls.at(impl.enumNames.at(enumName)).en;
           if (arm.enumName == en.genericOrigin) arm.enumName = enumName;
         }
@@ -1863,7 +1853,7 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
                          arm.line)
               .withHint("分支左边的枚举名要和被匹配的值的类型一致");
         }
-        if (option ? (arm.variant != "Some" && arm.variant != "None") : !impl.variants.contains(enumName, arm.variant)) {
+        if (builtin ? !builtinVariant(arm.variant) : !impl.variants.contains(enumName, arm.variant)) {
           throw impl.err(DiagCode::UnknownVariant, enumName + " 没有变体 " + arm.variant,
                          arm.line);
         }
@@ -1892,7 +1882,7 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
       // 漏了」这种话被驳回时,能指着那个词说清楚为什么。
       // `otherwise` 不豁免这条检查:一只 `otherwise` 正好能把「intent 说有三种
       // 形状、代码只写了两种」整个盖住 —— 穷尽性那张表被填平了,意图的窟窿还在。
-      if (!option && !impl.quotedIntent(e.line).empty()) {
+      if (!builtin && !impl.quotedIntent(e.line).empty()) {
         std::string unhandled;
         for (const VariantDecl &v : impl.enumVariants(enumName)) {
           if (seen.count(v.name)) continue;
@@ -1910,7 +1900,8 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
       // 穷尽性:要么每一支都写,要么以 otherwise 收尾。
       if (!hasOtherwise) {
         std::string missing;
-        std::vector<VariantDecl> variants = option ? std::vector<VariantDecl>{{"Some"}, {"None"}} : impl.enumVariants(enumName);
+        std::vector<VariantDecl> variants = option ? std::vector<VariantDecl>{{"Some"}, {"None"}}
+            : isResult ? std::vector<VariantDecl>{{"Ok"}, {"Err"}} : impl.enumVariants(enumName);
         for (const VariantDecl &v : variants) {
           if (seen.count(v.name)) continue;
           if (!missing.empty()) missing += "、";
@@ -2159,8 +2150,8 @@ Typed thesis::inferTypes(Program &program, bool requireExhaustive, const Constra
     std::vector<TypeRef> identities;
     for (const auto &a : args) identities.push_back(typeIdentity(program, a));
     const auto symbol = specializationName(identity.empty() ? origin : identity, identities);
-    if (impl.instances.size() >= 128) throw ThesisError("generic instantiation limit exceeded");
-    if (!impl.instances.emplace(symbol, i).second) throw ThesisError("duplicate generic specialization");
+    if (impl.instances.size() >= 128) throw ThesisError("generic instantiation limit exceeded").withCode(DiagCode::ResourceLimit);
+    if (!impl.instances.emplace(symbol, i).second) throw ThesisError("duplicate generic specialization").withCode(DiagCode::TypeArgMismatch);
     checkTypeConstraints(isEnum ? source.en.typeParams : source.fn.typeParams, args, impl.constraints);
   }
   impl.prepareTraits();
@@ -2213,7 +2204,6 @@ Typed thesis::inferTypes(Program &program, bool requireExhaustive, const Constra
     const Ty annotation = c.hasAnno ? impl.resolve(c.anno) : Ty();
     const Ty vt = implInfer(impl, const_cast<Expr &>(c.value), visible, c.hasAnno ? &annotation : nullptr);
     requireKnown(impl, c.value);
-    checkPropagation(impl, Ty(), c.line);
     if (vt.isUnit()) {
       throw impl.err(DiagCode::LetValueIsUnit,
                      "const " + c.name + " 的初值没有类型（Unit），绑不住", c.line)

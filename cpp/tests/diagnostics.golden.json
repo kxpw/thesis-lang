@@ -3,7 +3,7 @@
     {
       "code": 1,
       "command": "check",
-      "diag_code": "",
+      "diag_code": "T0427",
       "name": "err-assign-param.ths",
       "stderr": "fixtures/err-assign-param.ths:3:1: 不能给 n 赋值：它是形参或者闭包捕获的值\n  hint: 先用 let 拷一份到本地名字，再改那个名字\n",
       "stdout": "\n1 个文件失败，0 个文件通过\n"
@@ -19,7 +19,7 @@
     {
       "code": 1,
       "command": "check",
-      "diag_code": "",
+      "diag_code": "T0447",
       "name": "err-break-outside.ths",
       "stderr": "fixtures/err-break-outside.ths:4:1: break 不在循环里\n  hint: 把它挪进 while / for 的循环体；break 只跳出最近的一层\n",
       "stdout": "\n1 个文件失败，0 个文件通过\n"
@@ -27,7 +27,7 @@
     {
       "code": 1,
       "command": "check",
-      "diag_code": "",
+      "diag_code": "T0301",
       "name": "err-closure-shadow.ths",
       "stderr": "fixtures/err-closure-shadow.ths:3:1: 闭包的参数 n 和外层已有的名字重复\n  hint: 改一个名字：闭包里的参数和外面的 let、形参是两套作用域，但这里要求不重名\n",
       "stdout": "\n1 个文件失败，0 个文件通过\n"
@@ -35,7 +35,7 @@
     {
       "code": 1,
       "command": "check",
-      "diag_code": "",
+      "diag_code": "T0429",
       "name": "err-const-assign.ths",
       "stderr": "fixtures/err-const-assign.ths:4:1: 不能给 const 常量 cap 赋值\n  hint: 真的需要可变就用 let；需要新值就再起一个 const（换名字）\n",
       "stdout": "\n1 个文件失败，0 个文件通过\n"
@@ -75,7 +75,7 @@
     {
       "code": 1,
       "command": "check",
-      "diag_code": "",
+      "diag_code": "T0301",
       "name": "err-let-duplicate.ths",
       "stderr": "fixtures/err-let-duplicate.ths:3:1: 局部名字 n 和同作用域里已有的名字重复\n  hint: 改一个名字:形参、let 和 const 在同一个作用域里共用一张名字表\n",
       "stdout": "\n1 个文件失败，0 个文件通过\n"

@@ -62,18 +62,18 @@ struct Resolver {
   mutable std::set<std::string> typeParameters;
   void type(TypeRef &t) const {
     if (typeParameters.count(t.name)) {
-      if (!t.args.empty() || !t.ret.empty()) throw ThesisError("type parameter cannot take type arguments");
+      if (!t.args.empty() || !t.ret.empty()) throw error(DiagCode::TypeArgMismatch, "type parameter cannot take type arguments", t.line, file);
       return;
     }
     static const std::set<std::string> builtins = {"Unit", "Int", "Bool", "Text",
         "Path", "Result", "Option", "List", "Iterator", "Fn"};
     if ((t.name == "List" || t.name == "Option" || t.name == "Iterator") && t.args.size() != 1)
-      throw ThesisError(t.name + " 需要一个类型参数");
-    if (t.name == "Result" && t.args.size() != 2) throw ThesisError("Result 需要两个类型参数");
-    if (t.name == "Fn" && t.ret.size() != 1) throw ThesisError("Fn 需要返回类型");
+      throw error(DiagCode::ArgTypeMismatch, t.name + " 需要一个类型参数", t.line, file);
+    if (t.name == "Result" && t.args.size() != 2) throw error(DiagCode::ResultArity, "Result 需要两个类型参数", t.line, file);
+    if (t.name == "Fn" && t.ret.size() != 1) throw error(DiagCode::FnTypeArity, "Fn 需要返回类型", t.line, file);
     if (builtins.count(t.name) && t.name != "List" && t.name != "Option" && t.name != "Iterator" &&
         t.name != "Result" && t.name != "Fn" && !t.args.empty())
-      throw ThesisError("primitive type has type arguments");
+      throw error(DiagCode::ArgTypeMismatch, "primitive type has type arguments", t.line, file);
     if (names.count(t.name) || (!builtins.count(t.name) && !Ty::isCollectionName(t.name))) {
       Symbol s = lookup(t.name, t.line, DiagCode::UnknownType);
       if (s.kind == Decl::Trait) throw error(DiagCode::UnknownType, "dynamic trait objects are not supported: " + t.name, t.line, file);
@@ -146,7 +146,10 @@ struct Resolver {
       expr(e.children[0], locals);
       for (size_t i = 0; i < e.matchArms.size(); ++i) {
         auto &arm = e.matchArms[i];
-        if (!arm.isOtherwise && !(arm.enumName == "Option" && !names.count(arm.enumName)))
+        // `Option` / `Result` 是内建的两支枚举:没有声明可查,名字原样留给类型层。
+        const bool builtinEnum = (arm.enumName == "Option" || arm.enumName == "Result") &&
+            !names.count(arm.enumName);
+        if (!arm.isOtherwise && !builtinEnum)
           arm.enumName = lookup(arm.enumName, arm.line, DiagCode::UnknownTypeName).name;
         auto inner = locals;
         inner.insert(arm.binders.begin(), arm.binders.end());
@@ -177,7 +180,7 @@ struct Resolver {
       auto &im = d.implementation;
       const auto symbol = lookup(im.trait.name, im.line, DiagCode::UnknownType);
       if (symbol.kind != Decl::Trait || !im.trait.args.empty())
-        throw ThesisError("impl requires a non-generic trait");
+        throw error(DiagCode::TypeArgMismatch, "impl requires a non-generic trait", im.line, file);
       im.trait.name = symbol.name;
       type(im.target);
       for (auto &m : im.methods) {
@@ -193,13 +196,13 @@ struct Resolver {
     }
     const auto &params = d.kind == Decl::Fn ? d.fn.typeParams : d.en.typeParams;
     for (const auto &p : params) {
-      if (!typeParameters.insert(p.name).second) throw ThesisError("duplicate type parameter: " + p.name);
+      if (!typeParameters.insert(p.name).second) throw error(DiagCode::DuplicateName, "duplicate type parameter: " + p.name, d.line(), file);
     }
     auto &binders = d.kind == Decl::Fn ? d.fn.typeParams : d.en.typeParams;
     for (auto &p : binders) for (auto &c : p.constraints) {
       const auto s = lookup(c.name, c.line, DiagCode::UnknownType);
       if (s.kind != Decl::Trait || !c.args.empty() || !c.ret.empty())
-        throw ThesisError("constraint requires a non-generic trait");
+        throw error(DiagCode::TypeArgMismatch, "constraint requires a non-generic trait", c.line, file);
       c.name = s.name;
     }
     if (d.kind == Decl::Enum) {
@@ -244,7 +247,7 @@ struct Loader {
     auto cached = loaded.find(canon);
     if (cached != loaded.end()) return cached->second;
     if (chain.size() >= 64 || nextId >= 256)
-      throw ThesisError("模块导入超过限制（深度 64，模块数 256）");
+      throw ThesisError("模块导入超过限制（深度 64，模块数 256）").withCode(DiagCode::ResourceLimit);
     const size_t moduleId = nextId++;
     const std::string prefix = "$m" + std::to_string(moduleId) + "$";
     chain.push_back(canon);
@@ -274,7 +277,7 @@ struct Loader {
       const fs::path importPath(im.path);
       if (importPath.has_root_path() || im.path.find(':') != std::string::npos ||
           std::any_of(importPath.begin(), importPath.end(), [](const fs::path &p) { return p == ".."; }))
-        throw ThesisError("导入路径越界: " + im.path).at(im.line, 1).withFile(file.string());
+        throw ThesisError("导入路径越界: " + im.path).withCode(DiagCode::ImportOutOfBounds).at(im.line, 1).withFile(file.string());
       const fs::path target = file.parent_path() / (im.path + ".ths");
       if (!fs::exists(target))
         throw error(DiagCode::ImportNotFound, "导入的模块不存在:" + im.path, im.line, file.string())
@@ -283,7 +286,7 @@ struct Loader {
       if (ec) throw ThesisError("无法解析导入路径: " + target.string());
       const fs::path relative = tcanon.lexically_relative(canon.parent_path());
       if (relative.empty() || relative.has_root_path() || relative.begin()->string() == "..")
-        throw ThesisError("导入路径越界: " + im.path).at(im.line, 1).withFile(file.string());
+        throw ThesisError("导入路径越界: " + im.path).withCode(DiagCode::ImportOutOfBounds).at(im.line, 1).withFile(file.string());
       if (std::find(chain.begin(), chain.end(), tcanon) != chain.end())
         throw error(DiagCode::ImportCycle, "模块循环导入:" + im.path, im.line, file.string())
             .withHint("把两边共用的部分抽到第三个模块里，让它们都导入它");

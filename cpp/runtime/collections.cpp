@@ -150,6 +150,17 @@ extern "C" int64_t thesis_text_int(const char *text, int64_t fallback) noexcept 
   return static_cast<int64_t>(value);
 }
 
+// 闭包环境。闭包是一个可以返回、可以存进别处的值,所以它捕获的那块环境不能
+// 放在造它的函数的栈上 —— 函数一返回,那块栈就没了(ROADMAP.md §6)。
+// ponytail: 环境现在只分配不释放(memory-design.md §3.6 第 4 步);它持有的 Text /
+// 列表 / 集合句柄各占一份计数,所以这是有界的泄漏,不是悬垂。
+extern "C" void *thesis_env_new(int64_t size) noexcept {
+  if (size < 0) std::abort();
+  void *p = std::malloc(size == 0 ? 1 : static_cast<size_t>(size));
+  if (!p) std::abort();
+  return p;
+}
+
 extern "C" int64_t thesis_text_equal(const char *a, const char *b) noexcept {
   if (!a || !b) std::abort();
   return std::strcmp(a, b) == 0;

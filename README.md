@@ -115,7 +115,7 @@ Text 操作：`text_len` / `text_slice` / `text_contains` / `text_from_int` / `t
 
 集合支持：`List<T>` 的 `len` / `list_get` / `list_append`，以及 `Map`、`Set`、栈、队列、双端队列、链表、有序搜索树、有向图的构造与基本操作，详见 [集合 API](cpp/docs/collections.md) 和 [可运行样例](examples/collections.ths)。
 
-`Option<T>`、`Some`、`None`/`none` 和 `?` 早退已实现，见 [Option 文档](cpp/docs/option.md)。`thesis format` 与 `format --check` 已支持保留原文的格式化，见 [formatter 文档](cpp/FORMATTER.md)。诊断会引用函数的 `intent`：新增 `T0450 IntentContradiction`（`intent` 点名了某个 `Enum.Variant`，`match` 却没写这一支）；白名单先放 `T0431`（match 漏支）和 `T0450` 两条，人读诊断多出 `intent:` 一段，JSON 多出 `intent` / `intent_line` 字段。还不支持：模块向上引用、独立 `namespace` 声明、`match` 条件支和远程 registry。当前包支持 `thesis.toml`、默认 `src/main.ths`、本地 `[dependencies]` 和依赖拓扑排序，但不解析远程依赖。`Path`、`for item in items` 列表遍历已经支持。完整清单和顺序见 [INTERPRETER.md](INTERPRETER.md) §5。
+`Option<T>`、`Some`、`None`/`none` 已实现；`Option` 和 `Result` 都在 `match` 里拆（`Option.Some(x)` / `Result.Err(e)`），语言没有 `?`（见 [ROADMAP.md](ROADMAP.md) §2.2），见 [Option 文档](cpp/docs/option.md)。`thesis format` 与 `format --check` 已支持保留原文的格式化，见 [formatter 文档](cpp/FORMATTER.md)。诊断会引用函数的 `intent`：新增 `T0450 IntentContradiction`（`intent` 点名了某个 `Enum.Variant`，`match` 却没写这一支）；白名单先放 `T0431`（match 漏支）和 `T0450` 两条，人读诊断多出 `intent:` 一段，JSON 多出 `intent` / `intent_line` 字段。还不支持：模块向上引用、独立 `namespace` 声明、`match` 条件支和远程 registry。当前包支持 `thesis.toml`、默认 `src/main.ths`、本地 `[dependencies]` 和依赖拓扑排序，但不解析远程依赖。`Path`、`for item in items` 列表遍历已经支持。完整清单和顺序见 [INTERPRETER.md](INTERPRETER.md) §5。
 
 ## 实现
 

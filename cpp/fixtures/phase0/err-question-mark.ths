@@ -1,0 +1,10 @@
+fn pick(n: Int) -> Option<Int>
+  intent "只留正数。"
+  example pick(1) => Some(1)
+  when n > 0 → Some(n)
+  otherwise → None
+
+fn f(n: Int) -> Option<Int>
+  intent "语言没有问号运算符。"
+  let v = pick(n)?
+  otherwise → Some(v)

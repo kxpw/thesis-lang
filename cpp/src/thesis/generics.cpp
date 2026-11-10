@@ -4,12 +4,12 @@
 namespace thesis {
 namespace {
 std::string key(const TypeRef &t, size_t depth) {
-  if (depth > 32) throw ThesisError("generic type nesting limit (32) exceeded");
+  if (depth > 32) throw ThesisError("generic type nesting limit (32) exceeded").withCode(DiagCode::ResourceLimit);
   std::string out = std::to_string(t.name.size()) + ":" + t.name + "[";
   for (const auto &a : t.args) out += key(a, depth + 1);
   out += "]";
   for (const auto &r : t.ret) out += "->" + key(r, depth + 1);
-  if (out.size() > 16384) throw ThesisError("generic type key limit exceeded");
+  if (out.size() > 16384) throw ThesisError("generic type key limit exceeded").withCode(DiagCode::ResourceLimit);
   return out;
 }
 void expression(Expr &e, const TypeBindings &b) {
@@ -59,7 +59,7 @@ std::string specializationName(const std::string &identity, const std::vector<Ty
 TypeRef substituteType(const TypeRef &t, const TypeBindings &b) {
   const auto it = b.find(t.name);
   if (it != b.end()) {
-    if (!t.args.empty() || !t.ret.empty()) throw ThesisError("type parameter cannot take type arguments: " + t.name);
+    if (!t.args.empty() || !t.ret.empty()) throw ThesisError("type parameter cannot take type arguments: " + t.name).withCode(DiagCode::TypeArgMismatch);
     return it->second;
   }
   TypeRef out = t;
@@ -69,10 +69,10 @@ TypeRef substituteType(const TypeRef &t, const TypeBindings &b) {
 }
 void checkTypeConstraints(const std::vector<TypeParameter> &params, const std::vector<TypeRef> &args,
                           const ConstraintCheck &check) {
-  if (params.size() != args.size()) throw ThesisError("generic type argument count mismatch");
+  if (params.size() != args.size()) throw ThesisError("generic type argument count mismatch").withCode(DiagCode::TypeArgMismatch);
   for (size_t i = 0; i < params.size(); ++i) {
     if (check) check(params[i], args[i]);
-    else if (!params[i].constraints.empty()) throw ThesisError("type constraint checker is not installed");
+    else if (!params[i].constraints.empty()) throw ThesisError("type constraint checker is not installed").withCode(DiagCode::TypeArgMismatch);
   }
 }
 void substituteDecl(Decl &d, const TypeBindings &b) {

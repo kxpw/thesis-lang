@@ -1,0 +1,8 @@
+fn id<T>(x: T) -> T
+  intent "原样返回。"
+  otherwise → x
+
+fn f(n: Int) -> Int
+  intent "类型实参个数不对。"
+  example f(1) => 1
+  otherwise → id::<Int, Int>(n)

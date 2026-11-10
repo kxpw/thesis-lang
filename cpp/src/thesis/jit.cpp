@@ -39,6 +39,7 @@ const char *thesis_text_from_int(int64_t);
 int64_t thesis_text_int(const char *, int64_t);
 void *thesis_list_new(int64_t, int64_t, int64_t);
 void *thesis_list_retain(void *);
+void *thesis_env_new(int64_t);
 void thesis_list_release(void *);
 void *thesis_collection_new(int64_t, int64_t, int64_t);
 int64_t thesis_collection_size(void *);
@@ -103,6 +104,7 @@ llvm::orc::SymbolMap runtimeSymbols(llvm::orc::ExecutionSession &es,
   add("thesis_text_int", reinterpret_cast<void *>(&thesis_text_int));
   add("thesis_list_new", reinterpret_cast<void *>(&thesis_list_new));
   add("thesis_list_retain", reinterpret_cast<void *>(&thesis_list_retain));
+  add("thesis_env_new", reinterpret_cast<void *>(&thesis_env_new));
   add("thesis_list_release", reinterpret_cast<void *>(&thesis_list_release));
   add("thesis_collection_new", reinterpret_cast<void *>(&thesis_collection_new));
   add("thesis_collection_size", reinterpret_cast<void *>(&thesis_collection_size));

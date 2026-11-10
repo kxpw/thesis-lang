@@ -476,7 +476,7 @@ Rust 那边得靠 `llvm-sys` / `inkwell` 这类绑定贴着一份特定版本走
 | 2.5 | ~~`let` 可赋值~~ | 已完成（v0.3）：prelude 按书写顺序执行，可写名字的权威值只在栈槽里、每次读重新 `load`；赋值只改已存在的 `let`（`T0425`）、类型不变（`T0426`）、形参和捕获值不可赋值（`T0427`）、裸表达式独占一行报 `T0428`。做法见 §2.4 |
 | 2.6 | ~~`const`~~ | 已完成（v0.3）：顶层与函数体两个位置共用一套语义，`const` 一次绑定、不能赋值（`T0429`）、只能写在分支之前（`T0430`）。局部 `const` 的 IR 与 `let` 同形，顶层发成 `internal constant` |
 | 3 | ~~`check` 也要跑类型检查~~ | 已完成（v0.1）：`check` 现在对每个文件跑 `inferTypes(..., requireExhaustive=true)`，诊断走同一套 `render` |
-| 4 | ~~`match` 让 `Ok`/`Err` 可观测~~ | 已完成（v0.4）：`match` 支持带字段变体的全名分支、绑定和穷尽性检查；`Result` 的 match 尚未实现，但支持 `?` 传播；`match` 支持枚举及 `Option.Some`/`Option.None`。`match` 分支条件仍未完成 |
+| 4 | ~~`match` 让 `Ok`/`Err` 可观测~~ | 已完成（v0.4）：`match` 支持带字段变体的全名分支、绑定和穷尽性检查；`match` 支持枚举、`Option.Some`/`Option.None` 和 `Result.Ok`/`Result.Err`，分支可以嵌套；`?` 已删除（[ROADMAP.md](ROADMAP.md) §2.2）。`match` 分支条件仍未完成 |
 | 5 | ~~`Result` 的穷尽性~~ | 已完成（v0.1，`T0419`）；只在 `check` 路径打开，`test`/`run` 为兼容旧样例默认不查 |
 | 5.5 | ~~`match` 解构~~ | 已完成（v0.4）：每一支写全名 `Enum.Variant(bind…)`，`_` 表示不要这个字段；漏一支报 `T0431`、同一支写两次报 `T0432`、绑定名个数不符报 `T0433`。`otherwise` 只在每支都点名时可以省。取字段由 `slotValue` 还原槽里的值（§2.4） |
 | 5.6 | ~~`when` 表达式~~ | 已完成（v0.4）：`when c1 → v1 when c2 → v2 otherwise → v3` 是一个值，能写在 `let` 右边。条件必须是 `Bool`（`T0406`），各支类型要合并得掉（`T0445`） |

@@ -54,7 +54,7 @@ generic enum types such as `Box<Int>`. Enum implementations can use `match`
 to extract payloads. `Self` can occur inside signature types, for example
 `Option<Self>`; substitution must still pass the existing type and ABI
 checks. `Result` retains its existing scalar payload restrictions and its
-existing `?` restrictions. Option representation and propagation are unchanged.
+existing matching restrictions. Option representation is unchanged.
 
 There is at most one implementation for each nominal trait and concrete
 target pair in the loaded program. Repeated imports of one module share

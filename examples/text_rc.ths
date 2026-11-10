@@ -51,10 +51,11 @@ fn positive(n: Int) -> Option<Int>
   otherwise → None
 
 fn guarded(n: Int) -> Option<Int>
-  intent "? 提前返回前释放已经绑定的 Text let。"
+  intent "match 的两支都在 Text let 的作用域里结束，返回前释放它。"
   let label = "n" + "="
-  let v = positive(n)?
-  otherwise → Some(v + 1)
+  otherwise → match positive(n)
+    Option.Some(v) → Some(v + 1)
+    Option.None → None
 
 fn guarded_or(n: Int) -> Int
   intent "把 guarded 的两条路径都走一遍。"

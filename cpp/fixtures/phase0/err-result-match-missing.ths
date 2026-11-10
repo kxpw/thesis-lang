@@ -1,0 +1,14 @@
+enum E
+  A
+
+fn g(n: Int) -> Result<Int, E>
+  intent "产生一个 Result。"
+  example g(1) => Ok(1)
+  when n > 0 → Ok(n)
+  otherwise → Err(E.A)
+
+fn f(n: Int) -> Int
+  intent "拆 Result 时漏了失败那一支。"
+  example f(1) => 1
+  otherwise → match g(n)
+    Result.Ok(v) → v

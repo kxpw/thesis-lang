@@ -477,24 +477,28 @@ fn build() -> Option<Text>
   REQUIRE(ir.find("{ i8, { i64, ptr } }") != std::string::npos);
 }
 
-void option_and_propagation_diagnostics() {
-  g_case = "types: option_and_propagation_diagnostics";
+void option_and_result_match_diagnostics() {
+  g_case = "types: option_and_result_match_diagnostics";
   const std::vector<std::pair<std::string, DiagCode>> cases = {
     {"fn f() -> Option<Missing>\n  otherwise → none\n", DiagCode::UnknownType},
     {"fn f() -> Option<Int, Text>\n  otherwise → none\n", DiagCode::ArgTypeMismatch},
     {"fn f() -> Int\n  let absent = None\n  otherwise → 1\n", DiagCode::UnknownType},
     {"fn f() -> Option<Int>\n  otherwise → Some(\"bad\")\n", DiagCode::ArgTypeMismatch},
     {"fn f() -> Int\n  otherwise → Unknown.Some(1)\n", DiagCode::UnknownTypeName},
-    {"fn f(x: Option<Int>) -> Int\n  otherwise → x?\n", DiagCode::ReturnTypeMismatch},
-    {"fn f() -> Option<Int>\n  otherwise → Some(1?)\n", DiagCode::UnaryNotApplicable},
-    {"fn f(x: Option<Int>) -> Int\n  let closure = |v: Int| → x? + v\n  otherwise → 1\n", DiagCode::ReturnTypeMismatch},
-    {"enum E\n  Bad\nenum F\n  Bad\nfn f(x: Result<Int, E>) -> Result<Int, F>\n  otherwise → Ok(x?)\n", DiagCode::ReturnTypeMismatch},
+    // 语言没有 `?`(ROADMAP.md §2):写了就是语法错,而且报在那个字符上。
+    {"fn f(x: Option<Int>) -> Option<Int>\n  otherwise → Some(x?)\n", DiagCode::TokenExpected},
+    {"enum E\n  Bad\nfn f(x: Result<Int, E>) -> Result<Int, E>\n  let v = x?\n  otherwise → Ok(v)\n", DiagCode::TokenExpected},
+    // `Result` 只有一个出口:match,两支都要写。
+    {"enum E\n  Bad\nfn f(x: Result<Int, E>) -> Int\n  otherwise → match x\n    Result.Ok(v) → v\n", DiagCode::MatchNotExhaustive},
+    {"enum E\n  Bad\nfn f(x: Result<Int, E>) -> Int\n  otherwise → match x\n    Result.Ok(v) → v\n    Result.Err → 0\n", DiagCode::MatchBinderArity},
+    {"enum E\n  Bad\nfn f(x: Result<Int, E>) -> Int\n  otherwise → match x\n    Result.Ok(v) → v\n    Result.Some(e) → 0\n", DiagCode::UnknownVariant},
+    {"enum E\n  Bad\nfn f(x: Result<Int, E>) -> Int\n  otherwise → match x\n    Result.Ok(v) → v\n    Option.None → 0\n", DiagCode::MatchVariantMismatch},
+    {"enum E\n  Bad\nfn f(x: Result<Int, E>) -> Int\n  otherwise → match x\n    Result.Ok(v) → v\n    Result.Err(e) → e\n", DiagCode::BranchTypeMismatch},
     {"fn f(x: Option<Int>) -> Int\n  otherwise → match x\n    Option.Some(v) → v\n", DiagCode::MatchNotExhaustive},
     {"fn f(x: Option<Int>) -> Int\n  otherwise → match x\n    Option.Some → 1\n    Option.None → 0\n", DiagCode::MatchBinderArity},
     {"fn f(x: Option<Int>) -> Int\n  otherwise → match x\n    Option.Some(v) → v\n    Option.None(v) → v\n", DiagCode::MatchBinderArity},
     {"fn f(x: Option<Int>) -> Int\n  otherwise → match x\n    Option.Some(v) → v\n    Option.Some(w) → w\n    Option.None → 0\n", DiagCode::MatchRepeatedVariant},
     {"fn f(x: Option<Int>) -> Int\n  otherwise → match x\n    Other.Some(v) → v\n    Option.None → 0\n", DiagCode::MatchVariantMismatch},
-    {"fn f(x: Result<Int, Int>) -> Result<Int, Int>\n  otherwise → Ok(x?)\n", DiagCode::UnaryNotApplicable},
     {"fn f() -> Result<List<Int>, Bool>\n  otherwise → Ok([1, 2])\n", DiagCode::ArgTypeMismatch},
     {"fn f(x: Option<Int>) -> Bool\n  otherwise → x == x\n", DiagCode::BinaryNotApplicable}
   };
@@ -519,18 +523,24 @@ void unsupported_option_output_has_a_diagnostic() {
   }
 }
 
-void propagation_keeps_nested_cfg_valid() {
-  g_case = "emit: propagation_keeps_nested_cfg_valid";
-  Compiled c = compileFrontend(R"(fn f(x: Option<Int>) -> Option<Int>
+void nested_result_match_keeps_cfg_valid() {
+  g_case = "emit: nested_result_match_keeps_cfg_valid";
+  // 两步都可能失败:第二步在第一步的成功支里拆开。没有 `?`,所以 IR 里
+  // 只有 match 的分支块,没有从表达式中间返回的 `try.fail`。
+  Compiled c = compileFrontend(R"(enum E
+  Bad
+fn f(x: Result<Int, E>, y: Result<Bool, E>) -> Result<Int, E>
   intent "nested control flow"
-  let apply = |n: Int| → Some(x? + n)
-  let value = when x? > 0 → apply(2)? otherwise → x?
-  when value > 1 and Some(true)? → Some(value)
-  otherwise → None
-)", "option.ths");
+  otherwise → match x
+    Result.Err(e) → Err(e)
+    Result.Ok(a) → match y
+      Result.Err(e2) → Err(e2)
+      Result.Ok(b) → when b → Ok(a) otherwise → Ok(0)
+)", "result.ths");
   const std::string ir = compileIR(c);
-  REQUIRE(ir.find("try.fail") != std::string::npos);
-  REQUIRE(ir.find("f__closure_") != std::string::npos);
+  REQUIRE(ir.find("match.arm") != std::string::npos);
+  REQUIRE(ir.find("slot.bool") != std::string::npos);
+  REQUIRE(ir.find("try.fail") == std::string::npos);
 }
 
 void result_keeps_both_branches() {
@@ -765,6 +775,8 @@ void a_closure_captures_by_value() {
   g_case = "run: a_closure_captures_by_value";
   // 捕获是**此刻**的值拷进环境结构体:环境里出现 `{ i64 }`(只有一个 n),
   // 而且 thunk 从环境里 load 它。
+  // 环境在**堆**上:闭包是可以返回的值,放在造它的函数的栈上会在返回后悬垂
+  // (ROADMAP.md §6)。所以这里要的是一次 `thesis_env_new`,而不是 `alloca { i64 }`。
   Compiled c = compileFrontend(
       "fn f(n: Int) -> Int\n"
       "  intent \"x\"\n"
@@ -772,7 +784,9 @@ void a_closure_captures_by_value() {
       "  otherwise → add(4)\n",
       "t.ths");
   std::string ir = compileIR(c);
-  REQUIRE(ir.find("alloca { i64 }") != std::string::npos);
+  REQUIRE(ir.find("call ptr @thesis_env_new(") != std::string::npos);
+  REQUIRE(ir.find("alloca { i64 }") == std::string::npos);
+  REQUIRE(ir.find("getelementptr inbounds nuw { i64 }") != std::string::npos);
   REQUIRE(ir.find("%n.slot") != std::string::npos);
   REQUIRE(ir.find("%n.p") != std::string::npos);
 }
@@ -1816,9 +1830,9 @@ const Case kCases[] = {
     {"rejects_unknown_name", rejects_unknown_name},
     {"assigns_distinct_variant_numbers", assigns_distinct_variant_numbers},
     {"option_inference_and_typed_payloads", option_inference_and_typed_payloads},
-    {"option_and_propagation_diagnostics", option_and_propagation_diagnostics},
+    {"option_and_result_match_diagnostics", option_and_result_match_diagnostics},
     {"unsupported_option_output_has_a_diagnostic", unsupported_option_output_has_a_diagnostic},
-    {"propagation_keeps_nested_cfg_valid", propagation_keeps_nested_cfg_valid},
+    {"nested_result_match_keeps_cfg_valid", nested_result_match_keeps_cfg_valid},
     {"result_keeps_both_branches", result_keeps_both_branches},
     {"ok_and_err_reach_a_result_returning_signature", ok_and_err_reach_a_result_returning_signature},
     {"result_is_not_an_int", result_is_not_an_int},

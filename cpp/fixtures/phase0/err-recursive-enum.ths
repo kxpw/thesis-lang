@@ -1,0 +1,9 @@
+enum Expr
+  Num(value: Int)
+  Add(l: Expr, r: Expr)
+
+fn eval(e: Expr) -> Int
+  intent "递归类型还没有间接层。"
+  otherwise → match e
+    Expr.Num(v) → v
+    Expr.Add(l, r) → eval(l) + eval(r)

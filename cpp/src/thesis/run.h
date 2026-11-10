@@ -30,6 +30,14 @@ Compiled compileFrontend(const std::string &source, const std::string &file);
 /// 会原地把推断出来的类型写进 AST 节点(`Expr::ty`),所以参数不是 const。
 std::string compileIR(Compiled &compiled);
 
+/// `thesis check` 的后半段:推断 + 发射 + 校验,不出码、不链接,所以不需要 clang。
+///
+/// `check` 和 `test` 必须拒绝同一批程序(ROADMAP.md 阶段 0)。以前 `check` 只跑推断,
+/// 发射器才会发现的问题(递归枚举的布局、顶层 const 的初值、没有输出格式的 example)
+/// 要等到 `test` 才报 —— 而「check 通过」本来应该意味着「能编译」。
+/// `calls` 是文件里每条 example 的调用,和 `runExamples` 收的是同一份。
+void checkBackend(Compiled &compiled, const std::vector<const Expr *> &calls);
+
 /// 类型推断 + IR 生成 + 优化 + 出 `.obj`,再交给 clang 链成可执行文件。
 /// 返回可执行文件的路径。`build` 和默认的 `run` 都走这条原生路径。
 std::string buildExecutable(Compiled &compiled);

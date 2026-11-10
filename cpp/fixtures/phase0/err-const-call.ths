@@ -1,0 +1,11 @@
+fn g() -> Int
+  intent "给一个数。"
+  example g() => 3
+  otherwise → 3
+
+const N = g()
+
+fn f(n: Int) -> Int
+  intent "顶层 const 的初值必须是编译期常量。"
+  example f(1) => 4
+  otherwise → n + N

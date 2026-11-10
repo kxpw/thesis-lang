@@ -51,20 +51,22 @@ ThesisError backendBug(const std::string &what, const std::string &ir) {
 
 }  // namespace
 
+void verifyIR(llvm::Module &module) {
+  std::string err;
+  llvm::raw_string_ostream check(err);
+  if (llvm::verifyModule(module, &check)) {
+    check.flush();
+    std::string ir = moduleToIR(module);
+    throw backendBug("生成的 IR 没通过校验:\n" + err, ir);
+  }
+}
+
 void emitObjectFile(llvm::Module &module, const std::string &objPath) {
   ensureTargetsInitialized();
 
   // 校验放在优化之前:优化管线假定模块是合法的,非法 IR 在里面是未定义行为
   // (通常直接崩),那样用户看到的就是一句「进程退出码 -1073740940」。
-  {
-    std::string err;
-    llvm::raw_string_ostream check(err);
-    if (llvm::verifyModule(module, &check)) {
-      check.flush();
-      std::string ir = moduleToIR(module);
-      throw backendBug("生成的 IR 没通过校验:\n" + err, ir);
-    }
-  }
+  verifyIR(module);
 
   llvm::Triple triple(llvm::sys::getDefaultTargetTriple());
   module.setTargetTriple(triple);

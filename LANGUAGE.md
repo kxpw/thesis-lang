@@ -5,7 +5,7 @@
 **状态**：草案 0.1 · 立场先行，实现是它的子集。这份文档不是语法手册，是**依据**——每一条语法存在的理由，以及我们刻意不做的事。
 
 已经落地的：`fn` / `intent` / `example` / `when` / `otherwise` / `enum`（含带字段的变体）/ `Result`（`Ok`、`Err`，独立类型）/ 默认参数 / 三引号 `intent`。
-本文的示例仍包含尚未落地的业务模型能力：字段访问（如 `user.suspended`）、链式组合子（如 `.collect().map_err(…)`）、命名实参（如 `where(user: user)`）。`Option<T>` 的 `Some`、`None`/`none`、`?` 传播及源码 formatter 已实现，见 [Option](cpp/docs/option.md) 和 [formatter](cpp/FORMATTER.md)。基础语言已支持 `match`（见第 4 节）、模块导入、字符串插值、括号内跨行表达式、列表 `for ... in`、`Path` 和本地包。逐条差距和补齐顺序见 [INTERPRETER.md](INTERPRETER.md) §5。
+本文的示例仍包含尚未落地的业务模型能力：字段访问（如 `user.suspended`）、链式组合子（如 `.collect().map_err(…)`）、命名实参（如 `where(user: user)`）。`Option<T>` 的 `Some`、`None`/`none` 及源码 formatter 已实现（语言没有 `?`，`Option` 和 `Result` 都只在 `match` 里拆，见 §4.4），见 [Option](cpp/docs/option.md) 和 [formatter](cpp/FORMATTER.md)。基础语言已支持 `match`（见第 4 节）、模块导入、字符串插值、括号内跨行表达式、列表 `for ... in`、`Path` 和本地包。逐条差距和补齐顺序见 [INTERPRETER.md](INTERPRETER.md) §5。
 
 ---
 
@@ -423,7 +423,43 @@ enum Request
 
 ### 4.4 传播是显式的
 
-向上传递失败，要么在 `when` 里写清楚，要么用组合子：
+**语言没有 `?`。** 失败怎么传，是 `match` 里写出来的一支：
+
+```thesis
+enum Failure
+  Missing
+
+fn checked(n: Int) -> Result<Int, Failure>
+
+  intent "正数原样返回，其余是失败。"
+  example checked(3) => Ok(3)
+
+  when n > 0 → Ok(n)
+  otherwise  → Err(Failure.Missing)
+
+fn sum(a: Int, b: Int) -> Result<Int, Failure>
+
+  intent "两步都可能失败；第二步在第一步的成功支里拆开。"
+  example sum(1, 2) => Ok(3)
+  example sum(0, 2) => Err(Failure.Missing)
+
+  otherwise → match checked(a)
+    Result.Err(e) → Err(e)
+    Result.Ok(x)  → match checked(b)
+      Result.Err(e2) → Err(e2)
+      Result.Ok(y)   → Ok(x + y)
+```
+
+- `Result.Ok(v)` / `Result.Err(e)` 两支都要写（或者用 `otherwise` 收尾），漏了是 `T0431`。
+  `Option` 同理：`Option.Some(v)` / `Option.None`。
+- `match` 可以嵌套：分支的结果本身可以是另一个 `match`。两层以上就该把后半段抽成一个函数——
+  那个函数有自己的 `intent` 和 `example`。
+- `Result` 不能用 `==` 比（`T0411`），只能拆。
+
+为什么不要 `?`：它从表达式中间返回，把一条失败出口藏在一个字符里；而且它是「同一件事的第二种写法」。
+取舍与代价见 [ROADMAP.md](ROADMAP.md) §2.2。
+
+下面这个例子里的组合子写法仍属于尚未落地的部分：
 
 ```thesis
 fn load(user: User, limit: Int) -> Result<List<Session>, QueryError>
@@ -568,7 +604,7 @@ otherwise → total
 
 诚实列出来，这些还没有答案：
 
-1. **`Option` 与 `?` 已实现。** Option 使用显式存在标签及带类型负载，`Some(value)` 构造值；`None`/`none` 从参数、返回、注解或另一分支推导类型。match 支持 `Option.Some(x)` / `Option.None` 并要求穷尽。`value?` 成功取值，失败立即返回最近函数或闭包；Option 只能向 Option 返回，Result 要求兼容错误类型。无标签 `Result<T,T>` 无法恢复构造身份，因此拒绝 `?`，不改变既有 ABI。详见 [Option 文档](cpp/docs/option.md)。这取代 [历史裁决](design-rulings.md) §1 对 `?` 的否决。
+1. **`Option` 已实现；`?` 已删除。** Option 使用显式存在标签及带类型负载，`Some(value)` 构造值；`None`/`none` 从参数、返回、注解或另一分支推导类型。`match` 支持 `Option.Some(x)` / `Option.None` 和 `Result.Ok(v)` / `Result.Err(e)`，都要求穷尽。`?` 曾经实现过，2026-11-11 删除：回到 [design-rulings.md](design-rulings.md) §1 最初的否决，理由与代价见 [ROADMAP.md](ROADMAP.md) §2.2。详见 [Option 文档](cpp/docs/option.md)。
 2. **`let` 能不能改**：已确定可以（v0.3）。可变绑定一旦存在，「这个名字在各分支里
    是不是同一个值」就得重新回答——答案是：分支之前按顺序改，分支里只读。
    **分支里不做赋值**，而且这不是「还没来得及做」，是决定不做：函数体是一张「条件 → 结果」

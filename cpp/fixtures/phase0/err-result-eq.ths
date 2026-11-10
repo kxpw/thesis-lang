@@ -1,0 +1,15 @@
+enum E
+  A
+
+fn g(n: Int) -> Result<Int, E>
+  intent "产生一个 Result。"
+  example g(1) => Ok(1)
+  when n > 0 → Ok(n)
+  otherwise → Err(E.A)
+
+fn f(n: Int) -> Int
+  intent "Result 只能在 match 里拆，不能拿 == 比。"
+  example f(1) => 1
+  let want: Result<Int, E> = Ok(1)
+  when g(n) == want → 1
+  otherwise → 0

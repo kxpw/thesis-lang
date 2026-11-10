@@ -147,13 +147,13 @@ void run_command_executes_main() {
   if (r.stdoutText != want) report("stdout 不等:\n  实际:" + r.stdoutText + "\n  期望:" + want);
 }
 
-void options_and_propagation_run_end_to_end() {
-  g_case = "options_and_propagation_run_end_to_end";
+void options_and_results_run_end_to_end() {
+  g_case = "options_and_results_run_end_to_end";
   Run examples = run({"test", "../examples/option.ths"});
   if (examples.code != 0) report(examples.stderrText + examples.stdoutText);
   for (const std::string &expected : {"option_values() => 14", "closure_option(0) => 30",
        "closure_option(5) => 36", "result_add(0) => Err(0)",
-       "result_add(4) => Ok(7)", "typed_payload() => \"hello\"", "nested_values() => 5",
+       "result_add(4) => Ok(7)", "result_sum(1, 0) => Err(0)", "result_or(0) => 0", "typed_payload() => \"hello\"", "nested_values() => 5",
        "optional_bool(false) => Some(false)", "optional_text(\"hello\") => Some(\"hello\")",
        "optional_list([1, 2]) => Some([1, 2])", "optional_list([]) => Some([])",
        "optional_enum(Failure.Missing) => Some(0)", "optional_nested() => Some(Some(3))",
@@ -165,9 +165,42 @@ void options_and_propagation_run_end_to_end() {
   Run program = run({"run", "../examples/option.ths"});
   if (program.code != 0) report(program.stderrText);
   if (!contains(program.stdoutText, "finished\n")) report(program.stdoutText);
-  if (contains(program.stdoutText, "option continued\n") || contains(program.stdoutText, "result continued\n") ||
-      contains(program.stdoutText, "forbidden effect\n"))
-    report("an effect ran after propagation: " + program.stdoutText);
+}
+
+/// ROADMAP.md 阶段 0:2026-11-11 审计里实测出来的问题,逐条钉住。
+///
+/// 两半。前一半是「以前会读到已释放内存的程序现在算对了」(`examples/escape.ths`);
+/// 后一半是「以前 check 放过、test 才炸(或者干脆后端校验失败)的程序,现在 check
+/// 就拒绝,而且每一条都带诊断码、`--error-format=json` 给的是 JSON」。
+void phase0_audit_regressions() {
+  g_case = "phase0_audit_regressions";
+  Run escape = run({"test", "../examples/escape.ths"});
+  if (escape.code != 0) report(escape.stderrText + escape.stdoutText);
+  for (const std::string &expected : {"ok    closure_outlives_frame(1) => 3",
+       "ok    closure_keeps_text(1) => \"hello, world\"", "ok    closure_keeps_set(1) => 1",
+       "ok    closure_survives_reassign(1) => 1", "ok    closure_keeps_list(5) => 6",
+       "ok    list_keeps_set(1) => 1", "ok    option_keeps_list(1) => 3"})
+    if (!contains(escape.stdoutText, expected)) report("missing " + expected + "\n" + escape.stdoutText);
+
+  const std::vector<std::pair<std::string, std::string>> rejected = {
+      {"err-list-eq.ths", "T0411"},          {"err-result-eq.ths", "T0411"},
+      {"err-recursive-enum.ths", "T0453"},   {"err-const-call.ths", "T0414"},
+      {"err-question-mark.ths", "T0202"},    {"err-generic-arity.ths", "T0451"},
+      {"err-result-match-missing.ths", "T0431"}};
+  for (const auto &c : rejected) {
+    const std::string file = "fixtures/phase0/" + c.first;
+    Run json = run({"check", "--error-format=json", file});
+    if (json.code == 0) report(c.first + ": check 应该拒绝它");
+    if (!contains(json.stderrText, "{\"level\":\"error\",\"code\":\"" + c.second + "\""))
+      report(c.first + ": 期望 JSON 诊断带码 " + c.second + "，实际 stderr:\n" + json.stderrText);
+    if (contains(json.stderrText, "后端 bug")) report(c.first + ": 前端漏检，落到了后端校验");
+    Run shortForm = run({"check", "--error-format=short", file});
+    if (!contains(shortForm.stderrText, "error[" + c.second + "]"))
+      report(c.first + ": short 格式没有带码:\n" + shortForm.stderrText);
+    // check 和 test 拒绝的是同一批程序。
+    Run tested = run({"test", file});
+    if (tested.code == 0) report(c.first + ": check 拒绝了，test 却通过了");
+  }
 }
 
 void local_bindings_run_end_to_end() {
@@ -561,7 +594,8 @@ int main(int argc, char **argv) {
   g_exe = argv[1];
 
   test_command_runs_every_example();
-  options_and_propagation_run_end_to_end();
+  options_and_results_run_end_to_end();
+  phase0_audit_regressions();
   local_bindings_run_end_to_end();
   closures_run_end_to_end();
   assignments_run_end_to_end();

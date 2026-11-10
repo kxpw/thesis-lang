@@ -609,8 +609,12 @@ Expr Parser::parsePostfix() {
       const size_t line = e.line;
       e = mkCall(std::move(e), std::move(args), line);
     } else if (atOp("?")) {
-      const Token op = nextTok();
-      e = mkUnary("?", std::move(e), op.line);
+      // 语言没有 `?`(ROADMAP.md §2):它从表达式中间返回,把一条失败出口藏在一个字符里。
+      // 词法层还认这个字符,只是为了在这里给一句能照着改的话,而不是「看不懂的字符」。
+      throw failAt(DiagCode::TokenExpected,
+                   "thesis 没有 ? 运算符：失败怎么传，要在 match 里写成一支",
+                   "写成 match 值 / Result.Err(e) → Err(e) / Result.Ok(x) → …（Option 用 Option.None / Option.Some）",
+                   peek(0));
     } else if (atOp(".")) {
       nextTok();
       const Token field = expect(TokenKind::Ident, nullptr);
@@ -862,7 +866,10 @@ Expr Parser::parseMatch(size_t line) {
       expect(TokenKind::Op, "→");
       armBodies.push_back(parseExpr(1));
     }
-    expect(TokenKind::Newline, nullptr);
+    // 分支体本身是 `match` 时,它的缩进块已经把行尾和 DEDENT 都吃掉了 ——
+    // 和函数体分支 `otherwise → match …` 是同一种情况。没有这一条,match 就不能嵌套,
+    // 而「两步都可能失败」正是靠嵌套写出来的(ROADMAP.md §2.2)。
+    if (armBodies.back().kind != ExprKind::Match) expect(TokenKind::Newline, nullptr);
     arms.push_back(std::move(arm));
   }
   expect(TokenKind::Dedent, nullptr);

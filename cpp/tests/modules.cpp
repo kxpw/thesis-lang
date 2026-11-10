@@ -148,10 +148,12 @@ pub fn measured<T: Measure>(x: T) -> Int
   otherwise → Option.None
 )");
   const std::string propagated = R"(fn adjusted(value: Int) -> Option<Int>
-  intent "Propagate an imported optional result."
+  intent "Open an imported optional result."
   example adjusted(4) => Some(5)
   example adjusted(0) => None
-  otherwise → Some(m.keep(value)? + 1)
+  otherwise → match m.keep(value)
+    Option.Some(found) → Some(found + 1)
+    Option.None → None
 fn read(value: Option<Int>) -> Int
   intent "Match an optional value after name resolution."
   example read(m.keep(4)) => 4
@@ -160,17 +162,14 @@ fn read(value: Option<Int>) -> Int
     Option.Some(found) → found
     Option.None → 0
 )";
-  check("module Option propagation", "import optional as m\n" + propagated, "", "test", "adjusted(4) => Some(5)");
-  check("formatter with pub and Option", "import optional as m\n" + propagated, "", "format", "m.keep(value)?");
-  check("while optional condition CFG", R"(fn loop(value: Option<Bool>) -> Option<Int>
-  intent "Propagate before entering the loop."
-  example loop(None) => None
-  example loop(Some(false)) => Some(1)
-  example loop(Some(true)) => Some(1)
+  check("module Option match", "import optional as m\n" + propagated, "", "test", "adjusted(4) => Some(5)");
+  check("formatter with pub and Option", "import optional as m\n" + propagated, "", "format", "match m.keep(value)");
+  check("no ? operator", R"(fn loop(value: Option<Bool>) -> Option<Int>
+  intent "The language has no ? operator."
   while value?
     break
   otherwise → Some(1)
-)", "", "test", "3 个例子通过");
+)", "thesis 没有 ? 运算符");
   check("while short circuit CFG", R"(fn loop(value: Bool) -> Int
   intent "Evaluate a compound loop condition."
   example loop(false) => 2

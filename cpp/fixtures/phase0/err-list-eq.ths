@@ -1,0 +1,4 @@
+fn f(n: Int) -> Bool
+  intent "列表相等还没有实现，不能悄悄放过去。"
+  example f(1) => true
+  otherwise → [1, 2] == [1, 2]

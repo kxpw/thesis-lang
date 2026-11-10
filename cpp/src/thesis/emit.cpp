@@ -319,7 +319,9 @@ llvm::Type *Emitter::slotType(const std::string &enumName) {
   if (it != slotCache_.end()) return it->second;
   const auto en = enums_.find(enumName);
   if (en == enums_.end()) bug("没有布局的枚举 " + enumName);
-  if (en->second.building) throw ThesisError("recursive enum layout requires indirection");
+  if (en->second.building) throw ThesisError("枚举 " + enumName + " 按值包含了自己，大小算不出来")
+      .withCode(DiagCode::RecursiveType).withFile(program_.file)
+      .withHint("递归类型需要一层间接，这一层语言还没有（ROADMAP.md 阶段 1）");
   // 「正在构建」这个标记必须随作用域复位。循环体里的 llvmType() 会递归回到
   // 这里,任何一处抛异常(递归枚举、bug()、未知类型)若把 building 留在 true,
   // 后续每一次布局查询都会误报 "recursive enum layout",掩盖真正的诊断。
@@ -749,6 +751,8 @@ void Emitter::emitRuntime() {
   {
     llvm::FunctionType *ft = llvm::FunctionType::get(ptr_, {ptr_}, false);
     runtimeFn("thesis_list_retain", ft);
+    // 闭包环境在堆上:闭包值会被返回、被存进别处,环境必须活得比造它的栈帧久。
+    runtimeFn("thesis_env_new", llvm::FunctionType::get(ptr_, {i64_}, false));
   }
   {
     llvm::FunctionType *ft = llvm::FunctionType::get(voidTy_, {ptr_}, false);
@@ -868,7 +872,7 @@ llvm::Value *Emitter::emitExpr(const Expr &e) {
   if (e.ty.kind == Ty::Option && (e.resultTag == 2 || e.resultTag == -2)) {
     llvm::Value *value = llvm::Constant::getNullValue(llvmType(e.ty));
     if (e.resultTag == 2) {
-      llvm::Value *payload = ownText(emitExpr(e.argAt(0)), *e.ty.element);
+      llvm::Value *payload = ownValue(emitExpr(e.argAt(0)), *e.ty.element);
       value = builder_.CreateInsertValue(value, llvm::ConstantInt::get(i8_, 1), 0);
       if (!e.ty.element->isUnit()) value = builder_.CreateInsertValue(value, payload, 1);
     }
@@ -1057,28 +1061,6 @@ llvm::Value *Emitter::emitBinary(const Expr &e) {
 
 llvm::Value *Emitter::emitUnary(const Expr &e) {
   llvm::Value *v = emitExpr(e.childAt(0));
-  if (e.text == "?") {
-    const Ty &source = e.childAt(0).ty;
-    if (source.kind == Ty::Result && source.resultRep() == Ty::SAME) return v;
-    llvm::Function *fn = builder_.GetInsertBlock()->getParent();
-    llvm::BasicBlock *success = llvm::BasicBlock::Create(ctx_, nextLabel("try.ok"), fn);
-    llvm::BasicBlock *failure = llvm::BasicBlock::Create(ctx_, nextLabel("try.fail"), fn);
-    llvm::Value *tag = builder_.CreateExtractValue(v, 0, "try.tag");
-    builder_.CreateCondBr(builder_.CreateICmpNE(tag, llvm::ConstantInt::get(i8_, 0)), success, failure);
-    builder_.SetInsertPoint(failure);
-    llvm::Value *out = llvm::Constant::getNullValue(llvmType(returnType_));
-    if (source.kind == Ty::Result) {
-      llvm::Value *error = builder_.CreateExtractValue(v, 1, "try.error");
-      if (returnType_.resultRep() == Ty::SAME) out = slotValue(error, *returnType_.err, *returnType_.err);
-      else out = builder_.CreateInsertValue(out, error, 1);
-    }
-    releaseScopes(0);  // early return leaves every scope of this function
-    builder_.CreateRet(out);
-    builder_.SetInsertPoint(success);
-    if (e.ty.isUnit()) return nullptr;
-    llvm::Value *payload = builder_.CreateExtractValue(v, 1, "try.value");
-    return source.kind == Ty::Option ? payload : slotValue(payload, *source.ok, *source.ok);
-  }
   // 不加 nsw:`Int` 的溢出语义是 wrapping(见上面二元算术的注释)。
   // `nsw` 会把溢出变成 poison/UB,`-INT64_MIN` 在 -O2 下可能被折叠成任意值。
   if (e.text == "-") return builder_.CreateNeg(v, "neg");
@@ -1126,7 +1108,7 @@ llvm::Value *Emitter::emitList(const Expr &e) {
     llvm::Value *ptr = buffer;
     for (size_t i = 0; i < n; ++i) {
       llvm::Value *raw = emitExpr(e.childAt(i));
-      llvm::Value *item = elem.kind == Ty::List ? ownList(raw, elem) : ownText(raw, elem);
+      llvm::Value *item = ownValue(raw, elem);
       llvm::Value *at = builder_.CreateGEP(
           elemTy, ptr, llvm::ConstantInt::get(i64_, i), "list.at");
       builder_.CreateStore(item, at);
@@ -1210,7 +1192,11 @@ llvm::Value *Emitter::emitMatch(const Expr &e) {
   // 最后 phi 归一 —— 和 `when` 是同一套形状,只是条件换成编号。
   const Ty subjTy = e.childAt(0).ty;
   const bool option = subjTy.kind == Ty::Option;
-  const EnumLayout *layout = option ? nullptr : &layoutOf(subjTy.enumName);
+  // `Result` 的布局是 `{ i8 tag, 值槽 }`,tag 1 = Ok、0 = Err(见 emitCtor)。
+  // 和 Option 一样没有 EnumLayout,所以分支编号和字段类型在这里直接给。
+  const bool isResult = subjTy.kind == Ty::Result;
+  const bool builtin = option || isResult;
+  const EnumLayout *layout = builtin ? nullptr : &layoutOf(subjTy.enumName);
   llvm::Value *subject = emitExpr(e.childAt(0));
   llvm::Value *tag = builder_.CreateExtractValue(subject, 0, "tag");
   // 带字段的值要能读字段,所以放一份到栈槽里,再按字段下标取。
@@ -1230,14 +1216,17 @@ llvm::Value *Emitter::emitMatch(const Expr &e) {
     if (arm.isOtherwise) {
       otherwise = bb;
     } else {
-      cases.push_back({bb, option ? (arm.variant == "Some" ? 1 : 0) : static_cast<int>(layout->tags.at(arm.variant))});
+      const int tagValue = option ? (arm.variant == "Some" ? 1 : 0)
+          : isResult ? (arm.variant == "Ok" ? 1 : 0)
+          : static_cast<int>(layout->tags.at(arm.variant));
+      cases.push_back({bb, tagValue});
     }
   }
   llvm::BasicBlock *miss = otherwise != nullptr
                               ? otherwise
                               : llvm::BasicBlock::Create(ctx_, nextLabel("match.miss"), fn);
   llvm::SwitchInst *sw = builder_.CreateSwitch(tag, miss, cases.size());
-  for (const auto &c : cases) sw->addCase(llvm::cast<llvm::ConstantInt>(llvm::ConstantInt::get(option ? i8_ : i64_, c.second)), c.first);
+  for (const auto &c : cases) sw->addCase(llvm::cast<llvm::ConstantInt>(llvm::ConstantInt::get(builtin ? i8_ : i64_, c.second)), c.first);
   if (otherwise == nullptr) {
     builder_.SetInsertPoint(miss);
     builder_.CreateUnreachable();
@@ -1250,12 +1239,18 @@ llvm::Value *Emitter::emitMatch(const Expr &e) {
     builder_.SetInsertPoint(arms[i]);
     if (!arm.isOtherwise) {
       // 先把要用的字段读出来,再绑定名字 —— 体里那些名字是值,不是栈槽。
-      const std::vector<Ty> fields = option ? (arm.variant == "Some" ? std::vector<Ty>{*subjTy.element} : std::vector<Ty>{}) : layout->fields.at(arm.variant);
+      const std::vector<Ty> fields = option ? (arm.variant == "Some" ? std::vector<Ty>{*subjTy.element} : std::vector<Ty>{})
+          : isResult ? std::vector<Ty>{arm.variant == "Ok" ? *subjTy.ok : *subjTy.err}
+          : layout->fields.at(arm.variant);
       llvm::Value *payload = builder_.CreateLoad(llvmType(subjTy), subjSlot, "match.v");
       llvm::Value *pl = builder_.CreateExtractValue(payload, 1, "match.payload");
       for (size_t f = 0; f < arm.binders.size() && f < fields.size(); ++f) {
         if (arm.binders[f] == "_") continue;
-        llvm::Value *fv = option ? pl : builder_.CreateExtractValue(pl, layout->indices.at(arm.variant).at(f), "field");
+        // Result 的两支共用一个值槽(i64),取出来要按这一支的类型还原:
+        // Bool 缩回 i1,无字段枚举补回 `{ 编号, 零负载 }` —— 和 `emitCtor` 存进去时互逆。
+        llvm::Value *fv = option ? pl
+            : isResult ? slotValue(pl, fields[f], fields[f])
+            : builder_.CreateExtractValue(pl, layout->indices.at(arm.variant).at(f), "field");
         if (fields[f].isUnit()) continue;
         llvm::Value *slot = createEntryAlloca(llvmType(fields[f]), arm.binders[f]);
         builder_.CreateStore(fv, slot);
@@ -1288,7 +1283,9 @@ llvm::Value *Emitter::emitClosure(const Expr &e) {
   for (size_t i = 0; i < e.captures.size(); ++i) {
     // 捕获可写名字时,捕获的是**执行到那一刻**的值(重新读一次栈槽),
     // 而不是声明处的初值。env 持有自己的一份引用,原名字之后被重新赋值也不会悬垂。
-    capturedValues.push_back(ownText(emitIdentValue(makeIdent(e.captures[i], e.line)), e.captureTypes[i]));
+    // `ownValue` 而不是 `ownText`:被捕获的列表缓冲和集合句柄同样要各占一份计数,
+    // 否则造闭包的函数一退出(或者原名字被重新赋值),环境里就只剩一个野句柄。
+    capturedValues.push_back(ownValue(emitIdentValue(makeIdent(e.captures[i], e.line)), e.captureTypes[i]));
   }
 
   llvm::Type *envTy = nullptr;
@@ -1297,7 +1294,9 @@ llvm::Value *Emitter::emitClosure(const Expr &e) {
     std::vector<llvm::Type *> parts;
     for (llvm::Type *t : captureTys) parts.push_back(t);
     envTy = llvm::StructType::get(ctx_, parts);
-    env = createEntryAlloca(envTy, "closure.env");
+    // 堆上分配,不是 alloca:`fn mk(n) → |k| → n + k` 返回之后,调用方还要读这块环境。
+    env = builder_.CreateCall(mod_.getFunction("thesis_env_new"),
+                              {llvm::ConstantExpr::getSizeOf(envTy)}, "closure.env");
     for (size_t i = 0; i < capturedValues.size(); ++i) {
       llvm::Value *at = builder_.CreateStructGEP(envTy, env, static_cast<unsigned>(i),
                                                  e.captures[i] + ".slot");
@@ -1468,7 +1467,7 @@ llvm::Value *Emitter::emitCall(const Expr &e) {
     llvm::Value *slot = llvm::Constant::getNullValue(slotType(enumNode.text));
     slot = builder_.CreateInsertValue(slot, llvm::ConstantInt::get(i64_, tag->second), 0);
     for (size_t i = 0; i < fields.size(); ++i) {
-      auto *value = ownText(emitExpr(e.argAt(i)), fields[i]);
+      auto *value = ownValue(emitExpr(e.argAt(i)), fields[i]);
       if (fields[i].isUnit()) value = llvm::ConstantInt::get(i8_, 0);
       slot = builder_.CreateInsertValue(slot, value, layout.indices.at(callee.text).at(i), "variant.field");
     }
@@ -1659,7 +1658,7 @@ llvm::Value *Emitter::emitIterator(const Expr &e, const std::string &name) {
       // R2: 拷进新缓冲区的元素各持一份 —— 两个缓冲区会各自独立释放。
       // Text 直接 retain 字符串,List 要拆出内层的 `data` 再加一。
       llvm::Value *elem = builder_.CreateLoad(itemTy, srcAt);
-      elem = element.kind == Ty::List ? ownList(elem, element) : ownText(elem, element);
+      elem = ownValue(elem, element);
       builder_.CreateStore(elem, dstAt);
       // 自增必须在 `CreateBr` **之前**算好:IRBuilder 把新指令插在当前指令后面,
       // 先发 br 再发 add 就会把 add 放到终结指令后面 —— 那个块的 br 不再是指令列的
@@ -1784,8 +1783,7 @@ llvm::Value *Emitter::emitBuiltin(const Expr &e, const std::string &name) {
     const Ty elem = (ty.element != nullptr && !ty.elementUnknown) ? *ty.element : e.argAt(1).ty;
     llvm::Type *elemTy = llvmType(elem);
     llvm::Value *list = emitExpr(e.argAt(0));
-    llvm::Value *item = elem.kind == Ty::List ? ownList(emitExpr(e.argAt(1)), elem)
-                                              : ownText(emitExpr(e.argAt(1)), elem);
+    llvm::Value *item = ownValue(emitExpr(e.argAt(1)), elem);
     llvm::Value *count = builder_.CreateExtractValue(list, 0, "list.len");
     llvm::Value *data = builder_.CreateExtractValue(list, 1, "list.data");
     llvm::Value *newCount = builder_.CreateAdd(count, llvm::ConstantInt::get(i64_, 1), "list.n");
@@ -1817,7 +1815,7 @@ llvm::Value *Emitter::emitBuiltin(const Expr &e, const std::string &name) {
       // 独立的堆对象,会各自调 `thesis_list_release`。按位拷贝而不加一的话,
       // 同一份 Text / 内层列表会被降两次计数,变成双重释放。
       llvm::Value *moved = builder_.CreateLoad(elemTy, src);
-      moved = elem.kind == Ty::List ? ownList(moved, elem) : ownText(moved, elem);
+      moved = ownValue(moved, elem);
       builder_.CreateStore(moved, dst);
       builder_.CreateStore(builder_.CreateAdd(iv, llvm::ConstantInt::get(i64_, 1)), i);
       builder_.CreateBr(cond);
@@ -2025,7 +2023,7 @@ void Emitter::emitWhile(const Expr &e) {
   builder_.CreateBr(cond);
   builder_.SetInsertPoint(cond);
   llvm::Value *test = emitExpr(e.childAt(0));
-  // Short-circuit and propagation expressions leave the builder at their CFG exit.
+  // Short-circuit expressions leave the builder at their CFG exit.
   builder_.CreateCondBr(test, body, after);
 
   pushScope();

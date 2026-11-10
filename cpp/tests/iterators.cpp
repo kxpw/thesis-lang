@@ -245,14 +245,14 @@ pub fn remaining<T>(it: Iterator<T>) -> List<T>
 )THS";
     if (!module.good()) return 2;
   }
-  test("module alias Iterator and Result propagation", R"THS(import helpers as h
+  test("module alias Iterator and nested Option", R"THS(import helpers as h
 enum Fault
   Bad
 fn checked() -> Option<Int>
-  intent "Propagate Option from an imported snapshot"
+  intent "Read an Option from an imported snapshot"
   let xs = h.remaining(h.snapshot([Some(8)]))
   let it = iter(xs)
-  otherwise → Some(read(next(it))?)
+  otherwise → read(next(it))
 fn read(x: Option<Option<Int>>) -> Option<Int>
   intent "Read a nested optional iterator value"
   otherwise → match x

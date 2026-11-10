@@ -55,11 +55,18 @@ struct Unit {
 };
 
 std::unique_ptr<Unit> buildModule(Compiled &compiled, const std::vector<const Expr *> &calls) {
-  Typed typed = inferTypes(compiled.program);
-  auto unit = std::make_unique<Unit>();
-  unit->mod = std::make_unique<llvm::Module>("thesis", unit->ctx);
-  emitProgram(compiled.program, typed, calls, *unit->mod);
-  return unit;
+  try {
+    // 穷尽性检查常开:`check`、`test`、`run`、`build` 拒绝的是同一批程序。
+    Typed typed = inferTypes(compiled.program, /*requireExhaustive=*/true);
+    auto unit = std::make_unique<Unit>();
+    unit->mod = std::make_unique<llvm::Module>("thesis", unit->ctx);
+    emitProgram(compiled.program, typed, calls, *unit->mod);
+    return unit;
+  } catch (ThesisError &e) {
+    // 有几处诊断(泛型实例化)抛的时候手里没有文件名;至少说清是哪一份文件。
+    if (e.file == "<input>") e.file = compiled.file;
+    throw;
+  }
 }
 
 std::string trimmed(const std::string &s) {
@@ -203,6 +210,11 @@ class BuildDirGuard {
 };
 
 }  // namespace
+
+void checkBackend(Compiled &compiled, const std::vector<const Expr *> &calls) {
+  std::unique_ptr<Unit> unit = buildModule(compiled, calls);
+  verifyIR(*unit->mod);
+}
 
 std::string compileIR(Compiled &compiled) {
   static const std::vector<const Expr *> noCalls;

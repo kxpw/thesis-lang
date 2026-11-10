@@ -437,15 +437,15 @@ fn value() -> Text
   example value() => "safe!"
   otherwise → list_get(collect(pipeline(41)), 0, "bad")
 )THS", "value() => \"safe!\"");
-  test("trait Option propagation in iterator callback", R"THS(trait Successor
+  test("trait Option in iterator callback", R"THS(trait Successor
   fn successor(self: Self) -> Option<Int>
 impl Successor for Int
   fn successor(self: Int) -> Option<Int>
     intent "Return an optional successor"
     otherwise → Some(self + 1)
 fn optional<T: Successor>(x: T) -> Option<Int>
-  intent "Preserve Option propagation in a constrained generic"
-  otherwise → Some(Successor.successor(x)?)
+  intent "Hand back the Option of a constrained generic"
+  otherwise → Successor.successor(x)
 fn value() -> Option<Int>
   intent "Read nested Option from next after a callback"
   example value() => Some(42)

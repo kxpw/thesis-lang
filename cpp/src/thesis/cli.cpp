@@ -158,6 +158,9 @@ Compiled load(const fs::path &target) {
 
 /* ---------- check ---------- */
 
+/// 定义在 `collectExamples` 后面:它要先收集每条 example 的调用。
+void checkProgram(Compiled &compiled);
+
 int cmdCheck(const std::vector<std::string> &targets, const Style &st, std::ostream &out,
              ErrorFormat format) {
   size_t ok = 0;
@@ -166,11 +169,11 @@ int cmdCheck(const std::vector<std::string> &targets, const Style &st, std::ostr
 
   for (const fs::path &file : filesFor(targets)) {
     Compiled compiled = load(file);
-    // 类型推断也跑一遍:纯语义检查(比如 Result 的两支都有出路)只有在这一步
-    // 才能做 —— 它需要信封上的签名,而规则检查那时还没有类型信息。
-    // `check` 承诺的是「能编译的语义是过的」,所以这里和发射走同一条路径。
+    // 推断、发射、校验都跑一遍,只是不出码不链接。`check` 承诺的是「这份程序
+    // 能编译」,所以它走的必须是 `test` 那条路径的全部前半段 —— 包括每条 example
+    // 的调用:期望值打印不出来之类的问题只有发了驱动才会暴露。
     try {
-      inferTypes(compiled.program, /*requireExhaustive=*/true);
+      checkProgram(compiled);
     } catch (ThesisError &e) {
       failed += 1;
       std::cerr << render(e, format) << "\n";
@@ -234,6 +237,15 @@ std::vector<ExampleCase> collectExamples(const Compiled &compiled, const Variant
   return out;
 }
 
+void checkProgram(Compiled &compiled) {
+  Variants variants = Variants::fromProgram(compiled.program);
+  std::vector<ExampleCase> cases = collectExamples(compiled, variants);
+  std::vector<const Expr *> calls;
+  calls.reserve(cases.size());
+  for (const ExampleCase &c : cases) calls.push_back(c.call);
+  checkBackend(compiled, calls);
+}
+
 /// 跑 example 的方式：**整个文件编译成一个原生程序，一次跑完**。
 ///
 /// 编译器没有「逐条求值」这回事，所以做法是：
@@ -255,7 +267,20 @@ int cmdTest(const std::vector<std::string> &targets, const Style &st, std::ostre
     Compiled compiled = load(file);
     Variants variants = Variants::fromProgram(compiled.program);
     std::vector<ExampleCase> cases = collectExamples(compiled, variants);
-    if (cases.empty()) continue;
+    if (cases.empty()) {
+      // 没有 example 也要能编译:`check` 拒绝的程序,`test` 不能因为「没东西可跑」
+      // 就悄悄放过去(ROADMAP.md 阶段 0 第 3 项)。
+      try {
+        checkProgram(compiled);
+      } catch (ThesisError &e) {
+        failed += 1;
+        out << st.bold(label(file)) << "\n";
+        out << "      " << st.red("错误") << " " << e.message << "\n";
+        if (!e.hint.empty()) out << "      " << st.dim(e.hint) << "\n";
+        out << "\n";
+      }
+      continue;
+    }
 
     out << st.bold(label(file)) << "\n";
 
@@ -580,7 +605,10 @@ int mainCli(const std::vector<std::string> &argv) {
   std::ostream &out = std::cout;
   ErrorFormat format = ErrorFormat::Human;
   try {
-    int code = runCli(stripFlags(argv, format), out, format, argv.empty() ? "" : argv[0]);
+    // 先摘选项再调用:实参的求值顺序没有规定,写在同一个调用里时 MSVC 会先把
+    // `format` 按值拷走(还是 Human),`check` 逐文件报错就永远不认 --error-format。
+    const std::vector<std::string> rest = stripFlags(argv, format);
+    int code = runCli(rest, out, format, argv.empty() ? "" : argv[0]);
     out.flush();
     stdoutText().flush();
     return code;

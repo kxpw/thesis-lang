@@ -415,7 +415,7 @@ thesis 因为静态类型可以在**编译期**算出「哪些类型可能成环
 2. **`Text`**（**已在工作区实现，未提交**）：`thesis_concat` 上加 `refs|size` 头，
    字面量发成 `refs == -1` 的永久块、不计；`release` 现在覆盖 `let` 重赋值、`let` 离开作用域
    （`releaseScopes`）、循环体每一轮结束（`while` / `for`）、`break`/`continue` 离开循环体、
-   `?` 早退（`emitTry` 失败路径先扫一遍 owned 槽）和函数返回。
+   和函数返回。（`?` 早退那条路径随 `?` 一起删除了，见 [ROADMAP.md](ROADMAP.md) §2.2。）
    跑全部 example，确认 `greet` 之类的输出逐字节不变。
 3. **列表缓冲**（**已在工作区实现，未提交**）：`thesis_list_allocate` 换 `thesis_list_new`/`thesis_list_release`
    （还有 `thesis_list_retain`；`thesis_list_new` 签名是 `(count, size, elemKind)`），
@@ -424,6 +424,9 @@ thesis 因为静态类型可以在**编译期**算出「哪些类型可能成环
    实现改成了 `refs|count|elemKind`：递归释放时每一层都要知道「这层有几个元素、元素是不是指针」，
    而嵌套列表的内层类型不在任何运行期值里。
 4. **闭包 env**：捕获值是值拷贝，env 里可能装着 `Text`——跟第 3 步同一套递归。**未做（env 本身仍在泄漏）**。
+   2026-11-11 起 env 改在堆上分配（`thesis_env_new`），捕获的 `Text` / 列表 / 集合句柄各占一份计数：
+   此前 env 是造闭包那个函数里的 `alloca`，闭包一返回就悬垂（[ROADMAP.md](ROADMAP.md) §6）。
+   现在是有界的泄漏而不是悬垂；env 的计数与释放仍是这一步剩下的工作。
    thunk（`thunkFor`）现在**建一个 owned 作用域**（与 `emitFunction` 一致），作为这套机制的前置铺垫；
    但闭包体只能是表达式、不能写 `let`，所以当前语言里没有能观察到「闭包体内 `let` 泄漏」的用例。
 5. **唯一所有者免计**：可用性分析，纯优化，可以随时回滚。**未做**。
