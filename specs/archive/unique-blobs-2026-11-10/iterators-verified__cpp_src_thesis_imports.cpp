@@ -1,0 +1,311 @@
+#include "thesis/imports.h"
+
+#include <algorithm>
+#include <fstream>
+#include <map>
+#include <set>
+#include <sstream>
+
+#include "thesis/collections.h"
+
+namespace thesis {
+namespace fs = std::filesystem;
+namespace {
+struct Symbol { std::string name; Decl::Kind kind; size_t module; };
+using Names = std::map<std::string, Symbol>;
+using Aliases = std::map<std::string, Names>;
+
+ThesisError error(DiagCode code, const std::string &message, size_t line,
+                  const std::string &file) {
+  return ThesisError(message).withCode(code).at(line, 1).withFile(file);
+}
+
+void bind(Names &names, const std::string &name, const Symbol &symbol, size_t line,
+          const std::string &file) {
+  auto it = names.find(name);
+  if (it != names.end() && it->second.module != symbol.module)
+    throw error(DiagCode::DuplicateName, "名字 " + name + " 重复定义", line, file);
+  names[name] = symbol;
+}
+
+bool builtin(const std::string &name) {
+  static const std::set<std::string> names = {"println", "Ok", "Err", "Some", "None", "none", "len",
+      "list_get", "list_append", "path_join", "path_name", "env_get",
+      "iter", "next", "map", "filter", "fold", "collect", "_iterator_next", "_iterator_collect"};
+  return names.count(name) || collectionBuiltin(name);
+}
+
+struct Resolver {
+  const Names &names;
+  const Aliases &aliases;
+  std::string file;
+
+  Symbol lookup(const std::string &name, size_t line, DiagCode code) const {
+    const size_t dot = name.find('.');
+    if (dot != std::string::npos) {
+      auto a = aliases.find(name.substr(0, dot));
+      if (a != aliases.end()) {
+        auto s = a->second.find(name.substr(dot + 1));
+        if (s != a->second.end()) return s->second;
+        throw error(DiagCode::ImportUnknownName, "模块没有导出的名字: " + name, line, file);
+      }
+    }
+    auto it = names.find(name);
+    if (it != names.end()) return it->second;
+    const std::string prefix = code == DiagCode::UnknownFunction ? "没有定义的函数 " :
+        code == DiagCode::UnknownTypeName ? "没有定义的类型名 " :
+        code == DiagCode::UnknownType ? "不认识的类型 " : "没有定义的名字 ";
+    throw error(code, prefix + name, line, file);
+  }
+
+  mutable std::set<std::string> typeParameters;
+  void type(TypeRef &t) const {
+    if (typeParameters.count(t.name)) {
+      if (!t.args.empty() || !t.ret.empty()) throw ThesisError("type parameter cannot take type arguments");
+      return;
+    }
+    static const std::set<std::string> builtins = {"Unit", "Int", "Bool", "Text",
+        "Path", "Result", "Option", "List", "Iterator", "Fn"};
+    if ((t.name == "List" || t.name == "Option" || t.name == "Iterator") && t.args.size() != 1)
+      throw ThesisError(t.name + " 需要一个类型参数");
+    if (t.name == "Result" && t.args.size() != 2) throw ThesisError("Result 需要两个类型参数");
+    if (t.name == "Fn" && t.ret.size() != 1) throw ThesisError("Fn 需要返回类型");
+    if (builtins.count(t.name) && t.name != "List" && t.name != "Option" && t.name != "Iterator" &&
+        t.name != "Result" && t.name != "Fn" && !t.args.empty())
+      throw ThesisError("primitive type has type arguments");
+    if (names.count(t.name) || (!builtins.count(t.name) && !Ty::isCollectionName(t.name))) {
+      Symbol s = lookup(t.name, t.line, DiagCode::UnknownType);
+      if (s.kind != Decl::Enum) throw error(DiagCode::UnknownType, "不认识的类型 " + t.name, t.line, file);
+      t.name = s.name;
+    }
+    for (auto &a : t.args) type(a);
+    for (auto &r : t.ret) type(r);
+  }
+
+  void expr(Expr &e, std::set<std::string> locals, bool callee = false) const {
+    for (auto &t : e.typeArgs) type(t);
+    if ((e.kind == ExprKind::Field || e.kind == ExprKind::Proj) &&
+        e.children[0].kind == ExprKind::Ident) {
+      const std::string base = e.children[0].text;
+      if (locals.count(base)) {
+        e.kind = ExprKind::Proj;
+        expr(e.children[0], locals);
+        return;
+      }
+      auto a = aliases.find(base);
+      if (a != aliases.end()) {
+        Symbol s = lookup(base + "." + e.text, e.line, DiagCode::ImportUnknownName);
+        e.sourceText = base + "." + e.text;
+        e.kind = ExprKind::Ident;
+        e.text = s.name;
+        e.children.clear();
+        return;
+      }
+      if (base == "Option" && !names.count(base)) return;
+      Symbol s = lookup(base, e.line, DiagCode::UnknownTypeName);
+      if (s.kind != Decl::Enum && s.kind != Decl::Const)
+        throw error(DiagCode::UnknownTypeName, "没有定义的类型名 " + base, e.line, file);
+      e.children[0].sourceText = base;
+      e.children[0].text = s.name;
+      e.kind = s.kind == Decl::Const ? ExprKind::Proj : ExprKind::Field;
+      return;
+    }
+    if (e.kind == ExprKind::Ident && (e.text == "None" || e.text == "none") &&
+        !locals.count(e.text) && !names.count(e.text)) return;
+    if (e.kind == ExprKind::Ident || e.kind == ExprKind::Assign) {
+      if (!locals.count(e.text) && !(callee && builtin(e.text) && !names.count(e.text))) {
+        Symbol s = lookup(e.text, e.line, callee ? DiagCode::UnknownFunction : DiagCode::UnknownName);
+        e.sourceText = e.text;
+        e.text = s.name;
+      }
+    }
+    if (e.kind == ExprKind::Closure) {
+      for (auto &p : e.closureParams) { type(p.ty); locals.insert(p.name); }
+    }
+    if (e.kind == ExprKind::Block) {
+      for (auto &c : e.children) {
+        expr(c, locals);
+        if (c.kind == ExprKind::Bind) locals.insert(c.text);
+      }
+      return;
+    }
+    if (e.kind == ExprKind::For) {
+      expr(e.children[0], locals);
+      expr(e.children[1], locals);
+      locals.insert(e.text);
+      expr(e.children[2], locals);
+      return;
+    }
+    if (e.kind == ExprKind::Match) {
+      expr(e.children[0], locals);
+      for (size_t i = 0; i < e.matchArms.size(); ++i) {
+        auto &arm = e.matchArms[i];
+        if (!arm.isOtherwise && !(arm.enumName == "Option" && !names.count(arm.enumName)))
+          arm.enumName = lookup(arm.enumName, arm.line, DiagCode::UnknownTypeName).name;
+        auto inner = locals;
+        inner.insert(arm.binders.begin(), arm.binders.end());
+        expr(e.children[i + 1], inner);
+      }
+      return;
+    }
+    for (size_t i = 0; i < e.children.size(); ++i) expr(e.children[i], locals, e.kind == ExprKind::Call && i == 0);
+    // m.E.V initially parses as Proj(Field(m,E),V); E resolves to a canonical Ident.
+    if (e.kind == ExprKind::Proj && e.children[0].kind == ExprKind::Ident &&
+        !e.children[0].sourceText.empty() &&
+        lookup(e.children[0].sourceText, e.line, DiagCode::UnknownTypeName).kind == Decl::Enum)
+      e.kind = ExprKind::Field;
+  }
+
+  void decl(Decl &d) const {
+    typeParameters.clear();
+    const auto &params = d.kind == Decl::Fn ? d.fn.typeParams : d.en.typeParams;
+    for (const auto &p : params) {
+      if (!typeParameters.insert(p.name).second) throw ThesisError("duplicate type parameter: " + p.name);
+    }
+    if (d.kind == Decl::Enum) {
+      for (auto &v : d.en.variants) for (auto &p : v.params) {
+        type(p.ty);
+        if (p.hasDefault) expr(p.defaultExpr, {});
+      }
+      return;
+    }
+    if (d.kind == Decl::Const) {
+      if (d.co.hasAnno) type(d.co.anno);
+      expr(d.co.value, {});
+      return;
+    }
+    auto &f = d.fn;
+    std::set<std::string> locals;
+    for (auto &p : f.params) { type(p.ty); locals.insert(p.name); }
+    if (f.hasRet) type(f.ret);
+    for (auto &p : f.params) if (p.hasDefault) expr(p.defaultExpr, locals);
+    for (auto &ex : f.examples) { expr(ex.call, locals); expr(ex.expected, locals); }
+    for (auto &s : f.prelude) {
+      if (s.hasAnno) type(s.anno);
+      expr(s.expr, locals);
+      if (s.isBinding()) locals.insert(s.name);
+    }
+    for (auto &c : f.clauses) { expr(c.cond, locals); expr(c.body, locals); }
+  }
+};
+
+struct Loader {
+  Program program;
+  std::vector<std::string> warnings;
+  std::map<fs::path, Names> loaded;
+  std::vector<fs::path> chain;
+  Names packages;
+  size_t nextId = 0;
+
+  Names expandImports(const fs::path &file, bool packageEntry = false, bool executableEntry = false) {
+    std::error_code ec;
+    const fs::path canon = fs::weakly_canonical(file, ec);
+    if (ec) throw ThesisError("无法解析导入路径: " + file.string());
+    auto cached = loaded.find(canon);
+    if (cached != loaded.end()) return cached->second;
+    if (chain.size() >= 64 || nextId >= 256)
+      throw ThesisError("模块导入超过限制（深度 64，模块数 256）");
+    const size_t moduleId = nextId++;
+    const std::string prefix = "$m" + std::to_string(moduleId) + "$";
+    chain.push_back(canon);
+    std::ifstream in(file, std::ios::binary);
+    if (!in) throw ThesisError("读不了文件:打开 " + file.string() + " 失败").withFile(file.generic_string());
+    std::ostringstream buf; buf << in.rdbuf();
+    Compiled self = compileFrontend(buf.str(), file.generic_string());
+    warnings.insert(warnings.end(), self.warnings.begin(), self.warnings.end());
+    const bool explicitExports = std::any_of(self.program.decls.begin(), self.program.decls.end(),
+        [](const Decl &d) { return d.isPublic; });
+    Names own, visible = packageEntry ? packages : Names{}, exports;
+    Aliases aliases;
+    for (auto &d : self.program.decls) {
+      if (d.kind == Decl::Import) continue;
+      const std::string name = d.name();
+      const bool exported = !explicitExports || d.isPublic;
+      // ponytail: keep package-entry exports' legacy LLVM names; local imports use canonical IDs.
+      const Symbol s{packageEntry && exported ? name : prefix + name, d.kind, moduleId};
+      bind(visible, name, s, d.line(), file.string());
+      own.emplace(name, s);
+      if (executableEntry && d.kind == Decl::Fn && name == "main") program.entryFunction = s.name;
+      if (exported) exports.emplace(name, s);
+    }
+    for (const auto &d : self.program.decls) {
+      if (d.kind != Decl::Import) continue;
+      const auto &im = d.im;
+      const fs::path importPath(im.path);
+      if (importPath.has_root_path() || im.path.find(':') != std::string::npos ||
+          std::any_of(importPath.begin(), importPath.end(), [](const fs::path &p) { return p == ".."; }))
+        throw ThesisError("导入路径越界: " + im.path).at(im.line, 1).withFile(file.string());
+      const fs::path target = file.parent_path() / (im.path + ".ths");
+      if (!fs::exists(target))
+        throw error(DiagCode::ImportNotFound, "导入的模块不存在:" + im.path, im.line, file.string())
+            .withHint("`import build` 读的是同目录的 build.ths");
+      const fs::path tcanon = fs::weakly_canonical(target, ec);
+      if (ec) throw ThesisError("无法解析导入路径: " + target.string());
+      const fs::path relative = tcanon.lexically_relative(canon.parent_path());
+      if (relative.empty() || relative.has_root_path() || relative.begin()->string() == "..")
+        throw ThesisError("导入路径越界: " + im.path).at(im.line, 1).withFile(file.string());
+      if (std::find(chain.begin(), chain.end(), tcanon) != chain.end())
+        throw error(DiagCode::ImportCycle, "模块循环导入:" + im.path, im.line, file.string())
+            .withHint("把两边共用的部分抽到第三个模块里，让它们都导入它");
+      Names sub = expandImports(target), selected;
+      if (im.names.empty()) selected = sub;
+      for (const auto &name : im.names) {
+        auto it = sub.find(name);
+        if (it == sub.end())
+          throw error(DiagCode::ImportUnknownName, "导入的名字不存在:" + name, im.line, file.string())
+              .withHint(im.path + ".ths 里没有声明 " + name);
+        selected.emplace(*it);
+      }
+      if (!im.alias.empty()) {
+        if (visible.count(im.alias) || !aliases.emplace(im.alias, selected).second)
+          throw error(DiagCode::DuplicateName, "名字 " + im.alias + " 重复定义", im.line, file.string());
+      } else {
+        for (const auto &s : selected) {
+          if (aliases.count(s.first))
+            throw error(DiagCode::DuplicateName, "名字 " + s.first + " 重复定义", im.line, file.string());
+          bind(visible, s.first, s.second, im.line, file.string());
+          // Legacy modules retain their transitive, unqualified exports.
+          if (!explicitExports) bind(exports, s.first, s.second, im.line, file.string());
+        }
+      }
+    }
+    Resolver resolver{visible, aliases, file.string()};
+    for (auto &d : self.program.decls) {
+      if (d.kind == Decl::Import) continue;
+      const auto s = own.at(d.name());
+      const auto identity = canon.generic_string() + "#" + d.name();
+      if (d.kind == Decl::Fn) d.fn.canonicalIdentity = identity;
+      if (d.kind == Decl::Enum) d.en.canonicalIdentity = identity;
+      resolver.decl(d);
+      if (d.kind == Decl::Fn) { d.fn.sourceName = d.fn.name; d.fn.name = s.name; }
+      else if (d.kind == Decl::Enum) d.en.name = s.name;
+      else d.co.name = s.name;
+      program.decls.push_back(std::move(d));
+    }
+    chain.pop_back();
+    loaded.emplace(canon, exports);
+    return exports;
+  }
+};
+}  // namespace
+
+Compiled loadImports(const std::vector<fs::path> &entries, const fs::path &entry) {
+  Loader loader;
+  for (const auto &file : entries) {
+    Names exports = loader.expandImports(file, true, file == entry);
+    for (const auto &s : exports) bind(loader.packages, s.first, s.second, 1, file.string());
+  }
+  Compiled result;
+  result.file = entry.string();
+  result.program = std::move(loader.program);
+  result.program.file = result.file;
+  result.warnings = std::move(loader.warnings);
+  std::ifstream in(entry, std::ios::binary);
+  if (!in) throw ThesisError("读不了文件:打开 " + entry.string() + " 失败").withFile(result.file);
+  std::ostringstream buf; buf << in.rdbuf();
+  Compiled own = compileFrontend(buf.str(), result.file);
+  result.lines = std::move(own.lines);
+  result.tokens = std::move(own.tokens);
+  return result;
+}
+}  // namespace thesis
