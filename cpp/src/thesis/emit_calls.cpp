@@ -70,15 +70,21 @@ llvm::Value *Emitter::emitCallRaw(const Expr &e) {
     if (fields.size() != e.argCount()) bug("枚举构造器字段数与声明不一致");
     llvm::Value *slot = llvm::Constant::getNullValue(slotType(enumNode.text));
     slot = builder_.CreateInsertValue(slot, llvm::ConstantInt::get(i64_, tag->second), 0);
-    for (size_t i = 0; i < fields.size(); ++i) {
-      auto *value = take(emitArgument(e.argAt(i)));
-      if (fields[i].isUnit()) value = llvm::ConstantInt::get(i8_, 0);
-      slot = builder_.CreateInsertValue(slot, value, layout.indices.at(callee.text).at(i), "variant.field");
-    }
     llvm::Value *out = llvm::Constant::getNullValue(layout.type);
     out = builder_.CreateInsertValue(out, llvm::ConstantInt::get(i64_, tag->second), 0, "variant.tag");
     out = builder_.CreateInsertValue(out, slot, 1, "variant.payload");
-    return out;
+    // Keep a fully typed parent root while subsequent field expressions execute.
+    auto result = trackOwned(out, e.ty);
+    for (size_t i = 0; i < fields.size(); ++i) {
+      auto argument = emitArgument(e.argAt(i));
+      llvm::Value *value = boxedField(enumNode.text, callee.text, i) ? boxValue(argument) : take(argument);
+      if (fields[i].isUnit()) value = llvm::ConstantInt::get(i8_, 0);
+      slot = builder_.CreateInsertValue(slot, value, layout.indices.at(callee.text).at(i), "variant.field");
+      out = builder_.CreateInsertValue(out, slot, 1, "variant.payload");
+      if (result.root) builder_.CreateStore(out, roots_.at(result.root).slot);
+    }
+    result.ir = out;
+    return publish(result);
   }
   if (callee.kind == ExprKind::Ident) {
     const std::string &name = callee.text;

@@ -172,9 +172,8 @@ llvm::Function *Emitter::equalityFor(const Ty &type) {
         out.SetInsertPoint(arm);
         for (size_t i = 0; i < variant.second.size(); ++i) {
           if (variant.second[i].isUnit()) continue;
-          const unsigned lane = layout.indices.at(variant.first).at(i);
-          auto *a = out.CreateExtractValue(out.CreateExtractValue(left, 1), lane);
-          auto *b = out.CreateExtractValue(out.CreateExtractValue(right, 1), lane);
+          auto *a = fieldValue(out, left, type.enumName, variant.first, i);
+          auto *b = fieldValue(out, right, type.enumName, variant.first, i);
           auto *next = llvm::BasicBlock::Create(ctx_, "field.next", function);
           out.CreateCondBr(compare(variant.second[i], a, b), next, no);
           out.SetInsertPoint(next);

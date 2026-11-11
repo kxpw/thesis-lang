@@ -67,9 +67,14 @@ llvm::Function *Emitter::valueVisitFor(const Ty &type) {
       auto *arm = llvm::BasicBlock::Create(ctx_, "variant", function);
       select->addCase(llvm::cast<llvm::ConstantInt>(llvm::ConstantInt::get(i64_, layout.tags.at(variant.first))), arm);
       out.SetInsertPoint(arm);
-      for (size_t i = 0; i < variant.second.size(); ++i)
-        if (needsRc(variant.second[i])) child(variant.second[i],
-            out.CreateStructGEP(slotType(type.enumName), payload, layout.indices.at(variant.first).at(i)));
+      for (size_t i = 0; i < variant.second.size(); ++i) {
+        auto *slot = out.CreateStructGEP(slotType(type.enumName), payload, layout.indices.at(variant.first).at(i));
+        if (boxedField(type.enumName, variant.first, i)) {
+          // The heap core visits the Box payload later through its own queue.
+          // Visiting its contents here would recurse and count the same edges twice.
+          edge(out.CreateLoad(ptr_, slot));
+        } else if (needsRc(variant.second[i])) child(variant.second[i], slot);
+      }
       out.CreateBr(done);
     }
     out.SetInsertPoint(done);

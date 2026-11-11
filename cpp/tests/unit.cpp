@@ -1426,6 +1426,173 @@ void record_projection_rejects_multiple_variants_and_missing_fields() {
   REQUIRE(std::string(codeExplain(DiagCode::ProjNotStruct)).find("恰好一个变体") != std::string::npos);
 }
 
+std::set<size_t> boxedFieldIndices(const Typed &typed, const std::string &name,
+                                   const std::string &variant) {
+  const auto found = typed.boxedFields.find({name, variant});
+  return found == typed.boxedFields.end() ? std::set<size_t>{} : found->second;
+}
+
+void recursive_enums_box_only_cyclic_inline_fields() {
+  g_case = "types: recursive_enums_box_only_cyclic_inline_fields";
+  Program prog = p(R"ths(enum Expr
+  Num(value: Int)
+  Add(left: Expr, right: Expr)
+  Neg(inner: Expr)
+fn eval(e: Expr) -> Int
+  intent "Evaluate a finite recursive expression."
+  example eval(Expr.Add(Expr.Num(1), Expr.Neg(Expr.Num(2)))) => -1
+  otherwise → match e
+    Expr.Num(value) → value
+    Expr.Add(left, right) → eval(left) + eval(right)
+    Expr.Neg(inner) → 0 - eval(inner)
+fn same(a: Expr, b: Expr) -> Bool
+  intent "Recursion alone does not prevent structural equality."
+  otherwise → a == b
+)ths");
+  const Typed first = inferTypes(prog, true);
+  REQUIRE_EQ(first.recursiveEnums, (std::set<std::string>{"Expr"}));
+  REQUIRE_EQ(boxedFieldIndices(first, "Expr", "Add"), (std::set<size_t>{0, 1}));
+  REQUIRE_EQ(boxedFieldIndices(first, "Expr", "Neg"), (std::set<size_t>{0}));
+  REQUIRE(boxedFieldIndices(first, "Expr", "Num").empty());
+  const Typed second = inferTypes(prog, true);
+  REQUIRE_EQ(first.recursiveEnums, second.recursiveEnums);
+  REQUIRE_EQ(first.boxedFields, second.boxedFields);
+}
+
+void mutual_recursion_shares_a_finite_constructor_base() {
+  g_case = "types: mutual_recursion_shares_a_finite_constructor_base";
+  Program prog = p(R"ths(enum A
+  End(value: Int)
+  Forward(value: B)
+enum B
+  Back(value: A)
+)ths");
+  const Typed typed = inferTypes(prog);
+  REQUIRE_EQ(typed.recursiveEnums, (std::set<std::string>{"A", "B"}));
+  REQUIRE_EQ(boxedFieldIndices(typed, "A", "Forward"), (std::set<size_t>{0}));
+  REQUIRE_EQ(boxedFieldIndices(typed, "B", "Back"), (std::set<size_t>{0}));
+  REQUIRE(boxedFieldIndices(typed, "A", "End").empty());
+  // Declaration order must not confuse an acyclic forward dependency with recursion.
+  Program forward = p("enum First\n  Value(value: Last)\nenum Last\n  End\n");
+  const auto plain = inferTypes(forward);
+  REQUIRE(plain.recursiveEnums.empty());
+  REQUIRE(plain.boxedFields.empty());
+}
+
+void recursive_container_bases_and_function_signatures() {
+  g_case = "types: recursive_container_bases_and_function_signatures";
+  Program prog = p(R"ths(enum Stop
+  End
+enum Optional
+  Link(next: Option<Optional>)
+enum ResultNode
+  Wrap(next: Result<ResultNode, Stop>)
+enum Listed
+  Node(children: List<Listed>)
+enum Mapped
+  Node(children: Map<Text, Mapped>)
+enum Selected
+  Node(children: Set<Selected>)
+enum Function
+  Value(callback: Fn<Int> -> Function)
+)ths");
+  const auto typed = inferTypes(prog);
+  REQUIRE_EQ(typed.recursiveEnums,
+      (std::set<std::string>{"Optional", "ResultNode", "Listed", "Mapped", "Selected"}));
+  REQUIRE_EQ(boxedFieldIndices(typed, "Optional", "Link"), (std::set<size_t>{0}));
+  REQUIRE_EQ(boxedFieldIndices(typed, "ResultNode", "Wrap"), (std::set<size_t>{0}));
+  for (const auto &name : {"Listed", "Mapped", "Selected"})
+    REQUIRE(boxedFieldIndices(typed, name, "Node").empty());
+  REQUIRE(!typed.recursiveEnums.count("Function"));
+  REQUIRE(boxedFieldIndices(typed, "Function", "Value").empty());
+}
+
+void recursive_generic_instances_complete_the_final_metadata() {
+  g_case = "types: recursive_generic_instances_complete_the_final_metadata";
+  Program prog = p(R"ths(enum GenericLink<T>
+  Empty
+  Item(value: T, next: GenericLink<T>)
+fn late_instance() -> Bool
+  intent "Instantiate Int only while checking the function body."
+  let item = GenericLink::<Int>.Item(7, GenericLink::<Int>.Empty)
+  otherwise → item == GenericLink::<Int>.Item(7, GenericLink::<Int>.Empty)
+fn text_instance(value: GenericLink<Text>) -> GenericLink<Text>
+  intent "Instantiate Text in the signature and contextualize a finite expected constructor."
+  example text_instance(GenericLink::<Text>.Item("x", GenericLink::<Text>.Empty)) => GenericLink::<Text>.Item("x", GenericLink::<Text>.Empty)
+  otherwise → value
+)ths");
+  const auto first = inferTypes(prog, true);
+  size_t concrete = 0;
+  for (const auto &decl : prog.decls) if (decl.kind == Decl::Enum && decl.en.genericOrigin == "GenericLink") {
+    ++concrete;
+    REQUIRE(first.recursiveEnums.count(decl.en.name));
+    REQUIRE_EQ(boxedFieldIndices(first, decl.en.name, "Item"), (std::set<size_t>{1}));
+    REQUIRE(boxedFieldIndices(first, decl.en.name, "Empty").empty());
+  }
+  REQUIRE_EQ(concrete, size_t(2));
+  REQUIRE_EQ(first.recursiveEnums.size(), size_t(2));
+  const auto second = inferTypes(prog, true);
+  REQUIRE_EQ(first.recursiveEnums, second.recursiveEnums);
+  REQUIRE_EQ(first.boxedFields, second.boxedFields);
+}
+
+void recursive_generic_wrappers_register_all_forward_shapes() {
+  g_case = "types: recursive_generic_wrappers_register_all_forward_shapes";
+  Program prog = p(R"ths(enum Wrapper<T>
+  Value(item: T)
+enum Node
+  End
+  Wrapped(value: Wrapper<Node>)
+)ths");
+  const auto typed = inferTypes(prog);
+  REQUIRE(typed.recursiveEnums.count("Node"));
+  REQUIRE_EQ(typed.recursiveEnums.size(), size_t(2));
+  REQUIRE_EQ(boxedFieldIndices(typed, "Node", "Wrapped"), (std::set<size_t>{0}));
+  size_t concrete = 0;
+  for (const auto &decl : prog.decls) if (decl.kind == Decl::Enum && decl.en.genericOrigin == "Wrapper") {
+    ++concrete;
+    REQUIRE(typed.recursiveEnums.count(decl.en.name));
+    REQUIRE_EQ(boxedFieldIndices(typed, decl.en.name, "Value"), (std::set<size_t>{0}));
+  }
+  REQUIRE_EQ(concrete, size_t(1));
+}
+
+void recursive_types_without_finite_bases_have_a_specific_diagnostic() {
+  g_case = "types: recursive_types_without_finite_bases_have_a_specific_diagnostic";
+  for (const auto &source : {
+      "enum Never\n  Again(next: Never)\n",
+      "enum Left\n  Again(next: Right)\nenum Right\n  Again(next: Left)\n",
+      "enum First\n  Pair(finite: Last, infinite: First)\nenum Last\n  End\n",
+      "enum Either\n  Wrap(next: Result<Either, Either>)\n",
+      "enum Wrapper<T>\n  Value(item: T)\nenum Never\n  Wrap(value: Wrapper<Never>)\n",
+      "enum Loop<T>\n  Again(next: Loop<T>)\nfn use(value: Loop<Int>) -> Int\n  intent \"Reject a concrete uninhabited specialization.\"\n  otherwise → 0\n"}) {
+    const auto error = captureError([&] { auto prog = p(source); inferTypes(prog); });
+    REQUIRE(error.threw);
+    REQUIRE_EQ(error.code, DiagCode::TypeHasNoBase);
+    REQUIRE(error.message.find("没有有限构造基底") != std::string::npos);
+  }
+  REQUIRE_EQ(std::string(codeId(DiagCode::TypeHasNoBase)), std::string("T0457"));
+  REQUIRE_EQ(codeFromId("T0457"), DiagCode::TypeHasNoBase);
+  REQUIRE(std::string(codeExplain(DiagCode::TypeHasNoBase)).find("None") != std::string::npos);
+}
+
+void recursive_type_support_keeps_comparability_and_resource_guards() {
+  g_case = "types: recursive_type_support_keeps_comparability_and_resource_guards";
+  const auto hidden = captureError([&] {
+    auto prog = p("enum Callback\n  End\n  Next(next: Callback)\n  Hidden(callback: Fn<Int> -> Int)\nfn same() -> Bool\n  intent \"All variants must remain comparable.\"\n  otherwise → Callback.End == Callback.End\n");
+    inferTypes(prog);
+  });
+  REQUIRE(hidden.threw);
+  REQUIRE_EQ(hidden.code, DiagCode::BinaryNotApplicable);
+  REQUIRE(hidden.message.find("Fn") != std::string::npos);
+  const auto growing = captureError([&] {
+    auto prog = p("enum Growing<T>\n  End\n  Next(next: Growing<List<T>>)\nfn use(value: Growing<Int>) -> Int\n  intent \"Infinitely changing specializations remain bounded.\"\n  otherwise → 0\n");
+    inferTypes(prog);
+  });
+  REQUIRE(growing.threw);
+  REQUIRE_EQ(growing.code, DiagCode::ResourceLimit);
+}
+
 /* ---------- v0.6:while / for / break / continue ---------- */
 
 void a_loop_is_a_statement_not_a_value() {
@@ -2077,6 +2244,13 @@ const Case kCases[] = {
     {"record_nested_and_container_fields_keep_context", record_nested_and_container_fields_keep_context},
     {"record_generic_fields_and_constant_expectations", record_generic_fields_and_constant_expectations},
     {"record_projection_rejects_multiple_variants_and_missing_fields", record_projection_rejects_multiple_variants_and_missing_fields},
+    {"recursive_enums_box_only_cyclic_inline_fields", recursive_enums_box_only_cyclic_inline_fields},
+    {"mutual_recursion_shares_a_finite_constructor_base", mutual_recursion_shares_a_finite_constructor_base},
+    {"recursive_container_bases_and_function_signatures", recursive_container_bases_and_function_signatures},
+    {"recursive_generic_instances_complete_the_final_metadata", recursive_generic_instances_complete_the_final_metadata},
+    {"recursive_generic_wrappers_register_all_forward_shapes", recursive_generic_wrappers_register_all_forward_shapes},
+    {"recursive_types_without_finite_bases_have_a_specific_diagnostic", recursive_types_without_finite_bases_have_a_specific_diagnostic},
+    {"recursive_type_support_keeps_comparability_and_resource_guards", recursive_type_support_keeps_comparability_and_resource_guards},
     {"a_loop_is_a_statement_not_a_value", a_loop_is_a_statement_not_a_value},
     {"a_while_body_is_a_block_child", a_while_body_is_a_block_child},
     {"a_for_carries_name_bounds_and_body", a_for_carries_name_bounds_and_body},

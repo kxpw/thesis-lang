@@ -47,15 +47,8 @@ void Impl::registerFn(size_t index) {
   fnSig[f.name] = std::move(sig);
 }
 void Impl::registerEnum(size_t index) {
-  const auto &e = program.decls[index].en;
-  enumNames[e.name] = index;
-  enumTypes[e.name] = Ty::variant(e.name, "");
-  for (const auto &v : e.variants) {
-    variants.intern(e.name, v.name);
-    VariantInfo info; info.hasFields = !v.params.empty();
-    for (const auto &p : v.params) { info.fields.push_back(resolve(p.ty)); info.fieldNames.push_back(p.name); }
-    variantInfo[{e.name, v.name}] = std::move(info);
-  }
+  registerEnumShape(*this, index);
+  analyzeRecursiveEnums(*this);
 }
 size_t Impl::instantiate(const std::string &name, const std::vector<TypeRef> &args, bool isEnum) {
   const auto index = (isEnum ? genericEnums : genericFns).at(name);

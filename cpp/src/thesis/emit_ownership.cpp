@@ -19,7 +19,8 @@ bool Emitter::needsRc(const Ty &type) const {
         auto found = enums_.find(t.enumName);
         if (found == enums_.end()) bug("missing ownership layout " + t.enumName);
         for (const auto &variant : found->second.fields)
-          for (const Ty &field : variant.second) if (check(field)) return true;
+          for (size_t i = 0; i < variant.second.size(); ++i)
+            if (boxedField(t.enumName, variant.first, i) || check(variant.second[i])) return true;
         active.erase(t.enumName);
         return false;
       }

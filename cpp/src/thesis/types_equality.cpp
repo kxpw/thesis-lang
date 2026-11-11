@@ -134,33 +134,6 @@ std::string incomparable(Impl &impl, const Ty &t, const std::string &path,
 
 }  // namespace
 
-void requireFiniteValue(Impl &impl, const Ty &type, size_t line) {
-  std::set<std::string> active, done;
-  std::function<void(const Ty &)> visit = [&](const Ty &t) {
-    if (isEnum(t)) {
-      if (done.count(t.enumName)) return;
-      if (!active.insert(t.enumName).second)
-        throw impl.err(DiagCode::RecursiveType,
-            "递归类型 " + t.enumName + " 尚不支持结构比较或 Map/Set 存储", line)
-            .withHint("枚举通过容器间接包含自己也属于递归类型；此功能需要递归类型支持");
-      for (const auto &entry : impl.variantInfo)
-        if (entry.first.first == t.enumName)
-          for (const auto &field : entry.second.fields) visit(field);
-      active.erase(t.enumName);
-      done.insert(t.enumName);
-    } else if ((t.kind == Ty::List || t.kind == Ty::Option) && t.element) {
-      visit(*t.element);
-    } else if (t.kind == Ty::Result) {
-      if (t.ok) visit(*t.ok);
-      if (t.err) visit(*t.err);
-    } else if (t.kind == Ty::Collection) {
-      for (const auto &field : t.fields) visit(field);
-    }
-    // Closure signatures are not owned value fields; closure equality is rejected separately.
-  };
-  visit(type);
-}
-
 void requireComparable(Impl &impl, const Ty &type, size_t line,
                        const std::string &path, bool allowUnknown) {
   requireFiniteValue(impl, type, line);

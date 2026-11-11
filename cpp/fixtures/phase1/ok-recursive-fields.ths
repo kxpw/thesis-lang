@@ -1,0 +1,56 @@
+enum ConstantTree
+  Num(value: Int)
+  Pair(left: ConstantTree, right: ConstantTree)
+
+const TREE: ConstantTree = ConstantTree.Pair(ConstantTree.Num(1), ConstantTree.Num(2))
+const TREE_COPY: ConstantTree = ConstantTree.Pair(ConstantTree.Num(1), ConstantTree.Num(2))
+const TREE_EQUAL = TREE == TREE_COPY
+const TREE_DIFFERENT = TREE != ConstantTree.Num(1)
+
+enum OptionalNode
+  Node(next: Option<OptionalNode>)
+
+const OPTIONAL: OptionalNode = OptionalNode.Node(Some(OptionalNode.Node(None)))
+const NEXT: Option<OptionalNode> = OPTIONAL.next
+const NEXT_EQUAL = NEXT == Some(OptionalNode.Node(None))
+
+enum FieldError
+  Bad(word: Text)
+
+enum ResultNode
+  Leaf(value: Int)
+  Wrap(value: Result<ResultNode, FieldError>)
+
+enum PointerLane
+  Text(word: Text)
+  Nested(value: PointerLane)
+
+const MIXED: PointerLane = PointerLane.Nested(PointerLane.Text("constant"))
+const MIXED_EQUAL = MIXED == PointerLane.Nested(PointerLane.Text("constant"))
+
+fn recursive_constants() -> Bool
+  intent "永久递归盒的构造、投影和常量相等与运行时语义一致。"
+  example recursive_constants() => true
+  otherwise → TREE_EQUAL and TREE_DIFFERENT and NEXT_EQUAL and MIXED_EQUAL
+
+fn optional_projection(value: OptionalNode) -> Option<OptionalNode>
+  intent "整个Option字段的物理盒仍以声明的语义类型投影。"
+  example optional_projection(OptionalNode.Node(Some(OptionalNode.Node(None)))) => Some(OptionalNode.Node(None))
+  otherwise → value.next
+
+fn temporary_projection() -> Option<OptionalNode>
+  intent "父临时值释放前，解盒字段获得独立拥有引用。"
+  example temporary_projection() => Some(OptionalNode.Node(None))
+  otherwise → OptionalNode.Node(Some(OptionalNode.Node(None))).next
+
+fn result_field() -> ResultNode
+  intent "整值Result装盒只访问有效成功或错误负载。"
+  example result_field() => ResultNode.Wrap(Ok(ResultNode.Wrap(Err(FieldError.Bad("error")))))
+  otherwise → ResultNode.Wrap(Ok(ResultNode.Wrap(Err(FieldError.Bad("error")))))
+
+fn shared_pointer_lane() -> Bool
+  intent "同一物理指针槽里的Text与递归Box按活动变体分别访问。"
+  example shared_pointer_lane() => true
+  let a = PointerLane.Nested(PointerLane.Text(text_from_int(7)))
+  let b = PointerLane.Nested(PointerLane.Text("7"))
+  otherwise → a == b and a != PointerLane.Text("7")

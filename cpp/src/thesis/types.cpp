@@ -194,18 +194,14 @@ Typed thesis::inferTypes(Program &program, bool requireExhaustive, const Constra
   impl.prepareTraits();
 
   // 2. 枚举变体的形状(带不带字段、字段什么类型)要在检查前就位。
-  for (const Decl &d : program.decls) {
-    if (d.kind != Decl::Enum || !d.en.typeParams.empty()) continue;
-    for (const VariantDecl &v : d.en.variants) {
-      VariantInfo info;
-      info.hasFields = !v.params.empty();
-      for (const Param &p : v.params) {
-        info.fields.push_back(impl.resolve(p.ty));
-        info.fieldNames.push_back(p.name);
-      }
-      impl.variantInfo.insert({{d.en.name, v.name}, info});
-    }
+  // Resolving fields can append generic enum declarations. Index iteration keeps
+  // those shapes in the same pass without holding invalidated deque iterators.
+  for (size_t i = 0; i < program.decls.size(); ++i) {
+    if (program.decls[i].kind != Decl::Enum || !program.decls[i].en.typeParams.empty()) continue;
+    registerEnumShape(impl, i);
   }
+  impl.enumShapesReady = true;
+  analyzeRecursiveEnums(impl);
 
   // 函数签名:按名字索引,顺手记住它在 decls 里的位置。
   for (size_t i = 0; i < program.decls.size(); ++i) {
@@ -304,6 +300,9 @@ Typed thesis::inferTypes(Program &program, bool requireExhaustive, const Constra
     if (!impl.iteratorElementSafe(input.first, seen))
       throw impl.err(DiagCode::ArgTypeMismatch, "Iterator cannot retain Unit or closure values", input.second);
   }
+  analyzeRecursiveEnums(impl);
+  typed.recursiveEnums = impl.recursiveEnums;
+  typed.boxedFields = impl.boxedFields;
   typed.variants = impl.variants;
   return typed;
 }

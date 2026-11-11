@@ -228,9 +228,12 @@ llvm::Value *Emitter::emitProj(const Expr &e) {
   // `x.f`:推断层把字段下标写在 `intValue` 上,这里直接用,不再查名字表。
   llvm::Value *base = emitExpr(e.childAt(0));
   const EnumLayout &layout = layoutOf(e.childAt(0).ty.enumName);
-  llvm::Value *payload = builder_.CreateExtractValue(base, 1, "payload");
-  // 负载是同构结构体 `{ i64, fields... }`;字段从下标 1 开始。
-  return ownedResult(copyValue(builder_.CreateExtractValue(payload, fieldIndex(e, layout), e.text), e.ty), e.ty);
+  // Keep the 1.5 single-variant and declaration-index checks; unwrap only fields
+  // explicitly marked boxed, never arbitrary pointer-typed fields.
+  (void)fieldIndex(e, layout);
+  auto *value = fieldValue(builder_, base, e.childAt(0).ty.enumName,
+      layout.fields.begin()->first, static_cast<size_t>(e.intValue));
+  return ownedResult(copyValue(value, e.ty), e.ty);
 }
 
 llvm::Value *Emitter::emitList(const Expr &e) {
@@ -364,7 +367,7 @@ llvm::Value *Emitter::emitMatch(const Expr &e) {
         if (fields[f].isUnit()) { scope_[arm.binders[f]] = nullptr; slotTy_[arm.binders[f]] = fields[f]; continue; }
         llvm::Value *value = option ? builder_.CreateExtractValue(subject.ir, 1)
             : resultType ? builder_.CreateExtractValue(subject.ir, arm.variant == "Ok" ? 1 : 2)
-            : builder_.CreateExtractValue(builder_.CreateExtractValue(subject.ir, 1), layout->indices.at(arm.variant).at(f));
+            : fieldValue(builder_, subject.ir, subjectTy.enumName, arm.variant, f);
         auto *slot = createEntryAlloca(llvmType(fields[f]), arm.binders[f]);
         registerOwnedSlot(slot, fields[f]);
         storeOwned(slot, fields[f], {value, fields[f], Ownership::Borrowed, 0, true});

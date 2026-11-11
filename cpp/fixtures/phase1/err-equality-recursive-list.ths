@@ -3,5 +3,7 @@ enum Node
   Branch(children: List<Node>)
 
 fn invalid(a: Node, b: Node) -> Bool
-  intent "通过列表间接递归的枚举也要等递归类型支持，不能让比较无限递归。"
+  intent "通过列表间接递归的有限值可以按结构比较。"
+  example invalid(Node.Branch([Node.Leaf]), Node.Branch([Node.Leaf])) => true
+  example invalid(Node.Branch([Node.Leaf]), Node.Leaf) => false
   otherwise → a == b

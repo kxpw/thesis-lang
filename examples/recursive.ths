@@ -1,0 +1,77 @@
+enum Expr
+  Num(value: Int)
+  Add(left: Expr, right: Expr)
+  Neg(inner: Expr)
+
+fn eval(expression: Expr) -> Int
+  intent "求值递归表达式树，字段自动装盒，调用者不写指针。"
+  example eval(Expr.Add(Expr.Num(1), Expr.Neg(Expr.Num(2)))) => -1
+  example eval(Expr.Add(Expr.Num(4), Expr.Num(5))) => 9
+  otherwise → match expression
+    Expr.Num(value) → value
+    Expr.Add(left, right) → eval(left) + eval(right)
+    Expr.Neg(inner) → 0 - eval(inner)
+
+fn mirror(expression: Expr) -> Expr
+  intent "递归构造的值按活动字段比较并显示完整变体。"
+  example mirror(Expr.Add(Expr.Num(1), Expr.Neg(Expr.Num(2)))) => Expr.Add(Expr.Num(1), Expr.Neg(Expr.Num(2)))
+  otherwise → expression
+
+enum MutualA
+  End
+  Next(value: MutualB)
+
+enum MutualB
+  Back(value: MutualA)
+
+fn mutual_value(value: MutualB) -> MutualB
+  intent "互递归类型共享有限的基础变体。"
+  example mutual_value(MutualB.Back(MutualA.End)) => MutualB.Back(MutualA.End)
+  example mutual_value(MutualB.Back(MutualA.Next(MutualB.Back(MutualA.End)))) => MutualB.Back(MutualA.Next(MutualB.Back(MutualA.End)))
+  otherwise → value
+
+enum Branches
+  Node(name: Text, children: List<Branches>)
+
+fn branch_name(value: Branches) -> Text
+  intent "空列表是有限基底，单变体递归记录仍可读取非递归字段。"
+  example branch_name(Branches.Node("root", [Branches.Node("leaf", [])])) => "root"
+  otherwise → value.name
+
+fn branch_value(value: Branches) -> Branches
+  intent "递归类型可以通过列表间接包含自己。"
+  example branch_value(Branches.Node("root", [Branches.Node("leaf", [])])) => Branches.Node("root", [Branches.Node("leaf", [])])
+  otherwise → value
+
+enum OptionalLink
+  Link(next: Option<OptionalLink>)
+
+fn optional_link(value: OptionalLink) -> OptionalLink
+  intent "None提供有限基底，Option内的递归字段自动装盒。"
+  example optional_link(OptionalLink.Link(None)) => OptionalLink.Link(None)
+  example optional_link(OptionalLink.Link(Some(OptionalLink.Link(None)))) => OptionalLink.Link(Some(OptionalLink.Link(None)))
+  otherwise → value
+
+enum RecursiveError
+  Missing
+
+fn recursive_containers() -> Bool
+  intent "递归值可以存入List、Option、Map和Result并保持独立拥有引用。"
+  example recursive_containers() => true
+  let tree = Expr.Add(Expr.Num(1), Expr.Num(2))
+  let values = [tree]
+  let optional = Some(tree)
+  let mapping = map_new("tree", tree)
+  let selected = map_get(mapping, "tree", Expr.Num(0))
+  let result: Result<Expr, RecursiveError> = Ok(tree)
+  map_remove(mapping, "tree")
+  otherwise → values == [tree] and optional == Some(tree) and selected == tree and result == Ok(tree)
+
+enum GenericLink<T>
+  Empty
+  Item(value: T, next: GenericLink<T>)
+
+fn generic_link(value: GenericLink<Text>) -> GenericLink<Text>
+  intent "具体泛型实例的递归字段有独立的类型与装盒布局。"
+  example generic_link(GenericLink::<Text>.Item("a", GenericLink::<Text>.Empty)) => GenericLink::<Text>.Item("a", GenericLink::<Text>.Empty)
+  otherwise → value

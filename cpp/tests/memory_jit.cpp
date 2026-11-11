@@ -183,11 +183,19 @@ void rejected(const Manual &options) {
   require(caught, "invalid ABI is rejected");
 }
 
-Shape typedSession(const std::string &source, const fs::path &report) {
+Shape typedSession(const std::string &source, const fs::path &report, bool inspectListAndEnv = true) {
   const auto objects = thesis_live_objects();
   const auto bytes = thesis_live_bytes();
   Shape shape;
-  auto unit = compile(source, report, &shape);
+  auto unit = compile(source, report, inspectListAndEnv ? &shape : nullptr);
+  if (!inspectListAndEnv) {
+    auto *table = unit.module->getNamedGlobal("__thesis_heap_entries");
+    auto *box = unit.module->getNamedGlobal("__thesis_heap_256");
+    require(table && table->isConstant() && box && box->isConstant(),
+            "recursive Box layout has a read-only dynamic heap table");
+    require(table && llvm::cast<llvm::ArrayType>(table->getValueType())->getNumElements() >= 1,
+            "recursive Box has at least one heap entry");
+  }
   const auto expectedCount = unit.exampleCount;
   require(expectedCount == 2, "two concrete examples reach the typed driver");
   {
@@ -238,6 +246,17 @@ void allTests(const std::string &self) {
     texts = typedSession(textSource, temp.path / fs::u8path(u8"结果-文本.bin"));
     require(texts.listVisit && texts.envVisit, "second module needs both List and Env child visitors");
     require(!integers.first.empty() && integers.first != texts.first, "dynamic ID 256 describes different layouts in the two sessions");
+  });
+  test("recursive boxed fields retain and drop in a JIT domain", [&] {
+    typedSession(R"ths(enum JitTree
+  Leaf(word: Text)
+  Pair(left: JitTree, right: JitTree)
+fn recursive_value(n: Int) -> JitTree
+  intent "Recursive boxed values use this JIT module's type table."
+  example recursive_value(1) => JitTree.Pair(JitTree.Leaf("1"), JitTree.Leaf("2"))
+  example recursive_value(4) => JitTree.Pair(JitTree.Leaf("4"), JitTree.Leaf("5"))
+  otherwise → JitTree.Pair(JitTree.Leaf(text_from_int(n)), JitTree.Leaf(text_from_int(n + 1)))
+)ths", temp.path / fs::u8path(u8"结果-递归.bin"), false);
   });
   test("same Session rejects a second module", [] {
     thesis::JitSession session;

@@ -46,6 +46,7 @@ set(THESIS_FRONTEND_SOURCES
   src/thesis/emit_heap.cpp
   src/thesis/emit_closure.cpp
   src/thesis/emit_iterator.cpp
+  src/thesis/emit_recursive.cpp
   src/thesis/examples.cpp
   src/thesis/error.cpp
   src/thesis/format.cpp
@@ -71,6 +72,7 @@ set(THESIS_FRONTEND_SOURCES
   src/thesis/types_equality.cpp
   src/thesis/types_examples.cpp
   src/thesis/types_example_constants.cpp
+  src/thesis/types_recursive.cpp
   src/thesis/generics.cpp
   src/thesis/utf8.cpp)
 

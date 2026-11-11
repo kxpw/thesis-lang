@@ -169,8 +169,13 @@ void Emitter::emitGlobalConsts() {
           for (size_t i = 0; i < variant.second.size(); ++i) {
             if (variant.second[i].isUnit()) continue;
             const unsigned lane = layout.indices.at(variant.first).at(i);
-            auto same = equal(leftFields->getAggregateElement(lane), rightFields->getAggregateElement(lane),
-                              variant.second[i]);
+            auto *leftValue = leftFields->getAggregateElement(lane);
+            auto *rightValue = rightFields->getAggregateElement(lane);
+            if (boxedField(type.enumName, variant.first, i)) {
+              leftValue = unboxConstant(leftValue);
+              rightValue = unboxConstant(rightValue);
+            }
+            auto same = equal(leftValue, rightValue, variant.second[i]);
             if (!same.has_value() || !*same) return same;
           }
           return true;
@@ -209,6 +214,8 @@ void Emitter::emitGlobalConsts() {
         payload[0] = llvm::ConstantInt::get(i64_, layout.tags.at(callee.text));
         for (size_t i = 0; i < e.argCount(); ++i) {
           llvm::Constant *value = constant(e.argAt(i));
+          if (boxedField(callee.childAt(0).text, callee.text, i))
+            value = boxConstant(value, layout.fields.at(callee.text).at(i));
           const unsigned field = layout.indices.at(callee.text).at(i);
           if (field >= payload.size() || value->getType() != slot->getElementType(field))
             throw ThesisError("顶层 const 的变体负载与枚举布局不兼容")
@@ -222,7 +229,10 @@ void Emitter::emitGlobalConsts() {
       case ExprKind::Proj: {
         llvm::Constant *base = constant(e.childAt(0));
         const auto &layout = layoutOf(e.childAt(0).ty.enumName);
-        return base->getAggregateElement(1u)->getAggregateElement(fieldIndex(e, layout));
+        auto *value = base->getAggregateElement(1u)->getAggregateElement(fieldIndex(e, layout));
+        if (boxedField(e.childAt(0).ty.enumName, layout.fields.begin()->first,
+                       static_cast<size_t>(e.intValue))) value = unboxConstant(value);
+        return value;
       }
       case ExprKind::Field: {
         const auto &layout = layoutOf(e.childAt(0).text);

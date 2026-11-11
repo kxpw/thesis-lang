@@ -23,6 +23,7 @@
 
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -60,6 +61,11 @@ struct Typed {
   std::map<size_t, Ty> fnRet;
   std::map<size_t, std::vector<Ty>> fnParams;
   Variants variants;
+  // Concrete nominal enum identities that participate in an owned-value SCC.
+  std::set<std::string> recursiveEnums;
+  // (concrete enum, variant) -> declaration field indices boxed as a whole value.
+  // Canonical pointer containers are already indirect and do not need another box.
+  std::map<std::pair<std::string, std::string>, std::set<size_t>> boxedFields;
 };
 
 /// 推断并把结果写回 AST 节点;推不出来就抛 `ThesisError`。

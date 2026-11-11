@@ -182,7 +182,7 @@ void phase0_audit_regressions() {
     if (!contains(escape.stdoutText, expected)) report("missing " + expected + "\n" + escape.stdoutText);
 
   const std::vector<std::pair<std::string, std::string>> rejected = {
-      {"phase0/err-recursive-enum.ths", "T0453"},   {"phase0/err-const-call.ths", "T0414"},
+      {"phase0/err-const-call.ths", "T0414"},
       {"phase0/err-question-mark.ths", "T0202"},    {"phase0/err-generic-arity.ths", "T0451"},
       {"phase0/err-result-match-missing.ths", "T0431"},
       // 阶段 1 第 1 项:Result 的错误类型必须具名;半成品不能留到发射。
@@ -230,7 +230,7 @@ void structural_equality_acceptance() {
       {"unknown-none", "T0411"}, {"unknown-list", "T0411"}, {"unknown-result", "T0411"},
       {"unknown-map", "T0411"}, {"mismatch", "T0411"}, {"ordering", "T0411"},
       {"iterator", "T0411"}, {"other-collection", "T0411"},
-      {"nonscalar-stack", "T0414"}, {"recursive-map", "T0453"}, {"recursive-list", "T0453"}};
+      {"nonscalar-stack", "T0414"}};
   for (const auto &test : rejected) {
     const std::string file = "fixtures/phase1/err-equality-" + test.first + ".ths";
     for (const std::string &command : {"check", "test"}) {
@@ -295,6 +295,47 @@ void record_projection_acceptance() {
   if (explain.code != 0 || !contains(explain.stdoutText, "恰好一个变体") ||
       !contains(explain.stdoutText, "match"))
     report("record projection explain contract failed:\n" + explain.stderrText + explain.stdoutText);
+}
+
+void recursive_type_acceptance() {
+  g_case = "recursive_type_acceptance";
+  for (const std::string &file : {"../examples/recursive.ths", "fixtures/phase1/ok-recursive-deep.ths",
+                                   "fixtures/phase0/err-recursive-enum.ths",
+                                   "fixtures/phase1/err-equality-recursive-list.ths",
+                                   "fixtures/phase1/err-equality-recursive-map.ths",
+                                   "fixtures/phase1/ok-recursive-fields.ths"}) {
+    const Run checked = run({"check", file});
+    if (checked.code != 0) report(file + ": check failed\n" + checked.stderrText);
+    const Run tested = run({"test", "--leak-check", file});
+    if (tested.code != 0 || !contains(tested.stdoutText, "个例子通过") ||
+        !contains(tested.stdoutText, "0 个不平衡"))
+      report(file + ": recursive value/ownership failure\n" + tested.stderrText + tested.stdoutText);
+    if (contains(file, "deep")) {
+      if (!contains(tested.stdoutText, "discard_chain(100000) => 100000"))
+        report("missing hundred-thousand-node release acceptance\n" + tested.stdoutText);
+    } else if (file == "../examples/recursive.ths") {
+      for (const std::string &part : {"mirror(Expr.Add", "MutualB.Back(MutualA.End)",
+           "Branches.Node", "OptionalLink.Link", "recursive_containers() => true", "generic_link("})
+        if (!contains(tested.stdoutText, part)) report("missing recursive behavior " + part);
+    }
+  }
+  for (const std::string &suffix : {"no-base", "mutual-no-base", "generic-no-base"}) {
+    const std::string file = "fixtures/phase1/err-recursive-" + suffix + ".ths";
+    for (const std::string &command : {"check", "test"}) {
+      for (const std::string &format : {"human", "json", "short"}) {
+        const Run result = run({command, "--error-format=" + format, file});
+        if (result.code == 0 || contains(result.stderrText, "后端 bug"))
+          report(file + ": finite-base rejection missing\n" + result.stderrText);
+        if (format == "json" && !contains(result.stderrText, "\"code\":\"T0457\""))
+          report(file + ": wrong JSON code\n" + result.stderrText);
+        if (format == "short" && !contains(result.stderrText, "error[T0457]"))
+          report(file + ": wrong short code\n" + result.stderrText);
+      }
+    }
+  }
+  const Run explained = run({"explain", "T0457"});
+  if (explained.code != 0 || !contains(explained.stdoutText, "基"))
+    report("recursive finite-base explain missing\n" + explained.stderrText + explained.stdoutText);
 }
 
 void large_list_equality_is_stack_safe() {
@@ -734,6 +775,7 @@ int main(int argc, char **argv) {
   phase0_audit_regressions();
   structural_equality_acceptance();
   record_projection_acceptance();
+  recursive_type_acceptance();
   large_list_equality_is_stack_safe();
   results_carry_any_payload();
   local_bindings_run_end_to_end();

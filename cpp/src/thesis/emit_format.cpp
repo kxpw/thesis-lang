@@ -96,8 +96,6 @@ llvm::Function *Emitter::valuePrinterFor(const Ty &type) {
     case Ty::Variant: case Ty::Payload: {
       const EnumLayout &layout = layoutOf(type.enumName);
       auto *tag = out.CreateLoad(i64_, out.CreateStructGEP(layout.type, address, 0));
-      auto *payload = out.CreateStructGEP(layout.type, address, 1);
-      auto *payloadTy = slotType(type.enumName);
       auto *invalid = llvm::BasicBlock::Create(ctx_, "invalid", function);
       auto *select = out.CreateSwitch(tag, invalid, layout.fields.size());
       const std::string display = enumDisplayName(type);
@@ -111,7 +109,7 @@ llvm::Function *Emitter::valuePrinterFor(const Ty &type) {
           raw("(");
           for (size_t i = 0; i < variant.second.size(); ++i) {
             if (i) raw(", ");
-            auto *at = out.CreateStructGEP(payloadTy, payload, layout.indices.at(variant.first).at(i));
+            auto *at = fieldAddress(out, address, type.enumName, variant.first, i);
             child(variant.second[i], at);
           }
           raw(")");

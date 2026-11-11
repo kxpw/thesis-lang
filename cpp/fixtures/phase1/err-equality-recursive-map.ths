@@ -3,8 +3,9 @@ enum Node
   Link(children: Map<Text, Node>)
 
 fn invalid() -> Bool
-  intent "Map 不能让当前尚不支持的递归枚举提前形成引用环。"
-  let children: Map<Text, Node> = map_empty("", Node.Leaf)
+  intent "通过Map间接递归的有限值可以比较，类型递归不等于运行期引用环。"
+  example invalid() => true
+  let children: Map<Text, Node> = map_new("leaf", Node.Leaf)
   let node = Node.Link(children)
-  map_put(children, "self", node)
-  otherwise → node == node
+  let other = Node.Link(map_new("leaf", Node.Leaf))
+  otherwise → node == other

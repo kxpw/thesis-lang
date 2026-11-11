@@ -71,6 +71,13 @@ struct Impl {
   Variants variants;
   std::map<std::string, size_t> enumNames;
   std::map<std::pair<std::string, std::string>, VariantInfo> variantInfo;
+  size_t enumShapeDepth = 0;
+  bool enumShapesReady = false;
+  std::set<std::string> registeredEnumShapes;
+  size_t enumShapeRevision = 0;
+  size_t recursionRevision = static_cast<size_t>(-1);
+  std::set<std::string> productiveEnums, recursiveEnums;
+  std::map<std::pair<std::string, std::string>, std::set<size_t>> boxedFields;
   bool requireExhaustive = false;
   /// 当前函数里**可以**被赋值的名字。只有 `let` 建立的名字在这里;
   /// 形参和闭包捕获的值不在 —— 见 T0427。
@@ -136,6 +143,8 @@ Ty inferEquality(Impl &impl, Expr &e, const Scope &scope);
 void requireComparable(Impl &impl, const Ty &type, size_t line,
                        const std::string &path, bool allowUnknown = false);
 void requireFiniteValue(Impl &impl, const Ty &type, size_t line);
+void registerEnumShape(Impl &impl, size_t index);
+void analyzeRecursiveEnums(Impl &impl);
 void validateCollectionInputs(Impl &impl);
 void checkExample(Impl &impl, const FnDecl &owner, Example &example);
 void requireExampleConstant(Impl &impl, const Expr &expression);

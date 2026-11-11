@@ -1,0 +1,15 @@
+enum DeepChain
+  End
+  Link(word: Text, next: DeepChain)
+
+fn discard_chain(n: Int) -> Int
+  intent "循环构造十万节点递归链，函数返回时通过迭代队列释放，不能递归撑爆栈。"
+  example discard_chain(0) => 0
+  example discard_chain(3) => 3
+  example discard_chain(100000) => 100000
+  let chain: DeepChain = DeepChain.End
+  let i = 0
+  while i < n
+    chain = DeepChain.Link(text_from_int(i), chain)
+    i = i + 1
+  otherwise → i

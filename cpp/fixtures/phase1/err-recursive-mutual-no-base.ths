@@ -1,0 +1,5 @@
+enum First
+  Next(value: Second)
+
+enum Second
+  Back(value: First)

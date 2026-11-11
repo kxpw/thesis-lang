@@ -152,6 +152,16 @@ class Emitter {
   llvm::Function *rcVisitor(bool retain);
   unsigned listHeapType(const Ty &element);
   unsigned environmentHeapType(const std::vector<Ty> &captures);
+  bool boxedField(const std::string &enumName, const std::string &variant, size_t index) const;
+  llvm::Type *fieldStorageType(const std::string &enumName, const std::string &variant, size_t index);
+  llvm::Value *fieldValue(llvm::IRBuilder<> &out, llvm::Value *value,
+                          const std::string &enumName, const std::string &variant, size_t index);
+  llvm::Value *fieldAddress(llvm::IRBuilder<> &out, llvm::Value *address,
+                            const std::string &enumName, const std::string &variant, size_t index);
+  unsigned boxHeapType(const Ty &type);
+  llvm::Value *boxValue(const EmitValue &value);
+  llvm::Constant *boxConstant(llvm::Constant *value, const Ty &type);
+  llvm::Constant *unboxConstant(llvm::Constant *value) const;
   void emitModuleTypes();
   llvm::Value *emitIdentValue(const Expr &e);
   llvm::Value *emitBinary(const Expr &e);
@@ -239,6 +249,7 @@ class Emitter {
   std::map<std::string, llvm::Function *> valueVisits_;
   std::map<std::string, unsigned> heapTypeIds_;
   std::vector<llvm::GlobalVariable *> heapTypes_;
+  std::map<llvm::Constant *, llvm::Constant *> constantBoxValues_;
   llvm::Function *retainVisitor_ = nullptr;
   llvm::Function *releaseVisitor_ = nullptr;
   llvm::Constant *emptyList_ = nullptr;

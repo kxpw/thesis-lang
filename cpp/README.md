@@ -96,6 +96,7 @@ cpp/
 │   │   ├── emit_expr.cpp / emit_calls.cpp          表达式、内建与函数调用
 │   │   ├── emit_functions.cpp / emit_test.cpp      函数体、带类型测试驱动
 │   │   ├── emit_equality.cpp / emit_values.cpp / emit_format.cpp   相等、类型描述符、结构显示
+│   │   ├── types_recursive.cpp / emit_recursive.cpp   递归分量、有限基底、按字段自动装盒
 │   │   ├── codegen.h/.cpp    Module → 优化 → .obj；出错时把 IR 一起带出来
 │   │   ├── toolchain.h/.cpp  找 clang、起子进程、双管道排空、命令行引号规则
 │   │   ├── run.h/.cpp        装载 → 检查 → 推断 → 建模块 → 出码 → 链接 → 跑
@@ -105,7 +106,7 @@ cpp/
 │   │   └── ast_json.h/.cpp   AST → JSON.stringify(ast, null, 2) 的等价物
 │   └── compat/compression_stubs.cpp   官方包缺的 zlib/zstd 符号（见 §4）
 └── tests/
-    ├── unit.cpp       108 条：每个模块的内部契约
+    ├── unit.cpp       119 条：每个模块的内部契约
     ├── cli.cpp         14 条：跑真可执行文件，断言退出码和输出
     ├── golden.cpp     28 条诊断快照（文本 + 诊断码）+ 夹具清单一致性 + 刷新工具
     ├── phase3.cpp    131 条 phase3 回归
@@ -115,7 +116,7 @@ cpp/
     ├── formatter.cpp  7300 项 formatter 检查（26 个文件语料）
     ├── collections_runtime.cpp / value_collections_runtime.cpp   集合、计数与结构显示
     ├── typed_examples.cpp    期望类型/常量、具名显示、输出隔离、长度协议及错误路径
-    ├── memory.cpp / memory_jit.cpp    逐例leak、百万轮RSS、ABI与执行域15例
+    ├── memory.cpp / memory_jit.cpp    逐例leak、百万轮RSS、ABI与执行域16例
     ├── memory_runtime.cpp / runtime_type_resolver.cpp    深链、头/队列/字节与native表
     └── diagnostics.golden.json
 ```
@@ -144,6 +145,8 @@ v0 的类型集合很小，所以 IR 里全是标量。v0.1 破了这条：`Resu
 | `Fn<A, B> -> R`（闭包） | `{ ptr 函数指针, ptr 环境指针 }` | env有统一heap头，类型按实际capture布局，空capture为null |
 
 **1.4内存实现**：值描述符与heap描述符分离，显式TempId/ScopeFrame覆盖所有临时、参数借用和拥有返回；只读类型表与迭代drain负责释放，`test --leak-check`逐例检查对象/字节基线。详见[ABI契约](../specs/runtime-abi-1.4.md)。本节后面保留的v0.x代码段用于解释实现沿革，旧内存分配/表示细节以当前契约为准。
+
+**1.6递归类型**：需要间接化的字段使用自动Box，语义Ty不变；构造、match、记录投影、相等、显示和常量共用声明字段mask。Box使用1.4的heap表和迭代释放，十万节点释放不会按链深递归调用。没有有限构造基底报T0457，见[规则](docs/recursive-types.md)与[验收](../specs/verifications/PHASE-1.6.md)。
 
 ### 枚举只有一个布局——这是必须的，不是偷懒
 

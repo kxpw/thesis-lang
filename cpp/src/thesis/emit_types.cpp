@@ -42,7 +42,7 @@ llvm::Type *Emitter::slotType(const std::string &enumName) {
   if (en == enums_.end()) bug("没有布局的枚举 " + enumName);
   if (en->second.building) throw ThesisError("枚举 " + enumName + " 按值包含了自己，大小算不出来")
       .withCode(DiagCode::RecursiveType).withFile(program_.file)
-      .withHint("递归类型需要一层间接，这一层语言还没有（ROADMAP.md 阶段 1）");
+      .withHint("递归字段应已由类型检查标记为自动装盒；请保留此程序并报告未切断的布局依赖");
   // 「正在构建」这个标记必须随作用域复位。循环体里的 llvmType() 会递归回到
   // 这里,任何一处抛异常(递归枚举、bug()、未知类型)若把 building 留在 true,
   // 后续每一次布局查询都会误报 "recursive enum layout",掩盖真正的诊断。
@@ -60,7 +60,7 @@ llvm::Type *Emitter::slotType(const std::string &enumName) {
   for (const auto &kv : en->second.fields) {
     auto &indices = builtIndices[kv.first];
     for (size_t i = 0; i < kv.second.size(); ++i) {
-      llvm::Type *type = kv.second[i].isUnit() ? i8_ : llvmType(kv.second[i]);
+      llvm::Type *type = fieldStorageType(enumName, kv.first, i);
       auto inserted = lanes.emplace(std::make_pair(i, type), static_cast<unsigned>(parts.size()));
       if (inserted.second) parts.push_back(type);
       indices.push_back(inserted.first->second);

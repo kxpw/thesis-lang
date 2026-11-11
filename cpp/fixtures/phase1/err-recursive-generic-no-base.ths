@@ -1,0 +1,6 @@
+enum Forever<T>
+  Again(value: T, next: Forever<T>)
+
+fn impossible(value: Forever<Int>) -> Int
+  intent "没有有限构造基底的具体泛型类型必须在前端拒绝。"
+  otherwise → 0
