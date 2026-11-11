@@ -1,0 +1,7 @@
+enum FloatKey
+  Value(numbers: List<Option<Float>>)
+
+fn invalid() -> Int
+  intent "复合键中的Float同样不能形成可靠的成员相等关系。"
+  let mapping = map_new(FloatKey.Value([Some(1.5)]), 1)
+  otherwise → len(mapping)

@@ -5,6 +5,11 @@ namespace thesis::types_detail {
 
 /// `a + b` 之类:两个分支的类型必须能共用一个表示。
 std::optional<Ty> binaryResult(const std::string &op, const Ty &lt, const Ty &rt) {
+  if (lt.kind == Ty::Float && rt.kind == Ty::Float) {
+    if (op == "+" || op == "-" || op == "*" || op == "/") return Ty(Ty::Float);
+    if (op == "<" || op == "<=" || op == ">" || op == ">=") return Ty(Ty::Bool);
+    return std::nullopt;
+  }
   if (op == "+") {
     if (lt.kind == Ty::Int && rt.kind == Ty::Int) return Ty(Ty::Int);
     if (lt.kind == Ty::Text && rt.kind == Ty::Text) return Ty(Ty::Text);
@@ -179,7 +184,7 @@ void requireKnown(Impl &impl, const Expr &e) {
   if (e.hasTy && e.ty.kind == Ty::Collection &&
       (e.ty.enumName == "Map" || e.ty.enumName == "Set") && !e.ty.fields.empty()) {
     requireFiniteValue(impl, e.ty, e.line);
-    requireComparable(impl, e.ty.fields[0], e.line, e.ty.enumName + ".key");
+    requireCollectionKey(impl, e.ty.fields[0], e.line, e.ty.enumName + ".key");
   }
   if (e.hasTy && e.ty.kind == Ty::Option && e.ty.elementUnknown)
     throw impl.err(DiagCode::UnknownType, "无法推导 None 的 Option 元素类型", e.line);

@@ -71,10 +71,11 @@ Ty Impl::resolve(const TypeRef &t) {
     auto it = enumTypes.find(t.name);
     return it == enumTypes.end() ? Ty::variant(t.name, "") : it->second;
   }
-  if (!t.args.empty() && (t.name == "Int" || t.name == "Bool" || t.name == "Text" || t.name == "Unit" || t.name == "Path"))
+  if (!t.args.empty() && (t.name == "Int" || t.name == "Float" || t.name == "Bool" || t.name == "Text" || t.name == "Unit" || t.name == "Path"))
     throw err(DiagCode::ArgTypeMismatch, "primitive type has type arguments", t.line);
   if (t.name == "Unit") return Ty(Ty::Unit);
   if (t.name == "Int") return Ty(Ty::Int);
+  if (t.name == "Float") return Ty(Ty::Float);
   if (t.name == "Bool") return Ty(Ty::Bool);
   if (t.name == "Text") return Ty(Ty::Text);
   if (t.name == "Path") return Ty(Ty::Path);
@@ -126,7 +127,7 @@ Ty Impl::resolve(const TypeRef &t) {
     }
     if (t.name == "Map" || t.name == "Set") {
       collectionInputs.emplace_back(Ty::collection(t.name, args), t.line);
-      requireComparable(*this, args[0], t.line, t.name + ".key");
+      requireCollectionKey(*this, args[0], t.line, t.name + ".key");
     }
     return Ty::collection(t.name, std::move(args));
   }

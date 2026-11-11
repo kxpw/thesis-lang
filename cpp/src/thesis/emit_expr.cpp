@@ -48,6 +48,8 @@ llvm::Value *Emitter::emitExprRaw(const Expr &e) {
   switch (e.kind) {
     case ExprKind::Int:
       return llvm::ConstantInt::get(i64_, static_cast<uint64_t>(e.intValue), true);
+    case ExprKind::Float:
+      return llvm::ConstantFP::get(doubleTy_, e.floatValue);
     case ExprKind::Text:
       return immortalResult(stringConstant(e.text), e.ty);
     case ExprKind::Bool:
@@ -156,6 +158,17 @@ llvm::Value *Emitter::emitBinary(const Expr &e) {
     if (!lt.isUnit()) same = builder_.CreateCall(equalityFor(lt), {l, r}, "equal");
     return op == "==" ? same : builder_.CreateNot(same, "not.equal");
   }
+  if (lt.kind == Ty::Float) {
+    if (op == "+") return builder_.CreateFAdd(l, r, "float.add");
+    if (op == "-") return builder_.CreateFSub(l, r, "float.sub");
+    if (op == "*") return builder_.CreateFMul(l, r, "float.mul");
+    if (op == "/") return builder_.CreateFDiv(l, r, "float.div");
+    if (op == "<") return builder_.CreateFCmpOLT(l, r, "float.lt");
+    if (op == "<=") return builder_.CreateFCmpOLE(l, r, "float.le");
+    if (op == ">") return builder_.CreateFCmpOGT(l, r, "float.gt");
+    if (op == ">=") return builder_.CreateFCmpOGE(l, r, "float.ge");
+    bug("unsupported Float binary operator " + op);
+  }
   if (op == "<" || op == "<=" || op == ">" || op == ">=") {
     if (lt.kind == Ty::Text) {
       llvm::Function *cmp = runtimeFn("thesis_text_compare",
@@ -205,7 +218,8 @@ llvm::Value *Emitter::emitUnary(const Expr &e) {
   llvm::Value *v = emitExpr(e.childAt(0));
   // 不加 nsw:`Int` 的溢出语义是 wrapping(见上面二元算术的注释)。
   // `nsw` 会把溢出变成 poison/UB,`-INT64_MIN` 在 -O2 下可能被折叠成任意值。
-  if (e.text == "-") return builder_.CreateNeg(v, "neg");
+  if (e.text == "-") return e.ty.kind == Ty::Float
+      ? builder_.CreateFNeg(v, "float.neg") : builder_.CreateNeg(v, "neg");
   if (e.text == "not") return builder_.CreateNot(v, "not");
   bug("没有处理的一元运算符 " + e.text);
 }

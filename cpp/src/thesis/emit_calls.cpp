@@ -89,6 +89,8 @@ llvm::Value *Emitter::emitCallRaw(const Expr &e) {
   if (callee.kind == ExprKind::Ident) {
     const std::string &name = callee.text;
     if (name == "Ok" || name == "Err") return emitCtor(e, name == "Ok");
+    if (name == "float_from_int" || name == "int_from_float" ||
+        name == "text_from_float" || name == "text_to_float") return emitFloatBuiltin(e, name);
     if (name == "path_join" || name == "path_name" || name == "env_get") {
       llvm::Value *a = emitArgument(e.argAt(0)).ir;
       if (name == "path_name") return builder_.CreateCall(mod_.getFunction("thesis_path_name"), {a}, "path.name");
@@ -125,6 +127,9 @@ llvm::Value *Emitter::emitCallRaw(const Expr &e) {
           llvm::Value *fmt =
               rawStringConstant(i + 1 == e.argCount() ? "%s\n" : "%s");
           builder_.CreateCall(printfFn, {fmt, textData(v)});
+        } else if (t.kind == Ty::Float) {
+          auto *format = rawStringConstant(i + 1 == e.argCount() ? "%.17g\n" : "%.17g ");
+          builder_.CreateCall(printfFn, {format, v});
         } else if (t.kind == Ty::Bool) {
           llvm::Value *fmt = rawStringConstant(i + 1 == e.argCount() ? "%s\n" : "%s ");
           llvm::Value *pick = builder_.CreateSelect(

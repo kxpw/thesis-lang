@@ -5,6 +5,7 @@ namespace thesis {
 const char *exprKindName(ExprKind k) {
   switch (k) {
     case ExprKind::Int: return "int";
+    case ExprKind::Float: return "float";
     case ExprKind::Text: return "text";
     case ExprKind::Bool: return "bool";
     case ExprKind::Unit: return "unit";
@@ -35,6 +36,14 @@ Expr mkInt(long long value, size_t line) {
   e.kind = ExprKind::Int;
   e.line = line;
   e.intValue = value;
+  return e;
+}
+
+Expr mkFloat(double value, size_t line) {
+  Expr e;
+  e.kind = ExprKind::Float;
+  e.line = line;
+  e.floatValue = value;
   return e;
 }
 

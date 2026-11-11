@@ -32,7 +32,7 @@ bool finite(const Ty &type, const std::set<std::string> &productive) {
     // Empty/None are finite values even when their element type is recursive.
     case Ty::List: case Ty::Option: case Ty::Collection: return true;
     // A closure's code can have a recursive signature without evaluating it.
-    case Ty::Closure: case Ty::Unit: case Ty::Int: case Ty::Bool: case Ty::Text: case Ty::Path:
+    case Ty::Closure: case Ty::Unit: case Ty::Int: case Ty::Float: case Ty::Bool: case Ty::Text: case Ty::Path:
       return true;
     default: return false;
   }

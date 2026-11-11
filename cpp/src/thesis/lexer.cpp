@@ -49,6 +49,7 @@ const char *tokenKindName(TokenKind kind) {
     case TokenKind::Kw: return "KW";
     case TokenKind::Ident: return "IDENT";
     case TokenKind::Number: return "NUMBER";
+    case TokenKind::Float: return "FLOAT";
     case TokenKind::Str: return "STRING";
     case TokenKind::Op: return "OP";
     case TokenKind::Newline: return "NEWLINE";
@@ -487,9 +488,26 @@ std::vector<Token> tokenize(const std::string &source, const Source &src) {
     }
 
     /* ---------- 数字 ---------- */
+    if (ch == '.' && i + 1 < len && isDigit(chars[i + 1]))
+      fail(DiagCode::TokenExpected, "浮点字面量的小数点前需要数字", "例如 0.5；.5 不是浮点字面量", src, line, i + 1 - lineStart);
     if (isDigit(ch)) {
       const size_t start = i;
       while (i < len && isDigit(chars[i])) ++i;
+      if (i + 1 < len && chars[i] == '.' && isDigit(chars[i + 1])) {
+        ++i;
+        while (i < len && isDigit(chars[i])) ++i;
+        if (i < len && (chars[i] == 'e' || chars[i] == 'E')) {
+          ++i;
+          if (i < len && (chars[i] == '+' || chars[i] == '-')) ++i;
+          if (i == len || !isDigit(chars[i]))
+            fail(DiagCode::TokenExpected, "浮点指数后面需要数字", "例如 1.0e3 或 1.5e-2", src, line, start + 1 - lineStart);
+          while (i < len && isDigit(chars[i])) ++i;
+        }
+        if (i < len && isIdentStart(chars[i]))
+          fail(DiagCode::TokenExpected, "浮点字面量有非法后缀", "浮点数与后面的名字之间需要分隔", src, line, start + 1 - lineStart);
+        push(TokenKind::Float, ValueKind::Text, start).strValue = slice(chars, start, i);
+        continue;
+      }
       const std::string digits = slice(chars, start, i);
       errno = 0;
       char *endp = nullptr;

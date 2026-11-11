@@ -120,6 +120,9 @@ class Emitter {
   EmitValue emitValue(const Expr &e);
   EmitValue emitArgument(const Expr &e);
   llvm::Value *emitCallRaw(const Expr &e);
+  llvm::Value *emitFloatBuiltin(const Expr &e, const std::string &name);
+  llvm::Constant *foldFloatBinary(const std::string &op, llvm::Constant *left, llvm::Constant *right);
+  llvm::Constant *foldFloatCall(const Expr &e, llvm::Constant *argument);
   bool needsRc(const Ty &type) const;
   llvm::Value *ownedResult(llvm::Value *value, const Ty &type);
   llvm::Value *borrowedResult(llvm::Value *value, const Ty &type, bool stable = false);
@@ -222,6 +225,7 @@ class Emitter {
   llvm::IRBuilder<> builder_{ctx_};
 
   llvm::Type *i64_ = nullptr;
+  llvm::Type *doubleTy_ = nullptr;
   llvm::Type *i1_ = nullptr;
   llvm::Type *i8_ = nullptr;
   llvm::Type *i32_ = nullptr;

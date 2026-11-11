@@ -10,7 +10,7 @@ bool Emitter::needsRc(const Ty &type) const {
   std::set<std::string> active;
   std::function<bool(const Ty &)> check = [&](const Ty &t) {
     switch (t.kind) {
-      case Ty::Unit: case Ty::Int: case Ty::Bool: return false;
+      case Ty::Unit: case Ty::Int: case Ty::Float: case Ty::Bool: return false;
       case Ty::Text: case Ty::Path: case Ty::List: case Ty::Collection: case Ty::Closure: return true;
       case Ty::Option: return t.element && check(*t.element);
       case Ty::Result: return (t.ok && check(*t.ok)) || (t.err && check(*t.err));

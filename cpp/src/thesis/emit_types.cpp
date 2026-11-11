@@ -82,6 +82,7 @@ Ty Emitter::resolveTypeRef(const TypeRef &t) {
   }
   if (t.name == "Unit") return Ty(Ty::Unit);
   if (t.name == "Int") return Ty(Ty::Int);
+  if (t.name == "Float") return Ty(Ty::Float);
   if (t.name == "Bool") return Ty(Ty::Bool);
   if (t.name == "Text") return Ty(Ty::Text);
   if (t.name == "Path") return Ty(Ty::Path);
@@ -118,6 +119,8 @@ llvm::Type *Emitter::llvmType(const Ty &t) {
       return voidTy_;
     case Ty::Int:
       return i64_;
+    case Ty::Float:
+      return doubleTy_;
     case Ty::Bool:
       return i1_;
     case Ty::Text:

@@ -1,4 +1,5 @@
 #include "thesis/format.h"
+#include "thesis/float.h"
 #include "thesis/generics.h"
 
 #include <cstdio>
@@ -83,6 +84,8 @@ std::string describeExpr(const Expr &e, const Variants &variants) {
   switch (e.kind) {
     case ExprKind::Int:
       return std::to_string(e.intValue);
+    case ExprKind::Float:
+      return formatFloat(e.floatValue);
     case ExprKind::Text:
       return jsonQuote(e.text);
     case ExprKind::Bool:
@@ -129,6 +132,8 @@ std::string formatExpr(const Expr &e) {
   switch (e.kind) {
     case ExprKind::Int:
       return std::to_string(e.intValue);
+    case ExprKind::Float:
+      return formatFloatLiteral(e.floatValue);
     case ExprKind::Text:
       return quote(e.text);
     case ExprKind::Bool:

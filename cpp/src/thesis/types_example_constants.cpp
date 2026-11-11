@@ -1,5 +1,6 @@
 #include "thesis/types_internal.h"
 #include "thesis/collections.h"
+#include "thesis/float.h"
 
 #include <cstdint>
 #include <cstring>
@@ -14,6 +15,7 @@ namespace {
 struct Value {
   Ty type;
   uint64_t number = 0;
+  double floating = 0.0;
   std::string text;
   std::string variant;
   bool present = false;
@@ -30,6 +32,7 @@ bool equal(const Value &a, const Value &b) {
   }
   switch (a.type.kind) {
     case Ty::Int: case Ty::Bool: return a.number == b.number;
+    case Ty::Float: return a.floating == b.floating;
     case Ty::Text: case Ty::Path: return std::strcmp(a.text.c_str(), b.text.c_str()) == 0;
     case Ty::Unit: return true;
     case Ty::Option: case Ty::Result:
@@ -106,10 +109,17 @@ class Constants {
     return builtin && (builtin->action == 'n' || builtin->action == 'e') ? builtin : nullptr;
   }
 
+  bool floatConversion(const Expr &e) const {
+    if (e.kind != ExprKind::Call || e.callee().kind != ExprKind::Ident || e.argCount() != 1) return false;
+    const auto &name = e.callee().text;
+    return name == "float_from_int" || name == "int_from_float" ||
+        name == "text_from_float" || name == "text_to_float";
+  }
+
   void form(const Expr &e, size_t depth) {
     budget(e, depth);
     switch (e.kind) {
-      case ExprKind::Int: case ExprKind::Bool: case ExprKind::Text: case ExprKind::Unit: return;
+      case ExprKind::Int: case ExprKind::Float: case ExprKind::Bool: case ExprKind::Text: case ExprKind::Unit: return;
       case ExprKind::Ident: {
         if (e.ty.kind == Ty::Option && e.resultTag == -2) return;
         const auto global = globals_.find(e.text);
@@ -128,7 +138,7 @@ class Constants {
              impl_.variants.contains(e.childAt(0).text, e.text))) return;
         fail(e, "这个字段路径不是枚举常量");
       case ExprKind::Call:
-        if (!constructor(e) && !collection(e))
+        if (!constructor(e) && !collection(e) && !floatConversion(e))
           fail(e, "不执行函数调用 " + (e.callee().sourceText.empty() ? e.callee().text : e.callee().sourceText));
         for (size_t i = 0; i < e.argCount(); ++i) form(e.argAt(i), depth + 1);
         return;
@@ -157,6 +167,7 @@ class Constants {
     }
     switch (e.kind) {
       case ExprKind::Int: out.number = static_cast<uint64_t>(e.intValue); return out;
+      case ExprKind::Float: out.floating = e.floatValue; return out;
       case ExprKind::Bool: out.number = e.boolValue ? 1 : 0; return out;
       case ExprKind::Text: out.text = e.text; return out;
       case ExprKind::Unit: return out;
@@ -176,6 +187,24 @@ class Constants {
         for (const auto &child : e.children) out.parts.push_back(evaluate(child, depth + 1));
         return out;
       case ExprKind::Call: {
+        if (floatConversion(e)) {
+          const Value input = evaluate(e.argAt(0), depth + 1);
+          const auto &name = e.callee().text;
+          if (name == "float_from_int") { out.floating = static_cast<double>(signedNumber(input.number)); return out; }
+          if (name == "text_from_float") { out.text = formatFloat(input.floating); return out; }
+          Value payload;
+          if (name == "int_from_float") {
+            payload.type = Ty(Ty::Int);
+            out.present = std::isfinite(input.floating) && input.floating >= -9223372036854775808.0 &&
+                input.floating < 9223372036854775808.0;
+            if (out.present) payload.number = static_cast<uint64_t>(static_cast<int64_t>(input.floating));
+          } else {
+            payload.type = Ty(Ty::Float);
+            out.present = parseFloatText(input.text, payload.floating);
+          }
+          if (out.present) out.parts.push_back(payload);
+          return out;
+        }
         const auto *builtin = collection(e);
         // Even empty's samples are evaluated: they determine the type and must be constant.
         for (size_t i = 0; i < e.argCount(); ++i) out.parts.push_back(evaluate(e.argAt(i), depth + 1));
@@ -191,7 +220,8 @@ class Constants {
       }
       case ExprKind::Unary: {
         const Value value = evaluate(e.childAt(0), depth + 1);
-        out.number = e.text == "-" ? uint64_t{0} - value.number : value.number == 0;
+        if (value.type.kind == Ty::Float) out.floating = -value.floating;
+        else out.number = e.text == "-" ? uint64_t{0} - value.number : value.number == 0;
         return out;
       }
       case ExprKind::Binary: return binary(e, depth);
@@ -227,6 +257,23 @@ class Constants {
     const auto &op = e.text;
     if (op == "and" || op == "or") { out.number = b.number != 0; return out; }
     if (op == "==" || op == "!=") { out.number = equal(a, b) == (op == "=="); return out; }
+    if (a.type.kind == Ty::Float) {
+      if (op == "+") out.floating = a.floating + b.floating;
+      else if (op == "-") out.floating = a.floating - b.floating;
+      else if (op == "*") out.floating = a.floating * b.floating;
+      else if (op == "/") {
+        if (b.floating == 0.0) {
+          if (a.floating == 0.0 || std::isnan(a.floating)) out.floating = std::numeric_limits<double>::quiet_NaN();
+          else out.floating = std::copysign(std::numeric_limits<double>::infinity(),
+              std::signbit(a.floating) != std::signbit(b.floating) ? -1.0 : 1.0);
+        } else out.floating = a.floating / b.floating;
+      } else if (op == "<") out.number = a.floating < b.floating;
+      else if (op == "<=") out.number = a.floating <= b.floating;
+      else if (op == ">") out.number = a.floating > b.floating;
+      else if (op == ">=") out.number = a.floating >= b.floating;
+      else fail(e, "不支持的浮点常量运算 " + op);
+      return out;
+    }
     if (a.type.kind == Ty::Text || a.type.kind == Ty::Path) {
       if (op == "+") { out.text = std::string(a.text.c_str()) + b.text.c_str(); return out; }
       const int order = std::strcmp(a.text.c_str(), b.text.c_str());

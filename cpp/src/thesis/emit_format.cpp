@@ -56,6 +56,10 @@ llvm::Function *Emitter::valuePrinterFor(const Ty &type) {
       out.CreateCall(mod_.getFunction("thesis_format_int"), {sink, out.CreateLoad(i64_, address)});
       out.CreateBr(done);
       break;
+    case Ty::Float:
+      out.CreateCall(mod_.getFunction("thesis_format_float"), {sink, out.CreateLoad(doubleTy_, address)});
+      out.CreateBr(done);
+      break;
     case Ty::Bool: {
       auto *text = out.CreateSelect(out.CreateLoad(i1_, address),
           rawStringConstant("true"), rawStringConstant("false"));

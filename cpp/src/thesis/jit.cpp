@@ -7,6 +7,7 @@
 #include <limits>
 
 #include "../../runtime/memory.h"
+#include "../../runtime/float.h"
 #include "../../runtime/collections.h"
 #include "../../runtime/test_report.h"
 #include "thesis/runtime_types_host.h"
@@ -119,6 +120,9 @@ llvm::orc::SymbolMap runtimeSymbols(llvm::orc::ExecutionSession &es,
   add("thesis_text_slice", reinterpret_cast<void *>(&thesis_text_slice));
   add("thesis_text_contains", reinterpret_cast<void *>(&thesis_text_contains));
   add("thesis_text_from_int", reinterpret_cast<void *>(&thesis_text_from_int));
+  add("thesis_text_from_float", reinterpret_cast<void *>(&thesis_text_from_float));
+  add("thesis_text_parse_float", reinterpret_cast<void *>(&thesis_text_parse_float));
+  add("thesis_format_float", reinterpret_cast<void *>(&thesis_format_float));
   add("thesis_text_int", reinterpret_cast<void *>(&thesis_text_int));
   add("thesis_alloc", reinterpret_cast<void *>(&thesis_alloc));
   add("thesis_is_unique", reinterpret_cast<void *>(&thesis_is_unique));

@@ -33,6 +33,7 @@ bool builtin(const std::string &name) {
   static const std::set<std::string> names = {"println", "Ok", "Err", "Some", "None", "none", "len",
       "list_get", "list_append", "path_join", "path_name", "env_get",
       "text_len", "text_slice", "text_contains", "text_from_int", "text_to_int",
+      "float_from_int", "int_from_float", "text_from_float", "text_to_float",
       "iter", "next", "map", "filter", "fold", "collect", "_iterator_next", "_iterator_collect"};
   return names.count(name) || collectionBuiltin(name);
 }
@@ -66,7 +67,7 @@ struct Resolver {
       if (!t.args.empty() || !t.ret.empty()) throw error(DiagCode::TypeArgMismatch, "type parameter cannot take type arguments", t.line, file);
       return;
     }
-    static const std::set<std::string> builtins = {"Unit", "Int", "Bool", "Text",
+    static const std::set<std::string> builtins = {"Unit", "Int", "Float", "Bool", "Text",
         "Path", "Result", "Option", "List", "Iterator", "Fn"};
     if ((t.name == "List" || t.name == "Option" || t.name == "Iterator") && t.args.size() != 1)
       throw error(DiagCode::ArgTypeMismatch, t.name + " 需要一个类型参数", t.line, file);

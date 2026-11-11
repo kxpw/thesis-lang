@@ -338,6 +338,45 @@ void recursive_type_acceptance() {
     report("recursive finite-base explain missing\n" + explained.stderrText + explained.stdoutText);
 }
 
+void float_acceptance() {
+  g_case = "float_acceptance";
+  const std::string source = "../examples/floats.ths";
+  const Run checked = run({"check", source});
+  if (checked.code != 0) report("Float examples check failed\n" + checked.stderrText);
+  const Run tested = run({"test", "--leak-check", source});
+  if (tested.code != 0 || !contains(tested.stdoutText, "0 个不平衡"))
+    report("Float examples failed\n" + tested.stderrText + tested.stdoutText);
+  for (const std::string &part : {"decimal_precision() => false", "ieee_values() => true",
+       "truncate_float(3.9) => Some(3)", "float_containers() => true", "float_constants() => true",
+       "range_unchanged(5) => 10"})
+    if (!contains(tested.stdoutText, part)) report("missing Float behavior " + part);
+  const std::vector<std::pair<std::string, std::string>> rejected = {
+      {"mixed", "T0411"}, {"trailing-dot", "T0202"}, {"leading-dot", "T0202"},
+      {"int-argument", "T0414"}, {"map-key", "T0414"}, {"set-element", "T0414"},
+      {"nested-key", "T0414"}, {"remainder", "T0411"}, {"overflow", "T0458"},
+      {"underflow", "T0458"}, {"exponent", "T0202"}};
+  for (const auto &entry : rejected) {
+    const auto file = "fixtures/phase1/err-float-" + entry.first + ".ths";
+    for (const std::string &command : {"check", "test"}) {
+      for (const std::string &format : {"human", "json", "short"}) {
+        const Run result = run({command, "--error-format=" + format, file});
+        if (result.code == 0 || contains(result.stderrText, "后端 bug"))
+          report(file + " did not fail in the frontend\n" + result.stderrText);
+        if (format == "json" && !contains(result.stderrText, "\"code\":\"" + entry.second + "\""))
+          report(file + " wrong JSON code\n" + result.stderrText);
+        if (format == "short" && !contains(result.stderrText, "error[" + entry.second + "]"))
+          report(file + " wrong short code\n" + result.stderrText);
+      }
+    }
+  }
+  const Run explained = run({"explain", "T0458"});
+  if (explained.code != 0 || !contains(explained.stdoutText, "Float"))
+    report("Float literal range diagnostic explain missing\n" + explained.stderrText + explained.stdoutText);
+  const Run formatted = run({"format", source});
+  if (formatted.code != 0 || !contains(formatted.stdoutText, "1.5") || !contains(formatted.stdoutText, "0..n"))
+    report("Float formatting lost decimal literals or integer ranges\n" + formatted.stderrText);
+}
+
 void large_list_equality_is_stack_safe() {
   g_case = "large_list_equality_is_stack_safe";
   const fs::path dir = fs::temp_directory_path() /
@@ -776,6 +815,7 @@ int main(int argc, char **argv) {
   structural_equality_acceptance();
   record_projection_acceptance();
   recursive_type_acceptance();
+  float_acceptance();
   large_list_equality_is_stack_safe();
   results_carry_any_payload();
   local_bindings_run_end_to_end();

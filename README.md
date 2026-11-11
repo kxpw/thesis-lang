@@ -11,7 +11,7 @@ thesis-lang/
 ├── LANGUAGE.md      语言核心与设计思想（六条原则、语法、非目标）
 ├── INTERPRETER.md   实现笔记（流水线、关键决定、怎么加特性）
 ├── cpp/             编译器（C++17 前端 + LLVM C++ API 后端）
-├── examples/        33 个能跑的 .ths 文件
+├── examples/        34 个能跑的 .ths 文件
 ├── preview.png      官网预览
 └── web/             官网（静态，可直接托管）
 ```
@@ -37,7 +37,7 @@ examples\greet.ths
     ok    greet("world") => "hello, world"
     ok    greet("thesis") => "hello, thesis"
 
-253 个例子通过
+282 个例子通过
 ```
 
 `build.cmd` 已经按 Release 配置（`-DCMAKE_BUILD_TYPE=Release`），产物在 `cpp/build/thesis.exe`。
@@ -115,6 +115,8 @@ fn shout(name: Text) -> List<Text>
 列表字面量 `[1, 2, 3]` 与 `List<T>` / `import`（相对文件、选择导入、`as` 命名空间）与 `pub fn` / `pub enum` / `pub const`/
 `while` / `for … in` / `break` / `continue` / 基本表达式 / 内置 `println`。
 
+`Float` 已支持64位IEEE四则、精确比较和带指数的小数字面量；只通过 `float_from_int`、`int_from_float`、`text_from_float`、`text_to_float` 显式转换。NaN/无穷大和负零按IEEE处理，Float及含Float复合值不能作Map键或Set元素。见[规则](cpp/docs/floats.md)和[示例](examples/floats.ths)。
+
 Text 操作：`text_len` / `text_slice` / `text_contains` / `text_from_int` / `text_to_int`，下标按**码点**算（`text_len("你好") == 2`），越界夹紧、解析失败给 fallback。详见 [标准库文档](cpp/docs/stdlib-stage2.md) 和 [样例](examples/text.ths)。
 
 集合支持：`List<T>` 的 `len` / `list_get` / `list_append`，以及 `Map`、`Set`、栈、队列、双端队列、链表、有序搜索树、有向图的构造与基本操作，详见 [集合 API](cpp/docs/collections.md) 和 [可运行样例](examples/collections.ths)。`==` / `!=` 已按内容比较枚举字段、List、Option、Result、Map、Set 及其可比组合；Map/Set 支持复合值，含闭包的类型仍静态拒绝比较，见 [结构相等样例](examples/equality.ths)。
@@ -131,7 +133,7 @@ Text 操作：`text_len` / `text_slice` / `text_contains` / `text_from_int` / `t
 | 实现规模 | 约 1.27 万行（`src/thesis` + `runtime`，含头文件） |
 | 结构 | 五段流水线：词法 → 语法 → 检查 → 类型推断 → 发射，加上代码生成、工具链、命令行 |
 | 诊断 | 每条报错带稳定 ID（`T0101`），三种渲染：人读 / `error[T…]` 一行 / JSON；`thesis codes` 与 `explain`；`T0431`/`T0450` 还会把函数的 `intent` 一起渲染出来 |
-| 测试 | 12 个 CTest 目标：单元 119 + 命令行集成 14 + 诊断快照 28 + phase3 131 + generic 65 + iterator 45 + module 69 + formatter + collections_runtime + typed_examples + memory + memory_jit |
+| 测试 | 12 个 CTest 目标：单元 125 + 命令行集成 14 + 诊断快照 28 + phase3 131 + generic 65 + iterator 45 + module 69 + formatter + collections_runtime + typed_examples + memory + memory_jit |
 | 回收 | 8字节统一对象头、0永久、按类型visit与迭代释放；Text/List/聚合字段/闭包环境/Iterator/临时值均纳管，`test --leak-check`逐例检查对象与字节基线；alias环与COW仍归1.8，见[验收](specs/verifications/PHASE-1.4.md) |
 
 实现在 [cpp/](cpp/)，细节见 [cpp/README.md](cpp/README.md)。
@@ -188,7 +190,7 @@ THESIS_BLESS=1 ./build/bin/golden_tests.exe ./build/bin/thesis.exe   # 改过诊
 
 十二个目标都要在 `cpp/` 目录下跑（相对路径写进快照，也写进诊断文本）。其中三个是核心层：
 
-1. **单元测试**（119 条，`tests/unit.cpp`）：每个模块的内部契约——词法、语法、检查、
+1. **单元测试**（125 条，`tests/unit.cpp`）：每个模块的内部契约——词法、语法、检查、
    推断、格式化、错误定位、AST JSON、码表契约，以及一小段「编译出来 IR 里应该有什么」。
 2. **命令行集成**（14 条，`tests/cli.cpp`）：跑真正的可执行文件，断言退出码和输出，
    包括 `--error-format=short|json` 三种渲染和 `codes` / `explain`。
@@ -199,10 +201,10 @@ THESIS_BLESS=1 ./build/bin/golden_tests.exe ./build/bin/thesis.exe   # 改过诊
 
 另外九个是按特性拆的回归套件：`phase3`（131 条）、`generic`（65 条）、`iterator`（45 条）、
 `module`（69 条回归）、`formatter`、`collections_runtime`（集合句柄 / 列表缓冲 / `Text` 的引用计数），
-以及 `typed_examples`（期望类型、常量、输出隔离与协议）、`memory`（逐例leak、百万轮RSS和IR开销）、`memory_jit`（16个ABI/执行域/返回值/递归盒/泄漏用例）。
+以及 `typed_examples`（期望类型、常量、输出隔离与协议）、`memory`（逐例leak、百万轮RSS和IR开销）、`memory_jit`（17个ABI/执行域/返回值/递归盒/Float转换/泄漏用例）。
 
-example 本身也是一层：`cd cpp && ./build/bin/thesis.exe test ../examples` 跑 33 个 `.ths`
-文件里的 253 条断言（包括被 import 的 `lib/math.ths` 模块）。
+example 本身也是一层：`cd cpp && ./build/bin/thesis.exe test ../examples` 跑 34 个 `.ths`
+文件里的 282 条断言（包括被 import 的 `lib/math.ths` 模块）。
 
 覆盖的场景：所有 example 通过、缺 intent、缺 otherwise、参数个数、重名、整数除法、
 类型错误、`when` 条件、字符串拼接、`Result` 相等、缩进（含 tab 和 DEDENT 位置）、三引号字符串、
@@ -220,7 +222,7 @@ v0.1 相对 v0 的三处结构性变化写在 [INTERPRETER.md](INTERPRETER.md) �
 
 工作包1.4统一了引用计数与所有权：canonical指针前为8字节头，Text指向长度字段、C边界显式取bytes，List是带count/capacity的单指针，值描述符与heap描述符分离；对象归零后通过迭代队列访问/释放子对象。参数借用、返回拥有，临时值、聚合字段、闭包capture、Iterator状态与snapshot均有明确清理点。
 
-运行 `thesis test --leak-check examples/` 可逐例验证对象数和请求字节数回到基线；232条现有例子全过，百万轮混合值压力与十万节点非递归释放有验收。普通模式输出与1.3基线逐字节相同。详见[ABI契约](specs/runtime-abi-1.4.md)和[验收记录](specs/verifications/PHASE-1.4.md)。
+运行 `thesis test --leak-check examples/` 可逐例验证对象数和请求字节数回到基线；当前282条例子全过，百万轮混合值压力与十万节点非递归释放有验收。1.4迁移时的232条普通模式输出与1.3基线逐字节相同。详见[ABI契约](specs/runtime-abi-1.4.md)和[验收记录](specs/verifications/PHASE-1.4.md)。
 
 共享可变集合的真实RC环仍待1.8值语义/COW排除，`registry`暂仅保留非拥有的诊断；未引入环检测或通过进程结束强制清空掩盖泄漏。Text反复拼接的算法改进仍归2.4，JIT目前限不逃逸managed值的单闭合模块执行域。
 

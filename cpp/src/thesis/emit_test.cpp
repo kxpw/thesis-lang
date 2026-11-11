@@ -44,6 +44,8 @@ void Emitter::emitTestScalar(llvm::Value *payload, const Ty &inner, const char *
   else if (inner.kind == Ty::Unit) builder_.CreateCall(print, {rawStringConstant("()")});
   else if (inner.kind == Ty::Text || inner.kind == Ty::Path)
     builder_.CreateCall(print, {rawStringConstant("\"%s\""), textData(payload)});
+  else if (inner.kind == Ty::Float)
+    builder_.CreateCall(print, {rawStringConstant("%.17g"), payload});
   else if (inner.kind == Ty::Bool)
     builder_.CreateCall(print, {rawStringConstant("%s"), builder_.CreateSelect(payload, rawStringConstant("true"), rawStringConstant("false"))});
   else if (inner.kind == Ty::Int || inner.kind == Ty::Variant || inner.kind == Ty::Payload)
@@ -122,6 +124,8 @@ void Emitter::emitListTestValue(llvm::Value *list, const Ty &listTy,
     emitListTestValue(v, elem, "", false);
   } else if (elem.kind == Ty::Text || elem.kind == Ty::Path) {
     builder_.CreateCall(printfFn, {rawStringConstant("\"%s\""), textData(v)});
+  } else if (elem.kind == Ty::Float) {
+    builder_.CreateCall(printfFn, {rawStringConstant("%.17g"), v});
   } else if (elem.kind == Ty::Bool) {
     builder_.CreateCall(printfFn, {rawStringConstant("%s"), builder_.CreateSelect(v, rawStringConstant("true"), rawStringConstant("false"))});
   } else if (elem.kind == Ty::Int || elem.kind == Ty::Variant || elem.kind == Ty::Payload) {

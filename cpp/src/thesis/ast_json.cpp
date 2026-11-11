@@ -1,4 +1,5 @@
 #include "thesis/ast_json.h"
+#include "thesis/float.h"
 
 #include <vector>
 
@@ -90,6 +91,11 @@ void expr(Out &o, const Expr &e) {
         kind("int");
         o.field(&first, "value");
         o.raw(std::to_string(e.intValue));
+        break;
+      case ExprKind::Float:
+        kind("float");
+        o.field(&first, "value");
+        o.raw(formatFloatLiteral(e.floatValue));
         break;
       case ExprKind::Text:
         kind("text");

@@ -106,7 +106,7 @@ cpp/
 │   │   └── ast_json.h/.cpp   AST → JSON.stringify(ast, null, 2) 的等价物
 │   └── compat/compression_stubs.cpp   官方包缺的 zlib/zstd 符号（见 §4）
 └── tests/
-    ├── unit.cpp       119 条：每个模块的内部契约
+    ├── unit.cpp       125 条：每个模块的内部契约
     ├── cli.cpp         14 条：跑真可执行文件，断言退出码和输出
     ├── golden.cpp     28 条诊断快照（文本 + 诊断码）+ 夹具清单一致性 + 刷新工具
     ├── phase3.cpp    131 条 phase3 回归
@@ -116,7 +116,8 @@ cpp/
     ├── formatter.cpp  7300 项 formatter 检查（26 个文件语料）
     ├── collections_runtime.cpp / value_collections_runtime.cpp   集合、计数与结构显示
     ├── typed_examples.cpp    期望类型/常量、具名显示、输出隔离、长度协议及错误路径
-    ├── memory.cpp / memory_jit.cpp    逐例leak、百万轮RSS、ABI与执行域16例
+    ├── memory.cpp / memory_jit.cpp    逐例leak、百万轮RSS、ABI与执行域17例
+    ├── float_runtime.cpp    10000个有限位模式文本往返、解析边界与locale独立性
     ├── memory_runtime.cpp / runtime_type_resolver.cpp    深链、头/队列/字节与native表
     └── diagnostics.golden.json
 ```
@@ -135,6 +136,7 @@ v0 的类型集合很小，所以 IR 里全是标量。v0.1 破了这条：`Resu
 |---|---|---|
 | `Unit` | `void` | 没有值，不参与调用约定 |
 | `Int` | `i64` | 字面量超出范围是编译错误，运算用 wrapping |
+| `Float` | `double` | IEEE binary64，无fast-math/隐式整数提升，除零为inf/NaN，转Int前先guard有效范围 |
 | `Bool` | `i1` | |
 | `Text` | `ptr` | canonical payload为长度+bytes，前8字节统一头；C串边界显式text_data |
 | `List<T>` | `ptr` | payload为初始化count、capacity、连续T，按只读heap表visit释放 |
@@ -147,6 +149,8 @@ v0 的类型集合很小，所以 IR 里全是标量。v0.1 破了这条：`Resu
 **1.4内存实现**：值描述符与heap描述符分离，显式TempId/ScopeFrame覆盖所有临时、参数借用和拥有返回；只读类型表与迭代drain负责释放，`test --leak-check`逐例检查对象/字节基线。详见[ABI契约](../specs/runtime-abi-1.4.md)。本节后面保留的v0.x代码段用于解释实现沿革，旧内存分配/表示细节以当前契约为准。
 
 **1.6递归类型**：需要间接化的字段使用自动Box，语义Ty不变；构造、match、记录投影、相等、显示和常量共用声明字段mask。Box使用1.4的heap表和迭代释放，十万节点释放不会按链深递归调用。没有有限构造基底报T0457，见[规则](docs/recursive-types.md)与[验收](../specs/verifications/PHASE-1.6.md)。
+
+**1.7浮点数**：AST/Token显式区分Float与Int，发射double算术/ordered比较，常量运算用IEEE语义折叠。四个转换共享locale无关文本解析/最短格式化，int_from_float的fptosi仅在安全分支；Float不产生RC边，Map值可用但键及Set元素禁用。见[规则](docs/floats.md)与[验收](../specs/verifications/PHASE-1.7.md)。
 
 ### 枚举只有一个布局——这是必须的，不是偷懒
 

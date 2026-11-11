@@ -1,0 +1,95 @@
+fn mean(total: Float, count: Int) -> Float
+  intent "总和除以个数；个数为零时结果是0.0。"
+  example mean(3.0, 2) => 1.5
+  example mean(1.0, 0) => 0.0
+  when count == 0 → 0.0
+  otherwise → total / float_from_int(count)
+
+fn float_arithmetic(value: Float) -> Float
+  intent "同类型浮点数支持四则运算，保持64位IEEE语义。"
+  example float_arithmetic(1.5) => 5.0
+  example float_arithmetic(-2.0) => -2.0
+  otherwise → (value + 2.0) * 2.0 - 2.0
+
+fn decimal_precision() -> Bool
+  intent "example精确比较浮点值，不隐式使用约等于。"
+  example decimal_precision() => false
+  otherwise → 0.1 + 0.2 == 0.3
+
+fn ieee_values() -> Bool
+  intent "浮点除零得到无穷或NaN，NaN比较和正负零遵守IEEE规则。"
+  example ieee_values() => true
+  let positive = 1.0 / 0.0
+  let negative = -1.0 / 0.0
+  let invalid = 0.0 / 0.0
+  otherwise → positive > 1.0 and negative < -1.0 and invalid != invalid and not (invalid == invalid) and not (invalid < 0.0) and not (invalid >= 0.0) and 0.0 == -0.0
+
+fn truncate_float(value: Float) -> Option<Int>
+  intent "有限且在Int范围内才截向零转换，其他值返回None。"
+  example truncate_float(3.9) => Some(3)
+  example truncate_float(-3.9) => Some(-3)
+  example truncate_float(9223372036854775808.0) => None
+  example truncate_float(-9223372036854775808.0) => Some(-9223372036854775807 - 1)
+  example truncate_float(9223372036854774784.0) => Some(9223372036854774784)
+  example truncate_float(1.0 / 0.0) => None
+  example truncate_float(0.0 / 0.0) => None
+  otherwise → int_from_float(value)
+
+fn float_text(value: Float) -> Text
+  intent "产生可读回相同有限值的最短文本，正负零也保留符号。"
+  example float_text(1.5) => "1.5"
+  example float_text(-0.0) => "-0"
+  example float_text(1.0 / 0.0) => "inf"
+  example float_text(-1.0 / 0.0) => "-inf"
+  example float_text(0.0 / 0.0) => "nan"
+  otherwise → text_from_float(value)
+
+fn parse_float(text: Text) -> Option<Float>
+  intent "文本转换消费整个字节串，不接受空白、尾随垃圾或超出可解析范围的数值。"
+  example parse_float("1.5") => Some(1.5)
+  example parse_float("+1.5") => Some(1.5)
+  example parse_float("1e3") => Some(1000.0)
+  example parse_float(" 1.5") => None
+  example parse_float("1.5tail") => None
+  example parse_float("1e9999") => None
+  otherwise → text_to_float(text)
+
+fn subnormal_round_trip() -> Bool
+  intent "可表示的最小子正规字面量和负零可通过文本转换保留。"
+  example subnormal_round_trip() => true
+  otherwise → text_to_float(text_from_float(5.0e-324)) == Some(5.0e-324) and text_from_float(-0.0) == "-0"
+
+fn float_containers() -> Bool
+  intent "浮点可作列表元素和Map值，复合相等仍按字段精确比较。"
+  example float_containers() => true
+  let numbers = [1.5, 2.5]
+  let mapping = map_new("value", 1.5)
+  map_put(mapping, "value", 2.5)
+  let selected = map_get(mapping, "value", 0.0)
+  otherwise → numbers == [1.5, 2.5] and selected == 2.5 and Some(1.5) == Some(1.5)
+
+enum FloatTree
+  Value(number: Float)
+  Pair(left: FloatTree, right: FloatTree)
+
+fn float_tree(value: FloatTree) -> FloatTree
+  intent "自动递归盒中的Float字段正确显示、比较和释放。"
+  example float_tree(FloatTree.Pair(FloatTree.Value(1.5), FloatTree.Value(-2.5))) => FloatTree.Pair(FloatTree.Value(1.5), FloatTree.Value(-2.5))
+  otherwise → value
+
+const FLOAT_SCALE: Float = 1.5e2
+const FLOAT_FROM_INT: Float = float_from_int(3)
+const FLOAT_OPTION: Option<Float> = text_to_float("1.5")
+
+fn float_constants() -> Bool
+  intent "顶层常量与example常量求值使用相同的浮点运算及转换规则。"
+  example float_constants() => true
+  otherwise → FLOAT_SCALE == 150.0 and FLOAT_FROM_INT == 3.0 and FLOAT_OPTION == Some(1.5)
+
+fn range_unchanged(n: Int) -> Int
+  intent "浮点词法不改变0..n范围和Int循环语义。"
+  example range_unchanged(5) => 10
+  let total = 0
+  for i in 0..n
+    total = total + i
+  otherwise → total

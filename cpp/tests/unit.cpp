@@ -16,6 +16,8 @@
 #include "thesis/codes.h"
 #include "thesis/error.h"
 #include "thesis/format.h"
+#include "thesis/float.h"
+#include "thesis/source_format.h"
 #include "thesis/lexer.h"
 #include "thesis/parser.h"
 #include "thesis/run.h"
@@ -1593,6 +1595,160 @@ void recursive_type_support_keeps_comparability_and_resource_guards() {
   REQUIRE_EQ(growing.code, DiagCode::ResourceLimit);
 }
 
+void float_tokens_ast_and_formatting_keep_numeric_identity() {
+  g_case = "float: tokens_ast_and_formatting_keep_numeric_identity";
+  const auto tokens = lex("1.5 1.0e3 0..n\n");
+  REQUIRE_EQ(tokens[0].kind, TokenKind::Float);
+  REQUIRE_EQ(tokens[0].vk, ValueKind::Text);
+  REQUIRE_EQ(tokens[0].text(), std::string("1.5"));
+  REQUIRE_EQ(tokens[1].text(), std::string("1.0e3"));
+  REQUIRE_EQ(tokens[2].kind, TokenKind::Number);
+  REQUIRE(tokens[3].isOp(".."));
+  const std::string source = "fn value() -> Float\n  intent \"A decimal literal remains Float after formatting.\"\n  otherwise → 1.5e2\n";
+  auto program = p(source);
+  const Expr &body = program.decls[0].fn.clauses[0].body;
+  REQUIRE_EQ(body.kind, ExprKind::Float);
+  REQUIRE_EQ(body.floatValue, 150.0);
+  REQUIRE_EQ(std::string(exprKindName(body.kind)), std::string("float"));
+  REQUIRE_EQ(formatExpr(mkFloat(1.0, 1)), std::string("1.0"));
+  REQUIRE_EQ(formatExpr(mkFloat(-0.0, 1)), std::string("-0.0"));
+  REQUIRE(programToJson(program).find("\"kind\": \"float\"") != std::string::npos);
+  REQUIRE(programToJson(program).find("\"value\": 150.0") != std::string::npos);
+  REQUIRE_EQ(formatSource(source, "float.ths"), source);
+  inferTypes(program);
+  REQUIRE_EQ(program.decls[0].fn.clauses[0].body.ty.kind, Ty::Float);
+  REQUIRE_EQ(std::string(Ty(Ty::Float).llvmName()), std::string("double"));
+}
+
+void float_literal_ranges_and_text_parsing_are_explicit() {
+  g_case = "float: literal_ranges_and_text_parsing_are_explicit";
+  for (const auto &literal : {"1.0e309", "1.0e-324"}) {
+    const auto error = captureError([&] {
+      auto program = p("fn value() -> Float\n  intent \"Reject out-of-range literals.\"\n  otherwise → " + std::string(literal) + "\n");
+      inferTypes(program);
+    });
+    REQUIRE(error.threw);
+    REQUIRE_EQ(error.code, DiagCode::FloatOutOfRange);
+  }
+  for (const auto &literal : {"1.", ".5", "1.0e", "1.0e+"}) {
+    const auto error = captureError([&] {
+      p("fn value() -> Float\n  intent \"Reject incomplete decimals.\"\n  otherwise → " + std::string(literal) + "\n");
+    });
+    REQUIRE(error.threw);
+    REQUIRE_EQ(error.code, DiagCode::TokenExpected);
+  }
+  auto subnormal = p("fn value() -> Float\n  intent \"The smallest rounded subnormal is representable.\"\n  otherwise → 5.0e-324\n");
+  inferTypes(subnormal);
+  REQUIRE(subnormal.decls[0].fn.clauses[0].body.floatValue > 0.0);
+  double number = 7.0;
+  REQUIRE(parseFloatText("+1.5", number) && number == 1.5);
+  REQUIRE(!parseFloatText("1,5", number) && number == 1.5);
+  REQUIRE(!parseFloatText("1.0e999", number) && number == 1.5);
+  REQUIRE(!parseFloatText(std::string("1.5\0tail", 8), number));
+  REQUIRE_EQ(std::string(codeId(DiagCode::FloatOutOfRange)), std::string("T0458"));
+}
+
+void float_arithmetic_never_promotes_int_or_accepts_remainder() {
+  g_case = "float: arithmetic_never_promotes_int_or_accepts_remainder";
+  auto valid = p("fn value(x: Float) -> Float\n  intent \"Same-type arithmetic.\"\n  otherwise → -x + 2.0 * 3.0 / 4.0 - 0.5\n");
+  inferTypes(valid);
+  REQUIRE_EQ(valid.decls[0].fn.clauses[0].body.ty.kind, Ty::Float);
+  for (const auto &expression : {"1 + 1.5", "1.5 * 1", "1.0 % 2.0", "1.0 < 1", "1.0 == 1"}) {
+    const auto error = captureError([&] {
+      auto program = p("fn value() -> Bool\n  intent \"Mixed numerics are not implicit conversions.\"\n  otherwise → " + std::string(expression) + "\n");
+      inferTypes(program);
+    });
+    REQUIRE(error.threw);
+    REQUIRE_EQ(error.code, DiagCode::BinaryNotApplicable);
+  }
+  for (const auto &body : {"integer(1.0)", "float_from_int(1.0)", "int_from_float(1)",
+       "text_from_float(1)", "text_to_float(1.0)"}) {
+    const auto error = captureError([&] {
+      auto program = p("fn integer(n: Int) -> Int\n  intent \"Strict Int input.\"\n  otherwise → n\nfn bad() -> Unit\n  intent \"Conversions are explicit and typed.\"\n  otherwise → " + std::string(body) + "\n");
+      inferTypes(program);
+    });
+    REQUIRE(error.threw);
+    REQUIRE_EQ(error.code, DiagCode::ArgTypeMismatch);
+  }
+}
+
+void float_constant_evaluation_uses_ieee_and_checked_conversions() {
+  g_case = "float: constant_evaluation_uses_ieee_and_checked_conversions";
+  // The unselected Int divide-by-zero is an evaluation oracle: any incorrect
+  // Float comparison/conversion chooses it and must produce a frontend error.
+  auto program = p(R"ths(fn constant_checks() -> Int
+  intent "Constant IEEE values and conversion boundaries agree with runtime semantics."
+  example constant_checks() => when (0.1 + 0.2 != 0.3 and 0.0 / 0.0 != 0.0 / 0.0
+    and not (0.0 / 0.0 >= 1.0) and 1.0 / 0.0 > 1.0 and -1.0 / -0.0 > 1.0
+    and 0.0 == -0.0 and float_from_int(3) == 3.0
+    and int_from_float(3.9) == Some(3) and int_from_float(-3.9) == Some(-3)
+    and int_from_float(9223372036854775808.0) == None
+    and int_from_float(-9223372036854775808.0) == Some(-9223372036854775807 - 1)
+    and int_from_float(0.0 / 0.0) == None
+    and text_to_float("+1.5") == Some(1.5) and text_to_float(" 1.5") == None
+    and text_to_float("1e999") == None and text_to_float("nan") != text_to_float("nan")
+    and text_from_float(-0.0) == "-0" and text_from_float(1.0 / 0.0) == "inf"
+    and text_from_float(0.0 / 0.0) == "nan") → 1 otherwise → 1 / 0
+  otherwise → 1
+)ths");
+  inferTypes(program, true);
+  inferTypes(program, true);
+}
+
+void float_collection_keys_reject_hidden_recursive_components() {
+  g_case = "float: collection_keys_reject_hidden_recursive_components";
+  for (const auto &source : {
+      "fn bad() -> Int\n  intent \"Float cannot key a Map.\"\n  let m = map_new(1.0, 1)\n  otherwise → len(m)\n",
+      "fn bad() -> Int\n  intent \"Float cannot inhabit a Set.\"\n  let s = set_new(1.0)\n  otherwise → len(s)\n",
+      "fn bad() -> Int\n  intent \"Nested Float is still an invalid key.\"\n  let m = map_new([Some(1.0)], 1)\n  otherwise → len(m)\n",
+      "fn bad() -> Int\n  intent \"A Map with Float values cannot itself become a key.\"\n  let m = map_new(map_new(\"v\", 1.0), 1)\n  otherwise → len(m)\n",
+      "enum Hidden\n  End\n  Next(value: Hidden)\n  FloatValue(number: Float)\nfn bad() -> Int\n  intent \"Every recursive enum variant participates in key validity.\"\n  let m = map_new(Hidden.End, 1)\n  otherwise → len(m)\n",
+      "enum Box<T>\n  Value(item: T)\nfn bad(value: Map<Box<Float>, Int>) -> Int\n  intent \"Generic record keys cannot hide Float.\"\n  otherwise → len(value)\n"}) {
+    const auto error = captureError([&] { auto program = p(source); inferTypes(program); });
+    REQUIRE(error.threw);
+    REQUIRE_EQ(error.code, DiagCode::ArgTypeMismatch);
+    REQUIRE(error.message.find("Float") != std::string::npos);
+  }
+}
+
+void float_generics_iterators_and_recursive_fields_keep_their_types() {
+  g_case = "float: generics_iterators_and_recursive_fields_keep_their_types";
+  auto program = p(R"ths(enum Tree
+  Number(value: Float)
+  Pair(left: Tree, right: Tree)
+enum Failure
+  Missing
+fn identity<T>(value: T) -> T
+  intent "Float has an independent generic specialization."
+  example identity(1.5) => 1.5
+  otherwise → value
+fn values() -> Result<List<Option<Float>>, Failure>
+  intent "Result and list payloads preserve Float context."
+  example values() => Ok([Some(1.5), None])
+  otherwise → Ok([Some(identity(1.5)), None])
+fn mapping(m: Map<Text, Float>) -> Float
+  intent "Map values permit Float."
+  otherwise → map_get(m, "v", 0.0)
+fn sum() -> Float
+  intent "Iterator and closure types permit scalar Float."
+  example sum() => 3.0
+  otherwise → fold(iter([1.0, 2.0]), 0.0, |acc: Float, item: Float| → acc + item)
+)ths");
+  const auto typed = inferTypes(program, true);
+  REQUIRE(typed.recursiveEnums.count("Tree"));
+  REQUIRE_EQ(boxedFieldIndices(typed, "Tree", "Pair"), (std::set<size_t>{0, 1}));
+  REQUIRE(boxedFieldIndices(typed, "Tree", "Number").empty());
+  bool specialization = false;
+  for (const auto &declaration : program.decls)
+    if (declaration.kind == Decl::Fn && declaration.fn.genericOrigin == "identity") {
+      specialization = true;
+      REQUIRE_EQ(declaration.fn.clauses[0].body.ty.kind, Ty::Float);
+    }
+  REQUIRE(specialization);
+  const auto second = inferTypes(program, true);
+  REQUIRE_EQ(typed.boxedFields, second.boxedFields);
+}
+
 /* ---------- v0.6:while / for / break / continue ---------- */
 
 void a_loop_is_a_statement_not_a_value() {
@@ -2251,6 +2407,12 @@ const Case kCases[] = {
     {"recursive_generic_wrappers_register_all_forward_shapes", recursive_generic_wrappers_register_all_forward_shapes},
     {"recursive_types_without_finite_bases_have_a_specific_diagnostic", recursive_types_without_finite_bases_have_a_specific_diagnostic},
     {"recursive_type_support_keeps_comparability_and_resource_guards", recursive_type_support_keeps_comparability_and_resource_guards},
+    {"float_tokens_ast_and_formatting_keep_numeric_identity", float_tokens_ast_and_formatting_keep_numeric_identity},
+    {"float_literal_ranges_and_text_parsing_are_explicit", float_literal_ranges_and_text_parsing_are_explicit},
+    {"float_arithmetic_never_promotes_int_or_accepts_remainder", float_arithmetic_never_promotes_int_or_accepts_remainder},
+    {"float_constant_evaluation_uses_ieee_and_checked_conversions", float_constant_evaluation_uses_ieee_and_checked_conversions},
+    {"float_collection_keys_reject_hidden_recursive_components", float_collection_keys_reject_hidden_recursive_components},
+    {"float_generics_iterators_and_recursive_fields_keep_their_types", float_generics_iterators_and_recursive_fields_keep_their_types},
     {"a_loop_is_a_statement_not_a_value", a_loop_is_a_statement_not_a_value},
     {"a_while_body_is_a_block_child", a_while_body_is_a_block_child},
     {"a_for_carries_name_bounds_and_body", a_for_carries_name_bounds_and_body},

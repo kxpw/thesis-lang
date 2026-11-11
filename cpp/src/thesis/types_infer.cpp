@@ -48,6 +48,9 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
     case ExprKind::Int:
       result = Ty(Ty::Int);
       break;
+    case ExprKind::Float:
+      result = Ty(Ty::Float);
+      break;
     case ExprKind::Text:
       result = Ty(Ty::Text);
       break;
@@ -371,8 +374,8 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
     }
     case ExprKind::Unary: {
       const Ty t = implInfer(impl, e.childAt(0), scope);
-      if (e.text == "-" && t.kind == Ty::Int) {
-        result = Ty(Ty::Int);
+      if (e.text == "-" && (t.kind == Ty::Int || t.kind == Ty::Float)) {
+        result = Ty(t.kind);
       } else if (e.text == "not" && t.kind == Ty::Bool) {
         result = Ty(Ty::Bool);
       } else {

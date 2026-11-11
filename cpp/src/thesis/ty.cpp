@@ -184,6 +184,7 @@ const char *Ty::llvmName() const {
   switch (kind) {
     case Unit: return "void";
     case Int: return "i64";
+    case Float: return "double";
     case Bool: return "i1";
     case Text: return "ptr";
     case Path: return "ptr";
@@ -204,6 +205,7 @@ std::string Ty::displayName() const {
   switch (kind) {
     case Unit: return "Unit";
     case Int: return "Int";
+    case Float: return "Float";
     case Bool: return "Bool";
     case Text: return "Text";
     case Path: return "Path";

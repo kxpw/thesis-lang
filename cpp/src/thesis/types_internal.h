@@ -142,6 +142,8 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected);
 Ty inferEquality(Impl &impl, Expr &e, const Scope &scope);
 void requireComparable(Impl &impl, const Ty &type, size_t line,
                        const std::string &path, bool allowUnknown = false);
+void requireCollectionKey(Impl &impl, const Ty &type, size_t line,
+                          const std::string &path, bool allowUnknown = false);
 void requireFiniteValue(Impl &impl, const Ty &type, size_t line);
 void registerEnumShape(Impl &impl, size_t index);
 void analyzeRecursiveEnums(Impl &impl);

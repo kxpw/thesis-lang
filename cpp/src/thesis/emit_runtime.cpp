@@ -67,6 +67,9 @@ void Emitter::emitRuntime() {
   declare("thesis_path_name", ptr_, {ptr_}); declare("thesis_text_len", i64_, {ptr_});
   declare("thesis_text_slice", ptr_, {ptr_, i64_, i64_}); declare("thesis_text_contains", i1_, {ptr_, ptr_});
   declare("thesis_text_from_int", ptr_, {i64_}); declare("thesis_text_int", i64_, {ptr_, i64_});
+  declare("thesis_text_from_float", ptr_, {doubleTy_});
+  declare("thesis_text_parse_float", i64_, {ptr_, ptr_});
+  declare("thesis_format_float", voidTy_, {ptr_, doubleTy_});
   declare("thesis_text_equal", i64_, {ptr_, ptr_}); declare("thesis_text_compare", i64_, {ptr_, ptr_});
   runtimeFn("printf", llvm::FunctionType::get(i32_, {ptr_}, true));
   declare("thesis_collection_new", ptr_, {i64_, i64_, i64_});

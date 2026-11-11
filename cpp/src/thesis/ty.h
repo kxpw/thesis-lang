@@ -25,6 +25,7 @@ struct Ty {
   enum Kind {
     Unit,    ///< 没有值,不进调用约定
     Int,     ///< i64
+    Float,   ///< IEEE 754 binary64 (LLVM double)
     Bool,    ///< i1
     Text,    ///< ptr,NUL 结尾
     Variant, ///< 枚举变体,本身就是编号(i64),没有字段

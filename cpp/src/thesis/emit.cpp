@@ -66,6 +66,7 @@ namespace emit_detail {
 Emitter::Emitter(const Program &program, const Typed &typed, llvm::Module &module)
     : program_(program), typed_(typed), mod_(module), ctx_(module.getContext()) {
   i64_ = llvm::Type::getInt64Ty(ctx_);
+  doubleTy_ = llvm::Type::getDoubleTy(ctx_);
   i1_ = llvm::Type::getInt1Ty(ctx_);
   i8_ = llvm::Type::getInt8Ty(ctx_);
   i32_ = llvm::Type::getInt32Ty(ctx_);
@@ -134,6 +135,11 @@ void Emitter::emitGlobalConsts() {
         if (a && b) return a->getValue() == b->getValue();
         return std::nullopt;
       }
+      case Ty::Float: {
+        auto *same = foldFloatBinary("==", left, right);
+        if (auto *bit = llvm::dyn_cast_or_null<llvm::ConstantInt>(same)) return !bit->isZero();
+        return std::nullopt;
+      }
       case Ty::Text: case Ty::Path: {
         // All currently representable Text constants come from stringConstant's pool,
         // including globals and projections. Use thesis_text_equal's C-string semantics.
@@ -200,12 +206,19 @@ void Emitter::emitGlobalConsts() {
     switch (e.kind) {
       case ExprKind::Int:
         return llvm::ConstantInt::get(i64_, static_cast<uint64_t>(e.intValue), true);
+      case ExprKind::Float:
+        return llvm::ConstantFP::get(doubleTy_, e.floatValue);
       case ExprKind::Bool:
         return llvm::ConstantInt::get(i1_, e.boolValue ? 1 : 0);
       case ExprKind::Text:
         return llvm::cast<llvm::Constant>(stringConstant(e.text));
       case ExprKind::Call: {
         const Expr &callee = e.callee();
+        if (callee.kind == ExprKind::Ident && (callee.text == "float_from_int" ||
+            callee.text == "int_from_float" || callee.text == "text_from_float" || callee.text == "text_to_float")) {
+          if (auto *folded = foldFloatCall(e, constant(e.argAt(0)))) return folded;
+          break;
+        }
         if (callee.kind != ExprKind::Field) break;
         const auto &layout = layoutOf(callee.childAt(0).text);
         auto *slot = llvm::cast<llvm::StructType>(slotType(callee.childAt(0).text));
@@ -249,6 +262,12 @@ void Emitter::emitGlobalConsts() {
       }
       case ExprKind::Unary: {
         llvm::Constant *v = constant(e.childAt(0));
+        if (e.text == "-") {
+          if (auto *real = llvm::dyn_cast<llvm::ConstantFP>(v)) {
+            auto value = real->getValueAPF(); value.changeSign();
+            return llvm::ConstantFP::get(ctx_, value);
+          }
+        }
         if (auto *ci = llvm::dyn_cast<llvm::ConstantInt>(v)) {
           // 先在无符号域取负:对 INT64_MIN 取负在 int64_t 里是 C++ UB,
           // 而运行期的 CreateNeg 是回绕的 —— 两条路径必须一致。
@@ -266,6 +285,7 @@ void Emitter::emitGlobalConsts() {
           if (same.has_value()) return llvm::ConstantInt::get(i1_, e.text == "==" ? *same : !*same);
           break;
         }
+        if (auto *folded = foldFloatBinary(e.text, l, r)) return folded;
         auto *li = llvm::dyn_cast<llvm::ConstantInt>(l);
         auto *ri = llvm::dyn_cast<llvm::ConstantInt>(r);
         if (li != nullptr && ri != nullptr) {

@@ -247,6 +247,7 @@ void Impl::validateTraitCalls(FnDecl &function) {
       if (!children.empty() && children[0]) scope[e.text] = *children[0];
     }
     if (e.kind == ExprKind::Int) return TypeRef{"Int"};
+    if (e.kind == ExprKind::Float) return TypeRef{"Float"};
     if (e.kind == ExprKind::Bool) return TypeRef{"Bool"};
     if (e.kind == ExprKind::Text || e.kind == ExprKind::Template) return TypeRef{"Text"};
     if (e.kind == ExprKind::List) {
@@ -347,6 +348,12 @@ void Impl::validateTraitCalls(FnDecl &function) {
       mergeResult(element, children.back());
       if (callee.text == "list_get") return element;
       if (element) return TypeRef{"List", {*element}};
+    }
+    if (e.argCount() == 1) {
+      if (callee.text == "float_from_int") return TypeRef{"Float"};
+      if (callee.text == "int_from_float") return TypeRef{"Option", {TypeRef{"Int"}}};
+      if (callee.text == "text_from_float") return TypeRef{"Text"};
+      if (callee.text == "text_to_float") return TypeRef{"Option", {TypeRef{"Float"}}};
     }
     // Text 操作:返回值与实参无关,所以只固定形状,不看 children。
     if (callee.text == "text_len" && e.argCount() == 1) return TypeRef{"Int"};

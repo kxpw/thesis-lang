@@ -1,0 +1,3 @@
+fn invalid() -> Float
+  intent "小数点两边都必须有数字。"
+  otherwise → 1.

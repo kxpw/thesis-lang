@@ -218,6 +218,12 @@ void scalar_ir_checks() {
   const auto scalarBody = functionBody(scalar.stdoutText, "memory_scalar");
   require(scalar.code == 0 && !scalarBody.empty() && !contains(scalarBody, "call "),
           "pure scalar locals and result emit no RC or noop glue calls\n" + scalar.stderrText + scalarBody);
+  const auto floatFile = temp.write("scalar-float.ths", "fn memory_float(n: Float) -> Float\n  intent \"Pure Float arithmetic has no RC.\"\n  example memory_float(1.5) => 7.0\n  let value = n + 2.0\n  otherwise → value * 2.0\n");
+  const auto real = run({"emit", floatFile.string()});
+  const auto realBody = functionBody(real.stdoutText, "memory_float");
+  require(real.code == 0 && !realBody.empty() && !contains(realBody, "call ") &&
+          contains(realBody, "fadd double") && contains(realBody, "fmul double"),
+          "Float locals are trivial and generate IEEE double arithmetic without RC\n" + real.stderrText + realBody);
   const auto sign = run({"emit", "../examples/sign.ths"});
   const auto signBody = functionBody(sign.stdoutText, "sign");
   require(sign.code == 0 && !signBody.empty(), "literal Text branch function is available");

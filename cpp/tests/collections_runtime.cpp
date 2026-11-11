@@ -14,6 +14,7 @@ using runtime_test::Text;
 using runtime_test::header;
 
 void test_value_collections_runtime();
+void test_float_runtime();
 
 namespace {
 void legacyCollections() {
@@ -147,6 +148,7 @@ int main(int argc, char **argv) {
     return 2;
   }
   test_value_collections_runtime();
+  test_float_runtime();
   runtime_test::testMemoryRuntime(argv[0]);
   legacyCollections();
   textOperations();

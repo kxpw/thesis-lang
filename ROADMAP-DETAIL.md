@@ -260,7 +260,9 @@ fn eval(e: Expr) -> Int
 
 ### 1.7 浮点数
 
-```thesis-sketch
+**完成（2026-11-12）**：IEEE binary64、字面量、精确运算/比较和四个显式转换已实现。12项CTest、125条单测、282个官方例子逐例leak通过，1万有限位模式文本往返、NaN/inf/负零/子正规边界、11反例66项矩阵、JIT17例及生成代码检查器均过。[验收记录](specs/verifications/PHASE-1.7.md)，[现行规则](cpp/docs/floats.md)。范围错误字面量使用T0458，不能表示的上溢/下溢统一拒绝；text解析同类范围错误返回None。Map键和Set元素中的Float限制也递归作用于复合类型。
+
+```thesis
 fn mean(total: Float, count: Int) -> Float
 
   intent "总和除以个数；个数为零时结果是 0.0。"
@@ -276,7 +278,7 @@ fn mean(total: Float, count: Int) -> Float
 | 语法 | 字面量：小数点两边都要有数字（`1.5`、`0.25`、`2.0`），可带指数（`1.5e9`）。`1.` 和 `.5` 不是字面量——这样 `0..n` 的范围写法没有歧义 |
 | 规则 | 类型 `Float` 是 64 位 IEEE 754。`+ - * /` 和比较只在两边都是 `Float` 时成立；和 `Int` 混用是 `T0411`，没有隐式转换。转换是函数：`float_from_int(n) -> Float`、`int_from_float(x) -> Option<Int>`（不是有限值或超出范围时 `None`）、`text_from_float(x) -> Text`（最短的、能读回同一个值的写法）、`text_to_float(s) -> Option<Float>`。除以零按 IEEE 得到无穷大或 NaN，**不是陷阱** |
 | 测试标准 | ① 四则运算与比较的 example；② `0.1 + 0.2 == 0.3` 为 `false`，并且有一条 example 钉住它；③ `text_from_float` 再 `text_to_float` 对 1 万个随机值读回同一个位模式；④ 反例夹具：`1 + 1.5`、`1.`、`.5`、把 `Float` 传给 `Int` 形参；⑤ `for i in 0..n` 的全部现有 example 不受影响 |
-| 待定 ⚠ | `Float` 不能做 `Map` 的键和 `Set` 的元素（NaN 不等于自己，会破坏集合）；example 里浮点**精确**比较，不提供「约等于」的写法——需要容差时让函数返回舍入后的值 |
+| 已落实 | `Float` 不能做 `Map` 的键和 `Set` 的元素，含Float的复合键也拒绝（NaN 不等于自己，会破坏集合）；example 里浮点**精确**比较，不提供「约等于」的写法——需要容差时显式计算容差判定或让函数返回舍入后的值 |
 
 ### 1.8 集合值语义
 

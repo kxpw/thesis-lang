@@ -34,7 +34,7 @@ bool Emitter::valueComparable(const Ty &type) {
   std::set<std::string> visiting;
   std::function<bool(const Ty &)> check = [&](const Ty &t) {
     switch (t.kind) {
-      case Ty::Unit: case Ty::Int: case Ty::Bool: case Ty::Text: case Ty::Path:
+      case Ty::Unit: case Ty::Int: case Ty::Float: case Ty::Bool: case Ty::Text: case Ty::Path:
         return true;
       case Ty::Closure:
         return false;
@@ -90,6 +90,9 @@ llvm::Function *Emitter::equalityFor(const Ty &type) {
       break;
     case Ty::Int: case Ty::Bool:
       out.CreateCondBr(out.CreateICmpEQ(left, right), yes, no);
+      break;
+    case Ty::Float:
+      out.CreateCondBr(out.CreateFCmpOEQ(left, right), yes, no);
       break;
     case Ty::Text: case Ty::Path: {
       auto *runtime = runtimeFn("thesis_text_equal",

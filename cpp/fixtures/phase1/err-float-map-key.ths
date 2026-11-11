@@ -1,0 +1,4 @@
+fn invalid() -> Int
+  intent "NaN不等于自己，Float不能作Map键。"
+  let mapping = map_new(1.5, 1)
+  otherwise → len(mapping)

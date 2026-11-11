@@ -146,6 +146,20 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
   }
   const std::string name = callee.text;
 
+  if (name == "float_from_int" || name == "int_from_float" ||
+      name == "text_from_float" || name == "text_to_float") {
+    if (argc != 1 || !callee.typeArgs.empty())
+      throw impl.err(DiagCode::WrongArgCount, name + " 需要一个参数且不接受类型参数", e.line);
+    const Ty input(name == "float_from_int" ? Ty::Int : name == "text_to_float" ? Ty::Text : Ty::Float);
+    const Ty actual = implInfer(impl, e.argAt(0), scope, &input);
+    if (actual.kind != input.kind)
+      throw impl.err(DiagCode::ArgTypeMismatch, name + " 参数需要 " + input.displayName() +
+          "，给的是 " + actual.displayName(), e.line);
+    if (name == "float_from_int") return Ty(Ty::Float);
+    if (name == "int_from_float") return Ty::option(Ty(Ty::Int));
+    if (name == "text_from_float") return Ty(Ty::Text);
+    return Ty::option(Ty(Ty::Float));
+  }
   if (name == "path_join" || name == "path_name" || name == "env_get") {
     const size_t expected = name == "path_join" ? 2 : 1 + (name == "env_get");
     if (argc != expected)
@@ -198,7 +212,7 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
       else if (input.kind == Ty::Collection && input.enumName != "Iterator" && input.enumName != "Map" && input.enumName != "Graph" && input.fields.size() == 1) element = input.fields[0];
       else throw impl.err(DiagCode::ArgTypeMismatch, "iter requires a typed List/Set/Stack/Queue/Deque/LinkedList/Tree; Map/Graph iteration is unsupported", e.line);
       if (input.kind == Ty::Collection && input.enumName == "Set") {
-        requireComparable(impl, element, e.line, "Set.element");
+        requireCollectionKey(impl, element, e.line, "Set.element");
       } else if (input.kind == Ty::Collection && element.kind != Ty::Int &&
                  element.kind != Ty::Bool && element.kind != Ty::Text) {
         throw impl.err(DiagCode::ArgTypeMismatch, "iter collection ABI supports only Int/Bool/Text", e.line);
@@ -258,7 +272,7 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
       result = Ty::collection(builtin->type, args);
       if (structural) {
         requireFiniteValue(impl, result, e.line);
-        requireComparable(impl, args[0], e.line, builtin->type + ".key", true);
+        requireCollectionKey(impl, args[0], e.line, builtin->type + ".key", true);
       }
       return result;
     }
@@ -274,7 +288,7 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
     const Ty &key = collection.fields[0];
     const Ty &value = collection.fields.back();
     if (structural)
-      requireComparable(impl, key, e.line, builtin->type + ".key", true);
+      requireCollectionKey(impl, key, e.line, builtin->type + ".key", true);
     if (builtin->action == 'r') {
       if (builtin->argc == 3) require(1, builtin->kind == 0 ? key : Ty(Ty::Int));
       require(argc - 1, value);

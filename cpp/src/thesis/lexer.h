@@ -27,6 +27,7 @@ enum class TokenKind {
   Kw,
   Ident,
   Number,
+  Float,  // ValueKind::Text preserves the complete locale-independent literal.
   Str,
   Op,
   Newline,

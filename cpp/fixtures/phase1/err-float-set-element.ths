@@ -1,0 +1,4 @@
+fn invalid() -> Int
+  intent "Float不能作Set元素。"
+  let values = set_new(1.5)
+  otherwise → len(values)

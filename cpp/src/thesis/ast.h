@@ -24,6 +24,7 @@ namespace thesis {
 
 enum class ExprKind {
   Int,
+  Float,
   Text,
   Bool,
   Unit,
@@ -129,6 +130,7 @@ struct Expr {
   size_t line = 0;
 
   long long intValue = 0;
+  double floatValue = 0.0;
   bool boolValue = false;
   /// Text 的内容 / Ident 的名字 / Field 的变体名 / 一元二元的运算符。
   std::string text;
@@ -229,6 +231,7 @@ struct Stmt {
 Expr mkAssign(std::string name, Expr value, size_t line);
 
 Expr mkInt(long long value, size_t line);
+Expr mkFloat(double value, size_t line);
 Expr mkText(std::string value, size_t line);
 Expr mkBool(bool value, size_t line);
 Expr mkUnit(size_t line);

@@ -1,0 +1,7 @@
+fn integer_only(value: Int) -> Int
+  intent "只接收整数。"
+  otherwise → value
+
+fn invalid() -> Int
+  intent "Float不能传给Int形参。"
+  otherwise → integer_only(1.5)

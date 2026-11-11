@@ -258,6 +258,18 @@ fn recursive_value(n: Int) -> JitTree
   otherwise → JitTree.Pair(JitTree.Leaf(text_from_int(n)), JitTree.Leaf(text_from_int(n + 1)))
 )ths", temp.path / fs::u8path(u8"结果-递归.bin"), false);
   });
+  test("Float conversions and scalar captures execute through JIT", [&] {
+    const auto shape = typedSession(R"ths(fn floating_values(number: Float) -> List<Option<Float>>
+  intent "Float scalar captures, text conversions and Option payloads use a consistent JIT ABI."
+  example floating_values(1.5) => [Some(1.5), Some(2.5)]
+  example floating_values(-2.5) => [Some(-2.5), Some(-1.5)]
+  let bias = number
+  let add = |step: Float| → bias + step
+  let text = text_from_float(number)
+  otherwise → [text_to_float(text), Some(add(1.0))]
+)ths", temp.path / fs::u8path(u8"结果-浮点.bin"));
+    require(!shape.listVisit && !shape.envVisit, "Float payloads and captures generate no RC visitors");
+  });
   test("same Session rejects a second module", [] {
     thesis::JitSession session;
     auto first = manual();

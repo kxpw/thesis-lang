@@ -1,0 +1,3 @@
+fn invalid() -> Float
+  intent "超出解析器可表示范围的下溢字面量带码拒绝，不猜测指数后静默改零。"
+  otherwise → 1.0e-9999

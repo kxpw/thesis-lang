@@ -1,4 +1,5 @@
 #include "thesis/parser.h"
+#include "thesis/float.h"
 
 #include <utility>
 
@@ -24,6 +25,7 @@ std::string describe(const Token &tok) {
     case TokenKind::Indent: return "缩进";
     case TokenKind::Dedent: return "取消缩进";
     case TokenKind::Number: return "数字 " + std::to_string(tok.intValue);
+    case TokenKind::Float: return "浮点数 " + tok.text();
     case TokenKind::Str: return "一段文本";
     case TokenKind::Ident: return "名字 " + tok.text();
     case TokenKind::Kw: return "关键字 " + tok.symbol();
@@ -644,6 +646,14 @@ Expr Parser::parsePrimary() {
     case TokenKind::Number:
       nextTok();
       return mkInt(tk.intValue, tk.line);
+    case TokenKind::Float: {
+      nextTok();
+      double value = 0.0;
+      if (!parseFloatText(tk.text(), value) || !std::isfinite(value))
+        throw failAt(DiagCode::FloatOutOfRange, "浮点字面量超出可解析的有限 Float 范围：" + tk.text(),
+            "使用可表示的有限 binary64 数值；过大及舍入到零的范围错误都不会隐式转换", tk);
+      return mkFloat(value, tk.line);
+    }
     case TokenKind::Str:
       nextTok();
       return mkText(tk.text(), tk.line);

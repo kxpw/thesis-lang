@@ -90,29 +90,33 @@ std::optional<Ty> concrete(const Shape &shape) {
 }
 
 std::string incomparable(Impl &impl, const Ty &t, const std::string &path,
-                         std::set<std::string> &seen, bool allowUnknown) {
+                         std::set<std::string> &seen, bool allowUnknown, bool key = false, bool *floatKey = nullptr) {
+  if (key && t.kind == Ty::Float) {
+    if (floatKey) *floatKey = true;
+    return path + " -> Float (NaN 不适合作为集合键)";
+  }
   if (t.kind == Ty::Closure) return path + " -> Fn (闭包)";
   if (t.kind == Ty::List || t.kind == Ty::Option) {
     if (t.elementUnknown || !t.element)
       return allowUnknown ? "" : path + " -> 未确定的元素类型";
-    return incomparable(impl, *t.element, path + ".element", seen, allowUnknown);
+    return incomparable(impl, *t.element, path + ".element", seen, allowUnknown, key, floatKey);
   }
   if (t.kind == Ty::Result) {
     if (t.resultPartial || !t.ok || !t.err) {
       if (t.ok) {
-        const auto bad = incomparable(impl, *t.ok, path + ".payload", seen, allowUnknown);
+        const auto bad = incomparable(impl, *t.ok, path + ".payload", seen, allowUnknown, key, floatKey);
         if (!bad.empty()) return bad;
       }
       return allowUnknown ? "" : path + " -> 未确定的 Result 分支";
     }
-    auto bad = incomparable(impl, *t.ok, path + ".Ok", seen, allowUnknown);
-    return bad.empty() ? incomparable(impl, *t.err, path + ".Err", seen, allowUnknown) : bad;
+    auto bad = incomparable(impl, *t.ok, path + ".Ok", seen, allowUnknown, key, floatKey);
+    return bad.empty() ? incomparable(impl, *t.err, path + ".Err", seen, allowUnknown, key, floatKey) : bad;
   }
   if (t.kind == Ty::Collection) {
     if (t.enumName != "Map" && t.enumName != "Set") return path + " -> " + t.enumName;
     for (size_t i = 0; i < t.fields.size(); ++i) {
       auto bad = incomparable(impl, t.fields[i], path +
-          (t.enumName == "Set" ? ".element" : i == 0 ? ".key" : ".value"), seen, allowUnknown);
+          (t.enumName == "Set" ? ".element" : i == 0 ? ".key" : ".value"), seen, allowUnknown, key, floatKey);
       if (!bad.empty()) return bad;
     }
   }
@@ -124,7 +128,7 @@ std::string incomparable(Impl &impl, const Ty &t, const std::string &path,
         const std::string field = i < entry.second.fieldNames.size() ?
             entry.second.fieldNames[i] : std::to_string(i);
         auto bad = incomparable(impl, entry.second.fields[i],
-            path + "." + entry.first.second + "." + field, seen, allowUnknown);
+            path + "." + entry.first.second + "." + field, seen, allowUnknown, key, floatKey);
         if (!bad.empty()) return bad;
       }
     }
@@ -144,10 +148,22 @@ void requireComparable(Impl &impl, const Ty &type, size_t line,
         .withHint("不可比较的成分是 " + bad + "；请改为比较其中可比较的字段");
 }
 
+void requireCollectionKey(Impl &impl, const Ty &type, size_t line,
+                          const std::string &path, bool allowUnknown) {
+  requireFiniteValue(impl, type, line);
+  std::set<std::string> seen;
+  bool floatKey = false;
+  const auto bad = incomparable(impl, type, path, seen, allowUnknown, true, &floatKey);
+  if (!bad.empty())
+    throw impl.err(floatKey ? DiagCode::ArgTypeMismatch : DiagCode::BinaryNotApplicable,
+        "这个类型不能作为 Map 的键或 Set 的元素：" + bad, line)
+        .withHint("键必须递归地构成等价关系；不可比较的成分是 " + bad);
+}
+
 void validateCollectionInputs(Impl &impl) {
   for (const auto &input : impl.collectionInputs) {
     requireFiniteValue(impl, input.first, input.second);
-    requireComparable(impl, input.first.fields[0], input.second,
+    requireCollectionKey(impl, input.first.fields[0], input.second,
         input.first.enumName + ".key");
   }
 }
