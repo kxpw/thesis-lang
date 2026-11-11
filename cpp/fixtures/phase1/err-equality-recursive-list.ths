@@ -1,0 +1,7 @@
+enum Node
+  Leaf
+  Branch(children: List<Node>)
+
+fn invalid(a: Node, b: Node) -> Bool
+  intent "通过列表间接递归的枚举也要等递归类型支持，不能让比较无限递归。"
+  otherwise → a == b

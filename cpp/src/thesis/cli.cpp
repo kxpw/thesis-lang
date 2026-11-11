@@ -255,7 +255,8 @@ void checkProgram(Compiled &compiled) {
 ///
 /// 期望值那一边不用跑：它的类型编译期就知道，`describeExpr` 直接算出文本形式
 /// （`Text` 补引号、`Ok`/`Err` 抹掉标签、枚举变体换成编号），两边就能逐字比较。
-int cmdTest(const std::vector<std::string> &targets, const Style &st, std::ostream &out) {
+int cmdTest(const std::vector<std::string> &targets, const Style &st, std::ostream &out,
+            ErrorFormat format) {
   // 先确认工具链在。没装的话下面每条 example 都会「失败」,
   // 那是把人往错的方向带——真正的问题和这份程序无关。
   requireToolchain();
@@ -275,8 +276,7 @@ int cmdTest(const std::vector<std::string> &targets, const Style &st, std::ostre
       } catch (ThesisError &e) {
         failed += 1;
         out << st.bold(label(file)) << "\n";
-        out << "      " << st.red("错误") << " " << e.message << "\n";
-        if (!e.hint.empty()) out << "      " << st.dim(e.hint) << "\n";
+        std::cerr << render(e, format) << "\n";
         out << "\n";
       }
       continue;
@@ -297,8 +297,7 @@ int cmdTest(const std::vector<std::string> &targets, const Style &st, std::ostre
         failed += 1;
         out << "    " << st.red("FAIL") << "  " << c.callText << "\n";
       }
-      out << "      " << st.red("错误") << " " << e.message << "\n";
-      if (!e.hint.empty()) out << "      " << st.dim(e.hint) << "\n";
+      std::cerr << render(e, format) << "\n";
       out << "\n";
       continue;
     }
@@ -584,7 +583,7 @@ int runCli(const std::vector<std::string> &argv, std::ostream &out, ErrorFormat 
 
   if (cmd == "format") return cmdFormat(args, out);
   if (cmd == "check") return cmdCheck(args, st, out, errorFormat);
-  if (cmd == "test") return cmdTest(args, st, out);
+  if (cmd == "test") return cmdTest(args, st, out, errorFormat);
   if (cmd == "build") return cmdBuild(args[0], st, out);
   if (cmd == "run") return cmdRun(args[0], st, out, arg0);
   if (cmd == "tokens") return cmdTokens(args[0], st, out);

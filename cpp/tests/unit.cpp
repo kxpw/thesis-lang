@@ -506,7 +506,7 @@ void option_and_result_match_diagnostics() {
     // 只写了一支、上下文又没说另一支是什么:没有运行期表示,不能放过去。
     {"enum E\n  Bad\nfn f(n: Int) -> Int\n  let r = Ok(n)\n  otherwise → n\n", DiagCode::UnknownType},
     {"enum E\n  Bad\nfn f(n: Int) -> Result<Text, E>\n  otherwise → Ok(n)\n", DiagCode::ArgTypeMismatch},
-    {"fn f(x: Option<Int>) -> Bool\n  otherwise → x == x\n", DiagCode::BinaryNotApplicable}
+    {"fn f(x: Option<Fn<Int> -> Int>) -> Bool\n  otherwise → x == x\n", DiagCode::BinaryNotApplicable}
   };
   for (const auto &test : cases) {
     Caught got = captureError([&] { auto prog = p(test.first); inferTypes(prog); });
@@ -1145,13 +1145,23 @@ void collection_builtins_check_types_and_arity() {
       "fn f() -> Int\n  intent \"x\"\n  otherwise → map_get(map_new(1, 2), 1)\n",
       "fn f() -> Int\n  intent \"x\"\n  otherwise → list_get([1], false, 0)\n",
       "fn f(m: Map<Int>) -> Int\n  intent \"x\"\n  otherwise → 0\n",
-      "fn f() -> Set<List<Int>>\n  intent \"x\"\n  otherwise → set_new([1])\n",
+      "fn f() -> Int\n  intent \"x\"\n  let s = set_new([|x: Int| → x])\n  otherwise → len(s)\n",
       "fn f() -> List<Unit>\n  intent \"x\"\n  otherwise → list_append([], println())\n"
   };
   for (const auto &source : invalid) {
     Program bad = p(source);
     REQUIRE(captureError([&] { inferTypes(bad); }).threw);
   }
+  for (const std::string &source : {
+      "fn f() -> Set<List<Int>>\n  intent \"x\"\n  otherwise → set_new([1])\n",
+      "fn f() -> Map<Text, List<Int>>\n  intent \"x\"\n  otherwise → map_new(\"k\", [1])\n"}) {
+    Program aggregate = p(source);
+    inferTypes(aggregate);
+    REQUIRE_EQ(aggregate.decls[0].fn.clauses[0].body.ty.kind, Ty::Collection);
+  }
+  Program optionEquality = p("fn f(x: Option<Int>) -> Bool\n  otherwise → x == x\n");
+  inferTypes(optionEquality);
+  REQUIRE_EQ(optionEquality.decls[0].fn.clauses[0].body.ty.kind, Ty::Bool);
   REQUIRE(Ty::collection("Set", {Ty(Ty::Int)}) != Ty::collection("Set", {Ty(Ty::Text)}));
 }
 

@@ -1,11 +1,7 @@
 #include "thesis/types_internal.h"
+#include "thesis/collections.h"
 
 namespace thesis::types_detail {
-
-/// 同一个枚举的不同变体是相容的(声明 `-> S` 只知道枚举,不知道是哪个变体)。
-bool sameEnum(const Ty &a, const Ty &b) {
-  return a.kind == Ty::Variant && b.kind == Ty::Variant && a.enumName == b.enumName;
-}
 
 /// `a + b` 之类:两个分支的类型必须能共用一个表示。
 std::optional<Ty> binaryResult(const std::string &op, const Ty &lt, const Ty &rt) {
@@ -23,17 +19,6 @@ std::optional<Ty> binaryResult(const std::string &op, const Ty &lt, const Ty &rt
     if (lt.kind == Ty::Text && rt.kind == Ty::Text) return Ty(Ty::Bool);
     return std::nullopt;
   }
-  if (op == "==" || op == "!=") {
-    if (lt.kind == Ty::Option || rt.kind == Ty::Option) return std::nullopt;
-    // 这几种值的运行期表示是结构体或句柄,没有「按内容比」的实现:放过去只会
-    // 在发射层变成一条非法的 icmp。结构相等是 ROADMAP.md 阶段 1 的事,在那之前明确拒绝。
-    for (const Ty *t : {&lt, &rt}) {
-      if (t->kind == Ty::List || t->kind == Ty::Closure || t->kind == Ty::Collection ||
-          t->kind == Ty::Result) return std::nullopt;
-    }
-    if (lt == rt || sameEnum(lt, rt)) return Ty(Ty::Bool);
-    return std::nullopt;
-  }
   if (op == "and" || op == "or") {
     if (lt.kind == Ty::Bool && rt.kind == Ty::Bool) return Ty(Ty::Bool);
     return std::nullopt;
@@ -48,6 +33,8 @@ std::optional<Ty> binaryResult(const std::string &op, const Ty &lt, const Ty &rt
 /// (语言里没有 `Ok`/`Err` 关键字,它们只是两个构造器名字),所以两个方向都比一次。
 bool resultCompatible(const Ty &a, const Ty &b) {
   if (a == b) return true;
+  if ((a.kind == Ty::Variant || a.kind == Ty::Payload) &&
+      (b.kind == Ty::Variant || b.kind == Ty::Payload)) return a.enumName == b.enumName;
   if ((a.kind == Ty::Option && b.kind == Ty::Option) || (a.kind == Ty::List && b.kind == Ty::List))
     return a.elementUnknown || b.elementUnknown || resultCompatible(*a.element, *b.element);
   if (a.kind == Ty::Closure && b.kind == Ty::Closure) {
@@ -56,7 +43,8 @@ bool resultCompatible(const Ty &a, const Ty &b) {
       if (!resultCompatible(a.params[i], b.params[i])) return false;
     return resultCompatible(*a.ret, *b.ret);
   }
-  if (a.kind == Ty::Collection && b.kind == Ty::Collection && a.enumName == "Iterator" && b.enumName == "Iterator") {
+  if (a.kind == Ty::Collection && b.kind == Ty::Collection && a.enumName == b.enumName &&
+      (a.enumName == "Iterator" || a.enumName == "Map" || a.enumName == "Set")) {
     if (a.fields.size() != b.fields.size()) return false;
     for (size_t i = 0; i < a.fields.size(); ++i)
       if (!resultCompatible(a.fields[i], b.fields[i])) return false;
@@ -83,6 +71,9 @@ bool resultCompatible(const Ty &a, const Ty &b) {
 /// 「半成品的 Result」和「空列表」这两种「还不知道具体类型」的形状:
 /// 合流之后应该取那一边知道得更多的,而不是停在半成品上。
 std::optional<Ty> mergeBranches(const Ty &a, const Ty &b) {
+  if ((a.kind == Ty::Variant || a.kind == Ty::Payload) &&
+      (b.kind == Ty::Variant || b.kind == Ty::Payload) && a.enumName == b.enumName && a != b)
+    return Ty::variant(a.enumName, "");
   if (a.kind == Ty::Option && b.kind == Ty::Option) {
     if (a.elementUnknown) return b;
     if (b.elementUnknown) return a;
@@ -106,6 +97,25 @@ std::optional<Ty> mergeBranches(const Ty &a, const Ty &b) {
   return std::nullopt;
 }
 
+// Mutable containers store the enum type, not the first inserted variant. This
+// also prevents Set iteration from promising a variant-specific field projection.
+Ty containerType(const Ty &type) {
+  if (type.kind == Ty::Variant || type.kind == Ty::Payload)
+    return Ty::variant(type.enumName, "");
+  Ty out = type;
+  if ((type.kind == Ty::List || type.kind == Ty::Option) && type.element && !type.elementUnknown)
+    out.element = std::make_shared<Ty>(containerType(*type.element));
+  if (type.kind == Ty::Result && type.ok && type.err)
+    return type.resultPartial ? Ty::partialResult(containerType(*type.ok)) :
+        Ty::result(containerType(*type.ok), containerType(*type.err));
+  for (auto &field : out.fields) field = containerType(field);
+  if (type.kind == Ty::Closure) {
+    for (auto &param : out.params) param = containerType(param);
+    if (type.ret) out.ret = std::make_shared<Ty>(containerType(*type.ret));
+  }
+  return out;
+}
+
 void contextualize(Impl &impl, Expr &e, const Ty &target) {
   if (e.ty.kind == Ty::Option && target.kind == Ty::Option && !target.elementUnknown) {
     if (!resultCompatible(e.ty, target))
@@ -121,10 +131,42 @@ void contextualize(Impl &impl, Expr &e, const Ty &target) {
     // 负载自己也可能是半成品(`Ok(None)`、`Ok([])`、`Ok(Ok(1))`):一起补全。
     contextualize(impl, e.argAt(0), branch);
   }
-  if (e.ty.kind == Ty::List && target.kind == Ty::List && target.element && e.kind == ExprKind::List) {
+  if (e.ty.kind == Ty::List && target.kind == Ty::List && target.element) {
     if (!resultCompatible(e.ty, target)) throw impl.err(DiagCode::ArgTypeMismatch, "列表元素类型不相容", e.line);
-    for (Expr &child : e.children) contextualize(impl, child, *target.element);
+    if (e.kind == ExprKind::List)
+      for (Expr &child : e.children) contextualize(impl, child, *target.element);
     e.ty = target;
+  }
+  if (e.ty.kind == Ty::Collection && target.kind == Ty::Collection &&
+      (target.enumName == "Map" || target.enumName == "Set") &&
+      e.ty.enumName == target.enumName && resultCompatible(e.ty, target)) {
+    e.ty = target;
+    if (e.kind == ExprKind::Call && e.callee().kind == ExprKind::Ident) {
+      const auto *builtin = collectionBuiltin(e.callee().text);
+      if (builtin && (builtin->action == 'n' || builtin->action == 'e'))
+        for (size_t i = 0; i < target.fields.size(); ++i)
+          contextualize(impl, e.argAt(i), target.fields[i]);
+    }
+  }
+  // A comparison may supply the first concrete payload type for read/append builtins.
+  if (e.kind == ExprKind::Call && e.callee().kind == ExprKind::Ident &&
+      resultCompatible(e.ty, target)) {
+    const auto &name = e.callee().text;
+    if (name == "list_get" && e.argCount() == 3) {
+      contextualize(impl, e.argAt(0), Ty::list(target));
+      contextualize(impl, e.argAt(2), target);
+      e.ty = target;
+    } else if (name == "list_append" && e.argCount() == 2 && target.kind == Ty::List && target.element) {
+      contextualize(impl, e.argAt(0), target);
+      contextualize(impl, e.argAt(1), *target.element);
+      e.ty = target;
+    } else if (name == "map_get" && e.argCount() == 3 && e.argAt(0).ty.kind == Ty::Collection) {
+      Ty collection = e.argAt(0).ty;
+      collection.fields.back() = target;
+      contextualize(impl, e.argAt(0), collection);
+      contextualize(impl, e.argAt(2), target);
+      e.ty = target;
+    }
   }
   if (e.kind == ExprKind::When)
     for (size_t i = 0; i < e.whenArms.size(); ++i) contextualize(impl, e.childAt(2*i+1), target);
@@ -134,6 +176,11 @@ void contextualize(Impl &impl, Expr &e, const Ty &target) {
 }
 
 void requireKnown(Impl &impl, const Expr &e) {
+  if (e.hasTy && e.ty.kind == Ty::Collection &&
+      (e.ty.enumName == "Map" || e.ty.enumName == "Set") && !e.ty.fields.empty()) {
+    requireFiniteValue(impl, e.ty, e.line);
+    requireComparable(impl, e.ty.fields[0], e.line, e.ty.enumName + ".key");
+  }
   if (e.hasTy && e.ty.kind == Ty::Option && e.ty.elementUnknown)
     throw impl.err(DiagCode::UnknownType, "无法推导 None 的 Option 元素类型", e.line);
   // 半成品的 Result 没有运行期表示:`let r = Ok(1)` 不知道失败那一支是什么。

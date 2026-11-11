@@ -1,0 +1,3 @@
+fn invalid() -> Bool
+  intent "Map 的未知复合元素不能留到发射阶段。"
+  otherwise → map_empty(None, []) == map_empty(None, [])

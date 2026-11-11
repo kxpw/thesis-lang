@@ -1,0 +1,10 @@
+enum Node
+  Leaf
+  Link(children: Map<Text, Node>)
+
+fn invalid() -> Bool
+  intent "Map 不能让当前尚不支持的递归枚举提前形成引用环。"
+  let children: Map<Text, Node> = map_empty("", Node.Leaf)
+  let node = Node.Link(children)
+  map_put(children, "self", node)
+  otherwise → node == node

@@ -38,6 +38,9 @@ set(THESIS_FRONTEND_SOURCES
   src/thesis/emit_calls.cpp
   src/thesis/emit_functions.cpp
   src/thesis/emit_test.cpp
+  src/thesis/emit_equality.cpp
+  src/thesis/emit_values.cpp
+  src/thesis/emit_boxed.cpp
   src/thesis/error.cpp
   src/thesis/format.cpp
   src/thesis/source_format.cpp
@@ -58,6 +61,7 @@ set(THESIS_FRONTEND_SOURCES
   src/thesis/types_check.cpp
   src/thesis/types_infer.cpp
   src/thesis/types_call.cpp
+  src/thesis/types_equality.cpp
   src/thesis/generics.cpp
   src/thesis/utf8.cpp)
 
@@ -85,7 +89,7 @@ if(MSVC)
 endif()
 
 add_library(thesis_collections STATIC runtime/collections.cpp)
-add_executable(collections_runtime_tests tests/collections_runtime.cpp)
+add_executable(collections_runtime_tests tests/collections_runtime.cpp tests/value_collections_runtime.cpp)
 target_link_libraries(collections_runtime_tests PRIVATE thesis_collections)
 
 add_library(thesis_lib STATIC ${THESIS_FRONTEND_SOURCES} ${THESIS_COMPAT_SOURCES})

@@ -1,0 +1,6 @@
+enum Holder
+  Item(value: Map<Hidden, Int>)
+
+enum Hidden
+  Visible
+  Secret(callback: Fn<Int> -> Int)

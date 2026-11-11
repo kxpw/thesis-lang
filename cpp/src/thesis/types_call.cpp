@@ -197,8 +197,12 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
       if (input.kind == Ty::List && !input.elementUnknown && input.element) element = *input.element;
       else if (input.kind == Ty::Collection && input.enumName != "Iterator" && input.enumName != "Map" && input.enumName != "Graph" && input.fields.size() == 1) element = input.fields[0];
       else throw impl.err(DiagCode::ArgTypeMismatch, "iter requires a typed List/Set/Stack/Queue/Deque/LinkedList/Tree; Map/Graph iteration is unsupported", e.line);
-      if (input.kind == Ty::Collection && element.kind != Ty::Int && element.kind != Ty::Bool && element.kind != Ty::Text)
+      if (input.kind == Ty::Collection && input.enumName == "Set") {
+        requireComparable(impl, element, e.line, "Set.element");
+      } else if (input.kind == Ty::Collection && element.kind != Ty::Int &&
+                 element.kind != Ty::Bool && element.kind != Ty::Text) {
         throw impl.err(DiagCode::ArgTypeMismatch, "iter collection ABI supports only Int/Bool/Text", e.line);
+      }
       TypeRef iterator; iterator.name = "Iterator"; iterator.args.push_back(impl.typeRef(element));
       result = impl.resolve(iterator);
     }
@@ -235,24 +239,42 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
   if (const auto *builtin = collectionBuiltin(name)) {
     if (argc != static_cast<size_t>(builtin->argc))
       throw impl.err(DiagCode::WrongArgCount, name + " 参数数量错误", e.line);
-    std::vector<Ty> args;
-    for (size_t i = 0; i < argc; ++i) args.push_back(implInfer(impl, e.argAt(i), scope));
+    const bool structural = builtin->kind == 0 || builtin->kind == 1;
     if (builtin->action == 'n' || builtin->action == 'e') {
-      for (const auto &a : args)
-        if (a.kind != Ty::Int && a.kind != Ty::Bool && a.kind != Ty::Text)
-          throw impl.err(DiagCode::ArgTypeMismatch, "集合目前仅支持 Int、Bool、Text", e.line);
+      std::vector<Ty> args;
+      for (size_t i = 0; i < argc; ++i) {
+        const Ty *context = expected && expected->kind == Ty::Collection &&
+            expected->enumName == builtin->type && i < expected->fields.size() ?
+            &expected->fields[i] : nullptr;
+        Ty arg = implInfer(impl, e.argAt(i), scope, context);
+        if (arg.isUnit() || (!structural && arg.kind != Ty::Int &&
+            arg.kind != Ty::Bool && arg.kind != Ty::Text))
+          throw impl.err(DiagCode::ArgTypeMismatch, structural ?
+              "集合的样本需要一个值" : "这个集合目前仅支持 Int、Bool、Text", e.line);
+        if (context && !resultCompatible(arg, *context))
+          throw impl.err(DiagCode::ArgTypeMismatch, name + " 样本类型与注解不相容", e.line);
+        args.push_back(structural ? containerType(arg) : arg);
+      }
       result = Ty::collection(builtin->type, args);
+      if (structural) {
+        requireFiniteValue(impl, result, e.line);
+        requireComparable(impl, args[0], e.line, builtin->type + ".key", true);
+      }
       return result;
     }
-    const Ty &collection = args[0];
+    const Ty collection = implInfer(impl, e.argAt(0), scope);
     if (collection.kind != Ty::Collection || collection.enumName != builtin->type)
       throw impl.err(DiagCode::ArgTypeMismatch, name + " 需要 " + builtin->type, e.line);
-    auto require = [&](size_t i, const Ty &expected) {
-      if (args[i] != expected)
+    auto require = [&](size_t i, const Ty &context) {
+      const Ty actual = implInfer(impl, e.argAt(i), scope, &context);
+      if (!resultCompatible(actual, context))
         throw impl.err(DiagCode::ArgTypeMismatch, name + " 参数类型不匹配", e.line);
+      contextualize(impl, e.argAt(i), context);
     };
     const Ty &key = collection.fields[0];
     const Ty &value = collection.fields.back();
+    if (structural)
+      requireComparable(impl, key, e.line, builtin->type + ".key", true);
     if (builtin->action == 'r') {
       if (builtin->argc == 3) require(1, builtin->kind == 0 ? key : Ty(Ty::Int));
       require(argc - 1, value);

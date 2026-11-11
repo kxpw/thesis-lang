@@ -252,6 +252,11 @@ void implCheckFn(Impl &impl, FnDecl &f) {
   if (impl.requireExhaustive) checkResultExhaustive(impl, f, ret);
 }
 
-void Impl::checkFn(FnDecl &f) { implCheckFn(*this, f); }
+void Impl::checkFn(FnDecl &f) {
+  // resolve() can encounter a forward enum key before its fields are registered.
+  // At function checking time every declared enum shape is available.
+  validateCollectionInputs(*this);
+  implCheckFn(*this, f);
+}
 
 }  // namespace thesis::types_detail

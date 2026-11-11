@@ -305,6 +305,7 @@ Typed thesis::inferTypes(Program &program, bool requireExhaustive, const Constra
   }
 
   // Recheck after forward enum fields and all specializations are registered.
+  validateCollectionInputs(impl);
   for (const auto &input : impl.iteratorInputs) {
     std::set<std::string> seen;
     if (!impl.iteratorElementSafe(input.first, seen))

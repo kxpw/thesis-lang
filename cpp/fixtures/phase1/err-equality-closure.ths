@@ -1,0 +1,3 @@
+fn invalid(a: Fn<Int> -> Int, b: Fn<Int> -> Int) -> Bool
+  intent "闭包本身不可比较。"
+  otherwise → a == b

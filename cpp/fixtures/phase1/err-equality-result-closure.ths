@@ -1,0 +1,6 @@
+enum E
+  A
+
+fn invalid(a: Result<Fn<Int> -> Int, E>) -> Bool
+  intent "Result 中的闭包不可比较。"
+  otherwise → a == a

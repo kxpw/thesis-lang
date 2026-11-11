@@ -1,0 +1,4 @@
+fn invalid() -> Int
+  intent "Map 和 Set 的复合支持不扩展到其他集合。"
+  let a = stack_new([1])
+  otherwise → len(a)

@@ -1,0 +1,7 @@
+enum Hidden
+  Visible
+  Secret(callback: Option<List<Fn<Int> -> Int>>)
+
+fn invalid(a: List<Option<Hidden>>) -> Bool
+  intent "所有枚举变体中的嵌套成分都必须可比较。"
+  otherwise → a == a

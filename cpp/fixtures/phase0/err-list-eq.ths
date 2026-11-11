@@ -1,4 +1,4 @@
 fn f(n: Int) -> Bool
-  intent "列表相等还没有实现，不能悄悄放过去。"
+  intent "结构相等按列表元素的内容比较；保留阶段零夹具作为通过回归。"
   example f(1) => true
   otherwise → [1, 2] == [1, 2]

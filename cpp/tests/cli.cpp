@@ -183,7 +183,6 @@ void phase0_audit_regressions() {
     if (!contains(escape.stdoutText, expected)) report("missing " + expected + "\n" + escape.stdoutText);
 
   const std::vector<std::pair<std::string, std::string>> rejected = {
-      {"phase0/err-list-eq.ths", "T0411"},          {"phase0/err-result-eq.ths", "T0411"},
       {"phase0/err-recursive-enum.ths", "T0453"},   {"phase0/err-const-call.ths", "T0414"},
       {"phase0/err-question-mark.ths", "T0202"},    {"phase0/err-generic-arity.ths", "T0451"},
       {"phase0/err-result-match-missing.ths", "T0431"},
@@ -204,6 +203,80 @@ void phase0_audit_regressions() {
     Run tested = run({"test", file});
     if (tested.code == 0) report(c.first + ": check 拒绝了，test 却通过了");
   }
+}
+
+void structural_equality_acceptance() {
+  g_case = "structural_equality_acceptance";
+  for (const std::string &file : {"fixtures/phase0/err-list-eq.ths",
+       "fixtures/phase0/err-result-eq.ths", "../examples/equality.ths"}) {
+    const Run checked = run({"check", file});
+    if (checked.code != 0) report(file + ": " + checked.stderrText);
+    const Run tested = run({"test", file});
+    if (tested.code != 0 || !contains(tested.stdoutText, "个例子通过"))
+      report(file + ": " + tested.stderrText + tested.stdoutText);
+    if (file == "../examples/equality.ths")
+      for (const std::string &expected : {"same(Shape.Circle(1), Shape.Circle(2)) => false",
+           "equality_context() => true", "nested_maps() => true", "composite_keys() => true",
+           "composite_sets() => true", "collection_context() => true",
+           "maps_keep_closure_values() => 7", "composite_set_snapshot() => true",
+           "constant_equality() => true", "enum_collection_keys() => true"})
+        if (!contains(tested.stdoutText, expected)) report("missing " + expected + "\n" + tested.stdoutText);
+  }
+  const std::vector<std::pair<std::string, std::string>> rejected = {
+      {"closure", "T0411"}, {"list-closure", "T0411"}, {"option-closure", "T0411"},
+      {"result-closure", "T0411"}, {"hidden-closure", "T0411"},
+      {"nested-hidden-closure", "T0411"}, {"map-value-closure", "T0411"},
+      {"map-key-closure", "T0411"}, {"set-closure", "T0411"}, {"forward-map-key", "T0411"},
+      {"enum-only-map-key", "T0411"},
+      {"unknown-none", "T0411"}, {"unknown-list", "T0411"}, {"unknown-result", "T0411"},
+      {"unknown-map", "T0411"}, {"mismatch", "T0411"}, {"ordering", "T0411"},
+      {"iterator", "T0411"}, {"other-collection", "T0411"},
+      {"nonscalar-stack", "T0414"}, {"recursive-map", "T0453"}, {"recursive-list", "T0453"}};
+  for (const auto &test : rejected) {
+    const std::string file = "fixtures/phase1/err-equality-" + test.first + ".ths";
+    for (const std::string &command : {"check", "test"}) {
+      const Run human = run({command, file});
+      if (human.code == 0 || contains(human.stderrText, "后端 bug"))
+        report(file + ": frontend did not reject " + command + "\n" + human.stderrText);
+      if (contains(test.first, "closure") || test.first == "forward-map-key" ||
+          test.first == "enum-only-map-key")
+        if (!contains(human.stderrText, "Fn")) report(file + ": missing incomparable component\n" + human.stderrText);
+      const Run json = run({command, "--error-format=json", file});
+      if (json.code == 0 || !contains(json.stderrText, "\"code\":\"" + test.second + "\""))
+        report(file + ": wrong JSON diagnostic\n" + json.stderrText);
+      const Run shortForm = run({command, "--error-format=short", file});
+      if (shortForm.code == 0 || !contains(shortForm.stderrText, "error[" + test.second + "]"))
+        report(file + ": wrong short diagnostic\n" + shortForm.stderrText);
+    }
+  }
+}
+
+void large_list_equality_is_stack_safe() {
+  g_case = "large_list_equality_is_stack_safe";
+  const fs::path dir = fs::temp_directory_path() /
+      ("thesis-equality-large-" + std::to_string(std::random_device{}()));
+  if (!fs::create_directory(dir)) { report("cannot create equality stress directory"); return; }
+  const fs::path file = dir / "large.ths";
+  {
+    std::ofstream out(file, std::ios::binary);
+    out << "fn large() -> Bool\n  intent \"Compare one hundred thousand elements iteratively.\"\n"
+        << "  example large() => true\n";
+    // Literal construction is linear too: repeated list_append would spend quadratic
+    // time building the input and would obscure the equality algorithm's behavior.
+    for (const std::string &name : {"left", "right"}) {
+      out << "  let " << name << " = [";
+      for (int i = 0; i < 100000; ++i) { if (i) out << ','; out << i; }
+      out << "]\n";
+    }
+    out << "  otherwise → left == right and not (left != right) and len(left) == 100000\n";
+    if (!out.good()) report("cannot write equality stress fixture");
+  }
+  const Run result = run({"test", file.string()});
+  if (result.code != 0 || !contains(result.stdoutText, "large() => true"))
+    report("100000-element comparison failed:\n" + result.stderrText + result.stdoutText);
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+  if (ec) report("equality stress cleanup: " + ec.message());
 }
 
 /// ROADMAP.md 阶段 1 第 1 项:Result 的成功支可以是任何类型,失败支可以是带字段的枚举。
@@ -613,6 +686,8 @@ int main(int argc, char **argv) {
   test_command_runs_every_example();
   options_and_results_run_end_to_end();
   phase0_audit_regressions();
+  structural_equality_acceptance();
+  large_list_equality_is_stack_safe();
   results_carry_any_payload();
   local_bindings_run_end_to_end();
   closures_run_end_to_end();

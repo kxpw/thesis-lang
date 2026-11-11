@@ -1,0 +1,209 @@
+enum Shape
+  Circle(radius: Int)
+  Rect(w: Int, h: Int)
+  Empty
+
+enum EqError
+  Missing
+  Detail(message: Text)
+
+const EQ_TEXT: Bool = "same" == "same"
+const EQ_OPTION: Bool = Some("hello") == Some("hello")
+const EQ_NONE: Bool = None != Some("hello")
+const EQ_ENUM: Bool = Shape.Rect(2, 3) == Shape.Rect(2, 3)
+const NE_ENUM: Bool = Shape.Circle(2) != Shape.Rect(2, 2)
+
+fn same(a: Shape, b: Shape) -> Bool
+  intent "两个形状相等，当且仅当是同一支而且每个字段都相等。"
+  example same(Shape.Circle(1), Shape.Circle(1)) => true
+  example same(Shape.Circle(1), Shape.Circle(2)) => false
+  example same(Shape.Circle(1), Shape.Rect(1, 1)) => false
+  example same(Shape.Rect(2, 3), Shape.Rect(2, 4)) => false
+  example same(Shape.Empty, Shape.Empty) => true
+  otherwise → a == b
+
+fn nested_options(a: List<Option<Text>>, b: List<Option<Text>>) -> Bool
+  intent "列表逐项比较 Option 的标签与文本内容。"
+  example nested_options([None, Some("hello")], [None, Some("hello")]) => true
+  example nested_options([None, Some("hello")], [Some("hello"), None]) => false
+  example nested_options([Some("hello")], [Some("world")]) => false
+  example nested_options([], []) => true
+  otherwise → a == b
+
+fn nested_results(a: Result<List<Int>, EqError>, b: Result<List<Int>, EqError>) -> Bool
+  intent "Result 只比较当前分支的负载，并递归比较列表或错误枚举字段。"
+  example nested_results(Ok([1, 2]), Ok([1, 2])) => true
+  example nested_results(Ok([1, 2]), Ok([1, 3])) => false
+  example nested_results(Ok([]), Err(EqError.Missing)) => false
+  example nested_results(Err(EqError.Detail("a")), Err(EqError.Detail("b"))) => false
+  example nested_results(Err(EqError.Detail("a")), Err(EqError.Detail("a"))) => true
+  otherwise → a == b
+
+fn equality_context() -> Bool
+  intent "比较双方共同补全 None、空列表和 Result 的缺失类型。"
+  example equality_context() => true
+  let r: Result<List<Int>, EqError> = Ok([])
+  otherwise → ([None] != [Some("hello")] and [] != [1]
+    and [[], [1]] != [[1], []]
+    and [Ok([])] == [r] and Ok(3) != Err(EqError.Missing)
+    and list_get([None], 0, None) != Some("hello")
+    and list_append([], None) != [Some("hello")])
+
+fn scalar_and_nested_symmetry(a: List<Option<Text>>, b: List<Option<Text>>) -> Bool
+  intent "结构相等自反、对称，结构不等是相等的取反。"
+  example scalar_and_nested_symmetry([None, Some("x")], [Some("y")]) => true
+  example scalar_and_nested_symmetry([Some("x")], [Some("x")]) => true
+  otherwise → (a == a and b == b and (a == b) == (b == a)
+    and (a != b) == not (a == b))
+
+fn nested_maps() -> Bool
+  intent "Map 的列表值按内容比较，键的插入顺序不影响相等。"
+  example nested_maps() => true
+  let a: Map<Text, List<Int>> = map_empty("", [])
+  let b: Map<Text, List<Int>> = map_empty("", [])
+  map_put(a, "first", [1, 2])
+  map_put(a, "second", [])
+  map_put(b, "second", [])
+  map_put(b, "first", [1, 2])
+  let equal = a == b and b == a and a == a
+  map_put(b, "first", [1, 3])
+  let different = a != b
+  map_put(b, "first", [1, 2])
+  map_put(b, "removed", [9])
+  map_remove(b, "removed")
+  otherwise → (equal and different and a == b
+    and map_get(a, "first", []) == [1, 2]
+    and map_get(a, "missing", []) != [1])
+
+fn composite_keys() -> Bool
+  intent "Map 用结构相等查找复合键，读写时补全 Result 和空列表上下文。"
+  example composite_keys() => true
+  let a: Map<List<Option<Text>>, Result<List<Int>, EqError>> = map_empty([], Ok([]))
+  let b: Map<List<Option<Text>>, Result<List<Int>, EqError>> = map_empty([], Err(EqError.Missing))
+  map_put(a, [None, Some("x")], Ok([1, 2]))
+  map_put(b, [None, Some("x")], Ok([1, 2]))
+  let found = map_contains(a, [None, Some("x")])
+  let payload = map_get(a, [None, Some("x")], Err(EqError.Missing))
+  let equal = a == b
+  map_remove(a, [None, Some("x")])
+  otherwise → (found and equal and payload == Ok([1, 2])
+    and len(a) == 0 and map_get(a, [], Ok([])) == Ok([]))
+
+fn composite_sets() -> Bool
+  intent "Set 对复合元素去重，顺序与不同缓冲区地址不影响相等。"
+  example composite_sets() => true
+  let a: Set<List<Option<Text>>> = set_empty([])
+  let b: Set<List<Option<Text>>> = set_empty([])
+  set_add(a, [None, Some("one")])
+  set_add(a, [Some("two")])
+  set_add(a, [None, Some("one")])
+  set_add(b, [Some("two")])
+  set_add(b, [None, Some("one")])
+  let equal = a == b and b == a and a == a and len(a) == 2
+  let found = set_contains(a, [None, Some("one")])
+  set_remove(a, [Some("two")])
+  otherwise → (equal and found and a != b
+    and set_new(map_new("key", [1, 2])) == set_new(map_new("key", [1, 2])))
+
+fn collection_context() -> Bool
+  intent "Map/Set 比较两侧的样本共同补全复合键和值的类型。"
+  example collection_context() => true
+  otherwise → (map_empty(None, []) == map_empty(Some(1), [2])
+    and set_empty([]) == set_empty([1])
+    and map_new("key", [None]) != map_new("key", [Some("x")]))
+
+fn maps_keep_closure_values() -> Int
+  intent "Map 可以保存和读出闭包值；只有比较整个 Map 才要求值可比较。"
+  example maps_keep_closure_values() => 7
+  let m = map_new("f", |x: Int| → x + 2)
+  map_put(m, "f", |x: Int| → x + 3)
+  let f = map_get(m, "f", |x: Int| → x)
+  otherwise → f(4)
+
+fn composite_set_snapshot() -> Bool
+  intent "复合 Set 的迭代器保留创建时的快照，后续增删不改变快照。"
+  example composite_set_snapshot() => true
+  let values = set_new([1])
+  set_add(values, [2])
+  let snapshot = iter(values)
+  set_add(values, [3])
+  set_remove(values, [1])
+  let items = collect(snapshot)
+  let first = list_get(items, 0, [])
+  let second = list_get(items, 1, [])
+  otherwise → (len(items) == 2 and first != second
+    and (first == [1] or first == [2]) and (second == [1] or second == [2])
+    and not set_contains(values, [1]) and set_contains(values, [3]))
+
+fn constant_equality() -> Bool
+  intent "顶层常量中的 Option、枚举和文本按内容折叠结构比较。"
+  example constant_equality() => true
+  otherwise → EQ_TEXT and EQ_OPTION and EQ_NONE and EQ_ENUM and NE_ENUM
+
+fn enum_collection_keys() -> Bool
+  intent "无注解的 Map/Set 推断整个枚举类型，允许随后插入其他变体。"
+  example enum_collection_keys() => true
+  let m = map_new(Shape.Circle(1), "circle")
+  map_put(m, Shape.Rect(2, 3), "rectangle")
+  let s = set_new([Shape.Circle(1)])
+  set_add(s, [Shape.Rect(2, 3)])
+  let mixed = [Shape.Circle(1), Shape.Rect(2, 3)]
+  otherwise → (map_get(m, Shape.Rect(2, 3), "missing") == "rectangle"
+    and map_contains(m, Shape.Circle(1)) and len(m) == 2
+    and set_contains(s, [Shape.Rect(2, 3)]) and len(s) == 2
+    and mixed == [Shape.Circle(1), Shape.Rect(2, 3)]
+    and len(collect(iter(s))) == 2)
+
+fn equality_mark_int(counter: Map<Text, Int>, digit: Int) -> Int
+  intent "Record one left-to-right argument evaluation."
+  map_put(counter, "order", map_get(counter, "order", 0) * 10 + digit)
+  otherwise → digit
+
+fn equality_mark_text(counter: Map<Text, Int>, digit: Int) -> Text
+  intent "Record a Text argument evaluation."
+  otherwise → text_from_int(equality_mark_int(counter, digit))
+
+fn equality_mark_list(counter: Map<Text, Int>, digit: Int) -> List<Int>
+  intent "Record a boxed argument evaluation."
+  otherwise → [equality_mark_int(counter, digit)]
+
+fn empty_samples_once() -> Bool
+  intent "Scalar and boxed empty samples evaluate once, left to right, without insertion."
+  example empty_samples_once() => true
+  let counter = map_new("order", 0)
+  let scalar_map = map_empty(equality_mark_text(counter, 1), equality_mark_int(counter, 2))
+  let scalar_set = set_empty(equality_mark_int(counter, 3))
+  let boxed_map = map_empty(equality_mark_text(counter, 4), equality_mark_list(counter, 5))
+  let boxed_set = set_empty(equality_mark_list(counter, 6))
+  otherwise → (map_get(counter, "order", 0) == 123456
+    and len(scalar_map) == 0 and len(scalar_set) == 0
+    and len(boxed_map) == 0 and len(boxed_set) == 0)
+
+fn fallback_samples_once() -> Bool
+  intent "Scalar numeric, scalar Text and boxed fallbacks evaluate once on hit and miss."
+  example fallback_samples_once() => true
+  let counter = map_new("order", 0)
+  let scalar_map = map_new("key", 10)
+  let scalar_hit = map_get(scalar_map, "key", equality_mark_int(counter, 1))
+  let scalar_miss = map_get(scalar_map, "missing", equality_mark_int(counter, 2))
+  let boxed_map = map_new("key", [10])
+  let boxed_hit = map_get(boxed_map, "key", equality_mark_list(counter, 3))
+  let boxed_miss = map_get(boxed_map, "missing", equality_mark_list(counter, 4))
+  let text_map = map_new("key", "ten")
+  let text_hit = map_get(text_map, "key", equality_mark_text(counter, 5))
+  let text_miss = map_get(text_map, "missing", equality_mark_text(counter, 6))
+  otherwise → (map_get(counter, "order", 0) == 123456
+    and scalar_hit == 10 and scalar_miss == 2
+    and boxed_hit == [10] and boxed_miss == [4]
+    and text_hit == "ten" and text_miss == "6")
+
+fn graph_degree_type() -> Bool
+  intent "Graph degree remains an integer count when passed to typed equality."
+  example graph_degree_type() => true
+  let graph = graph_new("a")
+  graph_add(graph, "b")
+  graph_add(graph, "c")
+  graph_connect(graph, "a", "b")
+  graph_connect(graph, "a", "c")
+  otherwise → (graph_degree(graph, "a") == 2 and graph_degree(graph, "b") == 0
+    and graph_has_edge(graph, "a", "b"))

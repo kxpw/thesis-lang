@@ -1,0 +1,4 @@
+fn invalid() -> Bool
+  intent "Map 可以存闭包，但包含闭包值的 Map 不可比较。"
+  let a = map_new("f", |x: Int| → x)
+  otherwise → a == a

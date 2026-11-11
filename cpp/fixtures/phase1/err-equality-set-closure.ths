@@ -1,0 +1,4 @@
+fn invalid() -> Int
+  intent "Set 的元素必须可比较，即使没有显式写等号。"
+  let a = set_new(Some(|x: Int| → x))
+  otherwise → len(a)

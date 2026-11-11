@@ -119,7 +119,7 @@ fn shout(name: Text) -> List<Text>
 
 Text 操作：`text_len` / `text_slice` / `text_contains` / `text_from_int` / `text_to_int`，下标按**码点**算（`text_len("你好") == 2`），越界夹紧、解析失败给 fallback。详见 [标准库文档](cpp/docs/stdlib-stage2.md) 和 [样例](examples/text.ths)。
 
-集合支持：`List<T>` 的 `len` / `list_get` / `list_append`，以及 `Map`、`Set`、栈、队列、双端队列、链表、有序搜索树、有向图的构造与基本操作，详见 [集合 API](cpp/docs/collections.md) 和 [可运行样例](examples/collections.ths)。
+集合支持：`List<T>` 的 `len` / `list_get` / `list_append`，以及 `Map`、`Set`、栈、队列、双端队列、链表、有序搜索树、有向图的构造与基本操作，详见 [集合 API](cpp/docs/collections.md) 和 [可运行样例](examples/collections.ths)。`==` / `!=` 已按内容比较枚举字段、List、Option、Result、Map、Set 及其可比组合；Map/Set 支持复合值，含闭包的类型仍静态拒绝比较，见 [结构相等样例](examples/equality.ths)。
 
 `Option<T>`、`Some`、`None`/`none` 已实现；`Option` 和 `Result` 都在 `match` 里拆（`Option.Some(x)` / `Result.Err(e)`），语言没有 `?`（见 [ROADMAP.md](ROADMAP.md) §2.2），见 [Option 文档](cpp/docs/option.md)。`thesis format` 与 `format --check` 已支持保留原文的格式化，见 [formatter 文档](cpp/FORMATTER.md)。诊断会引用函数的 `intent`：新增 `T0450 IntentContradiction`（`intent` 点名了某个 `Enum.Variant`，`match` 却没写这一支）；白名单先放 `T0431`（match 漏支）和 `T0450` 两条，人读诊断多出 `intent:` 一段，JSON 多出 `intent` / `intent_line` 字段。还不支持：模块向上引用、独立 `namespace` 声明、`match` 条件支和远程 registry。当前包支持 `thesis.toml`、默认 `src/main.ths`、本地 `[dependencies]` 和依赖拓扑排序，但不解析远程依赖。`Path`、`for item in items` 列表遍历已经支持。完整清单和顺序见 [INTERPRETER.md](INTERPRETER.md) §5。
 
@@ -209,7 +209,7 @@ example 本身也是一层：`cd cpp && ./build/bin/thesis.exe test ../examples`
 覆盖的场景：所有 example 通过、缺 intent、缺 otherwise、参数个数、重名、整数除法、
 类型错误、`when` 条件、字符串拼接、`Result` 相等、缩进（含 tab 和 DEDENT 位置）、三引号字符串、
 整数溢出、超过 32 位的整数打印、默认参数、JSON 转义、终端颜色、枚举变体编号、带字段的变体
-（构造 / 传参 / 只比编号 / 缺字段时的诊断）、`Result` 是独立类型（两支都在、不能当 `Int` 用）、
+（构造 / 传参 / 按活动变体的字段结构比较 / 缺字段时的诊断）、`Result` 是独立类型（两支都在、不能当 `Int` 用）、
 `Result` 分支穷尽性、`let` 的作用域与重名、`alloca`/`store`/`load` 的生成形状、IR 生成形状。
 
 ## 状态

@@ -1,0 +1,3 @@
+fn invalid() -> Bool
+  intent "只给出同一条 Result 分支，另一支仍然未知，不能比较。"
+  otherwise → [Ok(1)] == [Ok(1)]

@@ -8,7 +8,7 @@ fn g(n: Int) -> Result<Int, E>
   otherwise → Err(E.A)
 
 fn f(n: Int) -> Int
-  intent "Result 只能在 match 里拆，不能拿 == 比。"
+  intent "Result 的结构相等比较标签及活动负载；保留阶段零夹具作为通过回归。"
   example f(1) => 1
   let want: Result<Int, E> = Ok(1)
   when g(n) == want → 1

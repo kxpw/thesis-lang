@@ -329,6 +329,10 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
       break;
     }
     case ExprKind::Binary: {
+      if (e.text == "==" || e.text == "!=") {
+        result = inferEquality(impl, e, scope);
+        break;
+      }
       const Ty lt = implInfer(impl, e.childAt(0), scope);
       const Ty rt = implInfer(impl, e.childAt(1), scope);
       std::optional<Ty> merged = binaryResult(e.text, lt, rt);

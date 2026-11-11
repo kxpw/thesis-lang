@@ -167,7 +167,7 @@ llvm::Value *Emitter::ownValue(llvm::Value *v, const Ty &ty) {
     if (auto *call = llvm::dyn_cast<llvm::CallInst>(v)) {
       if (llvm::Function *f = call->getCalledFunction()) {
         const llvm::StringRef n = f->getName();
-        if (n == "thesis_collection_new") return v;
+        if (n == "thesis_collection_new" || n == "thesis_value_collection_new") return v;
         // 用户函数返回的句柄也是拥有引用(emitFunction 在返回前统一 retain)。
         for (const auto &entry : fns_) if (entry.second == f) return v;
       }
@@ -308,6 +308,13 @@ void Emitter::emitRuntime() {
         llvm::FunctionType::get(i64_, {ptr_, i64_, i64_, ptr_, i64_, ptr_}, false);
     runtimeFn("thesis_collection_query", ft);
   }
+  // Boxed Map/Set operations use compiler-generated value descriptors.
+  runtimeFn("thesis_collection_equal", llvm::FunctionType::get(i64_, {ptr_, ptr_}, false));
+  runtimeFn("thesis_value_collection_new", llvm::FunctionType::get(ptr_, {i64_, ptr_, ptr_}, false));
+  runtimeFn("thesis_value_collection_write", llvm::FunctionType::get(voidTy_, {ptr_, i64_, ptr_, ptr_}, false));
+  runtimeFn("thesis_value_collection_read", llvm::FunctionType::get(i64_, {ptr_, ptr_, ptr_}, false));
+  runtimeFn("thesis_value_collection_contains", llvm::FunctionType::get(i64_, {ptr_, ptr_}, false));
+  runtimeFn("thesis_value_collection_at", llvm::FunctionType::get(voidTy_, {ptr_, i64_, ptr_, ptr_}, false));
   // 句柄的引用计数。和 `thesis_retain` 一样返回裸参数:
   // 发射器要把「加过计数的那份」直接 `insertvalue` 回结构体。
   {

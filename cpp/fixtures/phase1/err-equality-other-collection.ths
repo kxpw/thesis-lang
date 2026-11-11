@@ -1,0 +1,3 @@
+fn invalid() -> Bool
+  intent "栈仍然不支持结构相等。"
+  otherwise → stack_new(1) == stack_new(1)

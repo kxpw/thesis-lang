@@ -1,0 +1,10 @@
+enum Holder
+  Item(value: Map<Hidden, Int>)
+
+enum Hidden
+  Visible
+  Secret(callback: Fn<Int> -> Int)
+
+fn invalid(a: Holder) -> Int
+  intent "前向枚举引用不能隐藏 Map 键中的闭包。"
+  otherwise → 1

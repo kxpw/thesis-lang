@@ -232,7 +232,15 @@ fn value() -> Int
   test("len rejects iterator handle", badPrefix + "  otherwise → len(iter([1]))\n", "len(collect(iterator))", false);
   test("nested closure storage rejected", badPrefix + "  let it = iter([[|x: Int| → x]])\n  otherwise → 0\n", "cannot retain", false);
   test("enum closure storage rejected", "enum Callback\n  Value(f: Fn<Int> -> Int)\n" + badPrefix + "  let it = iter([Callback.Value(|x: Int| → x)])\n  otherwise → 0\n", "cannot retain", false);
-  test("collection aggregate ABI rejected", badPrefix + "  let it = iter(set_new([1]))\n  otherwise → 0\n", "仅支持", false);
+  test("collection aggregate snapshot", R"THS(fn value() -> Bool
+  intent "Iterate composite Set elements through an owned snapshot"
+  example value() => true
+  let values = set_new([1])
+  let it = iter(values)
+  set_remove(values, [1])
+  set_add(values, [2])
+  otherwise → collect(it) == [[1]] and set_contains(values, [2])
+)THS", "value() => true");
   test("iterator element assignment mismatch", badPrefix + "  let it: Iterator<Text> = iter([1])\n  otherwise → 0\n", "Text", false);
   {
     std::ofstream module(dir / "helpers.ths", std::ios::binary);

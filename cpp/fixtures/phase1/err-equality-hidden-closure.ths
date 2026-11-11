@@ -1,0 +1,7 @@
+enum Hidden
+  Visible
+  Secret(callback: Fn<Int> -> Int)
+
+fn invalid() -> Bool
+  intent "即使没有选择隐藏闭包的变体，整个枚举类型仍不可比较。"
+  otherwise → Hidden.Visible == Hidden.Visible

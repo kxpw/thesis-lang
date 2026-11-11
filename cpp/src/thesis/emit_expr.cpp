@@ -149,37 +149,11 @@ llvm::Value *Emitter::emitBinary(const Expr &e) {
     if (concat == nullptr) bug("运行时还没有发 thesis_concat");
     return builder_.CreateCall(concat, {l, r}, "concat");
   }
-  // 枚举比较只比编号:字段不参与比较(看签名只知道它是哪个枚举,不知道哪一支)。
-  auto asInt = [&](llvm::Value *v, const Ty &t) -> llvm::Value * {
-    if (v == nullptr) return nullptr;
-    if (t.kind == Ty::Variant || t.kind == Ty::Payload) {
-      return builder_.CreateExtractValue(v, 0, "tag");
-    }
-    if (t.kind == Ty::Bool && v->getType() != i64_) {
-      return builder_.CreateZExt(v, i64_, "bool.wide");
-    }
-    return v;
-  };
-
   if (op == "==" || op == "!=") {
-    bool eq = op == "==";
-    if (lt.kind == Ty::Text) {
-      // 文本按内容比较,不按地址:两个相同内容要相等的字符串可能在不同地址上。
-      llvm::Function *streq = runtimeFn("thesis_text_equal",
-                                        llvm::FunctionType::get(i64_, {ptr_, ptr_}, false));
-      llvm::Value *same = builder_.CreateCall(streq, {l, r}, "text.eq");
-      llvm::Value *asBool = builder_.CreateICmpNE(same, llvm::ConstantInt::get(i64_, 0), "text.eqb");
-      return eq ? asBool
-                : builder_.CreateNot(asBool, "text.ne");
-    }
-    llvm::Value *li = asInt(l, lt);
-    llvm::Value *ri = asInt(r, e.childAt(1).ty);
-    if (li->getType() != ri->getType()) {
-      if (li->getType() == i1_) ri = builder_.CreateICmpNE(ri, llvm::ConstantInt::get(i64_, 0));
-      else if (ri->getType() == i1_) li = builder_.CreateICmpNE(li, llvm::ConstantInt::get(i64_, 0));
-    }
-    llvm::CmpInst::Predicate p = eq ? llvm::CmpInst::ICMP_EQ : llvm::CmpInst::ICMP_NE;
-    return builder_.CreateICmp(p, li, ri, eq ? "eq" : "ne");
+    // Both operands were evaluated exactly once above; helpers only borrow them.
+    llvm::Value *same = llvm::ConstantInt::getTrue(ctx_);
+    if (!lt.isUnit()) same = builder_.CreateCall(equalityFor(lt), {l, r}, "equal");
+    return op == "==" ? same : builder_.CreateNot(same, "not.equal");
   }
   if (op == "<" || op == "<=" || op == ">" || op == ">=") {
     if (lt.kind == Ty::Text) {

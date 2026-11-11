@@ -87,6 +87,15 @@ class Emitter {
   /// 其中一支的位置类型(`Unit` 占一个字节)。
   llvm::Type *resultSlotType(const Ty &branch);
 
+  // Semantic keys distinguish types with identical LLVM representations.
+  std::string valueTypeKey(const Ty &type) const;
+  bool valueComparable(const Ty &type);
+  llvm::Function *equalityFor(const Ty &type);
+  llvm::GlobalVariable *valueDescriptor(const Ty &type);
+  llvm::Function *valueOwnershipFor(const Ty &type, bool retain);
+  static bool usesBoxedCollection(const Ty &type);
+  llvm::Value *emitBoxedBuiltin(const Expr &e, const std::string &name);
+
   /* ---------- 表达式 ---------- */
 
   llvm::Value *emitExpr(const Expr &e);
@@ -193,6 +202,10 @@ class Emitter {
   std::map<std::string, llvm::Function *> runtimeFns_;
   std::map<std::string, llvm::Type *> slotCache_;
   std::map<std::string, llvm::Constant *> stringPool_;
+  std::map<std::string, llvm::Function *> equalityFns_;
+  std::map<std::string, llvm::GlobalVariable *> valueDescriptors_;
+  std::map<std::string, llvm::Function *> valueRetains_;
+  std::map<std::string, llvm::Function *> valueReleases_;
 
   /* ---------- 当前函数的状态 ---------- */
 

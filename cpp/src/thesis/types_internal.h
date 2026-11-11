@@ -56,6 +56,8 @@ struct Impl {
   std::map<std::string, Ty> enumTypes;
   size_t typeDepth = 0;
   std::vector<std::pair<Ty, size_t>> iteratorInputs;
+  // Enum fields may be registered after a Map/Set annotation is resolved.
+  std::vector<std::pair<Ty, size_t>> collectionInputs;
 
   bool iteratorElementSafe(const Ty &t, std::set<std::string> &seen);
   bool containsIterator(const Ty &t, std::set<std::string> &seen);
@@ -124,11 +126,17 @@ struct Impl {
 std::optional<Ty> binaryResult(const std::string &op, const Ty &lt, const Ty &rt);
 bool dependsOnGeneric(Impl &impl, Expr &e, const Scope &known);
 bool resultCompatible(const Ty &a, const Ty &b);
+Ty containerType(const Ty &type);
 std::optional<Ty> mergeBranches(const Ty &a, const Ty &b);
 
 /// Infer an expression and write its type back to the AST node.
 Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected = nullptr);
 Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected);
+Ty inferEquality(Impl &impl, Expr &e, const Scope &scope);
+void requireComparable(Impl &impl, const Ty &type, size_t line,
+                       const std::string &path, bool allowUnknown = false);
+void requireFiniteValue(Impl &impl, const Ty &type, size_t line);
+void validateCollectionInputs(Impl &impl);
 void contextualize(Impl &impl, Expr &e, const Ty &target);
 void requireKnown(Impl &impl, const Expr &e);
 void checkLoopBody(Impl &impl, Expr &block, Scope &scope, LoopEnv &env);

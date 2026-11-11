@@ -144,9 +144,11 @@ typeArgs   := '::' '<' type (',' type)* '>'
 
 ### 1.2 结构相等
 
+**完成（2026-11-11）**：现有可比类型及复合 Map/Set 已落地；9/9 CTest、223/223 example、22 个反例三种格式的 check/test、十万元素列表 AOT/JIT 与原生 ASan 全过。[验收记录](specs/verifications/PHASE-1.2.md)。Float、递归类型在 1.7、1.6 新增时扩展同一套规则，当前不提前放行递归值图。
+
 语法不变，仍是 `==` 和 `!=`。变的是它对哪些类型有定义、比的是什么。
 
-```thesis-sketch
+```thesis
 enum Shape
   Circle(radius: Int)
   Rect(w: Int, h: Int)

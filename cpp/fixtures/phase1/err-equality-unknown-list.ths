@@ -1,0 +1,3 @@
+fn invalid() -> Bool
+  intent "两边都没有提供空列表元素类型，不能比较。"
+  otherwise → [None, None] == []

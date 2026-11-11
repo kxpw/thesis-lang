@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <functional>
 #include <limits>
 #include <map>
@@ -121,6 +122,70 @@ void Emitter::collectFunctions() {
 
 
 void Emitter::emitGlobalConsts() {
+  // Fold the same semantic fields as equalityFor, never padding or inactive lanes.
+  // Nonempty constant Lists and Result constructors retain their existing diagnostics.
+  std::function<std::optional<bool>(llvm::Constant *, llvm::Constant *, const Ty &)> equal;
+  equal = [&](llvm::Constant *left, llvm::Constant *right, const Ty &type) -> std::optional<bool> {
+    switch (type.kind) {
+      case Ty::Unit:
+        return true;
+      case Ty::Int: case Ty::Bool: {
+        auto *a = llvm::dyn_cast<llvm::ConstantInt>(left);
+        auto *b = llvm::dyn_cast<llvm::ConstantInt>(right);
+        if (a && b) return a->getValue() == b->getValue();
+        return std::nullopt;
+      }
+      case Ty::Text: case Ty::Path: {
+        // All currently representable Text constants come from stringConstant's pool,
+        // including globals and projections. Use thesis_text_equal's C-string semantics.
+        const std::string *a = nullptr, *b = nullptr;
+        for (const auto &entry : stringPool_) {
+          if (entry.second == left) a = &entry.first;
+          if (entry.second == right) b = &entry.first;
+        }
+        if (a && b) return std::strcmp(a->c_str(), b->c_str()) == 0;
+        return std::nullopt;
+      }
+      case Ty::List: {
+        auto *a = llvm::dyn_cast_or_null<llvm::ConstantInt>(left->getAggregateElement(0u));
+        auto *b = llvm::dyn_cast_or_null<llvm::ConstantInt>(right->getAggregateElement(0u));
+        if (a && b && a->isZero() && b->isZero()) return true;
+        return std::nullopt;
+      }
+      case Ty::Option: {
+        auto *a = llvm::dyn_cast_or_null<llvm::ConstantInt>(left->getAggregateElement(0u));
+        auto *b = llvm::dyn_cast_or_null<llvm::ConstantInt>(right->getAggregateElement(0u));
+        if (!a || !b) return std::nullopt;
+        if (a->getValue() != b->getValue()) return false;
+        if (a->isZero() || type.element->isUnit()) return true;
+        return equal(left->getAggregateElement(1u), right->getAggregateElement(1u), *type.element);
+      }
+      case Ty::Variant: case Ty::Payload: {
+        auto *a = llvm::dyn_cast_or_null<llvm::ConstantInt>(left->getAggregateElement(0u));
+        auto *b = llvm::dyn_cast_or_null<llvm::ConstantInt>(right->getAggregateElement(0u));
+        if (!a || !b) return std::nullopt;
+        if (a->getValue() != b->getValue()) return false;
+        const auto &layout = layoutOf(type.enumName);
+        for (const auto &variant : layout.fields) {
+          if (layout.tags.at(variant.first) != a->getSExtValue()) continue;
+          auto *leftFields = left->getAggregateElement(1u);
+          auto *rightFields = right->getAggregateElement(1u);
+          for (size_t i = 0; i < variant.second.size(); ++i) {
+            if (variant.second[i].isUnit()) continue;
+            const unsigned lane = layout.indices.at(variant.first).at(i);
+            auto same = equal(leftFields->getAggregateElement(lane), rightFields->getAggregateElement(lane),
+                              variant.second[i]);
+            if (!same.has_value() || !*same) return same;
+          }
+          return true;
+        }
+        return std::nullopt;
+      }
+      case Ty::Result: case Ty::Closure: case Ty::Collection:
+        return std::nullopt;
+    }
+    return std::nullopt;
+  };
   std::function<llvm::Constant *(const Expr &)> constant = [&](const Expr &e) -> llvm::Constant * {
     if (e.ty.kind == Ty::Option) {
       auto *type = llvm::cast<llvm::StructType>(llvmType(e.ty));
@@ -190,6 +255,11 @@ void Emitter::emitGlobalConsts() {
       case ExprKind::Binary: {
         llvm::Constant *l = constant(e.childAt(0));
         llvm::Constant *r = constant(e.childAt(1));
+        if (e.text == "==" || e.text == "!=") {
+          auto same = equal(l, r, e.childAt(0).ty);
+          if (same.has_value()) return llvm::ConstantInt::get(i1_, e.text == "==" ? *same : !*same);
+          break;
+        }
         auto *li = llvm::dyn_cast<llvm::ConstantInt>(l);
         auto *ri = llvm::dyn_cast<llvm::ConstantInt>(r);
         if (li != nullptr && ri != nullptr) {
@@ -213,8 +283,6 @@ void Emitter::emitGlobalConsts() {
               return llvm::ConstantInt::get(i64_, uint64_t{0}, true);
             return llvm::ConstantInt::get(i64_, static_cast<uint64_t>(a % b), true);
           }
-          if (e.text == "==") return llvm::ConstantInt::get(i1_, a == b);
-          if (e.text == "!=") return llvm::ConstantInt::get(i1_, a != b);
           if (e.text == "<") return llvm::ConstantInt::get(i1_, a < b);
           if (e.text == "<=") return llvm::ConstantInt::get(i1_, a <= b);
           if (e.text == ">") return llvm::ConstantInt::get(i1_, a > b);

@@ -119,10 +119,14 @@ Ty Impl::resolve(const TypeRef &t) {
     std::vector<Ty> args;
     for (const auto &a : t.args) {
       Ty value = resolve(a);
-      if (value.kind != Ty::Int && value.kind != Ty::Bool && value.kind != Ty::Text && value.kind != Ty::Path)
-
-        throw err(DiagCode::ArgTypeMismatch, "集合目前仅支持 Int、Bool、Text", t.line);
+      if (t.name != "Map" && t.name != "Set" && value.kind != Ty::Int &&
+          value.kind != Ty::Bool && value.kind != Ty::Text && value.kind != Ty::Path)
+        throw err(DiagCode::ArgTypeMismatch, "这个集合目前仅支持 Int、Bool、Text", t.line);
       args.push_back(value);
+    }
+    if (t.name == "Map" || t.name == "Set") {
+      collectionInputs.emplace_back(Ty::collection(t.name, args), t.line);
+      requireComparable(*this, args[0], t.line, t.name + ".key");
     }
     return Ty::collection(t.name, std::move(args));
   }

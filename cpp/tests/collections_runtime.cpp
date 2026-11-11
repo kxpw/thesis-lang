@@ -31,6 +31,8 @@ const char* thesis_text_from_int(int64_t);
 int64_t thesis_text_int(const char*, int64_t);
 }
 
+void test_value_collections_runtime();
+
 int main(int argc, char** argv) {
   if (argc > 1 && std::strcmp(argv[1], "double-release") == 0) {
     auto h = thesis_collection_new(0, 2, 2);
@@ -38,6 +40,7 @@ int main(int argc, char** argv) {
     thesis_collection_release(h);  // must abort, not touch freed memory
     return 0;
   }
+  test_value_collections_runtime();
   {
     auto h = thesis_collection_new(0, 2, 2);
     thesis_collection_write(h, 0, 0, "k", 0, "v");
@@ -168,21 +171,25 @@ int main(int argc, char** argv) {
   // 里面每个 `{len, data}` 的 data 都是一块独立的缓冲区。
   {
     auto *inner = static_cast<int64_t *>(thesis_list_new(2, sizeof(int64_t), 0));
-    inner[0] = 7; inner[1] = 8;
-    auto *outer = static_cast<int64_t *>(thesis_list_new(1, sizeof(int64_t) * 3, 2));
-    // 元素布局就是 `{ i64 len, ptr data, i64 cursor }`,所以按 3 个 i64 写。
-    outer[0] = 2;
-    *reinterpret_cast<int64_t **>(&outer[1]) = inner;
-    outer[2] = 0;
+    auto *second = static_cast<int64_t *>(thesis_list_new(1, sizeof(int64_t), 0));
+    inner[0] = 7; inner[1] = 8; second[0] = 9;
+    struct ListValue { int64_t length; void *data; };
+    auto *outer = static_cast<ListValue *>(thesis_list_new(2, sizeof(ListValue), 2));
+    // 与发射器的两字布局一致,第二个元素也要释放,防止错误步长只通过单元素用例。
+    outer[0] = {2, inner};
+    outer[1] = {1, second};
     // 先给内层多留一个引用,这样释放外层之后内层还活着 —— 才能**验证**
     // 递归真的发生了:内层的 refs 必须从 2 掉到 1,而不是被 free 掉。
     thesis_list_retain(inner);
+    thesis_list_retain(second);
     const int64_t *ih = reinterpret_cast<const int64_t *>(inner) - 3;
-    assert(ih[0] == 2);
+    const int64_t *sh = reinterpret_cast<const int64_t *>(second) - 3;
+    assert(ih[0] == 2 && sh[0] == 2);
     thesis_list_release(outer);
-    assert(ih[0] == 1);          // 外层那次 drop 递归到了内层
-    assert(ih[1] == 2);          // 内层内容没被动过
-    thesis_list_release(inner);  // 收尾:refs 1 -> 0
+    assert(ih[0] == 1 && sh[0] == 1);  // 两个元素均递归释放
+    assert(ih[1] == 2 && sh[1] == 1);  // 内层内容没被动过
+    thesis_list_release(inner);
+    thesis_list_release(second);
   }
   thesis_list_release(nullptr);  // free(nullptr) 语义:无操作
 

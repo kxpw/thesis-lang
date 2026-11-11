@@ -1,0 +1,4 @@
+fn invalid() -> Bool
+  intent "Option 中的闭包不可比较。"
+  let a = Some(|x: Int| → x)
+  otherwise → a == a

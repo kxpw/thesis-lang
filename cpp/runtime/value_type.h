@@ -1,0 +1,28 @@
+#pragma once
+
+#include <cstdint>
+
+// Compiler-generated, immutable descriptor for a concrete value type. All values
+// crossing this C ABI are passed by address; aggregate return ABIs vary by target.
+// equal borrows both arguments. retain/release add/drop the children in one copy
+// of the value; they never allocate/free the value's enclosing storage itself.
+struct ThesisValueType {
+  int64_t size;
+  int64_t (*equal)(const void *, const void *);
+  void (*retain)(void *);
+  void (*release)(void *);
+};
+
+extern "C" {
+void *thesis_value_collection_new(int64_t kind, const ThesisValueType *key,
+                                 const ThesisValueType *value) noexcept;
+void thesis_value_collection_write(void *handle, int64_t op, const void *key,
+                                   const void *value) noexcept;
+// On a hit, copies a borrowed value to out. On a miss, leaves out unchanged.
+int64_t thesis_value_collection_read(void *handle, const void *key, void *out) noexcept;
+int64_t thesis_value_collection_contains(void *handle, const void *key) noexcept;
+// Copies borrowed entries by insertion order. Either output may be null.
+void thesis_value_collection_at(void *handle, int64_t index, void *outKey,
+                                void *outValue) noexcept;
+int64_t thesis_collection_equal(void *left, void *right) noexcept;
+}

@@ -309,6 +309,14 @@ llvm::Value *Emitter::emitIterator(const Expr &e, const std::string &name) {
   if (listInput) {
     auto *data = builder_.CreateExtractValue(source, 1);
     item = builder_.CreateLoad(itemTy, builder_.CreateGEP(itemTy, data, i));
+  } else if (usesBoxedCollection(input)) {
+    if (input.enumName != "Set") bug("boxed快照只支持Set");
+    auto *at = builder_.CreateGEP(itemTy, buffer, i);
+    builder_.CreateCall(mod_.getFunction("thesis_value_collection_at"),
+        {source, i, at, llvm::Constant::getNullValue(ptr_)});
+    // at copies borrowed bytes. The snapshot buffer owns an independent reference.
+    builder_.CreateCall(valueOwnershipFor(element, true), {at});
+    item = builder_.CreateLoad(itemTy, at);
   } else if (element.kind == Ty::Text) {
     item = builder_.CreateCall(mod_.getFunction("thesis_collection_read_text"),
         {source, constant(0), i, llvm::Constant::getNullValue(ptr_), stringConstant("")});
@@ -431,6 +439,8 @@ llvm::Value *Emitter::emitBuiltin(const Expr &e, const std::string &name) {
   // 集合:句柄 + 标量参数。类型参数只在推断层用到,运行期只传 tag。
   const CollectionBuiltin *b = collectionBuiltin(name);
   if (b == nullptr) bug("没有处理的内置函数 " + name);
+  const bool creating = b->action == 'n' || b->action == 'e';
+  if (usesBoxedCollection(creating ? e.ty : e.argAt(0).ty)) return emitBoxedBuiltin(e, name);
   std::vector<Ty> argTys;
   for (size_t i = 0; i < e.argCount(); ++i) argTys.push_back(e.argAt(i).ty);
 
@@ -439,14 +449,16 @@ llvm::Value *Emitter::emitBuiltin(const Expr &e, const std::string &name) {
     return t.kind == Ty::Text ? 2 : t.kind == Ty::Bool ? 1 : 0;
   };
   if (b->action == 'n' || b->action == 'e') {
+    std::vector<llvm::Value *> samples;
+    for (size_t i = 0; i < e.argCount(); ++i) samples.push_back(emitExpr(e.argAt(i)));
     llvm::Value *keyTag = i64c(b->kind == 0 ? tyTag(argTys[0])
                                             : tyTag(argTys.back()));
     llvm::Value *valueTag = i64c(tyTag(argTys.back()));
     llvm::Value *handle = builder_.CreateCall(mod_.getFunction("thesis_collection_new"),
                                               {i64c(b->kind), keyTag, valueTag}, "coll");
-    // `*_new(sample)` 创建并插入样本；`*_empty(sample)` 只读取样本来确定类型。
+    // Both forms evaluate samples once, left to right; only new inserts them.
     if (b->action == 'n') {
-      llvm::Value *first = emitExpr(e.argAt(0));
+      llvm::Value *first = samples[0];
       auto number = [&](llvm::Value *v, const Ty &t) -> llvm::Value * {
         if (t.kind == Ty::Text) return i64c(0);
         return t.kind == Ty::Bool ? builder_.CreateZExt(v, i64_, "new.bool") : v;
@@ -456,7 +468,7 @@ llvm::Value *Emitter::emitBuiltin(const Expr &e, const std::string &name) {
       llvm::Value *b0 = i64c(0);
       llvm::Value *bt0 = llvm::Constant::getNullValue(ptr_);
       if (b->kind == 0) {
-        llvm::Value *second = emitExpr(e.argAt(1));
+        llvm::Value *second = samples[1];
         b0 = number(second, argTys[1]);
         bt0 = argTys[1].kind == Ty::Text ? second : bt0;
       }
@@ -481,17 +493,21 @@ llvm::Value *Emitter::emitBuiltin(const Expr &e, const std::string &name) {
       if (type.kind == Ty::Text) bt = value; else bv = number;
     }
   };
-  for (size_t i = 1; i < e.argCount(); ++i)
-    setRuntimeValue(i, emitExpr(e.argAt(i)), argTys[i]);
+  std::vector<llvm::Value *> arguments{handle};
+  for (size_t i = 1; i < e.argCount(); ++i) {
+    llvm::Value *value = emitExpr(e.argAt(i));
+    arguments.push_back(value);
+    setRuntimeValue(i, value, argTys[i]);
+  }
   if (b->action == 'r') {
     const Ty valueTy = argTys.back();
     if (valueTy.kind == Ty::Text) {
       // 读文本要一个非空 fallback —— 越界时原样返回它。
-      llvm::Value *fb = emitExpr(e.argAt(e.argCount() - 1));
+      llvm::Value *fb = arguments.back();
       return builder_.CreateCall(mod_.getFunction("thesis_collection_read_text"),
                                  {handle, i64c(b->op), a, at, fb}, "read.text");
     }
-    llvm::Value *fb = emitExpr(e.argAt(e.argCount() - 1));
+    llvm::Value *fb = arguments.back();
     if (valueTy.kind == Ty::Bool) fb = builder_.CreateZExt(fb, i64_, "fallback.bool");
     llvm::Value *raw = builder_.CreateCall(mod_.getFunction("thesis_collection_read_int"),
                                            {handle, i64c(b->op), a, at, fb}, "read.int");
@@ -501,6 +517,7 @@ llvm::Value *Emitter::emitBuiltin(const Expr &e, const std::string &name) {
   if (b->action == 'q') {
     llvm::Value *raw = builder_.CreateCall(mod_.getFunction("thesis_collection_query"),
                                            {handle, i64c(b->op), a, at, bv, bt}, "query");
+    if (e.ty.kind == Ty::Int) return raw;  // graph_degree is a count, not a predicate.
     return builder_.CreateICmpNE(raw, i64c(0), "query.bool");
   }
   if (b->kind == 0 || b->kind == 1 || b->kind == 5 || b->kind == 6 || b->kind == 7) {

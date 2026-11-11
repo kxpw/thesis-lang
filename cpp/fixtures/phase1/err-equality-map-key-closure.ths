@@ -1,0 +1,4 @@
+fn invalid() -> Int
+  intent "Map 的键必须可比较，即使没有显式写等号。"
+  let a = map_new([|x: Int| → x], 1)
+  otherwise → len(a)

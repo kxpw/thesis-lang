@@ -16,6 +16,8 @@
 #include <variant>
 #include <vector>
 
+#include "value_type.h"
+
 // memory-design.md §3.2: every Text is `refs | size | UTF-8 payload | NUL`, and the
 // pointer is the payload, so C-string helpers stay unchanged. Literals carry refs == -1
 // in .rodata (emitter's stringConstant) and are never counted or written.
@@ -176,12 +178,64 @@ using Map = std::map<Value, Value>;
 using Set = std::set<Value>;
 using Graph = std::map<Value, Set>;
 using Storage = std::variant<Map, Set, std::vector<Value>, std::deque<Value>, std::list<Value>, Graph>;
+
+// Each box owns a copy, never an address into the caller's stack. The descriptor
+// visits only the active fields, so padding and inactive enum lanes are opaque.
+struct OwnedValue {
+  const ThesisValueType *type = nullptr;
+  void *bytes = nullptr;
+  OwnedValue() = default;
+  OwnedValue(const ThesisValueType *t, const void *source) : type(t) {
+    if (!t || t->size < 0 || !source) std::abort();
+    bytes = std::malloc(t->size == 0 ? 1 : static_cast<size_t>(t->size));
+    if (!bytes) std::abort();
+    std::memcpy(bytes, source, static_cast<size_t>(t->size));
+    if (type->retain) type->retain(bytes);
+  }
+  OwnedValue(const OwnedValue &) = delete;
+  OwnedValue &operator=(const OwnedValue &) = delete;
+  OwnedValue(OwnedValue &&other) noexcept : type(other.type), bytes(other.bytes) {
+    other.bytes = nullptr;
+  }
+  OwnedValue &operator=(OwnedValue &&other) noexcept {
+    if (this != &other) {
+      reset();
+      type = other.type;
+      bytes = other.bytes;
+      other.bytes = nullptr;
+    }
+    return *this;
+  }
+  ~OwnedValue() { reset(); }
+  void reset() noexcept {
+    if (!bytes) return;
+    if (type->release) type->release(bytes);
+    std::free(bytes);
+    bytes = nullptr;
+  }
+};
+struct ValueEntry {
+  OwnedValue key;
+  OwnedValue value;
+};
+struct ValueCollection {
+  const ThesisValueType *keyType;
+  const ThesisValueType *valueType;  // null for Set
+  std::vector<ValueEntry> entries;
+  size_t find(const void *key) const {
+    for (size_t i = 0; i < entries.size(); ++i)
+      if (keyType->equal(entries[i].key.bytes, key)) return i;
+    return entries.size();
+  }
+};
+
 struct Collection {
   int64_t kind, keyType, valueType;
   // 句柄就是对象地址,所以引用计数只能存在对象里(memory-design.md §3.6 第 4 步)。
   // 计数归零 → 从 `registry` 摘掉并销毁,和 `Text` / 列表头同一套 R1/R2/R3。
   int64_t refs = 1;
   Storage data;
+  std::unique_ptr<ValueCollection> values;
 };
 std::map<void *, std::unique_ptr<Collection>> registry;
 // `listAllocations` 已经不存在了:列表缓冲区现在自带 `refs | count | elemKind` 头,
@@ -215,6 +269,7 @@ Value value(int64_t tag, int64_t number, const char *text) {
   return number;
 }
 size_t size(const Collection &c) {
+  if (c.values) return c.values->entries.size();
   return std::visit([](const auto &data) { return data.size(); }, c.data);
 }
 template<class Sequence> bool readSequence(Sequence &xs, int64_t op, int64_t index, Value &out) {
@@ -266,6 +321,105 @@ extern "C" void *thesis_collection_new(int64_t kind, int64_t keyType, int64_t va
     return handle;
   });
 }
+// Composite Map/Set values use type-directed ownership instead of scalar tags.
+// These handles share the existing retain/release/size/live contract. Linear
+// lookup deliberately needs only equality, never invented ordering for records.
+extern "C" void *thesis_value_collection_new(int64_t kind, const ThesisValueType *key,
+                                             const ThesisValueType *val) noexcept {
+  return boundary([&]() -> void * {
+    if ((kind != 0 && kind != 1) || !key || key->size < 0 || !key->equal ||
+        (kind == 0 && (!val || val->size < 0))) fail("invalid value collection type");
+    auto c = std::make_unique<Collection>();
+    c->kind = kind;
+    c->keyType = c->valueType = -1;
+    c->values = std::make_unique<ValueCollection>();
+    c->values->keyType = key;
+    c->values->valueType = kind == 0 ? val : nullptr;
+    auto *handle = c.get();
+    registry.emplace(handle, std::move(c));
+    return handle;
+  });
+}
+extern "C" void thesis_value_collection_write(void *handle, int64_t op,
+                                               const void *key, const void *val) noexcept {
+  boundary([&] {
+    auto &c = get(handle);
+    if (!c.values || !key || (op != 0 && op != 2)) fail("invalid value collection write");
+    auto &xs = *c.values;
+    const size_t found = xs.find(key);
+    if (op == 2) {
+      if (found != xs.entries.size()) xs.entries.erase(xs.entries.begin() + found);
+      return;
+    }
+    // Acquire all new references before releasing an existing entry: a source
+    // value can alias a borrowed result from this very collection.
+    ValueEntry entry;
+    entry.key = OwnedValue(xs.keyType, key);
+    if (c.kind == 0) {
+      if (!val) fail("null map value");
+      entry.value = OwnedValue(xs.valueType, val);
+    }
+    if (found == xs.entries.size()) xs.entries.push_back(std::move(entry));
+    else if (c.kind == 0) xs.entries[found] = std::move(entry);
+  });
+}
+extern "C" int64_t thesis_value_collection_read(void *handle, const void *key,
+                                                void *out) noexcept {
+  return boundary([&]() -> int64_t {
+    auto &c = get(handle);
+    if (!c.values || c.kind != 0 || !key || !out) fail("invalid value collection read");
+    auto &xs = *c.values;
+    const size_t found = xs.find(key);
+    if (found == xs.entries.size()) return 0;
+    std::memcpy(out, xs.entries[found].value.bytes, static_cast<size_t>(xs.valueType->size));
+    return 1;
+  });
+}
+extern "C" int64_t thesis_value_collection_contains(void *handle, const void *key) noexcept {
+  return boundary([&]() -> int64_t {
+    auto &c = get(handle);
+    if (!c.values || !key) fail("invalid value collection query");
+    return c.values->find(key) != c.values->entries.size();
+  });
+}
+extern "C" void thesis_value_collection_at(void *handle, int64_t index,
+                                            void *outKey, void *outValue) noexcept {
+  boundary([&] {
+    auto &c = get(handle);
+    if (!c.values || index < 0 || static_cast<uint64_t>(index) >= c.values->entries.size())
+      fail("value collection index out of bounds");
+    const auto &entry = c.values->entries[static_cast<size_t>(index)];
+    if (outKey) std::memcpy(outKey, entry.key.bytes, static_cast<size_t>(c.values->keyType->size));
+    if (outValue) {
+      if (c.kind != 0) fail("Set has no mapped value");
+      std::memcpy(outValue, entry.value.bytes, static_cast<size_t>(c.values->valueType->size));
+    }
+  });
+}
+extern "C" int64_t thesis_collection_equal(void *left, void *right) noexcept {
+  return boundary([&]() -> int64_t {
+    const auto &a = get(left);
+    const auto &b = get(right);
+    if ((a.kind != 0 && a.kind != 1) || (b.kind != 0 && b.kind != 1))
+      fail("collection type does not support equality");
+    if (a.kind != b.kind || a.keyType != b.keyType || a.valueType != b.valueType) return 0;
+    if (static_cast<bool>(a.values) != static_cast<bool>(b.values)) return 0;
+    if (!a.values) return a.data == b.data;
+    const auto &av = *a.values;
+    const auto &bv = *b.values;
+    if (av.keyType != bv.keyType || av.valueType != bv.valueType ||
+        av.entries.size() != bv.entries.size()) return 0;
+    if (a.kind == 0 && !av.valueType->equal) fail("map value does not support equality");
+    for (const auto &entry : av.entries) {
+      const size_t index = bv.find(entry.key.bytes);
+      if (index == bv.entries.size()) return 0;
+      if (a.kind == 0 && !av.valueType->equal(entry.value.bytes, bv.entries[index].value.bytes))
+        return 0;
+    }
+    return 1;
+  });
+}
+
 // memory-design.md §3.6 step 1: unregister before destroying, so double release and
 // use-after-release hit get()'s "invalid collection handle" instead of freed memory.
 // ponytail: a later allocation may reuse the address and revive a stale handle; add a
@@ -328,16 +482,11 @@ extern "C" void thesis_list_release(void *buffer) noexcept {
     for (int64_t i = 0; i < h->count; ++i) thesis_release(items[i]);
   } else if (h->elemKind == 2) {
     // 嵌套列表的元素不是一个裸指针,而是 `List` 的运行期表示
-    // `{ i64 len, ptr data, i64 cursor }` —— 三个 i64 宽。要递归释放的是
-    // **第二个字**里的 `data`,不是结构体的首地址(那里面是长度)。
-    // 把首地址当指针传下去会立刻访问冲突。
-    // 这里不引用 emit.cpp 的迭代器布局,只按 `List` 的表示走:
-    // 元素步长是 3 个 int64,`data` 在第 1 个偏移上。
-    auto *items = static_cast<int64_t *>(buffer);
-    for (int64_t i = 0; i < h->count; ++i) {
-      auto *entry = items + i * 3;
-      thesis_list_release(reinterpret_cast<void *>(entry[1]));
-    }
+    // `{ i64 len, ptr data }`。游标属于 Iterator 状态,不属于 List 值。
+    // 用与 LLVM 发射器一致的两字布局逐个访问,否则第二个元素会越界。
+    struct ListValue { int64_t length; void *data; };
+    auto *items = static_cast<ListValue *>(buffer);
+    for (int64_t i = 0; i < h->count; ++i) thesis_list_release(items[i].data);
   }
   std::free(h);
 }
