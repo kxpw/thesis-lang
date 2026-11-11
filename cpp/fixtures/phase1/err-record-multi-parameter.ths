@@ -1,0 +1,7 @@
+enum Shape
+  Circle(radius: Int)
+  Rect(width: Int, height: Int)
+
+fn bad(value: Shape) -> Int
+  intent "拒绝多变体枚举的字段投影"
+  otherwise → value.radius

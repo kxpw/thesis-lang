@@ -1,0 +1,7 @@
+enum Choice<T>
+  Value(value: T)
+  Empty
+
+fn bad(value: Choice<Int>) -> Int
+  intent "泛型枚举实例也必须只有一个变体才能读取字段。"
+  otherwise → value.value

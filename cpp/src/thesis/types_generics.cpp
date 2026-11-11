@@ -268,18 +268,31 @@ void Impl::validateTraitCalls(FnDecl &function) {
         return result;
       }
     }
-    if (e.kind == ExprKind::Proj && !children.empty() && children[0]) {
+    const bool projection = e.kind == ExprKind::Proj ||
+        (e.kind == ExprKind::Field && e.childAt(0).kind == ExprKind::Ident && scope.count(e.childAt(0).text));
+    if (projection && !children.empty() && children[0]) {
       const auto &source = *children[0];
       const auto en = genericEnums.count(source.name) ? genericEnums.at(source.name) :
           (enumNames.count(source.name) ? enumNames.at(source.name) : program.decls.size());
       if (en < program.decls.size()) {
         const auto &declaration = program.decls[en].en;
+        if (declaration.variants.size() != 1)
+          throw err(DiagCode::ProjNotStruct, "不能直接读取 " + source.name + "." + e.text +
+              "：这个枚举有 " + std::to_string(declaration.variants.size()) + " 个变体", e.line)
+              .withHint("多变体枚举必须先用 match 解构");
         TypeBindings bindings;
         for (size_t i = 0; i < declaration.typeParams.size() && i < source.args.size(); ++i)
           bindings[declaration.typeParams[i].name] = source.args[i];
-        for (const auto &v : declaration.variants) for (const auto &p : v.params)
+        for (const auto &p : declaration.variants.front().params)
           if (p.name == e.text) return substituteType(p.ty, bindings);
+        throw err(DiagCode::ProjNotStruct, source.name + " 没有字段 " + e.text, e.line)
+            .withHint("检查字段名的拼写；字段名就是唯一变体声明里的参数名");
       }
+      bool dependent = source.name == "$alternatives";
+      for (const auto &parameter : function.typeParams) dependent = dependent || parameter.name == source.name;
+      if (!dependent)
+        throw err(DiagCode::ProjNotStruct, source.name + " 没有字段 " + e.text + " 可以取", e.line)
+            .withHint("字段投影只对恰好有一个变体的枚举有效");
     }
     if (e.kind != ExprKind::Call) return std::nullopt;
     const auto &callee = e.callee();

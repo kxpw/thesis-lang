@@ -1,0 +1,7 @@
+enum Shape
+  Circle(radius: Int)
+  Rect(width: Int, height: Int)
+
+fn bad() -> Int
+  intent "已知构造的具体变体仍然不能绕过记录字段规则。"
+  otherwise → Shape.Circle(1).radius

@@ -1,0 +1,6 @@
+enum Person
+  Person(name: Text)
+
+fn bad(value: Person) -> Int
+  intent "单变体记录也只能读取声明过的字段。"
+  otherwise → value.age

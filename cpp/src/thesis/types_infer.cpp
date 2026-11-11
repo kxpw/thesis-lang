@@ -181,12 +181,20 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
     }
     case ExprKind::Proj: {
       const Ty base = implInfer(impl, e.childAt(0), scope);
-      if (base.kind != Ty::Payload) {
+      if (base.kind != Ty::Variant && base.kind != Ty::Payload) {
         throw impl.err(DiagCode::ProjNotStruct,
                        base.displayName() + " 没有字段 " + e.text + " 可以取", e.line)
-            .withHint("字段投影只对带字段的变体有效；拆开变体请用 match");
+            .withHint("字段投影只对恰好有一个变体的枚举有效；多变体枚举请用 match");
       }
-      const auto it = impl.variantInfo.find({base.enumName, base.variantName});
+      const auto &variants = impl.enumVariants(base.enumName);
+      if (variants.size() != 1) {
+        throw impl.err(DiagCode::ProjNotStruct,
+                       "不能直接读取 " + base.enumName + "." + e.text +
+                           "：这个枚举有 " + std::to_string(variants.size()) + " 个变体", e.line)
+            .withHint("多变体枚举必须先用 match 解构，已知构造出的具体变体也不能直接投影");
+      }
+      const std::string &variant = variants.front().name;
+      const auto it = impl.variantInfo.find({base.enumName, variant});
       if (it == impl.variantInfo.end()) {
         throw impl.err(DiagCode::ProjNotStruct,
                        base.displayName() + " 没有字段 " + e.text, e.line);
@@ -207,6 +215,9 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
       }
       // 字段的下标记在 `intValue` 上,发射时直接用 —— 免得到时候再查一遍名字表。
       e.intValue = static_cast<long long>(idx);
+      // A named record parameter only carried its enum identity. Record the sole
+      // variant on this expression for field layout lookup, without changing its signature.
+      e.childAt(0).ty.variantName = variant;
       result = fields[idx];
       break;
     }
@@ -392,6 +403,10 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
       break;
     case ExprKind::Field: {
       Expr &target = e.childAt(0);
+      if (target.kind == ExprKind::Ident && scope.count(target.text)) {
+        e.kind = ExprKind::Proj;
+        return implInfer(impl, e, scope, expected);
+      }
       if (target.kind == ExprKind::Ident && impl.genericEnums.count(target.text)) {
         auto args = target.typeArgs.empty() ? e.typeArgs : target.typeArgs;
         if (args.empty() && expected && !expected->enumName.empty()) {

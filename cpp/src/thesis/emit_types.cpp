@@ -154,8 +154,10 @@ const EnumLayout &Emitter::layoutOf(const std::string &enumName) {
 unsigned Emitter::fieldIndex(const Expr &e, const EnumLayout &layout) const {
   if (e.intValue < 0) bug("字段下标为负:" + std::to_string(e.intValue));
   const auto &names = layout.indices;
-  auto it = names.find(e.childAt(0).ty.variantName);
-  if (it == names.end()) bug("变体没有字段下标表:" + e.childAt(0).ty.variantName);
+  // Record parameters and annotated constants carry a general Variant type,
+  // not a specific Payload variant. The sole variant defines the field lanes.
+  if (names.size() != 1) bug("字段投影需要单变体枚举");
+  auto it = names.begin();
   const size_t index = static_cast<size_t>(e.intValue);
   if (index >= it->second.size())
     bug("字段下标越界:" + std::to_string(e.intValue) + " / " +

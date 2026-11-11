@@ -1279,12 +1279,8 @@ void match_must_cover_every_variant_or_end_with_otherwise() {
 
 void a_variant_field_cannot_be_read_outside_match() {
   g_case = "types: a_variant_field_cannot_be_read_outside_match";
-  // 这正是 v0.3 之前读不出字段的根源:看签名只知道它是 Shape,
-  // 所以 `s.radius` 只有在手里那个真的是 Circle 时才有意义。
-  //
-  // 现在的报法有点意外:`s.radius` 会被读成「枚举 Shape 的变体 radius」,
-  // 于是 `s` 成了类型名。这条用例钉住的是**它读不出字段**,而不是
-  // 报哪一条码 —— 码将来改好不难,读得出字段才是设计事故。
+  // A multi-variant enum is not a record, including a named enum parameter.
+  // Projection must diagnose the enum shape instead of treating s as a type name.
   Program prog = p(
       "enum Shape\n"
       "  Circle(radius: Int)\n"
@@ -1294,6 +1290,140 @@ void a_variant_field_cannot_be_read_outside_match() {
       "  otherwise → s.radius\n");
   Caught c = captureError([&] { inferTypes(prog); });
   REQUIRE(c.threw);
+  REQUIRE_EQ(c.code, DiagCode::ProjNotStruct);
+  REQUIRE(c.message.find("这个枚举有 2 个变体") != std::string::npos);
+}
+
+void record_fields_accept_named_parameters_and_payloads() {
+  g_case = "types: record_fields_accept_named_parameters_and_payloads";
+  Program prog = p(R"ths(enum User
+  User(name: Text, age: Int)
+fn label(u: User) -> Text
+  intent "名字后面跟上年龄。"
+  example label(User.User("alice", 30)) => "alice (30)"
+  otherwise → "{u.name} ({text_from_int(u.age)})"
+fn age(u: User) -> Int
+  intent "Read a named record parameter."
+  otherwise → u.age
+fn direct() -> Int
+  intent "Read a concrete record constructor."
+  otherwise → User.User("bob", 12).age
+)ths");
+  const Typed typed = inferTypes(prog, true);
+  const Expr &named = prog.decls[2].fn.clauses[0].body;
+  REQUIRE_EQ(named.kind, ExprKind::Proj);
+  REQUIRE_EQ(named.ty.kind, Ty::Int);
+  REQUIRE_EQ(named.intValue, 1LL);
+  REQUIRE_EQ(named.childAt(0).ty.kind, Ty::Variant);
+  REQUIRE_EQ(named.childAt(0).ty.variantName, std::string("User"));
+  REQUIRE(typed.fnParams.at(2)[0].variantName.empty());  // Signature is not narrowed or rewritten.
+  const Expr &concrete = prog.decls[3].fn.clauses[0].body;
+  REQUIRE_EQ(concrete.childAt(0).ty.kind, Ty::Payload);
+  REQUIRE_EQ(concrete.intValue, 1LL);
+  inferTypes(prog, true);  // Annotation remains valid on repeated inference.
+}
+
+void record_nested_and_container_fields_keep_context() {
+  g_case = "types: record_nested_and_container_fields_keep_context";
+  Program prog = p(R"ths(enum User
+  User(name: Text)
+enum Order
+  Order(buyer: User)
+enum LookupError
+  Missing
+fn nested(order: Order) -> Text
+  intent "Read a nested record."
+  otherwise → order.buyer.name
+fn list_name(users: List<User>) -> Text
+  intent "List reads preserve the named record type."
+  otherwise → list_get(users, 0, User.User("fallback")).name
+fn map_name(users: Map<Text, User>) -> Text
+  intent "Map reads preserve the named record type."
+  otherwise → map_get(users, "me", User.User("fallback")).name
+fn result_name(value: Result<User, LookupError>) -> Text
+  intent "Result success payloads preserve the named record type."
+  otherwise → match value
+    Result.Ok(user) → user.name
+    Result.Err(_) → "missing"
+)ths");
+  inferTypes(prog, true);
+  const Expr &nested = prog.decls[3].fn.clauses[0].body;
+  REQUIRE_EQ(nested.kind, ExprKind::Proj);
+  REQUIRE_EQ(nested.childAt(0).kind, ExprKind::Proj);
+  REQUIRE_EQ(nested.childAt(0).ty.variantName, std::string("User"));
+  REQUIRE_EQ(nested.childAt(0).childAt(0).ty.variantName, std::string("Order"));
+  for (size_t i = 3; i < prog.decls.size(); ++i)
+    REQUIRE_EQ(prog.decls[i].fn.clauses[0].body.ty.kind, Ty::Text);
+}
+
+void record_generic_fields_and_constant_expectations() {
+  g_case = "types: record_generic_fields_and_constant_expectations";
+  Program prog = p(R"ths(enum Box<T>
+  Value(value: T)
+enum Person
+  Person(name: Text)
+fn unwrap<T>(box: Box<T>) -> T
+  intent "Each specialization resolves the sole variant's field type."
+  example unwrap(Box::<Int>.Value(7)) => 7
+  example unwrap(Box::<Text>.Value("kept")) => "kept"
+  otherwise → box.value
+fn nested(box: Box<Person>) -> Text
+  intent "Read through a generic record into a nested record."
+  otherwise → box.value.name
+fn expected_name() -> Text
+  intent "Constant expectation projection uses the typed field index."
+  example expected_name() => Box::<Person>.Value(Person.Person("constant")).value.name
+  otherwise → "constant"
+)ths");
+  inferTypes(prog, true);
+  REQUIRE_EQ(prog.decls[3].fn.clauses[0].body.ty.kind, Ty::Text);
+  const Expr &expected = prog.decls[4].fn.examples[0].expected;
+  REQUIRE_EQ(expected.kind, ExprKind::Proj);
+  REQUIRE_EQ(expected.ty.kind, Ty::Text);
+  REQUIRE_EQ(expected.childAt(0).ty.variantName, std::string("Person"));
+  size_t specialized = 0;
+  for (const auto &decl : prog.decls) if (decl.kind == Decl::Fn && decl.fn.genericOrigin == "unwrap") {
+    ++specialized;
+    const Expr &body = decl.fn.clauses[0].body;
+    REQUIRE_EQ(body.kind, ExprKind::Proj);
+    REQUIRE_EQ(body.childAt(0).ty.variantName, std::string("Value"));
+    REQUIRE(body.ty.kind == Ty::Int || body.ty.kind == Ty::Text);
+  }
+  REQUIRE_EQ(specialized, size_t(2));
+  inferTypes(prog, true);
+}
+
+void record_projection_rejects_multiple_variants_and_missing_fields() {
+  g_case = "types: record_projection_rejects_multiple_variants_and_missing_fields";
+  const std::string shape = "enum Shape\n  Circle(radius: Int)\n  Rect(width: Int)\n";
+  for (const auto &source : {
+      shape + "fn bad(s: Shape) -> Int\n  intent \"Named multi-variant value.\"\n  otherwise → s.radius\n",
+      shape + "fn bad() -> Int\n  intent \"Known constructor is still not a record.\"\n  otherwise → Shape.Circle(1).radius\n",
+      shape + "fn bad() -> Int\n  intent \"An expectation obeys the same projection rule.\"\n  example bad() => Shape.Circle(1).radius\n  otherwise → 1\n",
+      std::string("enum Box<T>\n  Value(value: T)\n  Empty\nfn bad<T>(box: Box<T>) -> T\n  intent \"Even an uninstantiated generic knows its enum shape.\"\n  otherwise → box.value\n")}) {
+    Caught error = captureError([&] { auto prog = p(source); inferTypes(prog); });
+    REQUIRE(error.threw);
+    REQUIRE_EQ(error.code, DiagCode::ProjNotStruct);
+    REQUIRE(error.message.find("这个枚举有 2 个变体") != std::string::npos);
+  }
+  for (const auto &source : {
+      "enum User\n  User(name: Text)\nfn bad(u: User) -> Int\n  intent \"Missing named field.\"\n  otherwise → u.age\n",
+      "enum User\n  User(name: Text)\nfn bad() -> Int\n  intent \"Missing concrete field.\"\n  otherwise → User.User(\"x\").age\n",
+      "enum Box<T>\n  Value(value: T)\nfn bad<T>(box: Box<T>) -> T\n  intent \"A missing field is known before specialization.\"\n  otherwise → box.absent\n",
+      "fn bad(value: Int) -> Int\n  intent \"Scalars are not records.\"\n  otherwise → value.field\n",
+      "fn bad<T>(value: Int) -> Int\n  intent \"A known scalar stays invalid in an unused generic.\"\n  otherwise → value.field\n"}) {
+    Caught error = captureError([&] { auto prog = p(source); inferTypes(prog); });
+    REQUIRE(error.threw);
+    REQUIRE_EQ(error.code, DiagCode::ProjNotStruct);
+  }
+  Caught assignment = captureError([&] {
+    auto prog = p("enum User\n  User(age: Int)\nfn bad() -> Int\n  intent \"Record fields cannot be assigned.\"\n  let u = User.User(1)\n  u.age = 2\n  otherwise → 0\n");
+    inferTypes(prog);
+  });
+  REQUIRE(assignment.threw);
+  REQUIRE_EQ(assignment.code, DiagCode::AssignToUndefined);
+  REQUIRE_EQ(std::string(codeId(DiagCode::ProjNotStruct)), std::string("T0438"));
+  REQUIRE(std::string(codeExplain(DiagCode::ProjNotStruct)).find("恰好一个变体") != std::string::npos);
 }
 
 /* ---------- v0.6:while / for / break / continue ---------- */
@@ -1943,6 +2073,10 @@ const Case kCases[] = {
     {"match_binds_the_fields_of_a_payload_variant", match_binds_the_fields_of_a_payload_variant},
     {"match_must_cover_every_variant_or_end_with_otherwise", match_must_cover_every_variant_or_end_with_otherwise},
     {"a_variant_field_cannot_be_read_outside_match", a_variant_field_cannot_be_read_outside_match},
+    {"record_fields_accept_named_parameters_and_payloads", record_fields_accept_named_parameters_and_payloads},
+    {"record_nested_and_container_fields_keep_context", record_nested_and_container_fields_keep_context},
+    {"record_generic_fields_and_constant_expectations", record_generic_fields_and_constant_expectations},
+    {"record_projection_rejects_multiple_variants_and_missing_fields", record_projection_rejects_multiple_variants_and_missing_fields},
     {"a_loop_is_a_statement_not_a_value", a_loop_is_a_statement_not_a_value},
     {"a_while_body_is_a_block_child", a_while_body_is_a_block_child},
     {"a_for_carries_name_bounds_and_body", a_for_carries_name_bounds_and_body},

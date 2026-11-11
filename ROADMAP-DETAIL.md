@@ -210,6 +210,8 @@ fn same(a: Shape, b: Shape) -> Bool
 
 ### 1.5 记录类型
 
+**完成（2026-11-12）**：12 项 CTest、112 条单测通过；10 个记录例子逐例内存检查通过，6 个反例覆盖 36 项诊断矩阵。见[验收记录](specs/verifications/PHASE-1.5.md)。
+
 只有一个变体的枚举允许取字段。不加新关键字。
 
 ```thesis-sketch

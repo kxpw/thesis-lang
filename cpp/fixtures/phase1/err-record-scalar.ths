@@ -1,0 +1,3 @@
+fn bad(value: Int) -> Int
+  intent "标量不是记录，不能使用字段投影。"
+  otherwise → value.field

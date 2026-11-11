@@ -1,0 +1,85 @@
+enum Contact
+  Contact(name: Text, age: Int)
+
+enum Envelope
+  Envelope(contact: Contact)
+
+enum Buyer
+  Buyer(name: Text, tags: List<Text>, callback: Fn<Int> -> Int)
+
+enum Order
+  Order(buyer: Buyer, total: Int)
+
+enum RecordError
+  Missing
+
+const CONTACT: Contact = Contact.Contact("constant", 17)
+const ENVELOPE: Envelope = Envelope.Envelope(CONTACT)
+const CONTACT_NAME: Text = CONTACT.name
+const NESTED_NAME: Text = ENVELOPE.contact.name
+const CONTACT_AGE: Int = ENVELOPE.contact.age
+
+fn contact_name(contact: Contact) -> Text
+  intent "读取单变体枚举参数的字段。"
+  example contact_name(Contact.Contact("alice", 20)) => "alice"
+  otherwise → contact.name
+
+fn label(contact: Contact) -> Text
+  intent "在文本模板中使用记录字段。"
+  example label(Contact.Contact("alice", 30)) => "alice (30)"
+  otherwise → "{contact.name} ({text_from_int(contact.age)})"
+
+fn make_buyer(n: Int) -> Buyer
+  intent "构造分别拥有文本、列表和闭包的记录。"
+  let word = text_from_int(n)
+  let tags = [word]
+  let callback = |value: Int| → text_len(word) + value
+  otherwise → Buyer.Buyer(word, tags, callback)
+
+fn order_name(order: Order) -> Text
+  intent "连续投影嵌套记录的字段。"
+  example order_name(Order.Order(Buyer.Buyer("bob", ["tag"], |n: Int| → n), 1)) => "bob"
+  otherwise → order.buyer.name
+
+fn temporary_name() -> Text
+  intent "临时记录释放后返回的文本仍然有效。"
+  example temporary_name() => "42"
+  otherwise → make_buyer(42).name
+
+fn temporary_tags() -> Text
+  intent "临时记录的列表字段拥有独立引用。"
+  example temporary_tags() => "3"
+  let tags = make_buyer(3).tags
+  otherwise → list_get(tags, 0, "missing")
+
+fn temporary_callback() -> Int
+  intent "临时记录的闭包字段保留捕获的文本。"
+  example temporary_callback() => 12
+  let callback = make_buyer(52).callback
+  otherwise → callback(10)
+
+fn list_record_name() -> Text
+  intent "从列表取出的记录可以继续读取字段。"
+  example list_record_name() => "8"
+  otherwise → list_get([make_buyer(8)], 0, make_buyer(-1)).name
+
+fn map_record_name() -> Text
+  intent "删除映射中的原记录不使已取出的字段悬垂。"
+  example map_record_name() => "7"
+  let records = map_new("key", make_buyer(7))
+  let selected = map_get(records, "key", make_buyer(-1))
+  map_remove(records, "key")
+  otherwise → selected.name
+
+fn result_record_name() -> Text
+  intent "匹配 Result 后读取成功分支中的记录字段。"
+  example result_record_name() => "9"
+  let result: Result<Buyer, RecordError> = Ok(make_buyer(9))
+  otherwise → match result
+    Result.Ok(buyer) → buyer.name
+    Result.Err(_) → "missing"
+
+fn constant_record_fields() -> Bool
+  intent "带类型注解的顶层记录支持嵌套常量投影。"
+  example constant_record_fields() => true
+  otherwise → CONTACT_NAME == "constant" and NESTED_NAME == "constant" and CONTACT_AGE == 17

@@ -250,6 +250,53 @@ void structural_equality_acceptance() {
   }
 }
 
+void record_projection_acceptance() {
+  g_case = "record_projection_acceptance";
+  const std::string positive = "../examples/records.ths";
+  const Run checked = run({"check", positive});
+  if (checked.code != 0) report("record check failed:\n" + checked.stderrText + checked.stdoutText);
+  const Run tested = run({"test", "--leak-check", positive});
+  if (tested.code != 0 || !contains(tested.stdoutText, "\n10 个例子通过\n") ||
+      !contains(tested.stdoutText, "内存检查：10 个例子，0 个不平衡"))
+    report("record examples or ownership failed:\n" + tested.stderrText + tested.stdoutText);
+  for (const std::string &expected : {"temporary_name() => \"42\"", "temporary_tags() => \"3\"",
+       "temporary_callback() => 12", "list_record_name() => \"8\"", "map_record_name() => \"7\"",
+       "result_record_name() => \"9\"", "constant_record_fields() => true"})
+    if (!contains(tested.stdoutText, expected)) report("missing " + expected + "\n" + tested.stdoutText);
+
+  struct RejectedRecord { const char *name; const char *code; const char *message; };
+  const RejectedRecord rejected[] = {
+      {"multi-parameter", "T0438", "这个枚举有 2 个变体"},
+      {"multi-payload", "T0438", "这个枚举有 2 个变体"},
+      {"missing", "T0438", "没有字段"},
+      {"assign", "T0425", "赋值左边要是一个名字"},
+      {"scalar", "T0438", "没有字段"},
+      {"generic-multi", "T0438", "这个枚举有 2 个变体"}};
+  for (const auto &test : rejected) {
+    const std::string file = "fixtures/phase1/err-record-" + std::string(test.name) + ".ths";
+    for (const std::string &command : {"check", "test"}) {
+      for (const std::string &format : {"human", "json", "short"}) {
+        const Run result = run({command, "--error-format=" + format, file});
+        const std::string context = file + " " + command + "/" + format;
+        const std::string output = result.stderrText + result.stdoutText;
+        if (result.code == 0 || contains(output, "后端 bug") || contains(output, "后端bug"))
+          report(context + ": frontend did not reject cleanly\n" + output);
+        if (!contains(result.stderrText, test.message))
+          report(context + ": missing projection diagnostic reason\n" + result.stderrText);
+        // Human output intentionally omits diagnostic IDs; JSON/short preserve them.
+        if (format == "json" && !contains(result.stderrText, "\"code\":\"" + std::string(test.code) + "\""))
+          report(context + ": wrong JSON diagnostic code\n" + result.stderrText);
+        if (format == "short" && !contains(result.stderrText, "error[" + std::string(test.code) + "]"))
+          report(context + ": wrong short diagnostic code\n" + result.stderrText);
+      }
+    }
+  }
+  const Run explain = run({"explain", "T0438"});
+  if (explain.code != 0 || !contains(explain.stdoutText, "恰好一个变体") ||
+      !contains(explain.stdoutText, "match"))
+    report("record projection explain contract failed:\n" + explain.stderrText + explain.stdoutText);
+}
+
 void large_list_equality_is_stack_safe() {
   g_case = "large_list_equality_is_stack_safe";
   const fs::path dir = fs::temp_directory_path() /
@@ -686,6 +733,7 @@ int main(int argc, char **argv) {
   options_and_results_run_end_to_end();
   phase0_audit_regressions();
   structural_equality_acceptance();
+  record_projection_acceptance();
   large_list_equality_is_stack_safe();
   results_carry_any_payload();
   local_bindings_run_end_to_end();

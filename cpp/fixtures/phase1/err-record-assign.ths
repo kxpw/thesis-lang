@@ -1,0 +1,8 @@
+enum Person
+  Person(age: Int)
+
+fn bad() -> Int
+  intent "记录是值，修改字段需要构造新值。"
+  let value = Person.Person(1)
+  value.age = 2
+  otherwise → 0
