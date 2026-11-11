@@ -1,0 +1,6 @@
+enum E
+  Missing
+fn invalid() -> Result<Int, E>
+  intent "成功分支的类型也必须相符。"
+  example invalid() => Ok("one")
+  otherwise → Ok(1)

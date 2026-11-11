@@ -7,6 +7,7 @@
 #include <sstream>
 
 #include "thesis/collections.h"
+#include "thesis/types_example_names.h"
 
 namespace thesis {
 namespace fs = std::filesystem;
@@ -84,14 +85,19 @@ struct Resolver {
     for (auto &r : t.ret) type(r);
   }
 
-  void expr(Expr &e, std::set<std::string> locals, bool callee = false) const {
+  void expr(Expr &e, std::set<std::string> locals, bool callee = false,
+            bool expected = false) const {
     for (auto &t : e.typeArgs) type(t);
     if ((e.kind == ExprKind::Field || e.kind == ExprKind::Proj) &&
         e.children[0].kind == ExprKind::Ident) {
       const std::string base = e.children[0].text;
-      if (locals.count(base)) {
+      const bool constantBase = expected && names.count(base) && names.at(base).kind == Decl::Const;
+      const auto alias = aliases.find(base);
+      const bool constantAlias = expected && alias != aliases.end() &&
+          alias->second.count(e.text) && alias->second.at(e.text).kind == Decl::Const;
+      if (locals.count(base) && !constantBase && !constantAlias) {
         e.kind = ExprKind::Proj;
-        expr(e.children[0], locals);
+        expr(e.children[0], locals, false, expected);
         return;
       }
       auto a = aliases.find(base);
@@ -115,11 +121,13 @@ struct Resolver {
     if (e.kind == ExprKind::Ident && (e.text == "None" || e.text == "none") &&
         !locals.count(e.text) && !names.count(e.text)) return;
     if (e.kind == ExprKind::Ident || e.kind == ExprKind::Assign) {
+      const bool globalConstant = expected && names.count(e.text) && names.at(e.text).kind == Decl::Const;
       if (callee && !locals.count(e.text) && !names.count(e.text) &&
           (e.text == "next" || e.text == "collect" || e.text == "map" || e.text == "filter" || e.text == "fold")) {
         e.sourceText = e.text;
         e.text = "$iterator$" + e.text;
-      } else if (!locals.count(e.text) && !(callee && builtin(e.text) && !names.count(e.text))) {
+      } else if ((globalConstant || !locals.count(e.text)) &&
+                 !(callee && builtin(e.text) && !names.count(e.text))) {
         Symbol s = lookup(e.text, e.line, callee ? DiagCode::UnknownFunction : DiagCode::UnknownName);
         e.sourceText = e.text;
         e.text = s.name;
@@ -130,20 +138,20 @@ struct Resolver {
     }
     if (e.kind == ExprKind::Block) {
       for (auto &c : e.children) {
-        expr(c, locals);
+        expr(c, locals, false, expected);
         if (c.kind == ExprKind::Bind) locals.insert(c.text);
       }
       return;
     }
     if (e.kind == ExprKind::For) {
-      expr(e.children[0], locals);
-      expr(e.children[1], locals);
+      expr(e.children[0], locals, false, expected);
+      expr(e.children[1], locals, false, expected);
       locals.insert(e.text);
-      expr(e.children[2], locals);
+      expr(e.children[2], locals, false, expected);
       return;
     }
     if (e.kind == ExprKind::Match) {
-      expr(e.children[0], locals);
+      expr(e.children[0], locals, false, expected);
       for (size_t i = 0; i < e.matchArms.size(); ++i) {
         auto &arm = e.matchArms[i];
         // `Option` / `Result` 是内建的两支枚举:没有声明可查,名字原样留给类型层。
@@ -153,11 +161,12 @@ struct Resolver {
           arm.enumName = lookup(arm.enumName, arm.line, DiagCode::UnknownTypeName).name;
         auto inner = locals;
         inner.insert(arm.binders.begin(), arm.binders.end());
-        expr(e.children[i + 1], inner);
+        expr(e.children[i + 1], inner, false, expected);
       }
       return;
     }
-    for (size_t i = 0; i < e.children.size(); ++i) expr(e.children[i], locals, e.kind == ExprKind::Call && i == 0);
+    for (size_t i = 0; i < e.children.size(); ++i)
+      expr(e.children[i], locals, e.kind == ExprKind::Call && i == 0, expected);
     // m.E.V initially parses as Proj(Field(m,E),V); E resolves to a canonical Ident.
     if (e.kind == ExprKind::Proj && e.children[0].kind == ExprKind::Ident &&
         !e.children[0].sourceText.empty() &&
@@ -188,7 +197,7 @@ struct Resolver {
         Decl method; method.fn = m; decl(method); m = std::move(method.fn);
         for (auto &example : examples) {
           for (size_t i = 0; i < example.call.argCount(); ++i) expr(example.call.argAt(i), {});
-          expr(example.expected, {});
+          expr(example.expected, example_detail::runtimeNames(m), false, true);
         }
         m.examples = std::move(examples);
       }
@@ -222,7 +231,10 @@ struct Resolver {
     for (auto &p : f.params) { type(p.ty); locals.insert(p.name); }
     if (f.hasRet) type(f.ret);
     for (auto &p : f.params) if (p.hasDefault) expr(p.defaultExpr, locals);
-    for (auto &ex : f.examples) { expr(ex.call, locals); expr(ex.expected, locals); }
+    for (auto &ex : f.examples) {
+      expr(ex.call, locals);
+      expr(ex.expected, example_detail::runtimeNames(f), false, true);
+    }
     for (auto &s : f.prelude) {
       if (s.hasAnno) type(s.anno);
       expr(s.expr, locals);

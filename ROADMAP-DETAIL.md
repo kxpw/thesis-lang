@@ -170,6 +170,8 @@ fn same(a: Shape, b: Shape) -> Bool
 
 ### 1.3 `example` 带类型比较
 
+**完成（2026-11-11）**：T0455 类型检查、T0456 有限常量限制、产物内结构相等、独立结果文件、具名结构显示与 intent 失败报告已落地。10个 CTest 目标全过，232条官方 example 全过，30个反例的 check/test 三种格式与60份真实 JSON 解析通过；协议破损、输出伪造、枚举换序、Unit、泛型、ASan、JIT 均有验证。[验收记录](specs/verifications/PHASE-1.3.md)，[现行规则](cpp/docs/examples.md)。Float 的精确比较在 1.7 新增类型时接入。
+
 语法不变。变的是期望值的检查方式和输出。
 
 | | 今天 | 做完之后 |

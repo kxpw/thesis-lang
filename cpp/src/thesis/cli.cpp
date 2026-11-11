@@ -208,53 +208,36 @@ int cmdCheck(const std::vector<std::string> &targets, const Style &st, std::ostr
 struct ExampleCase {
   std::string fnName;
   std::string callText;
-  /// 期望值的文本形式（编译期能算出来的部分）
-  std::string expectedText;
-  /// 期望值是否直接是 `Text`（决定比较时要不要补引号）
-  bool isText = false;
-  /// 指向 program 里原始 AST 节点
-  const Expr *call = nullptr;
+  std::string intent;
 };
 
-std::vector<ExampleCase> collectExamples(const Compiled &compiled, const Variants &variants) {
-  std::vector<ExampleCase> out;
-  const auto append = [&](const FnDecl &function) {
-    for (const Example &ex : function.examples) {
-      ExampleCase c;
-      c.fnName = function.sourceName.empty() ? function.name : function.sourceName;
-      c.callText = formatExpr(ex.call);
-      c.expectedText = describeExpr(ex.expected, variants);
-      c.isText = ex.expected.kind == ExprKind::Text;
-      c.call = &ex.call;
-      out.push_back(std::move(c));
-    }
-  };
-  for (const Decl &d : compiled.program.decls) {
-    if (d.kind == Decl::Fn) append(d.fn);
-    if (d.kind == Decl::Implementation)
-      for (const auto &method : d.implementation.methods) append(method);
+std::vector<ExampleCase> describeExamples(const std::vector<ExampleSpec> &examples) {
+  std::vector<ExampleCase> cases;
+  for (const auto &example : examples) {
+    const auto &function = *example.owner;
+    cases.push_back({function.sourceName.empty() ? function.name : function.sourceName,
+                     formatExpr(*example.call), function.intent.text});
   }
-  return out;
+  return cases;
 }
 
 void checkProgram(Compiled &compiled) {
-  Variants variants = Variants::fromProgram(compiled.program);
-  std::vector<ExampleCase> cases = collectExamples(compiled, variants);
-  std::vector<const Expr *> calls;
-  calls.reserve(cases.size());
-  for (const ExampleCase &c : cases) calls.push_back(c.call);
-  checkBackend(compiled, calls);
+  checkBackend(compiled, collectExampleSpecs(compiled.program));
 }
 
-/// 跑 example 的方式：**整个文件编译成一个原生程序，一次跑完**。
-///
-/// 编译器没有「逐条求值」这回事，所以做法是：
-///   1. 在同一个模块里发一个测试驱动，依次调用每条 example，按返回值类型选格式串，
-///      打印一行「下标 tab 值」
-///   2. 编译、运行、抓 stdout，把第 i 行的值和第 i 条 example 的期望对上
-///
-/// 期望值那一边不用跑：它的类型编译期就知道，`describeExpr` 直接算出文本形式
-/// （`Text` 补引号、`Ok`/`Err` 抹掉标签、枚举变体换成编号），两边就能逐字比较。
+/// Compile all examples once. Typed equality runs inside the native test driver;
+/// the independent report carries status and display values. stdout is program output.
+void writeProgramOutput(std::ostream &out, const std::string &text) {
+  out.flush();
+#ifdef _WIN32
+  const int previousMode = _setmode(_fileno(stdout), _O_BINARY);
+#endif
+  out.write(text.data(), static_cast<std::streamsize>(text.size()));
+  out.flush();
+#ifdef _WIN32
+  if (previousMode != -1) _setmode(_fileno(stdout), previousMode);
+#endif
+}
 int cmdTest(const std::vector<std::string> &targets, const Style &st, std::ostream &out,
             ErrorFormat format) {
   // 先确认工具链在。没装的话下面每条 example 都会「失败」,
@@ -266,8 +249,8 @@ int cmdTest(const std::vector<std::string> &targets, const Style &st, std::ostre
 
   for (const fs::path &file : filesFor(targets)) {
     Compiled compiled = load(file);
-    Variants variants = Variants::fromProgram(compiled.program);
-    std::vector<ExampleCase> cases = collectExamples(compiled, variants);
+    const auto examples = collectExampleSpecs(compiled.program);
+    const auto cases = describeExamples(examples);
     if (cases.empty()) {
       // 没有 example 也要能编译:`check` 拒绝的程序,`test` 不能因为「没东西可跑」
       // 就悄悄放过去(ROADMAP.md 阶段 0 第 3 项)。
@@ -284,13 +267,9 @@ int cmdTest(const std::vector<std::string> &targets, const Style &st, std::ostre
 
     out << st.bold(label(file)) << "\n";
 
-    std::vector<const Expr *> calls;
-    calls.reserve(cases.size());
-    for (const ExampleCase &c : cases) calls.push_back(c.call);
-
-    std::vector<std::string> exec;
+    ExampleRun exec;
     try {
-      exec = runExamples(compiled, calls);
+      exec = runExamples(compiled, examples);
     } catch (ThesisError &e) {
       // 编译不过：整个文件算失败，但要说清楚是哪个阶段出的问题
       for (const ExampleCase &c : cases) {
@@ -312,28 +291,27 @@ int cmdTest(const std::vector<std::string> &targets, const Style &st, std::ostre
         hasLast = true;
       }
 
-      // 驱动打印的是 `<下标>\t<值>`，剥掉前缀拿回值。
-      // 值本身可能含换行（多行文本），所以按第一个 tab 切，不要整行比较。
-      std::string raw = i < exec.size() ? exec[i] : std::string();
-      std::string got;
-      size_t tab = raw.find('\t');
-      if (tab == std::string::npos) {
-        got = raw;
-      } else {
-        got = raw.substr(tab + 1);
-      }
-      // `%s` 打印出来的字面内容不带引号，Text 要按类型补上。
-      if (c.isText) got = quote(got);
-
-      if (got == c.expectedText) {
+      const auto &result = exec.results.at(i);
+      if (result.passed) {
         passed += 1;
-        out << "    " << st.green("ok") << "    " << c.callText << " => " << c.expectedText << "\n";
+        out << "    " << st.green("ok") << "    " << c.callText << " => " << result.expected << "\n";
       } else {
         failed += 1;
         out << "    " << st.red("FAIL") << "  " << c.callText << "\n";
-        out << "          " << st.dim("期望") << " " << c.expectedText << "\n";
-        out << "          " << st.dim("实际") << " " << got << "\n";
+        out << "          " << st.dim("intent") << " " << c.intent << "\n";
+        out << "          " << st.dim("期望") << " " << result.expected << "\n";
+        out << "          " << st.dim("实际") << " " << result.actual << "\n";
       }
+    }
+    if (!exec.stdoutText.empty()) {
+      out << "  " << st.dim("输出") << "\n";
+      writeProgramOutput(out, exec.stdoutText);
+      if (exec.stdoutText.back() != '\n') out << "\n";
+    }
+    if (!exec.stderrText.empty()) {
+      out << "  " << st.dim("输出 (stderr)") << "\n";
+      writeProgramOutput(out, exec.stderrText);
+      if (exec.stderrText.back() != '\n') out << "\n";
     }
     out << "\n";
   }

@@ -1,0 +1,4 @@
+fn invalid() -> Unit
+  intent "期望值不能修改集合。"
+  example invalid() => map_put(map_new("k", 1), "k", 2)
+  otherwise → ()

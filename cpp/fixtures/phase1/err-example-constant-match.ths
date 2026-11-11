@@ -1,0 +1,10 @@
+fn match_value() -> Int
+  intent "匹配表达式通过函数执行，不属于有限期望常量语法。"
+  otherwise → match Some(1)
+    Option.Some(value) → value
+    Option.None → 0
+
+fn invalid() -> Int
+  intent "期望值不能通过用户函数执行 match 计算。"
+  example invalid() => match_value()
+  otherwise → 1

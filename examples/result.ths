@@ -11,8 +11,8 @@ fn safeDiv(a: Int, b: Int) -> Result<Int, DivError>
 
   intent "整数除法,零和负数各是一种失败,不抛异常也不返回哨兵值。"
   example safeDiv(6, 3) => Ok(2)
-  example safeDiv(1, 0) => Err(0)
-  example safeDiv(1, (-2)) => Err(1)
+  example safeDiv(1, 0) => Err(DivError.DivideByZero)
+  example safeDiv(1, (-2)) => Err(DivError.Negative)
 
   when b == 0 → Err(DivError.DivideByZero)
   when a < 0 or b < 0 → Err(DivError.Negative)

@@ -1,0 +1,7 @@
+fn helper() -> Int
+  intent "普通函数不能作为期望常量执行。"
+  otherwise → 1
+fn invalid() -> Int
+  intent "期望值必须直接写成有限的常量表达式。"
+  example invalid() => helper()
+  otherwise → 1

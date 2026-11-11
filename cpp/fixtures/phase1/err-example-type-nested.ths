@@ -1,0 +1,6 @@
+enum E
+  Missing
+fn invalid() -> Option<Result<List<Int>, E>>
+  intent "嵌套构造器的类型错误不能被普通参数诊断抢走。"
+  example invalid() => Some(Ok(["one"]))
+  otherwise → Some(Ok([1]))

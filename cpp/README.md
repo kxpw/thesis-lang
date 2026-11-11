@@ -19,7 +19,7 @@ llvm::Module
 cd F:\thesis-lang\cpp
 
 build.cmd                              # 库 + thesis + 全部测试
-ctest --test-dir build                 # 9 个 CTest 测试目标
+ctest --test-dir build                 # 10 个 CTest 测试目标
 ./build/bin/thesis.exe test ../examples/   # 126 个例子通过
 ./build/bin/thesis.exe run  ../examples/main.ths
 ./build/bin/thesis.exe emit ../examples/greet.ths   # 打印 IR（不需要 LLVM）
@@ -68,7 +68,7 @@ $env:THESIS_LLVM_BIN = "$env\LLVM_ROOT\bin"
 
 ```
 cpp/
-├── CMakeLists.txt     thesis_lib + thesis + 9 个测试目标；LLVM 组件清单；占位 target
+├── CMakeLists.txt     thesis_lib + thesis + 10 个测试目标；LLVM 组件清单；占位 target
 ├── build.cmd          vcvars64 → cmake -G Ninja → ninja
 ├── fixtures/          28 个样本：合法的、编译错的
 ├── src/
@@ -87,12 +87,15 @@ cpp/
 │   │   ├── types_resolve.cpp / types_generics.cpp   类型解析、泛型实例化
 │   │   ├── types_compat.cpp / types_check.cpp       类型相容、函数体规则
 │   │   ├── types_infer.cpp / types_call.cpp         表达式推断、调用检查
-│   │   ├── format.h/.cpp     表达式 / 值 → 文本（诊断、example 比对、JSON 转义共用）
+│   │   ├── format.h/.cpp     AST 描述与 JSON 转义；example 通过与否由产物内类型相等判定
+│   │   ├── examples.h/.cpp   统一用例身份、结果类型与独立长度协议解析
+│   │   ├── types_examples.cpp / types_example_constants.cpp   期望类型和有限常量检查
 │   │   ├── emit.h/.cpp       AST + 类型 → llvm::Module，模块入口与全局常量
 │   │   ├── emit_internal.h    发射器私有状态与跨文件声明
 │   │   ├── emit_types.cpp / emit_runtime.cpp       LLVM 类型、运行时调用与计数
 │   │   ├── emit_expr.cpp / emit_calls.cpp          表达式、内建与函数调用
-│   │   ├── emit_functions.cpp / emit_test.cpp      函数体、测试驱动与打印
+│   │   ├── emit_functions.cpp / emit_test.cpp      函数体、带类型测试驱动
+│   │   ├── emit_equality.cpp / emit_values.cpp / emit_format.cpp   相等、类型描述符、结构显示
 │   │   ├── codegen.h/.cpp    Module → 优化 → .obj；出错时把 IR 一起带出来
 │   │   ├── toolchain.h/.cpp  找 clang、起子进程、双管道排空、命令行引号规则
 │   │   ├── run.h/.cpp        装载 → 检查 → 推断 → 建模块 → 出码 → 链接 → 跑
@@ -110,7 +113,8 @@ cpp/
     ├── iterators.cpp  45 条 迭代器
     ├── modules.cpp    69 条 模块回归
     ├── formatter.cpp  7300 项 formatter 检查（26 个文件语料）
-    ├── collections_runtime.cpp   集合运行时：句柄 / 列表 / Text 引用计数
+    ├── collections_runtime.cpp / value_collections_runtime.cpp   集合、计数与结构显示
+    ├── typed_examples.cpp    期望类型/常量、具名显示、输出隔离、长度协议及错误路径
     └── diagnostics.golden.json
 ```
 

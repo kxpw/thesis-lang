@@ -11,6 +11,7 @@ struct ThesisValueType {
   int64_t (*equal)(const void *, const void *);
   void (*retain)(void *);
   void (*release)(void *);
+  void (*print)(const void *value, void *sink);  // borrows value; null if not printable
 };
 
 extern "C" {

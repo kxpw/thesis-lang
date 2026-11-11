@@ -1,0 +1,4 @@
+fn invalid() -> Fn<Int> -> Int
+  intent "闭包返回值无法使用结构相等作为 example 断言。"
+  example invalid() => |x: Int| → x
+  otherwise → |x: Int| → x

@@ -137,6 +137,8 @@ void requireComparable(Impl &impl, const Ty &type, size_t line,
                        const std::string &path, bool allowUnknown = false);
 void requireFiniteValue(Impl &impl, const Ty &type, size_t line);
 void validateCollectionInputs(Impl &impl);
+void checkExample(Impl &impl, const FnDecl &owner, Example &example);
+void requireExampleConstant(Impl &impl, const Expr &expression);
 void contextualize(Impl &impl, Expr &e, const Ty &target);
 void requireKnown(Impl &impl, const Expr &e);
 void checkLoopBody(Impl &impl, Expr &block, Scope &scope, LoopEnv &env);

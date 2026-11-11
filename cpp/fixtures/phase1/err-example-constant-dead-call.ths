@@ -1,0 +1,7 @@
+fn helper() -> Bool
+  intent "期望表达式内不允许任何普通函数调用。"
+  otherwise → false
+fn invalid() -> Bool
+  intent "短路仅支持白名单中的纯常量表达式。"
+  example invalid() => true or helper()
+  otherwise → true

@@ -1,0 +1,4 @@
+fn invalid() -> Int
+  intent "常量除以零必须在检查期拒绝。"
+  example invalid() => 1 / (2 - 2)
+  otherwise → 0

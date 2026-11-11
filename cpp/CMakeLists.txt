@@ -41,6 +41,8 @@ set(THESIS_FRONTEND_SOURCES
   src/thesis/emit_equality.cpp
   src/thesis/emit_values.cpp
   src/thesis/emit_boxed.cpp
+  src/thesis/emit_format.cpp
+  src/thesis/examples.cpp
   src/thesis/error.cpp
   src/thesis/format.cpp
   src/thesis/source_format.cpp
@@ -62,6 +64,8 @@ set(THESIS_FRONTEND_SOURCES
   src/thesis/types_infer.cpp
   src/thesis/types_call.cpp
   src/thesis/types_equality.cpp
+  src/thesis/types_examples.cpp
+  src/thesis/types_example_constants.cpp
   src/thesis/generics.cpp
   src/thesis/utf8.cpp)
 
@@ -88,7 +92,7 @@ if(MSVC)
   add_compile_options(/utf-8)
 endif()
 
-add_library(thesis_collections STATIC runtime/collections.cpp)
+add_library(thesis_collections STATIC runtime/collections.cpp runtime/test_report.cpp)
 add_executable(collections_runtime_tests tests/collections_runtime.cpp tests/value_collections_runtime.cpp)
 target_link_libraries(collections_runtime_tests PRIVATE thesis_collections)
 
@@ -157,6 +161,9 @@ target_link_libraries(golden_tests PRIVATE thesis_lib)
 add_executable(formatter_tests tests/formatter.cpp)
 target_link_libraries(formatter_tests PRIVATE thesis_lib)
 
+add_executable(typed_example_tests tests/typed_examples.cpp)
+target_link_libraries(typed_example_tests PRIVATE thesis_lib)
+
 enable_testing()
 add_test(NAME phase3 COMMAND phase3_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME iterators COMMAND iterator_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
@@ -169,3 +176,4 @@ add_test(NAME collections_runtime COMMAND collections_runtime_tests)
 add_test(NAME unit COMMAND unit_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME cli COMMAND cli_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME golden COMMAND golden_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+add_test(NAME typed_examples COMMAND typed_example_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})

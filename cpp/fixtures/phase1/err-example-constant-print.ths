@@ -1,0 +1,4 @@
+fn invalid() -> Unit
+  intent "期望值不能执行打印。"
+  example invalid() => println("not a constant")
+  otherwise → ()

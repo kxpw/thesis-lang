@@ -323,7 +323,7 @@ fn value() -> Int
   intent "Reject unsupported output before emission"
   example value() => iter([1])
   otherwise → iter([1])
-)THS", "Iterator output", false);
+)THS", "不能作结构比较", false);
   ++cases;
   try {
     const std::string source = R"THS(fn value() -> Int

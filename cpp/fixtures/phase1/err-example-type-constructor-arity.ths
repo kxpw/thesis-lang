@@ -1,0 +1,4 @@
+fn invalid() -> Option<Int>
+  intent "构造器实参数量错误不是期望类型不匹配。"
+  example invalid() => Some(1, 2)
+  otherwise → Some(1)

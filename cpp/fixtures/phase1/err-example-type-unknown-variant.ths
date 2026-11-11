@@ -1,0 +1,6 @@
+enum E
+  Missing
+fn invalid() -> Result<Int, E>
+  intent "不存在的变体保留原变体诊断。"
+  example invalid() => Err(E.Unknown)
+  otherwise → Err(E.Missing)

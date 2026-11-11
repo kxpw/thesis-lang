@@ -1,0 +1,6 @@
+enum E
+  Missing
+fn invalid() -> Result<Int, E>
+  intent "错误编号不能冒充具名枚举错误。"
+  example invalid() => Err(7)
+  otherwise → Err(E.Missing)

@@ -1,0 +1,4 @@
+fn invalid() -> Map<Int, Int>
+  intent "empty 的样本仍会求值，所以除零样本不是常量。"
+  example invalid() => map_empty(1 / 0, 0)
+  otherwise → map_empty(0, 0)

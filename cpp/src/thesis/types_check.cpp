@@ -208,12 +208,8 @@ void implCheckFn(Impl &impl, FnDecl &f) {
     defaultScope[p.name] = parameterType;
   }
 
-  // example 的期望值(右边)也要推
-  for (Example &ex : f.examples) {
-    implInfer(impl, ex.expected, scope, ret.kind == Ty::Option ? &ret : nullptr);
-    impl.infer(ex.call, scope);
-    impl.requireIteratorOutput(ex.call.ty, ex.call.line);
-  }
+  // Every expectation is checked against this concrete call's return type.
+  for (Example &ex : f.examples) checkExample(impl, f, ex);
 
   // 分支之前的语句,按书写顺序推 —— `let` / `const` / 循环 / 赋值走同一轮,
   // 因为后面的行看得见前面的名字,而反过来不行。

@@ -315,6 +315,14 @@ void Emitter::emitRuntime() {
   runtimeFn("thesis_value_collection_read", llvm::FunctionType::get(i64_, {ptr_, ptr_, ptr_}, false));
   runtimeFn("thesis_value_collection_contains", llvm::FunctionType::get(i64_, {ptr_, ptr_}, false));
   runtimeFn("thesis_value_collection_at", llvm::FunctionType::get(voidTy_, {ptr_, i64_, ptr_, ptr_}, false));
+  // Typed example formatting is isolated from source-program printf/stdout.
+  runtimeFn("thesis_format_raw", llvm::FunctionType::get(voidTy_, {ptr_, ptr_}, false));
+  runtimeFn("thesis_format_text", llvm::FunctionType::get(voidTy_, {ptr_, ptr_}, false));
+  runtimeFn("thesis_format_int", llvm::FunctionType::get(voidTy_, {ptr_, i64_}, false));
+  runtimeFn("thesis_format_collection", llvm::FunctionType::get(voidTy_, {ptr_, ptr_}, false));
+  runtimeFn("thesis_test_open", llvm::FunctionType::get(ptr_, {ptr_, i64_}, false));
+  runtimeFn("thesis_test_record", llvm::FunctionType::get(voidTy_, {ptr_, i64_, i64_, ptr_, ptr_, ptr_}, false));
+  runtimeFn("thesis_test_close", llvm::FunctionType::get(voidTy_, {ptr_}, false));
   // 句柄的引用计数。和 `thesis_retain` 一样返回裸参数:
   // 发射器要把「加过计数的那份」直接 `insertvalue` 回结构体。
   {

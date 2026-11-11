@@ -1,0 +1,54 @@
+enum ExpectError
+  Missing
+  Detail(message: Text)
+
+enum ExpectShape
+  Circle(radius: Int)
+  Empty
+
+fn expect_identity<T>(value: T) -> T
+  intent "每条泛型 example 按自己的具体返回类型检查期望。"
+  example expect_identity(7) => 7
+  example expect_identity::<Text>("kept") => "kept"
+  example expect_identity(false) => false
+  otherwise → value
+
+fn expect_nested() -> Result<Option<List<Int>>, ExpectError>
+  intent "用返回上下文补全所有层次的空列表、None 和 Result 分支。"
+  example expect_nested() => Ok(Some([]))
+  otherwise → Ok(Some([]))
+
+fn expect_none() -> Option<List<Int>>
+  intent "None 的完整元素类型来自实际调用。"
+  example expect_none() => None
+  otherwise → None
+
+fn expect_error() -> Result<List<Int>, ExpectError>
+  intent "期望错误使用具名变体及字段。"
+  example expect_error() => Err(ExpectError.Detail("missing"))
+  otherwise → Err(ExpectError.Detail("missing"))
+
+fn expect_shape() -> ExpectShape
+  intent "枚举期望值保留活动变体和负载。"
+  example expect_shape() => ExpectShape.Circle(2)
+  otherwise → ExpectShape.Circle(2)
+
+fn expect_empty() -> List<Option<Text>>
+  intent "空列表期望值从返回类型补全。"
+  example expect_empty() => []
+  otherwise → []
+
+fn expect_map() -> Map<List<Option<Int>>, Result<List<Int>, ExpectError>>
+  intent "Map 期望只用常量样本构造，嵌套类型来自调用返回上下文。"
+  example expect_map() => map_new([Some(1), None], Ok([]))
+  otherwise → map_new([Some(1), None], Ok([]))
+
+fn expect_set() -> Set<Option<Text>>
+  intent "空 Set 的 None 样本也要补全类型。"
+  example expect_set() => set_empty(None)
+  otherwise → set_empty(None)
+
+fn expect_unit() -> Unit
+  intent "Unit 是唯一值，example 仍然执行调用。"
+  example expect_unit() => ()
+  otherwise → ()

@@ -1,0 +1,5 @@
+fn invalid() -> Int
+  intent "函数内 const 也不属于 example 的顶层常量作用域。"
+  example invalid() => local
+  const local = 1
+  otherwise → local

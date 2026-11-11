@@ -1,0 +1,4 @@
+fn invalid() -> Option<Int>
+  intent "Option 的负载也按返回类型检查。"
+  example invalid() => Some("one")
+  otherwise → Some(1)

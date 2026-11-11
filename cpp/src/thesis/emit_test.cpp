@@ -138,50 +138,41 @@ void Emitter::emitListTestValue(llvm::Value *list, const Ty &listTy,
   builder_.CreateCall(printfFn, {stringConstant(newline ? "]\n" : "]")});
 }
 
-void Emitter::emitTestDriver(const std::vector<const Expr *> &calls) {
-  // `thesis test` 不能逐条求值 —— 程序只能整体编译、整体运行一次。
-  // 做法是往同一个 Module 里多发一个驱动:每条 example 生成
-  // 「调那个函数 → printf "<下标>\t<格式串>\n"」。
+void Emitter::emitTestDriver(const std::vector<ExampleSpec> &examples,
+                             const std::string &testResultPath) {
   llvm::FunctionType *ft = llvm::FunctionType::get(voidTy_, {}, false);
   llvm::Function *driver =
       llvm::Function::Create(ft, llvm::GlobalValue::InternalLinkage, "__thesis_test", mod_);
-  llvm::BasicBlock *entry = llvm::BasicBlock::Create(ctx_, "entry", driver);
-  builder_.SetInsertPoint(entry);
-  llvm::Function *printfFn = mod_.getFunction("printf");
-  for (size_t i = 0; i < calls.size(); ++i) {
-    const Expr &call = *calls[i];
-    const Ty ty = call.hasTy ? call.ty : Ty(Ty::Unit);
-    llvm::Value *v = emitExpr(call);
-    std::string fmt = std::to_string(i) + "\t";
-    if (ty.kind == Ty::Option) {
-      builder_.CreateCall(printfFn, {stringConstant(fmt)});
-      emitOptionValue(v, ty);
-      builder_.CreateCall(printfFn, {stringConstant("\n")});
-    } else if (ty.kind == Ty::Int || ty.kind == Ty::Variant || ty.kind == Ty::Payload) {
-      fmt += "%lld\n";
-      builder_.CreateCall(printfFn, {stringConstant(fmt),
-                                     coerceSlot(v, ty, Ty(Ty::Int))});
-    } else if (ty.kind == Ty::Bool) {
-      fmt += "%s\n";
-      llvm::Value *pick =
-          builder_.CreateSelect(v, stringConstant("true"), stringConstant("false"));
-      builder_.CreateCall(printfFn, {stringConstant(fmt), pick});
-    } else if (ty.kind == Ty::Text) {
-      fmt += "%s\n";
-      builder_.CreateCall(printfFn, {stringConstant(fmt), v});
-    } else if (ty.kind == Ty::List) {
-      emitListTestValue(v, ty, fmt);
-    } else if (ty.kind == Ty::Result) {
-      // `Ok(2)` / `Err(0)`:标签在运行期真的存在,所以打印要带上;
-      // 括号里按那一支自己的类型打印。
-      builder_.CreateCall(printfFn, {stringConstant(fmt)});
-      emitResultValue(v, ty);
-      builder_.CreateCall(printfFn, {stringConstant("\n")});
-    } else {
-      fmt += "\n";
-      builder_.CreateCall(printfFn, {stringConstant(fmt)});
-    }
+  builder_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", driver));
+  llvm::Value *file = builder_.CreateCall(mod_.getFunction("thesis_test_open"),
+      {stringConstant(testResultPath), llvm::ConstantInt::get(i64_, examples.size())}, "test.file");
+  for (size_t i = 0; i < examples.size(); ++i) {
+    const ExampleSpec &example = examples[i];
+    if (!example.call || !example.expected) bug("example缺少call或expected");
+    const Expr &call = *example.call;
+    const Expr &expected = *example.expected;
+    if (!call.hasTy || !expected.hasTy) bug("example未完成类型检查");
+    const Ty &type = call.ty;
+    llvm::Type *storage = type.isUnit() ? i8_ : llvmType(type);
+    auto *actualSlot = createEntryAlloca(storage, "test.actual");
+    auto *expectedSlot = createEntryAlloca(storage, "test.expected");
+    // Each expression is evaluated once. Expected is a frontend-validated constant
+    // expression; both materialized values survive through comparison and printing.
+    llvm::Value *actual = emitExpr(call);
+    if (type.isUnit()) actual = llvm::ConstantInt::get(i8_, 0);
+    if (!actual || actual->getType() != storage) bug("example实际值与返回类型表示不一致");
+    builder_.CreateStore(actual, actualSlot);
+    llvm::Value *wanted = emitExpr(expected);
+    if (type.isUnit()) wanted = llvm::ConstantInt::get(i8_, 0);
+    if (!wanted || wanted->getType() != storage) bug("example期望值与返回类型表示不一致");
+    builder_.CreateStore(wanted, expectedSlot);
+    llvm::Value *same = llvm::ConstantInt::getTrue(ctx_);
+    if (!type.isUnit()) same = builder_.CreateCall(equalityFor(type), {actual, wanted}, "test.equal");
+    builder_.CreateCall(mod_.getFunction("thesis_test_record"),
+        {file, llvm::ConstantInt::get(i64_, i), builder_.CreateZExt(same, i64_),
+         valueDescriptor(type), actualSlot, expectedSlot});
   }
+  builder_.CreateCall(mod_.getFunction("thesis_test_close"), {file});
   builder_.CreateRetVoid();
 }
 

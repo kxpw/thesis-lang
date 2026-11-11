@@ -321,7 +321,7 @@ void Emitter::emitGlobalConsts() {
 /* 入口                                                                */
 /* ==================================================================== */
 
-void Emitter::run(const std::vector<const Expr *> &calls) {
+void Emitter::run(const std::vector<ExampleSpec> &examples, const std::string &testResultPath) {
   emitRuntime();
   collectEnums();
   collectFunctions();
@@ -330,16 +330,17 @@ void Emitter::run(const std::vector<const Expr *> &calls) {
   for (const Decl &d : program_.decls) {
     if (d.kind == Decl::Fn && d.fn.typeParams.empty()) emitFunction(d.fn);
   }
-  if (!calls.empty()) emitTestDriver(calls);
+  if (!examples.empty()) emitTestDriver(examples, testResultPath);
   emitCFunctions();
 }
 
 }  // namespace emit_detail
 
 void emitProgram(const Program &program, const Typed &typed,
-                 const std::vector<const Expr *> &calls, llvm::Module &module) {
+                 const std::vector<ExampleSpec> &examples, llvm::Module &module,
+                 const std::string &testResultPath) {
   emit_detail::Emitter emitter(program, typed, module);
-  emitter.run(calls);
+  emitter.run(examples, testResultPath);
 }
 
 }  // namespace thesis

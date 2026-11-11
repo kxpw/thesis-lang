@@ -1,0 +1,7 @@
+trait Measure
+  fn measure(self: Self) -> Int
+impl Measure for Int
+  fn measure(self: Int) -> Int
+    intent "impl 方法的 example 也必须检查期望类型。"
+    example measure(1) => "one"
+    otherwise → self

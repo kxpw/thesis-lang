@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "value_type.h"
+#include "test_report.h"
 
 // memory-design.md §3.2: every Text is `refs | size | UTF-8 payload | NUL`, and the
 // pointer is the payload, so C-string helpers stay unchanged. Literals carry refs == -1
@@ -587,5 +588,55 @@ extern "C" int64_t thesis_collection_query(void *handle, int64_t op, int64_t a, 
     if (from == xs.end()) return 0;
     if (op == 2) return static_cast<int64_t>(from->second.size());
     return from->second.count(value(c.keyType, b, bt));
+  });
+}
+
+extern "C" void thesis_format_text(void *sink, const char *text) noexcept {
+  if (!text) fail("null text formatting value");
+  thesis_format_quoted_bytes(sink, text, textHeader(text)->size);
+}
+extern "C" void thesis_format_collection(void *sink, void *handle) noexcept {
+  boundary([&] {
+    const auto &c = get(handle);
+    if (c.kind != 0 && c.kind != 1) fail("collection has no structural display");
+    thesis_format_raw(sink, c.kind == 0 ? "Map{" : "Set{");
+    bool first = true;
+    auto separator = [&] {
+      if (!first) thesis_format_raw(sink, ", ");
+      first = false;
+    };
+    auto scalar = [&](const Value &item, int64_t tag) {
+      if (tag == 2) {
+        const auto &text = std::get<std::string>(item);
+        thesis_format_quoted_bytes(sink, text.data(), static_cast<int64_t>(text.size()));
+      } else if (tag == 1) thesis_format_raw(sink, std::get<int64_t>(item) ? "true" : "false");
+      else thesis_format_int(sink, std::get<int64_t>(item));
+    };
+    if (c.values) {
+      const auto &values = *c.values;
+      if (!values.keyType->print || (c.kind == 0 && !values.valueType->print))
+        fail("collection field has no structural display");
+      for (const auto &entry : values.entries) {
+        separator();
+        values.keyType->print(entry.key.bytes, sink);
+        if (c.kind == 0) {
+          thesis_format_raw(sink, ": ");
+          values.valueType->print(entry.value.bytes, sink);
+        }
+      }
+    } else if (c.kind == 0) {
+      for (const auto &entry : std::get<Map>(c.data)) {
+        separator();
+        scalar(entry.first, c.keyType);
+        thesis_format_raw(sink, ": ");
+        scalar(entry.second, c.valueType);
+      }
+    } else {
+      for (const auto &entry : std::get<Set>(c.data)) {
+        separator();
+        scalar(entry, c.valueType);
+      }
+    }
+    thesis_format_raw(sink, "}");
   });
 }

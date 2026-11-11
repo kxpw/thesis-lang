@@ -1,0 +1,5 @@
+const ZERO: Int = 1 - 1
+fn invalid() -> Int
+  intent "取模除数为零同样不可求值。"
+  example invalid() => 1 % ZERO
+  otherwise → 0

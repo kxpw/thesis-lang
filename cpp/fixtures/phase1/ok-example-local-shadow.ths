@@ -1,0 +1,16 @@
+const SHARED_EXPECTATION: Int = 7
+
+enum ExpectationRecord
+  Value(value: Int)
+
+const SHARED_RECORD = ExpectationRecord.Value(7)
+
+fn global_before_local(SHARED_EXPECTATION: Int) -> Int
+  intent "example 期望优先解析真正的顶层常量，不使用同名形参。"
+  example global_before_local(99) => SHARED_EXPECTATION
+  otherwise → 7
+
+fn global_projection_before_local(SHARED_RECORD: Int) -> Int
+  intent "顶层常量字段投影同样优先于函数内的同名形参。"
+  example global_projection_before_local(99) => SHARED_RECORD.value
+  otherwise → 7

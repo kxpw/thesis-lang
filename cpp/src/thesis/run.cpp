@@ -54,13 +54,14 @@ struct Unit {
   std::unique_ptr<llvm::Module> mod;
 };
 
-std::unique_ptr<Unit> buildModule(Compiled &compiled, const std::vector<const Expr *> &calls) {
+std::unique_ptr<Unit> buildModule(Compiled &compiled, const std::vector<ExampleSpec> &examples,
+                                  const std::string &testResultPath = {}) {
   try {
     // 穷尽性检查常开:`check`、`test`、`run`、`build` 拒绝的是同一批程序。
     Typed typed = inferTypes(compiled.program, /*requireExhaustive=*/true);
     auto unit = std::make_unique<Unit>();
     unit->mod = std::make_unique<llvm::Module>("thesis", unit->ctx);
-    emitProgram(compiled.program, typed, calls, *unit->mod);
+    emitProgram(compiled.program, typed, examples, *unit->mod, testResultPath);
     return unit;
   } catch (ThesisError &e) {
     // 有几处诊断(泛型实例化)抛的时候手里没有文件名;至少说清是哪一份文件。
@@ -90,8 +91,6 @@ std::filesystem::path exePathFor(const std::filesystem::path &dir, const std::st
 /// 第一手证据,能直接喂给 `opt` / `llc` 复现,不该跟着模块一起析构掉。
 void toExecutable(Unit &unit, const std::filesystem::path &dir, const std::string &stem,
                   std::filesystem::path &exeOut) {
-  static const std::vector<const Expr *> noCalls;
-
   Toolchain tc = Toolchain::find();
 
   const std::filesystem::path objPath = dir / (stem + ".obj");
@@ -153,34 +152,6 @@ void discardBuildDir(const std::filesystem::path &dir) {
   if (!ec) buildDirs.erase(dir);
 }
 
-/// 空字符串切出来的行,和 Rust 的 `"".lines()` 一样是**零行**。
-std::vector<std::string> outputLines(std::string text) {
-  size_t pos = 0;
-  std::string normalized;
-  while (pos < text.size()) {
-    if (text[pos] == '\r' && pos + 1 < text.size() && text[pos + 1] == '\n') {
-      normalized.push_back('\n');
-      pos += 2;
-      continue;
-    }
-    normalized.push_back(text[pos++]);
-  }
-  while (!normalized.empty() && normalized.back() == '\n') normalized.pop_back();
-
-  std::vector<std::string> lines;
-  if (normalized.empty()) return lines;
-  size_t row = 0;
-  while (true) {
-    size_t nl = normalized.find('\n', row);
-    if (nl == std::string::npos) {
-      lines.push_back(normalized.substr(row));
-      return lines;
-    }
-    lines.push_back(normalized.substr(row, nl - row));
-    row = nl + 1;
-  }
-}
-
 }  // namespace
 
 namespace {
@@ -211,19 +182,19 @@ class BuildDirGuard {
 
 }  // namespace
 
-void checkBackend(Compiled &compiled, const std::vector<const Expr *> &calls) {
-  std::unique_ptr<Unit> unit = buildModule(compiled, calls);
+void checkBackend(Compiled &compiled, const std::vector<ExampleSpec> &examples) {
+  std::unique_ptr<Unit> unit = buildModule(compiled, examples);
   verifyIR(*unit->mod);
 }
 
 std::string compileIR(Compiled &compiled) {
-  static const std::vector<const Expr *> noCalls;
+  static const std::vector<ExampleSpec> noCalls;
   std::unique_ptr<Unit> unit = buildModule(compiled, noCalls);
   return moduleToIR(*unit->mod);
 }
 
 std::string buildExecutable(Compiled &compiled) {
-  static const std::vector<const Expr *> noCalls;
+  static const std::vector<ExampleSpec> noCalls;
   std::unique_ptr<Unit> unit = buildModule(compiled, noCalls);
 
   std::string stem = std::filesystem::path(compiled.file).stem().string();
@@ -237,25 +208,45 @@ std::string buildExecutable(Compiled &compiled) {
   return exe.string();
 }
 
-std::vector<std::string> runExamples(Compiled &compiled,
-                                     const std::vector<const Expr *> &calls) {
-  std::unique_ptr<Unit> unit = buildModule(compiled, calls);
-
-  const std::filesystem::path dir = makeBuildDir("thesis-test-");
-  // 用例跑完就删;中途抛(用户程序非 0 退出),`discardBuildDir` 原来根本走不到。
-  BuildDirGuard cleanup(dir);
-
-  std::filesystem::path exe;
-  toExecutable(*unit, dir, "prog", exe);
-
-  ProcResult r = captureProcess(exe.string(), {});
-  if (r.code != 0) {
-    // 失败时的 exe 是可复现的现场,和 build 路径同一个立场:留着。
-    cleanup.keep();
-    throw ThesisError("程序运行时异常退出（退出码 " + describeExitCode(r.code) + "）")
-        .withHint("stderr: " + trimmed(r.stderrText));
+ExampleRun runExamples(Compiled &compiled, const std::vector<ExampleSpec> &examples) {
+  if (examples.empty()) {
+    checkBackend(compiled, examples);
+    return {};  // Never execute user main merely because a file has no examples.
   }
-  return outputLines(r.stdoutText);
+  const std::filesystem::path dir = makeBuildDir("thesis-test-");
+  BuildDirGuard cleanup(dir);
+  const auto reportPath = dir / "results.bin";
+  std::unique_ptr<Unit> unit = buildModule(compiled, examples, reportPath.u8string());
+  std::filesystem::path exe;
+  try {
+    toExecutable(*unit, dir, "prog", exe);
+  } catch (...) {
+    if (std::filesystem::exists(dir / "prog.ll")) cleanup.keep();
+    throw;
+  }
+
+  ProcResult process = captureProcess(exe.string(), {});
+  if (process.code != 0) {
+    cleanup.keep();
+    throw ThesisError("程序运行时异常退出（退出码 " + describeExitCode(process.code) + "）")
+        .withHint("stderr: " + trimmed(process.stderrText) + "；现场: " + dir.u8string());
+  }
+  std::ifstream report(reportPath, std::ios::binary);
+  if (!report) {
+    cleanup.keep();
+    throw ThesisError("读不了独立的 example 结果文件").withHint(reportPath.u8string());
+  }
+  ExampleRun result;
+  try {
+    result.results = readExampleReport(report, examples.size());
+  } catch (ThesisError &error) {
+    cleanup.keep();
+    error.hint += "；结果文件: " + reportPath.u8string();
+    throw;
+  }
+  result.stdoutText = std::move(process.stdoutText);
+  result.stderrText = std::move(process.stderrText);
+  return result;
 }
 
 void discardBuild(const std::string &exePath, int64_t exitCode) {
@@ -271,7 +262,7 @@ void discardBuild(const std::string &exePath, int64_t exitCode) {
 void requireToolchain() { Toolchain::find(); }
 
 int runInJit(Compiled &compiled, const std::string &arg0) {
-  static const std::vector<const Expr *> noCalls;
+  static const std::vector<ExampleSpec> noCalls;
   // 不需要 Toolchain::find():这条路上没有 clang、没有链接器、没有 CRT。
   std::unique_ptr<Unit> unit = buildModule(compiled, noCalls);
 

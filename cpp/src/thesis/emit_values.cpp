@@ -103,14 +103,16 @@ llvm::GlobalVariable *Emitter::valueDescriptor(const Ty &type) {
   const std::string key = valueTypeKey(type);
   auto found = valueDescriptors_.find(key);
   if (found != valueDescriptors_.end()) return found->second;
-  auto *descriptorTy = llvm::StructType::get(ctx_, {i64_, ptr_, ptr_, ptr_});
+  auto *descriptorTy = llvm::StructType::get(ctx_, {i64_, ptr_, ptr_, ptr_, ptr_});
   auto *global = new llvm::GlobalVariable(mod_, descriptorTy, true,
       llvm::GlobalValue::PrivateLinkage, nullptr,
       "__thesis_value_type_" + std::to_string(valueDescriptors_.size()));
   valueDescriptors_[key] = global;
   llvm::Type *valueTy = type.isUnit() ? i8_ : llvmType(type);
   llvm::Constant *equal = llvm::Constant::getNullValue(ptr_);
+  llvm::Constant *print = llvm::Constant::getNullValue(ptr_);
   if (valueComparable(type)) {
+    print = valuePrinterFor(type);
     auto *callback = llvm::Function::Create(llvm::FunctionType::get(i64_, {ptr_, ptr_}, false),
         llvm::GlobalValue::InternalLinkage,
         "__thesis_value_equal_" + std::to_string(valueDescriptors_.size() - 1), mod_);
@@ -125,7 +127,7 @@ llvm::GlobalVariable *Emitter::valueDescriptor(const Ty &type) {
   }
   global->setInitializer(llvm::ConstantStruct::get(descriptorTy,
       {llvm::ConstantExpr::getSizeOf(valueTy), equal,
-       valueOwnershipFor(type, true), valueOwnershipFor(type, false)}));
+       valueOwnershipFor(type, true), valueOwnershipFor(type, false), print}));
   return global;
 }
 

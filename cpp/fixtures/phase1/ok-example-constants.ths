@@ -1,0 +1,46 @@
+const EXPECT_BASE: Int = 3
+const EXPECT_WORD: Text = "hello"
+const EXPECT_LIMIT: Int = 9223372036854775807
+
+enum ExpectRecord
+  Record(value: Text)
+
+fn expect_arithmetic() -> Int
+  intent "纯整数表达式遵守运行期的有符号解释和回绕规则。"
+  example expect_arithmetic() => EXPECT_BASE * 4 + 8 / 2 - 5 % 3
+  otherwise → 14
+
+fn expect_wrap() -> Int
+  intent "常量加法回绕，不触发宿主 C++ 有符号溢出。"
+  example expect_wrap() => EXPECT_LIMIT + 1
+  otherwise → EXPECT_LIMIT + 1
+
+fn expect_divide_min() -> Int
+  intent "最小整数除以负一与运行期保持一致。"
+  example expect_divide_min() => (-9223372036854775807 - 1) / (-1)
+  otherwise → -9223372036854775807 - 1
+
+fn expect_text() -> Text
+  intent "文本拼接和模板使用有限常量表达式。"
+  example expect_text() => "{EXPECT_WORD}, " + "world"
+  otherwise → "hello, world"
+
+fn expect_projection() -> Text
+  intent "常量枚举值可以投影已有字段。"
+  example expect_projection() => ExpectRecord.Record("field").value
+  otherwise → "field"
+
+fn expect_short_circuit() -> Bool
+  intent "纯常量运算保持短路，不求值未选中的除零分支。"
+  example expect_short_circuit() => false and (1 / 0 == 0) or true
+  otherwise → true
+
+fn expect_constant_branch() -> Int
+  intent "常量 when 只求值选中的分支。"
+  example expect_constant_branch() => when EXPECT_BASE == 3 → 7 otherwise → 1 / 0
+  otherwise → 7
+
+fn expect_shadow(EXPECT_BASE: Int) -> Int
+  intent "example 的期望使用顶层常量作用域，不使用同名形参。"
+  example expect_shadow(9) => EXPECT_BASE
+  otherwise → 3

@@ -1,0 +1,4 @@
+fn invalid() -> Text
+  intent "文本返回值不能用整数作为期望。"
+  example invalid() => 1
+  otherwise → "1"

@@ -1,0 +1,4 @@
+fn invalid(value: Int) -> Int
+  intent "左边的参数错误保留原参数诊断。"
+  example invalid("one") => 1
+  otherwise → value

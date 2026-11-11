@@ -291,7 +291,7 @@ fn value() -> Int
         "\nimpl Snapshot for Int\n  fn snapshot(self: Int) -> " + type +
         "\n    intent \"Reject unsupported output\"\n    example snapshot(1) => " +
         (nested ? "Some(iter([1]))" : "iter([1])") +
-        "\n    otherwise → " + value + "\n", "Iterator output is unsupported", false);
+        "\n    otherwise → " + value + "\n", "不能作结构比较", false);
   }
   test("forward closure enum iterator boundary", R"THS(enum Holder
   Hold(xs: Iterator<Wrap>)

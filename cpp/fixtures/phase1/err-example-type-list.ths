@@ -1,0 +1,4 @@
+fn invalid() -> List<Int>
+  intent "列表元素类型不相符必须是 example 类型诊断。"
+  example invalid() => ["one"]
+  otherwise → [1]

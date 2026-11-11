@@ -1,0 +1,4 @@
+fn invalid() -> Int
+  intent "真正未声明的名字仍然使用原有的未定义名字诊断。"
+  example invalid() => DOES_NOT_EXIST
+  otherwise → 1

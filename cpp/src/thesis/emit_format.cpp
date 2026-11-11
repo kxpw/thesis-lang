@@ -1,0 +1,166 @@
+// Type-directed display into the test runtime's opaque string builder.
+// These thunks only borrow values and never affect source-program stdout.
+#include "thesis/emit_internal.h"
+
+#include "llvm/IR/Constants.h"
+#include "llvm/IR/Function.h"
+
+namespace thesis::emit_detail {
+
+std::string Emitter::enumDisplayName(const Ty &type) const {
+  const EnumDecl *declaration = nullptr;
+  for (const Decl &d : program_.decls)
+    if (d.kind == Decl::Enum && d.en.name == type.enumName) declaration = &d.en;
+  if (!declaration) return type.enumName;
+  if (!declaration->genericOrigin.empty()) {
+    for (const Decl &d : program_.decls)
+      if (d.kind == Decl::Enum && d.en.name == declaration->genericOrigin) {
+        declaration = &d.en;
+        break;
+      }
+  }
+  // Import resolution records "canonical-file#source-name" before mangling.
+  const size_t separator = declaration->canonicalIdentity.rfind('#');
+  if (separator != std::string::npos)
+    return declaration->canonicalIdentity.substr(separator + 1);
+  return declaration->name;
+}
+
+llvm::Function *Emitter::valuePrinterFor(const Ty &type) {
+  const std::string key = valueTypeKey(type);
+  auto found = valuePrinters_.find(key);
+  if (found != valuePrinters_.end()) return found->second;
+  if (!valueComparable(type)) bug("不可比较类型进入example结构打印: " + type.displayName());
+  auto *function = llvm::Function::Create(
+      llvm::FunctionType::get(voidTy_, {ptr_, ptr_}, false),
+      llvm::GlobalValue::InternalLinkage,
+      "__thesis_value_print_" + std::to_string(valuePrinters_.size()), mod_);
+  valuePrinters_[key] = function;
+  llvm::IRBuilder<> out(llvm::BasicBlock::Create(ctx_, "entry", function));
+  auto argument = function->arg_begin();
+  llvm::Value *address = &*argument++;
+  llvm::Value *sink = &*argument;
+  auto raw = [&](const std::string &text) {
+    out.CreateCall(mod_.getFunction("thesis_format_raw"), {sink, stringConstant(text)});
+  };
+  auto child = [&](const Ty &childTy, llvm::Value *at) {
+    out.CreateCall(valuePrinterFor(childTy), {at, sink});
+  };
+  auto *done = llvm::BasicBlock::Create(ctx_, "done", function);
+  switch (type.kind) {
+    case Ty::Unit:
+      raw("()");
+      out.CreateBr(done);
+      break;
+    case Ty::Int:
+      out.CreateCall(mod_.getFunction("thesis_format_int"), {sink, out.CreateLoad(i64_, address)});
+      out.CreateBr(done);
+      break;
+    case Ty::Bool: {
+      auto *text = out.CreateSelect(out.CreateLoad(i1_, address),
+          stringConstant("true"), stringConstant("false"));
+      out.CreateCall(mod_.getFunction("thesis_format_raw"), {sink, text});
+      out.CreateBr(done);
+      break;
+    }
+    case Ty::Text: case Ty::Path:
+      out.CreateCall(mod_.getFunction("thesis_format_text"), {sink, out.CreateLoad(ptr_, address)});
+      out.CreateBr(done);
+      break;
+    case Ty::Collection:
+      out.CreateCall(mod_.getFunction("thesis_format_collection"), {sink, out.CreateLoad(ptr_, address)});
+      out.CreateBr(done);
+      break;
+    case Ty::Option: case Ty::Result: {
+      auto *valueTy = llvm::cast<llvm::StructType>(llvmType(type));
+      auto *tag = out.CreateLoad(i8_, out.CreateStructGEP(valueTy, address, 0));
+      auto *success = llvm::BasicBlock::Create(ctx_, "payload", function);
+      auto *failure = llvm::BasicBlock::Create(ctx_, "other", function);
+      out.CreateCondBr(out.CreateICmpNE(tag, llvm::ConstantInt::get(i8_, 0)), success, failure);
+      out.SetInsertPoint(success);
+      raw(type.kind == Ty::Option ? "Some(" : "Ok(");
+      child(type.kind == Ty::Option ? *type.element : *type.ok,
+          out.CreateStructGEP(valueTy, address, 1));
+      raw(")");
+      out.CreateBr(done);
+      out.SetInsertPoint(failure);
+      if (type.kind == Ty::Option) raw("None");
+      else {
+        raw("Err(");
+        child(*type.err, out.CreateStructGEP(valueTy, address, 2));
+        raw(")");
+      }
+      out.CreateBr(done);
+      break;
+    }
+    case Ty::Variant: case Ty::Payload: {
+      const EnumLayout &layout = layoutOf(type.enumName);
+      auto *tag = out.CreateLoad(i64_, out.CreateStructGEP(layout.type, address, 0));
+      auto *payload = out.CreateStructGEP(layout.type, address, 1);
+      auto *payloadTy = slotType(type.enumName);
+      auto *invalid = llvm::BasicBlock::Create(ctx_, "invalid", function);
+      auto *select = out.CreateSwitch(tag, invalid, layout.fields.size());
+      const std::string display = enumDisplayName(type);
+      for (const auto &variant : layout.fields) {
+        auto *arm = llvm::BasicBlock::Create(ctx_, "variant." + variant.first, function);
+        select->addCase(llvm::cast<llvm::ConstantInt>(
+            llvm::ConstantInt::get(i64_, layout.tags.at(variant.first))), arm);
+        out.SetInsertPoint(arm);
+        raw(display + "." + variant.first);
+        if (!variant.second.empty()) {
+          raw("(");
+          for (size_t i = 0; i < variant.second.size(); ++i) {
+            if (i) raw(", ");
+            auto *at = out.CreateStructGEP(payloadTy, payload, layout.indices.at(variant.first).at(i));
+            child(variant.second[i], at);
+          }
+          raw(")");
+        }
+        out.CreateBr(done);
+      }
+      out.SetInsertPoint(invalid);
+      raw("<invalid " + display + ">");
+      out.CreateBr(done);
+      break;
+    }
+    case Ty::List: {
+      const Ty &element = *type.element;
+      llvm::Type *elementTy = element.isUnit() ? i8_ : llvmType(element);
+      auto *entry = out.GetInsertBlock();
+      auto *count = out.CreateLoad(i64_, out.CreateStructGEP(listTy_, address, 0));
+      auto *data = out.CreateLoad(ptr_, out.CreateStructGEP(listTy_, address, 1));
+      raw("[");
+      auto *loop = llvm::BasicBlock::Create(ctx_, "list.loop", function);
+      auto *item = llvm::BasicBlock::Create(ctx_, "list.item", function);
+      auto *comma = llvm::BasicBlock::Create(ctx_, "list.comma", function);
+      auto *print = llvm::BasicBlock::Create(ctx_, "list.print", function);
+      auto *end = llvm::BasicBlock::Create(ctx_, "list.end", function);
+      out.CreateBr(loop);
+      out.SetInsertPoint(loop);
+      auto *index = out.CreatePHI(i64_, 2, "index");
+      index->addIncoming(llvm::ConstantInt::get(i64_, 0), entry);
+      out.CreateCondBr(out.CreateICmpULT(index, count), item, end);
+      out.SetInsertPoint(item);
+      out.CreateCondBr(out.CreateICmpEQ(index, llvm::ConstantInt::get(i64_, 0)), print, comma);
+      out.SetInsertPoint(comma);
+      raw(", ");
+      out.CreateBr(print);
+      out.SetInsertPoint(print);
+      child(element, out.CreateGEP(elementTy, data, index));
+      auto *next = out.CreateAdd(index, llvm::ConstantInt::get(i64_, 1));
+      out.CreateBr(loop);
+      index->addIncoming(next, print);
+      out.SetInsertPoint(end);
+      raw("]");
+      out.CreateBr(done);
+      break;
+    }
+    case Ty::Closure:
+      bug("闭包进入example打印thunk");
+  }
+  out.SetInsertPoint(done);
+  out.CreateRetVoid();
+  return function;
+}
+
+}  // namespace thesis::emit_detail

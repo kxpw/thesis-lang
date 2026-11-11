@@ -1,0 +1,8 @@
+enum E
+  Missing
+enum Other
+  Missing
+fn invalid() -> Result<Int, E>
+  intent "不同枚举不是同一种错误类型。"
+  example invalid() => Err(Other.Missing)
+  otherwise → Err(E.Missing)

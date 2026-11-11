@@ -1,0 +1,6 @@
+fn invalid() -> Int
+  intent "example 的期望不能引用循环体中的运行期绑定。"
+  example invalid() => item
+  for index in 0..1
+    const item = index
+  otherwise → 0

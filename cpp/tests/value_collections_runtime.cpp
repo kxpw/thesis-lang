@@ -5,7 +5,8 @@
 #include <cstdint>
 #include <cstring>
 
-#include "../runtime/value_type.h"
+#include <string>
+#include "../runtime/test_report.h"
 
 extern "C" {
 void *thesis_collection_new(int64_t, int64_t, int64_t);
@@ -43,9 +44,20 @@ int64_t listEqual(const void *a, const void *b) {
 }
 void listRetain(void *p) { thesis_list_retain(static_cast<ListValue *>(p)->data); }
 void listRelease(void *p) { thesis_list_release(static_cast<ListValue *>(p)->data); }
-const ThesisValueType integers = {sizeof(int64_t), intEqual, nullptr, nullptr};
-const ThesisValueType texts = {sizeof(const char *), textEqual, textRetain, textRelease};
-const ThesisValueType lists = {sizeof(ListValue), listEqual, listRetain, listRelease};
+void intPrint(const void *p, void *sink) { thesis_format_int(sink, *static_cast<const int64_t *>(p)); }
+void textPrint(const void *p, void *sink) { thesis_format_text(sink, *static_cast<const char *const *>(p)); }
+void listPrint(const void *p, void *sink) {
+  const auto &list = *static_cast<const ListValue *>(p);
+  thesis_format_raw(sink, "[");
+  for (int64_t i = 0; i < list.length; ++i) {
+    if (i) thesis_format_raw(sink, ", ");
+    thesis_format_int(sink, static_cast<const int64_t *>(list.data)[i]);
+  }
+  thesis_format_raw(sink, "]");
+}
+const ThesisValueType integers = {sizeof(int64_t), intEqual, nullptr, nullptr, intPrint};
+const ThesisValueType texts = {sizeof(const char *), textEqual, textRetain, textRelease, textPrint};
+const ThesisValueType lists = {sizeof(ListValue), listEqual, listRetain, listRelease, listPrint};
 ListValue makeList(int64_t a, int64_t b) {
   auto *data = static_cast<int64_t *>(thesis_list_new(2, sizeof(int64_t), 0));
   data[0] = a; data[1] = b;
@@ -67,6 +79,9 @@ void test_value_collections_runtime() {
     thesis_collection_write(b, 0, 0, "b", 2, nullptr);
     thesis_collection_write(b, 0, 0, "a", 1, nullptr);
     assert(thesis_collection_equal(a, b) && thesis_collection_equal(b, a));
+    std::string display;
+    thesis_format_collection(&display, a);
+    assert(display == "Map{\"a\": 1, \"b\": 2}");  // native strings have no Thesis Text header
     thesis_collection_write(b, 0, 0, "a", 9, nullptr);
     assert(!thesis_collection_equal(a, b));
     thesis_collection_release(a); thesis_collection_release(b);
@@ -93,6 +108,9 @@ void test_value_collections_runtime() {
     thesis_value_collection_write(b, 0, &two, &yCopy);
     thesis_value_collection_write(b, 0, &one, &xCopy);
     assert(refs(x) == 2 && refs(y) == 2);
+    std::string display;
+    thesis_format_collection(&display, a);
+    assert(display == "Map{1: [3, 4], 2: [5, 6]}");
     assert(thesis_collection_equal(a, b) && thesis_collection_equal(b, a));
     assert(thesis_collection_equal(a, a));
     thesis_list_release(xCopy.data); thesis_list_release(yCopy.data);

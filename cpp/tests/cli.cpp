@@ -119,9 +119,8 @@ void test_command_runs_every_example() {
   if (!contains(r.stdoutText, "个例子通过")) report("stdout 缺少总数:\n" + r.stdoutText);
   if (contains(r.stdoutText, "处失败")) report("stdout 里有失败:\n" + r.stdoutText);
   if (!contains(r.stdoutText, "fn greet")) report("stdout 缺少 fn greet:\n" + r.stdoutText);
-  // v0.1 起 Result 带 tag,失败那一支打印成 `Err(编号)`;v0 之前标签被抹掉,
-  // 这里只剩一个光秃秃的 0 —— 「Result 是独立类型」正是从这一行看出来的。
-  if (!contains(r.stdoutText, "ok    half(3) => Err(0)"))
+  // Typed examples retain named error values; display no longer depends on enum indices.
+  if (!contains(r.stdoutText, "ok    half(3) => Err(DivideError.Odd)"))
     report("stdout 缺少 half(3):\n" + r.stdoutText);
   // 列表基础能力走正式 examples 回归，不扩充 golden fixture 契约。
   if (!contains(r.stdoutText, "ok    sum_items([2, 3, 5]) => 10")) report("stdout:\n" + r.stdoutText);
@@ -129,7 +128,7 @@ void test_command_runs_every_example() {
   if (!contains(r.stdoutText, "ok    lists() => 43")) report("stdout:\n" + r.stdoutText);
   if (!contains(r.stdoutText, "ok    empty_list() => 7")) report("stdout:\n" + r.stdoutText);
   if (!contains(r.stdoutText, "ok    list_boundaries() => true")) report("stdout:\n" + r.stdoutText);
-  // 带字段的变体能一路走到代码生成:构造、传参、按编号比较。
+  // 带字段的变体能一路走到代码生成，并按活动字段比较。
   if (!contains(r.stdoutText, "ok    describe(Request.Stop) => \"stop\""))
     report("stdout 缺少 describe(Request.Stop):\n" + r.stdoutText);
 }
@@ -152,12 +151,12 @@ void options_and_results_run_end_to_end() {
   Run examples = run({"test", "../examples/option.ths"});
   if (examples.code != 0) report(examples.stderrText + examples.stdoutText);
   for (const std::string &expected : {"option_values() => 14", "closure_option(0) => 30",
-       "closure_option(5) => 36", "result_add(0) => Err(0)",
-       "result_add(4) => Ok(7)", "result_sum(1, 0) => Err(0)", "result_or(0) => 0", "typed_payload() => \"hello\"", "nested_values() => 5",
+       "closure_option(5) => 36", "result_add(0) => Err(Failure.Missing)",
+       "result_add(4) => Ok(7)", "result_sum(1, 0) => Err(Failure.Missing)", "result_or(0) => 0", "typed_payload() => \"hello\"", "nested_values() => 5",
        "optional_bool(false) => Some(false)", "optional_text(\"hello\") => Some(\"hello\")",
        "optional_list([1, 2]) => Some([1, 2])", "optional_list([]) => Some([])",
-       "optional_enum(Failure.Missing) => Some(0)", "optional_nested() => Some(Some(3))",
-       "capture_globals() => \"globaltext\"", "closure_result(0) => Err(0)",
+       "optional_enum(Failure.Missing) => Some(Failure.Missing)", "optional_nested() => Some(Some(3))",
+       "capture_globals() => \"globaltext\"", "closure_result(0) => Err(Failure.Missing)",
        "closure_result(4) => Ok(7)", "different_payload(0) => None",
        "expression_cfg(3) => Some(4)",
        "capture_payloads(Some([2, 3]), \"hello\", true, Failure.Missing) => 2"})

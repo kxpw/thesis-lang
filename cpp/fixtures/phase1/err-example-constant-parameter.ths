@@ -1,0 +1,4 @@
+fn invalid(value: Int) -> Int
+  intent "期望值不能引用函数运行期形参。"
+  example invalid(1) => value
+  otherwise → value

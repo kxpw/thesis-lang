@@ -1,0 +1,48 @@
+enum ExampleError
+  Missing
+  Invalid(value: Int)
+
+enum ExampleShape
+  Empty
+  Circle(radius: Int)
+
+const EXAMPLE_LIMIT = 3
+
+fn named_shape(n: Int) -> ExampleShape
+  intent "例子比较变体名称和字段内容，不依赖声明编号。"
+  example named_shape(0) => ExampleShape.Empty
+  example named_shape(2) => ExampleShape.Circle(2)
+  when n == 0 → ExampleShape.Empty
+  otherwise → ExampleShape.Circle(n)
+
+fn nested_example(n: Int) -> Result<Option<List<Text>>, ExampleError>
+  intent "例子可以完整描述嵌套的成功值与具名错误负载。"
+  example nested_example(0) => Ok(None)
+  example nested_example(1) => Ok(Some(["你好", "line\nnext\t\"quoted\"\\end"]))
+  example nested_example(-1) => Err(ExampleError.Invalid(-1))
+  when n < 0 → Err(ExampleError.Invalid(n))
+  when n == 0 → Ok(None)
+  otherwise → Ok(Some(["你好", "line\nnext\t\"quoted\"\\end"]))
+
+fn map_example() -> Map<Text, List<Option<Int>>>
+  intent "例子物化独立的有限映射值，并按内容比较。"
+  example map_example() => map_new("items", [None, Some(EXAMPLE_LIMIT)])
+  otherwise → map_new("items", [None, Some(3)])
+
+fn set_example() -> Set<List<Int>>
+  intent "集合期望值使用有限构造器，地址不同仍按成员内容相等。"
+  example set_example() => set_new([1, 2])
+  otherwise → set_new([1, 2])
+
+fn noisy_example(n: Int) -> Int
+  intent "函数自己的输出独立呈现，不能冒充或污染 example 的比较结果。"
+  example noisy_example(7) => 7
+  println("R 0 1 0 0")
+  println("函数输出：原样保留")
+  otherwise → n
+
+fn unit_example() -> Unit
+  intent "Unit 例子照常执行调用，唯一的无值结果和 () 相等。"
+  example unit_example() => ()
+  println("Unit example output")
+  otherwise → ()

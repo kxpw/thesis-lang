@@ -1,0 +1,114 @@
+#include "test_report.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <exception>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <string>
+
+namespace {
+[[noreturn]] void reportFailure(const char *message) noexcept {
+  std::fprintf(stderr, "thesis example error: %s\n", message);
+  std::abort();
+}
+template<class F> auto boundary(F body) noexcept -> decltype(body()) {
+  try { return body(); }
+  catch (const std::exception &error) { reportFailure(error.what()); }
+  catch (...) { reportFailure("unknown report failure"); }
+}
+std::string &buffer(void *sink) {
+  if (!sink) reportFailure("null formatting buffer");
+  return *static_cast<std::string *>(sink);
+}
+struct TestWriter {
+  std::ofstream stream;
+  int64_t count;
+  int64_t next = 0;
+  TestWriter(const char *path, int64_t total)
+      : stream(std::filesystem::u8path(path), std::ios::binary), count(total) {}
+};
+void checked(TestWriter &writer) {
+  if (!writer.stream) reportFailure("cannot write example result file");
+}
+}
+
+extern "C" void thesis_format_raw(void *sink, const char *text) noexcept {
+  boundary([&] {
+    if (!text) reportFailure("null raw formatting text");
+    buffer(sink).append(text);
+  });
+}
+extern "C" void thesis_format_int(void *sink, int64_t value) noexcept {
+  boundary([&] { buffer(sink).append(std::to_string(value)); });
+}
+extern "C" void thesis_format_quoted_bytes(void *sink, const char *bytes, int64_t length) noexcept {
+  boundary([&] {
+    if (length < 0 || (!bytes && length)) reportFailure("invalid formatting byte range");
+    auto &out = buffer(sink);
+    out.push_back('"');
+    constexpr char hex[] = "0123456789abcdef";
+    for (int64_t i = 0; i < length; ++i) {
+      const auto byte = static_cast<unsigned char>(bytes[i]);
+      switch (byte) {
+        case '"': out += "\\\""; break;
+        case '\\': out += "\\\\"; break;
+        case '\n': out += "\\n"; break;
+        case '\r': out += "\\r"; break;
+        case '\t': out += "\\t"; break;
+        default:
+          if (byte < 32) {
+            out += "\\u00";
+            out.push_back(hex[byte >> 4]);
+            out.push_back(hex[byte & 15]);
+          } else out.push_back(static_cast<char>(byte));
+      }
+    }
+    out.push_back('"');
+  });
+}
+
+extern "C" void *thesis_test_open(const char *utf8Path, int64_t count) noexcept {
+  return boundary([&]() -> void * {
+    if (!utf8Path || !*utf8Path || count < 0) reportFailure("invalid example result destination");
+    auto writer = std::make_unique<TestWriter>(utf8Path, count);
+    if (!writer->stream) reportFailure("cannot open example result file");
+    writer->stream << "THESIS-EXAMPLES 1 " << count << '\n';
+    writer->stream.flush();
+    checked(*writer);
+    return writer.release();
+  });
+}
+extern "C" void thesis_test_record(void *opaque, int64_t index, int64_t passed,
+                                    const ThesisValueType *type, const void *actual,
+                                    const void *expected) noexcept {
+  boundary([&] {
+    if (!opaque || !type || !type->print || !actual || !expected)
+      reportFailure("invalid typed example result");
+    auto &writer = *static_cast<TestWriter *>(opaque);
+    if (index != writer.next || index >= writer.count || (passed != 0 && passed != 1))
+      reportFailure("invalid example result order or status");
+    std::string expectedText, actualText;
+    type->print(expected, &expectedText);
+    type->print(actual, &actualText);
+    writer.stream << "R " << index << ' ' << passed << ' ' << expectedText.size()
+                  << ' ' << actualText.size() << '\n';
+    writer.stream.write(expectedText.data(), static_cast<std::streamsize>(expectedText.size()));
+    writer.stream.write(actualText.data(), static_cast<std::streamsize>(actualText.size()));
+    writer.stream.put('\n');
+    writer.stream.flush();
+    checked(writer);
+    ++writer.next;
+  });
+}
+extern "C" void thesis_test_close(void *opaque) noexcept {
+  boundary([&] {
+    if (!opaque) reportFailure("null example result writer");
+    std::unique_ptr<TestWriter> writer(static_cast<TestWriter *>(opaque));
+    if (writer->next != writer->count) reportFailure("incomplete example result stream");
+    writer->stream << "END " << writer->count << '\n';
+    writer->stream.close();
+    checked(*writer);
+  });
+}

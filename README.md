@@ -11,7 +11,7 @@ thesis-lang/
 ├── LANGUAGE.md      语言核心与设计思想（六条原则、语法、非目标）
 ├── INTERPRETER.md   实现笔记（流水线、关键决定、怎么加特性）
 ├── cpp/             编译器（C++17 前端 + LLVM C++ API 后端）
-├── examples/        26 个能跑的 .ths 文件
+├── examples/        31 个能跑的 .ths 文件
 ├── preview.png      官网预览
 └── web/             官网（静态，可直接托管）
 ```
@@ -23,7 +23,7 @@ thesis-lang/
 ```bash
 cd F:\thesis-lang\cpp
 
-build.cmd                                    # 配置 + 编译（库、thesis + 9 个测试目标）
+build.cmd                                    # 配置 + 编译（库、thesis + 10 个测试目标）
 ./build/bin/thesis.exe test ../examples/         # 跑所有 example
 ./build/bin/thesis.exe run  ../examples/main.ths
 ./build/bin/thesis.exe check ../examples/        # 只做检查
@@ -37,7 +37,7 @@ examples\greet.ths
     ok    greet("world") => "hello, world"
     ok    greet("thesis") => "hello, thesis"
 
-160 个例子通过
+232 个例子通过
 ```
 
 `build.cmd` 已经按 Release 配置（`-DCMAKE_BUILD_TYPE=Release`），产物在 `cpp/build/thesis.exe`。
@@ -52,14 +52,13 @@ fn half(n: Int) -> Result<Int, DivideError>
 
   intent "把整数除以二；奇数返回错误，不做四舍五入。"
   example half(4) => Ok(2)
-  example half(3) => Err(0)
+  example half(3) => Err(DivideError.Odd)
 
   when n % 2 == 1 → Err(DivideError.Odd)
   otherwise → Ok(n / 2)
 ```
 
-`Result` 是独立类型：成功和失败各占一支，`thesis test` 把它打印成 `Ok(2)` / `Err(0)`。
-（`Err(...)` 里是枚举的编号——打印名字需要一张运行期表，`v0.1` 还没有。）
+`Result` 是独立类型：成功和失败各占一支，`thesis test` 显示 `Ok(2)` / `Err(DivideError.Odd)`。example 的期望值按这一次调用的返回类型检查，错误的类型是编译诊断；通过与否由程序内的结构相等决定，函数自己的 stdout 单独显示在「输出」栏。失败报告包含所属函数的 intent，以及期望和实际的具名结构值。期望值的常量范围与输出规则见 [example 文档](cpp/docs/examples.md)。
 成功那一支可以是任何类型，失败那一支必须是 `enum`、可以带字段：
 `Result<List<Text>, QueryError>` 见 [examples/result_payloads.ths](examples/result_payloads.ths)。
 
@@ -133,7 +132,7 @@ Text 操作：`text_len` / `text_slice` / `text_contains` / `text_from_int` / `t
 | 实现规模 | 约 1.27 万行（`src/thesis` + `runtime`，含头文件） |
 | 结构 | 五段流水线：词法 → 语法 → 检查 → 类型推断 → 发射，加上代码生成、工具链、命令行 |
 | 诊断 | 每条报错带稳定 ID（`T0101`），三种渲染：人读 / `error[T…]` 一行 / JSON；`thesis codes` 与 `explain`；`T0431`/`T0450` 还会把函数的 `intent` 一起渲染出来 |
-| 测试 | 9 个 CTest 目标：单元 108 + 命令行集成 14 + 诊断快照 28 + phase3 131 + generic 65 + iterator 45 + module 69 + formatter 7300 项检查 + collections_runtime |
+| 测试 | 10 个 CTest 目标：单元 108 + 命令行集成 14 + 诊断快照 28 + phase3 131 + generic 65 + iterator 45 + module 69 + formatter + collections_runtime + typed_examples |
 | 回收 | 引用计数在落地：集合句柄 / `Text` / 列表缓冲已计数（[memory-design.md](memory-design.md) §3.6；第 1 步已提交，第 2–3 步未提交），闭包环境、迭代器状态和几条 `Text` 路径仍只涨不还 |
 
 实现在 [cpp/](cpp/)，细节见 [cpp/README.md](cpp/README.md)。
@@ -182,13 +181,13 @@ python -m http.server 8000
 
 ```bash
 cd cpp
-build.cmd                                            # 一次编出 thesis + 9 个测试二进制
-ctest --test-dir build --output-on-failure           # 9 个 CTest 目标
+build.cmd                                            # 一次编出 thesis + 10 个测试二进制
+ctest --test-dir build --output-on-failure           # 10 个 CTest 目标
 ./build/bin/unit_tests.exe                           # 或者分别跑
 THESIS_BLESS=1 ./build/bin/golden_tests.exe ./build/bin/thesis.exe   # 改过诊断文案之后重刷快照
 ```
 
-九个目标都要在 `cpp/` 目录下跑（相对路径写进快照，也写进诊断文本）。其中三个是核心层：
+十个目标都要在 `cpp/` 目录下跑（相对路径写进快照，也写进诊断文本）。其中三个是核心层：
 
 1. **单元测试**（108 条，`tests/unit.cpp`）：每个模块的内部契约——词法、语法、检查、
    推断、格式化、错误定位、AST JSON、码表契约，以及一小段「编译出来 IR 里应该有什么」。
@@ -199,12 +198,12 @@ THESIS_BLESS=1 ./build/bin/golden_tests.exe ./build/bin/thesis.exe   # 改过诊
    `check` 输出逐字节比对 `tests/diagnostics.golden.json`，每条另记诊断码，
    再确认夹具和快照一一对应。
 
-另外六个是按特性拆的回归套件：`phase3`（131 条）、`generic`（65 条）、`iterator`（45 条）、
-`module`（69 条回归）、`formatter`（26 个文件的 7300 项检查）和 `collections_runtime`（集合句柄 /
-列表缓冲 / `Text` 的引用计数）。
+另外七个是按特性拆的回归套件：`phase3`（131 条）、`generic`（65 条）、`iterator`（45 条）、
+`module`（69 条回归）、`formatter`、`collections_runtime`（集合句柄 / 列表缓冲 / `Text` 的引用计数），
+以及 `typed_examples`（期望类型、常量规则、结构显示、程序输出隔离与结果协议的正反验收）。
 
-example 本身也是一层：`cd cpp && ./build/bin/thesis.exe test ../examples` 跑 26 个顶层 `.ths`
-文件里的 160 条断言（`lib/math.ths` 是被 import 的模块）。
+example 本身也是一层：`cd cpp && ./build/bin/thesis.exe test ../examples` 跑 31 个 `.ths`
+文件里的 232 条断言（包括被 import 的 `lib/math.ths` 模块）。
 
 覆盖的场景：所有 example 通过、缺 intent、缺 otherwise、参数个数、重名、整数除法、
 类型错误、`when` 条件、字符串拼接、`Result` 相等、缩进（含 tab 和 DEDENT 位置）、三引号字符串、

@@ -1,0 +1,4 @@
+fn invalid() -> Int
+  intent "Map 的有限构造允许，但读取不是期望常量语法。"
+  example invalid() => map_get(map_new("k", 1), "k", 0)
+  otherwise → 1

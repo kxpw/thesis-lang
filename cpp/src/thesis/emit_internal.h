@@ -47,7 +47,7 @@ class Emitter {
  public:
   Emitter(const Program &program, const Typed &typed, llvm::Module &module);
 
-  void run(const std::vector<const Expr *> &calls);
+  void run(const std::vector<ExampleSpec> &examples, const std::string &testResultPath);
 
  private:
   /* ---------- 模块级 ---------- */
@@ -58,7 +58,7 @@ class Emitter {
   void collectFunctions();
   size_t functionIndex(const std::string &name) const;
   void emitFunction(const FnDecl &fn);
-  void emitTestDriver(const std::vector<const Expr *> &calls);
+  void emitTestDriver(const std::vector<ExampleSpec> &examples, const std::string &testResultPath);
   void emitOptionValue(llvm::Value *value, const Ty &type);
   void emitResultValue(llvm::Value *value, const Ty &type);
   void emitTestScalar(llvm::Value *payload, const Ty &inner, const char *what);
@@ -93,6 +93,8 @@ class Emitter {
   llvm::Function *equalityFor(const Ty &type);
   llvm::GlobalVariable *valueDescriptor(const Ty &type);
   llvm::Function *valueOwnershipFor(const Ty &type, bool retain);
+  llvm::Function *valuePrinterFor(const Ty &type);
+  std::string enumDisplayName(const Ty &type) const;
   static bool usesBoxedCollection(const Ty &type);
   llvm::Value *emitBoxedBuiltin(const Expr &e, const std::string &name);
 
@@ -206,6 +208,7 @@ class Emitter {
   std::map<std::string, llvm::GlobalVariable *> valueDescriptors_;
   std::map<std::string, llvm::Function *> valueRetains_;
   std::map<std::string, llvm::Function *> valueReleases_;
+  std::map<std::string, llvm::Function *> valuePrinters_;
 
   /* ---------- 当前函数的状态 ---------- */
 

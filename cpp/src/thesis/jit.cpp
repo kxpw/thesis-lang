@@ -56,6 +56,13 @@ void thesis_value_collection_write(void *, int64_t, const void *, const void *);
 int64_t thesis_value_collection_read(void *, const void *, void *);
 int64_t thesis_value_collection_contains(void *, const void *);
 void thesis_value_collection_at(void *, int64_t, void *, void *);
+void thesis_format_raw(void *, const char *);
+void thesis_format_text(void *, const char *);
+void thesis_format_int(void *, int64_t);
+void thesis_format_collection(void *, void *);
+void *thesis_test_open(const char *, int64_t);
+void thesis_test_record(void *, int64_t, int64_t, const ThesisValueType *, const void *, const void *);
+void thesis_test_close(void *);
 }
 
 namespace thesis {
@@ -127,6 +134,13 @@ llvm::orc::SymbolMap runtimeSymbols(llvm::orc::ExecutionSession &es,
   add("thesis_value_collection_read", reinterpret_cast<void *>(&thesis_value_collection_read));
   add("thesis_value_collection_contains", reinterpret_cast<void *>(&thesis_value_collection_contains));
   add("thesis_value_collection_at", reinterpret_cast<void *>(&thesis_value_collection_at));
+  add("thesis_format_raw", reinterpret_cast<void *>(&thesis_format_raw));
+  add("thesis_format_text", reinterpret_cast<void *>(&thesis_format_text));
+  add("thesis_format_int", reinterpret_cast<void *>(&thesis_format_int));
+  add("thesis_format_collection", reinterpret_cast<void *>(&thesis_format_collection));
+  add("thesis_test_open", reinterpret_cast<void *>(&thesis_test_open));
+  add("thesis_test_record", reinterpret_cast<void *>(&thesis_test_record));
+  add("thesis_test_close", reinterpret_cast<void *>(&thesis_test_close));
 
   return symbols;
 }

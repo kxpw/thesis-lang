@@ -1,0 +1,4 @@
+fn invalid<T>(value: T) -> T
+  intent "泛型 example 按这次调用的实际类型检查。"
+  example invalid(1) => "one"
+  otherwise → value

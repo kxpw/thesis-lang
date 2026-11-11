@@ -263,11 +263,8 @@ Typed thesis::inferTypes(Program &program, bool requireExhaustive, const Constra
   for (size_t i = 0; i < program.decls.size(); ++i) {
     auto &d = program.decls[i];
     if (d.kind == Decl::Implementation) {
-      for (auto &method : d.implementation.methods) for (auto &example : method.examples) {
-        impl.infer(example.call, impl.globals);
-        implInfer(impl, example.expected, impl.globals, &example.call.ty);
-        impl.requireIteratorOutput(example.call.ty, example.call.line);
-      }
+      for (auto &method : d.implementation.methods)
+        for (auto &example : method.examples) checkExample(impl, method, example);
       continue;
     }
     if (d.kind != Decl::Fn) continue;
@@ -279,11 +276,7 @@ Typed thesis::inferTypes(Program &program, bool requireExhaustive, const Constra
         for (auto &child : e.children) validate(child);
       };
       // Generic examples remain on the template; each call selects its own instance.
-      for (auto &ex : d.fn.examples) {
-        implInfer(impl, ex.call, impl.globals);
-        implInfer(impl, ex.expected, impl.globals, &ex.call.ty);
-        impl.requireIteratorOutput(ex.call.ty, ex.call.line);
-      }
+      for (auto &ex : d.fn.examples) checkExample(impl, d.fn, ex);
       for (auto &s : d.fn.prelude) {
         validate(s.expr);
         if (s.isBinding() && s.expr.hasTy) independent[s.name] = s.expr.ty;
