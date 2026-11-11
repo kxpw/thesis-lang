@@ -72,9 +72,11 @@ std::string bytes(std::istream &input, uint64_t length) {
 }
 }  // namespace
 
-std::vector<ExampleResult> readExampleReport(std::istream &input, size_t expectedCount) {
+std::vector<ExampleResult> readExampleReport(std::istream &input, size_t expectedCount,
+                                            bool requireLeakCheck) {
   const auto header = fields(line(input));
-  if (header.size() != 3 || header[0] != "THESIS-EXAMPLES" || header[1] != "1" ||
+  const std::string version = requireLeakCheck ? "2" : "1";
+  if (header.size() != 3 || header[0] != "THESIS-EXAMPLES" || header[1] != version ||
       number(header[2]) != expectedCount) invalidReport("版本或用例数量不匹配");
   std::vector<ExampleResult> results;
   results.reserve(expectedCount);
@@ -89,6 +91,20 @@ std::vector<ExampleResult> readExampleReport(std::istream &input, size_t expecte
     result.expected = bytes(input, number(record[3]));
     result.actual = bytes(input, number(record[4]));
     if (input.get() != '\n') invalidReport("值记录缺少终止符");
+    if (requireLeakCheck) {
+      const auto stats = fields(line(input));
+      if (stats.size() != 6 || stats[0] != "L" || number(stats[1]) != index)
+        invalidReport("内存统计缺失、重复或用例编号不正确");
+      const auto before = number(stats[2]), after = number(stats[3]);
+      if (before > static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) ||
+          after > static_cast<uint64_t>(std::numeric_limits<int64_t>::max()))
+        invalidReport("内存对象计数溢出");
+      result.leakChecked = true;
+      result.objectsBefore = static_cast<int64_t>(before);
+      result.objectsAfter = static_cast<int64_t>(after);
+      result.bytesBefore = number(stats[4]);
+      result.bytesAfter = number(stats[5]);
+    }
     results.push_back(std::move(result));
   }
   const auto footer = fields(line(input));

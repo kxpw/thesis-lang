@@ -41,7 +41,7 @@ llvm::Function *Emitter::valuePrinterFor(const Ty &type) {
   llvm::Value *address = &*argument++;
   llvm::Value *sink = &*argument;
   auto raw = [&](const std::string &text) {
-    out.CreateCall(mod_.getFunction("thesis_format_raw"), {sink, stringConstant(text)});
+    out.CreateCall(mod_.getFunction("thesis_format_raw"), {sink, rawStringConstant(text)});
   };
   auto child = [&](const Ty &childTy, llvm::Value *at) {
     out.CreateCall(valuePrinterFor(childTy), {at, sink});
@@ -58,7 +58,7 @@ llvm::Function *Emitter::valuePrinterFor(const Ty &type) {
       break;
     case Ty::Bool: {
       auto *text = out.CreateSelect(out.CreateLoad(i1_, address),
-          stringConstant("true"), stringConstant("false"));
+          rawStringConstant("true"), rawStringConstant("false"));
       out.CreateCall(mod_.getFunction("thesis_format_raw"), {sink, text});
       out.CreateBr(done);
       break;
@@ -127,8 +127,9 @@ llvm::Function *Emitter::valuePrinterFor(const Ty &type) {
       const Ty &element = *type.element;
       llvm::Type *elementTy = element.isUnit() ? i8_ : llvmType(element);
       auto *entry = out.GetInsertBlock();
-      auto *count = out.CreateLoad(i64_, out.CreateStructGEP(listTy_, address, 0));
-      auto *data = out.CreateLoad(ptr_, out.CreateStructGEP(listTy_, address, 1));
+      auto *list = out.CreateLoad(ptr_, address);
+      auto *count = out.CreateLoad(i64_, list);
+      auto *data = out.CreateGEP(i8_, list, llvm::ConstantInt::get(i64_, 16));
       raw("[");
       auto *loop = llvm::BasicBlock::Create(ctx_, "list.loop", function);
       auto *item = llvm::BasicBlock::Create(ctx_, "list.item", function);

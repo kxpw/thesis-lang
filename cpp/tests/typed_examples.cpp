@@ -81,6 +81,35 @@ void protocol_checks() {
     std::istringstream input("THESIS-EXAMPLES 1 0\nEND 0\n");
     require(thesis::readExampleReport(input, 0).empty(), "zero-example report");
   }
+  {
+    std::istringstream input("THESIS-EXAMPLES 2 2\nR 0 0 1 1\nxx\nL 0 2 2 24 24\nR 1 1 1 1\nyy\nL 1 2 3 24 40\nEND 2\n");
+    const auto result = thesis::readExampleReport(input, 2, true);
+    require(!result[0].passed && result[0].leakChecked && result[0].memoryBalanced(),
+            "typed failure and balanced memory are independent");
+    require(result[1].passed && !result[1].memoryBalanced() && result[1].objectsAfter == 3 &&
+            result[1].bytesAfter == 40, "typed success cannot hide a leak");
+  }
+  for (const auto &stats : {"L 0 1 2 24 24", "L 0 1 1 24 32"}) {
+    std::istringstream input(std::string("THESIS-EXAMPLES 2 1\nR 0 1 0 0\n\n") + stats + "\nEND 1\n");
+    const auto result = thesis::readExampleReport(input, 1, true);
+    require(result[0].passed && !result[0].memoryBalanced(),
+            "objects-only and bytes-only mismatches are both rejected");
+  }
+  const std::vector<std::string> invalidLeak = {
+      "THESIS-EXAMPLES 1 1\nR 0 1 0 0\n\nEND 1\n",
+      "THESIS-EXAMPLES 2 1\nR 0 1 0 0\n\nEND 1\n",
+      "THESIS-EXAMPLES 2 1\nR 0 1 0 0\n\nL 1 0 0 0 0\nEND 1\n",
+      "THESIS-EXAMPLES 2 1\nR 0 1 0 0\n\nL 0 -1 0 0 0\nEND 1\n",
+      "THESIS-EXAMPLES 2 1\nR 0 1 0 0\n\nL 0 9223372036854775808 0 0 0\nEND 1\n",
+      "THESIS-EXAMPLES 2 1\nR 0 1 0 0\n\nL 0 0 0 0 18446744073709551616\nEND 1\n",
+      "THESIS-EXAMPLES 2 1\nR 0 1 0 0\n\nL 0 0 0 0\nEND 1\n",
+      "THESIS-EXAMPLES 2 1\nR 0 1 0 0\n\nL 0 0 0 0 0\nL 0 0 0 0 0\nEND 1\n"};
+  for (size_t i = 0; i < invalidLeak.size(); ++i) {
+    bool rejected = false;
+    try { std::istringstream input(invalidLeak[i]); thesis::readExampleReport(input, 1, true); }
+    catch (const thesis::ThesisError &) { rejected = true; }
+    require(rejected, "reject malformed leak report " + std::to_string(i));
+  }
   const std::vector<std::string> invalid = {
       "", "THESIS-EXAMPLES 2 1\n", "THESIS-EXAMPLES 1 2\n",
       "THESIS-EXAMPLES 1 1\nR 1 1 0 0\n\nEND 1\n",
@@ -114,6 +143,32 @@ void protocol_checks() {
   const auto result = thesis::readExampleReport(input, 2);
   require(result.size() == 2 && !result[0].passed && result[0].expected == "-7" &&
           result[0].actual == "42" && result[1].passed, "native writer matches strict reader");
+  const auto leakFile = temp.path / "native-leak-report.bin";
+  writer = thesis_test_open_leak(leakFile.u8string().c_str(), 1);
+  thesis_test_record(writer, 0, 1, &integers, &actual, &actual);
+  thesis_test_leaks(writer, 0, 0, 0, 0, 0);
+  thesis_test_close(writer);
+  std::ifstream leakInput(leakFile, std::ios::binary);
+  const auto leakResult = thesis::readExampleReport(leakInput, 1, true);
+  require(leakResult[0].passed && leakResult[0].leakChecked && leakResult[0].memoryBalanced(),
+          "native leak writer matches strict reader");
+  const auto objectsBefore = thesis_live_objects();
+  const auto bytesBefore = thesis_live_bytes();
+  void *heldProbe = thesis_text_from_utf8("probe", 5);
+  const auto unbalancedFile = temp.path / "native-unbalanced-report.bin";
+  writer = thesis_test_open_leak(unbalancedFile.u8string().c_str(), 1);
+  thesis_test_record(writer, 0, 1, &integers, &actual, &actual);
+  thesis_test_leaks(writer, 0, objectsBefore, thesis_live_objects(), bytesBefore, thesis_live_bytes());
+  thesis_test_close(writer);
+  std::ifstream unbalancedInput(unbalancedFile, std::ios::binary);
+  const auto unbalanced = thesis::readExampleReport(unbalancedInput, 1, true);
+  require(unbalanced[0].passed && !unbalanced[0].memoryBalanced() &&
+          unbalanced[0].objectsAfter > unbalanced[0].objectsBefore,
+          "real live statistics cannot be replaced by a hardcoded zero");
+  thesis_release(heldProbe);
+  thesis_drain();
+  require(thesis_live_objects() == objectsBefore && thesis_live_bytes() == bytesBefore,
+          "native leak-probe ownership is restored after the negative check");
   std::string text;
   const std::string bytes("a\0b\n\t\"\\", 8);
   thesis_format_quoted_bytes(&text, bytes.data(), static_cast<int64_t>(bytes.size()));
@@ -124,6 +179,12 @@ void protocol_checks() {
   const auto incomplete = thesis::captureProcess(self, {"--incomplete-report", (temp.path / "incomplete.bin").string()});
   require(incomplete.code != 0 && contains(incomplete.stderrText, "incomplete example result stream"),
           "writer cannot silently close an incomplete report");
+  for (const auto &mode : {"close", "next", "duplicate", "wrong-id", "v1", "no-record", "negative"}) {
+    const auto bad = thesis::captureProcess(self,
+        {std::string("--bad-leak-") + mode, (temp.path / (std::string(mode) + ".bin")).string()});
+    require(bad.code != 0 && contains(bad.stderrText, "thesis example error:"),
+            std::string("native leak writer rejects ") + mode);
+  }
 }
 
 void frontend_rules() {
@@ -207,10 +268,39 @@ fn wrong() -> Shape
   const auto empty = run({"test", emptyFile.string()});
   require(empty.code == 0 && contains(empty.stdoutText, "0 个例子通过") &&
           !contains(empty.stdoutText, "USER_MAIN_WAS_EXECUTED"), "zero examples never execute user main");
+  const auto emptyLeak = run({"test", "--leak-check", emptyFile.string()});
+  require(emptyLeak.code == 0 && contains(emptyLeak.stdoutText, "0 个例子通过") &&
+          !contains(emptyLeak.stdoutText, "USER_MAIN_WAS_EXECUTED"), "zero-example leak check never runs main");
+  const auto failedLeak = run({"test", "--leak-check", failedFile.string()});
+  require(failedLeak.code != 0 && contains(failedLeak.stdoutText, "FAIL") &&
+          contains(failedLeak.stdoutText, "0 个不平衡"), "failed values still clean their testcase owners");
+  const auto wrongFlag = run({"check", "--leak-check", emptyFile.string()});
+  require(wrongFlag.code != 0 && contains(wrongFlag.stderrText, "只能用于 thesis test"),
+          "leak-check cannot silently run on another command");
 }
 }
 
 int main(int argc, char **argv) {
+  if (argc == 3 && std::string(argv[1]).rfind("--bad-leak-", 0) == 0) {
+    const auto mode = std::string(argv[1]).substr(11);
+    const int64_t count = mode == "next" ? 2 : 1;
+    void *writer = mode == "v1" ? thesis_test_open(argv[2], count) : thesis_test_open_leak(argv[2], count);
+    int64_t value = 1;
+    const ThesisValueType integers = {sizeof(int64_t), nullptr, nullptr, nullptr,
+        [](const void *p, void *sink) { thesis_format_int(sink, *static_cast<const int64_t *>(p)); }};
+    if (mode == "no-record") thesis_test_leaks(writer, 0, 0, 0, 0, 0);
+    thesis_test_record(writer, 0, 1, &integers, &value, &value);
+    if (mode == "close") thesis_test_close(writer);
+    else if (mode == "next") thesis_test_record(writer, 1, 1, &integers, &value, &value);
+    else if (mode == "wrong-id") thesis_test_leaks(writer, 1, 0, 0, 0, 0);
+    else if (mode == "negative") thesis_test_leaks(writer, 0, -1, 0, 0, 0);
+    else if (mode == "v1") thesis_test_leaks(writer, 0, 0, 0, 0, 0);
+    else if (mode == "duplicate") {
+      thesis_test_leaks(writer, 0, 0, 0, 0, 0);
+      thesis_test_leaks(writer, 0, 0, 0, 0, 0);
+    }
+    return 0;
+  }
   if (argc == 3 && std::string(argv[1]) == "--invalid-open") {
     thesis_test_close(thesis_test_open(argv[2], 0));
     return 0;

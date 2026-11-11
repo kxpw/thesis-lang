@@ -4,6 +4,12 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <limits>
+
+#include "../../runtime/memory.h"
+#include "../../runtime/collections.h"
+#include "../../runtime/test_report.h"
+#include "thesis/runtime_types_host.h"
 
 #include "llvm/ADT/StringMap.h"
 #include "llvm/Bitcode/BitcodeReader.h"
@@ -23,47 +29,9 @@
 #include "thesis/codegen.h"
 #include "thesis/error.h"
 
-// 运行时函数住在 thesis.exe 自己的静态库里(runtime/collections.cpp)。
-// 它们不是 DLL 导出,所以 DynamicLibrarySearchGenerator 看不到——
-// 必须把地址显式注册给 JIT。这就是「宿主是 exe,所以它自己带着运行时」的落地。
-extern "C" {
-const char *thesis_concat(const char *, const char *);
-const char *thesis_retain(const char *);
-void thesis_release(const char *);
-int64_t thesis_text_equal(const char *, const char *);
-int64_t thesis_text_compare(const char *, const char *);
-int64_t thesis_text_len(const char *);
-const char *thesis_text_slice(const char *, int64_t, int64_t);
-bool thesis_text_contains(const char *, const char *);
-const char *thesis_text_from_int(int64_t);
-int64_t thesis_text_int(const char *, int64_t);
-void *thesis_list_new(int64_t, int64_t, int64_t);
-void *thesis_list_retain(void *);
-void *thesis_env_new(int64_t);
-void thesis_list_release(void *);
-void *thesis_collection_new(int64_t, int64_t, int64_t);
-int64_t thesis_collection_size(void *);
-void thesis_collection_write(void *, int64_t, int64_t, const char *, int64_t, const char *);
-int64_t thesis_collection_read_int(void *, int64_t, int64_t, const char *, int64_t);
-const char *thesis_collection_read_text(void *, int64_t, int64_t, const char *, const char *);
-int64_t thesis_collection_query(void *, int64_t, int64_t, const char *, int64_t, const char *);
-void *thesis_collection_retain(void *);
-void thesis_collection_release(void *);
-struct ThesisValueType;
-int64_t thesis_collection_equal(void *, void *);
-void *thesis_value_collection_new(int64_t, const ThesisValueType *, const ThesisValueType *);
-void thesis_value_collection_write(void *, int64_t, const void *, const void *);
-int64_t thesis_value_collection_read(void *, const void *, void *);
-int64_t thesis_value_collection_contains(void *, const void *);
-void thesis_value_collection_at(void *, int64_t, void *, void *);
-void thesis_format_raw(void *, const char *);
-void thesis_format_text(void *, const char *);
-void thesis_format_int(void *, int64_t);
-void thesis_format_collection(void *, void *);
-void *thesis_test_open(const char *, int64_t);
-void thesis_test_record(void *, int64_t, int64_t, const ThesisValueType *, const void *, const void *);
-void thesis_test_close(void *);
-}
+// Runtime declarations come from the same authoritative headers as the AOT
+// archive. Its native calls use the executor-owned TLS provider, not an ORC
+// replacement of a native function's already-linked internal relocation.
 
 namespace thesis {
 namespace {
@@ -81,6 +49,39 @@ std::string takeMessage(llvm::Error err) {
 /// 名字必须是 C 的 `@main`:emit.cpp 的 emitCFunctions 已经把入口发成它
 /// (用户写的 `fn main` 叫 `@thesis_main`,被 `@main` 转调)。
 using MainFn = int (*)();
+using ModuleTypesFn = const ThesisModuleTypes *(*)();
+
+class RuntimeTypeDomain {
+ public:
+  explicit RuntimeTypeDomain(const ThesisModuleTypes *types) {
+    thesis_drain();
+    beforeObjects_ = thesis_live_objects();
+    beforeBytes_ = thesis_live_bytes();
+    previous_ = setRuntimeTypes(types);
+  }
+  RuntimeTypeDomain(const RuntimeTypeDomain &) = delete;
+  RuntimeTypeDomain &operator=(const RuntimeTypeDomain &) = delete;
+  ~RuntimeTypeDomain() {
+    // The LLJIT and its read-only descriptors are still alive during this drain.
+    thesis_drain();
+    const auto objects = thesis_live_objects();
+    const auto bytes = thesis_live_bytes();
+    if (objects != beforeObjects_ || bytes != beforeBytes_) {
+      std::fprintf(stderr,
+          "thesis JIT memory domain leaked: objects %lld -> %lld, bytes %llu -> %llu\n",
+          static_cast<long long>(beforeObjects_), static_cast<long long>(objects),
+          static_cast<unsigned long long>(beforeBytes_), static_cast<unsigned long long>(bytes));
+      // No unowned dynamic object may outlive its type table. Do not silently
+      // restore the dispatcher or unload code while a leaked object still needs it.
+      std::abort();
+    }
+    setRuntimeTypes(previous_);
+  }
+ private:
+  const ThesisModuleTypes *previous_ = nullptr;
+  int64_t beforeObjects_ = 0;
+  uint64_t beforeBytes_ = 0;
+};
 
 /// 把宿主进程里的运行时函数按名字注册进 JIT。
 ///
@@ -104,6 +105,9 @@ llvm::orc::SymbolMap runtimeSymbols(llvm::orc::ExecutionSession &es,
 
   // C 标准库:程序用它打印。宿主自己也是静态 CRT,所以这就是那份实现。
   add("printf", reinterpret_cast<void *>(&std::printf));
+  add("memcpy", reinterpret_cast<void *>(&std::memcpy));
+  add("memmove", reinterpret_cast<void *>(&std::memmove));
+  add("memset", reinterpret_cast<void *>(&std::memset));
 
   // thesis 运行时(runtime/collections.cpp)。
   add("thesis_concat", reinterpret_cast<void *>(&thesis_concat));
@@ -116,10 +120,22 @@ llvm::orc::SymbolMap runtimeSymbols(llvm::orc::ExecutionSession &es,
   add("thesis_text_contains", reinterpret_cast<void *>(&thesis_text_contains));
   add("thesis_text_from_int", reinterpret_cast<void *>(&thesis_text_from_int));
   add("thesis_text_int", reinterpret_cast<void *>(&thesis_text_int));
-  add("thesis_list_new", reinterpret_cast<void *>(&thesis_list_new));
-  add("thesis_list_retain", reinterpret_cast<void *>(&thesis_list_retain));
-  add("thesis_env_new", reinterpret_cast<void *>(&thesis_env_new));
-  add("thesis_list_release", reinterpret_cast<void *>(&thesis_list_release));
+  add("thesis_alloc", reinterpret_cast<void *>(&thesis_alloc));
+  add("thesis_is_unique", reinterpret_cast<void *>(&thesis_is_unique));
+  add("thesis_drain", reinterpret_cast<void *>(&thesis_drain));
+  add("thesis_live_objects", reinterpret_cast<void *>(&thesis_live_objects));
+  add("thesis_live_bytes", reinterpret_cast<void *>(&thesis_live_bytes));
+  add("thesis_builtin_type_info", reinterpret_cast<void *>(&thesis_builtin_type_info));
+  add("thesis_list_alloc", reinterpret_cast<void *>(&thesis_list_alloc));
+  add("thesis_empty_list", reinterpret_cast<void *>(&thesis_empty_list));
+  add("thesis_text_data", reinterpret_cast<void *>(&thesis_text_data));
+  add("thesis_text_byte_length", reinterpret_cast<void *>(&thesis_text_byte_length));
+  add("thesis_text_from_utf8", reinterpret_cast<void *>(&thesis_text_from_utf8));
+  add("thesis_env_get", reinterpret_cast<void *>(&thesis_env_get));
+  add("thesis_path_join", reinterpret_cast<void *>(&thesis_path_join));
+  add("thesis_path_name", reinterpret_cast<void *>(&thesis_path_name));
+  // thesis_type_info is defined by IR for AOT. Native runtime calls in this host
+  // resolve through runtime_types_host.cpp; never absolute-register its name.
   add("thesis_collection_new", reinterpret_cast<void *>(&thesis_collection_new));
   add("thesis_collection_size", reinterpret_cast<void *>(&thesis_collection_size));
   add("thesis_collection_write", reinterpret_cast<void *>(&thesis_collection_write));
@@ -139,6 +155,8 @@ llvm::orc::SymbolMap runtimeSymbols(llvm::orc::ExecutionSession &es,
   add("thesis_format_int", reinterpret_cast<void *>(&thesis_format_int));
   add("thesis_format_collection", reinterpret_cast<void *>(&thesis_format_collection));
   add("thesis_test_open", reinterpret_cast<void *>(&thesis_test_open));
+  add("thesis_test_open_leak", reinterpret_cast<void *>(&thesis_test_open_leak));
+  add("thesis_test_leaks", reinterpret_cast<void *>(&thesis_test_leaks));
   add("thesis_test_record", reinterpret_cast<void *>(&thesis_test_record));
   add("thesis_test_close", reinterpret_cast<void *>(&thesis_test_close));
 
@@ -149,6 +167,7 @@ llvm::orc::SymbolMap runtimeSymbols(llvm::orc::ExecutionSession &es,
 
 struct JitSession::Impl {
   std::unique_ptr<llvm::orc::LLJIT> jit;
+  bool hasModule = false;
 
   Impl() = default;
 };
@@ -157,9 +176,26 @@ JitSession::JitSession() : impl_(std::make_unique<Impl>()) {}
 
 JitSession::~JitSession() = default;
 
-int JitSession::runModule(std::unique_ptr<llvm::LLVMContext> ctx,
-                          std::unique_ptr<llvm::Module> module) {
+int JitSession::runModule(std::unique_ptr<llvm::LLVMContext> contextArgument,
+                          std::unique_ptr<llvm::Module> moduleArgument) {
+  // Own the pair before any throwing validation. Module must be destroyed before
+  // its context even when an old or malformed ABI is rejected before ORC takes it.
+  struct OwnedUnit {
+    std::unique_ptr<llvm::LLVMContext> context;
+    std::unique_ptr<llvm::Module> module;
+  } unit{std::move(contextArgument), std::move(moduleArgument)};
+  auto &ctx = unit.context;
+  auto &module = unit.module;
   ensureTargetsInitialized();
+  lastError_.clear();
+  if (!ctx || !module) {
+    lastError_ = "没有可执行模块或LLVM上下文";
+    throw ThesisError("JIT 入口无效：" + lastError_);
+  }
+  if (impl_->hasModule) {
+    lastError_ = "一个 JitSession 只支持一个闭合程序模块";
+    throw ThesisError(lastError_);
+  }
 
   // 和 emitObjectFile 一样,校验放在优化之前:非法 IR 进优化管线是未定义行为。
   {
@@ -170,6 +206,22 @@ int JitSession::runModule(std::unique_ptr<llvm::LLVMContext> ctx,
       lastError_ = "生成的 IR 没通过校验:\n" + err;
       throw ThesisError("后端 bug:" + lastError_ + "\n\n--- 生成的 IR ---\n" + moduleToIR(*module));
     }
+  }
+
+  const auto *getterDecl = module->getFunction("__thesis_module_types");
+  const auto *providerDecl = module->getFunction("thesis_type_info");
+  const auto *mainDecl = module->getFunction("main");
+  if (!getterDecl || getterDecl->isDeclaration() || getterDecl->arg_size() != 0 ||
+      getterDecl->isVarArg() || !getterDecl->getReturnType()->isPointerTy() ||
+      getterDecl->getCallingConv() != llvm::CallingConv::C ||
+      !providerDecl || providerDecl->isDeclaration() || providerDecl->arg_size() != 1 ||
+      providerDecl->isVarArg() || !providerDecl->getReturnType()->isPointerTy() ||
+      !providerDecl->getFunctionType()->getParamType(0)->isIntegerTy(32) ||
+      !mainDecl || mainDecl->isDeclaration() || mainDecl->arg_size() != 0 ||
+      mainDecl->isVarArg() || !mainDecl->getReturnType()->isIntegerTy(32) ||
+      mainDecl->getCallingConv() != llvm::CallingConv::C) {
+    lastError_ = "模块缺少兼容的内存ABI getter/provider或int main()入口；请重新编译旧bitcode";
+    throw ThesisError("JIT 内存ABI无效：" + lastError_);
   }
 
   if (!impl_->jit) {
@@ -200,6 +252,22 @@ int JitSession::runModule(std::unique_ptr<llvm::LLVMContext> ctx,
     throw ThesisError("JIT 编译失败:\n" + lastError_);
   }
 
+  impl_->hasModule = true;
+  auto getterSymbol = impl_->jit->lookup("__thesis_module_types");
+  if (!getterSymbol) {
+    lastError_ = takeMessage(getterSymbol.takeError());
+    throw ThesisError("JIT 里找不到内存类型表：" + lastError_);
+  }
+  const auto getter = reinterpret_cast<ModuleTypesFn>(getterSymbol->getValue());
+  const auto *types = getter ? getter() : nullptr;
+  if (!types || types->abi_version != THESIS_MEMORY_ABI_VERSION ||
+      types->first_dynamic != THESIS_FIRST_DYNAMIC_HEAP || types->reserved != 0 ||
+      types->count > std::numeric_limits<uint32_t>::max() - THESIS_FIRST_DYNAMIC_HEAP ||
+      (types->count != 0 && !types->entries)) {
+    lastError_ = "类型表版本、动态索引范围或布局不兼容";
+    throw ThesisError("JIT 内存ABI无效：" + lastError_);
+  }
+  RuntimeTypeDomain domain(types);
   auto sym = impl_->jit->lookup("main");
   if (!sym) {
     lastError_ = takeMessage(sym.takeError());

@@ -401,12 +401,12 @@ void emit_command_prints_ir_without_needing_llvm() {
   g_case = "emit_command_prints_ir_without_needing_llvm";
   Run r = run({"emit", "../examples/greet.ths"});
   if (r.code != 0) report("退出码 " + std::to_string(r.code) + ",stderr: " + r.stderrText);
-  // 用户函数是 internal:唯一的外部符号是 C 的 `main`,否则优化器不敢内联、
-  // 也删不掉没人调用的函数。
-  if (!contains(r.stdoutText, "define internal ptr @greet")) report("stdout:\n" + r.stdoutText);
+  // 用户函数仍internal，私有f__名字空间与公开C入口/只读类型provider隔离。
+  if (!contains(r.stdoutText, "define internal ptr @f__greet")) report("stdout:\n" + r.stdoutText);
   if (!contains(r.stdoutText, "define i32 @main()")) report("stdout:\n" + r.stdoutText);
-  // 字符串常量要走 C 字符串形式
-  if (!contains(r.stdoutText, "@.str.0")) report("stdout 缺少 @.str.0:\n" + r.stdoutText);
+  // 语言Text常量携带8字节0永久头和字节长度，不与raw CString池混用。
+  if (!contains(r.stdoutText, "@.text.0") || !contains(r.stdoutText, "i32 0, i32 1, i64 7"))
+    report("stdout 缺少canonical永久Text布局:\n" + r.stdoutText);
 }
 
 void integers_beyond_32_bits_print_exactly() {
@@ -541,7 +541,7 @@ void package_manifest_resolves_local_graph() {
   Run r = run({"emit", "fixtures/packages/app"});
   if (r.code != 0) report("退出码 " + std::to_string(r.code) + ",stderr: " + r.stderrText);
   if (!contains(r.stdoutText, "define internal i64 @thesis_main")) report("stdout:\n" + r.stdoutText);
-  if (!contains(r.stdoutText, "define internal i64 @shared_value")) report("缺少传递依赖:\n" + r.stdoutText);
+  if (!contains(r.stdoutText, "define internal i64 @f__shared_value")) report("缺少传递依赖:\n" + r.stdoutText);
 
   Run cycle = run({"emit", "fixtures/packages/cycle-a"});
   if (cycle.code == 0 || !contains(cycle.stderrText, "包依赖循环")) report("循环依赖未诊断:\n" + cycle.stderrText);

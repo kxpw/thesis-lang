@@ -1,0 +1,228 @@
+#include "memory.h"
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0601
+#endif
+#include <windows.h>
+#include <psapi.h>
+#elif defined(__linux__)
+#include <unistd.h>
+#endif
+
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <limits>
+#include <vector>
+
+extern const ThesisHeapTypeInfo thesis_text_heap_type;
+extern const ThesisHeapTypeInfo thesis_collection_heap_type;
+
+namespace {
+[[noreturn]] void fail(const char *message) noexcept {
+  std::fprintf(stderr, "thesis memory error: %s\n", message);
+  std::abort();
+}
+
+struct MemoryState {
+  int64_t live_objects = 0;
+  uint64_t live_bytes = 0;
+  uint64_t total_allocations = 0;
+  bool draining = false;
+  std::vector<void *> queue;
+  bool profile_checked = false;
+  bool profiling = false;
+  std::ofstream profile;
+};
+thread_local MemoryState state;
+
+ThesisHeader *header(void *payload) noexcept {
+  return reinterpret_cast<ThesisHeader *>(static_cast<char *>(payload) - sizeof(ThesisHeader));
+}
+const ThesisHeader *header(const void *payload) noexcept {
+  return reinterpret_cast<const ThesisHeader *>(static_cast<const char *>(payload) - sizeof(ThesisHeader));
+}
+
+const ThesisHeapTypeInfo &type(uint32_t id) noexcept {
+  const auto *info = thesis_type_info(id);
+  if (!info || (!info->fixed_size && !info->size) || (info->fixed_size && info->size))
+    fail("invalid heap type descriptor");
+  return *info;
+}
+
+int64_t rssBytes() noexcept {
+#ifdef _WIN32
+  PROCESS_MEMORY_COUNTERS counters{};
+  if (!K32GetProcessMemoryInfo(GetCurrentProcess(), &counters, sizeof(counters))) return -1;
+  const auto bytes = static_cast<uint64_t>(counters.WorkingSetSize);
+  return bytes <= static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) ?
+      static_cast<int64_t>(bytes) : -1;
+#elif defined(__linux__)
+  try {
+    std::ifstream input("/proc/self/statm");
+    uint64_t virtualPages = 0, residentPages = 0;
+    const long page = sysconf(_SC_PAGESIZE);
+    if (!(input >> virtualPages >> residentPages) || page <= 0 ||
+        residentPages > static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) / static_cast<uint64_t>(page))
+      return -1;
+    return static_cast<int64_t>(residentPages * static_cast<uint64_t>(page));
+  } catch (...) { return -1; }
+#else
+  // A negative CSV value explicitly means current RSS is unsupported, not zero RSS.
+  return -1;
+#endif
+}
+
+void initializeProfile() noexcept {
+  if (state.profile_checked) return;
+  state.profile_checked = true;
+#ifdef _WIN32
+  const wchar_t *path = _wgetenv(L"THESIS_MEMORY_PROFILE");
+#else
+  const char *path = std::getenv("THESIS_MEMORY_PROFILE");
+#endif
+  if (!path || !*path) return;
+  try {
+#ifdef _WIN32
+    state.profile.open(std::filesystem::path(path), std::ios::binary | std::ios::trunc);
+#else
+    state.profile.open(std::filesystem::u8path(path), std::ios::binary | std::ios::trunc);
+#endif
+    if (!state.profile) fail("cannot open THESIS_MEMORY_PROFILE UTF-8 path");
+    state.profile << "total_allocations,live_objects,live_bytes,rss_bytes\n";
+    state.profile.flush();
+    if (!state.profile) fail("cannot write memory profile header");
+    state.profiling = true;
+  } catch (...) { fail("cannot initialize memory profile"); }
+}
+
+void sampleProfile() noexcept {
+  if (!state.profiling || state.total_allocations % 10000 != 0) return;
+  try {
+    state.profile << state.total_allocations << ',' << state.live_objects << ','
+                  << state.live_bytes << ',' << rssBytes() << '\n';
+    state.profile.flush();
+    if (!state.profile) fail("cannot write memory profile sample");
+  } catch (...) { fail("cannot sample memory profile"); }
+}
+
+void releaseChild(void *child, void *) { thesis_release(child); }
+void visitIterator(const void *payload, ThesisVisitFn visitor, void *context) {
+  visitor(static_cast<const ThesisIteratorPayload *>(payload)->snapshot, context);
+}
+const ThesisHeapTypeInfo iteratorType{sizeof(ThesisIteratorPayload), nullptr, visitIterator, nullptr};
+const ThesisHeapTypeInfo emptyListType{sizeof(ThesisListPayload), nullptr, nullptr, nullptr};
+struct EmptyList {
+  ThesisHeader header;
+  ThesisListPayload payload;
+};
+static_assert(offsetof(EmptyList, payload) == sizeof(ThesisHeader), "empty List header offset");
+const EmptyList emptyList{{0, THESIS_HEAP_EMPTY_LIST}, {0, 0}};
+}
+
+extern "C" const ThesisHeapTypeInfo *thesis_builtin_type_info(uint32_t id) noexcept {
+  switch (id) {
+    case THESIS_HEAP_TEXT: return &thesis_text_heap_type;
+    case THESIS_HEAP_COLLECTION: return &thesis_collection_heap_type;
+    case THESIS_HEAP_ITERATOR: return &iteratorType;
+    case THESIS_HEAP_EMPTY_LIST: return &emptyListType;
+    default: return nullptr;
+  }
+}
+
+extern "C" void *thesis_alloc(uint32_t heap_type, uint64_t payload_bytes) noexcept {
+  initializeProfile();
+  const auto &info = type(heap_type);
+  if (heap_type == THESIS_HEAP_EMPTY_LIST) fail("permanent empty List cannot be allocated");
+  if (!payload_bytes || payload_bytes > std::numeric_limits<size_t>::max() - sizeof(ThesisHeader) ||
+      (info.fixed_size && payload_bytes != info.fixed_size)) fail("invalid managed allocation size");
+  const uint64_t bytes = payload_bytes + sizeof(ThesisHeader);
+  if (state.live_objects == std::numeric_limits<int64_t>::max() ||
+      state.live_bytes > std::numeric_limits<uint64_t>::max() - bytes ||
+      state.total_allocations == std::numeric_limits<uint64_t>::max()) fail("memory statistics overflow");
+  auto *storage = static_cast<ThesisHeader *>(std::malloc(static_cast<size_t>(bytes)));
+  if (!storage) fail("out of memory");
+  storage->refs = 1;
+  storage->type_index = heap_type;
+  ++state.live_objects;
+  state.live_bytes += bytes;
+  ++state.total_allocations;
+  sampleProfile();
+  return storage + 1;
+}
+
+extern "C" void *thesis_retain(void *payload) noexcept {
+  if (!payload) return nullptr;
+  auto *h = header(payload);
+  if (h->refs < 0) fail("shared reference counts are not supported");
+  if (h->refs == 0) return payload;
+  if (h->refs == std::numeric_limits<int32_t>::max()) h->refs = 0;
+  else ++h->refs;
+  return payload;
+}
+
+extern "C" int64_t thesis_is_unique(const void *payload) noexcept {
+  if (!payload) return 0;
+  const auto *h = header(payload);
+  if (h->refs < 0) fail("shared reference counts are not supported");
+  return h->refs == 1;
+}
+
+extern "C" void thesis_release(void *payload) noexcept {
+  if (!payload) return;
+  auto *h = header(payload);
+  if (h->refs < 0) fail("shared reference counts are not supported");
+  if (h->refs == 0) return;
+  if (--h->refs != 0) return;
+  try { state.queue.push_back(payload); }
+  catch (...) { fail("cannot grow release work queue"); }
+  if (!state.draining) thesis_drain();
+}
+
+extern "C" void thesis_drain() noexcept {
+  if (state.draining) return;
+  state.draining = true;
+  while (!state.queue.empty()) {
+    void *payload = state.queue.back();
+    state.queue.pop_back();
+    auto *h = header(payload);
+    const auto &info = type(h->type_index);
+    const uint64_t payload_bytes = info.fixed_size ? info.fixed_size : info.size(payload);
+    if (!payload_bytes || payload_bytes > std::numeric_limits<uint64_t>::max() - sizeof(ThesisHeader))
+      fail("invalid payload size during release");
+    const uint64_t bytes = payload_bytes + sizeof(ThesisHeader);
+    if (info.visit) info.visit(payload, releaseChild, nullptr);
+    if (info.drop) info.drop(payload);
+    std::free(h);
+    if (state.live_objects <= 0 || state.live_bytes < bytes) fail("unbalanced memory statistics");
+    --state.live_objects;
+    state.live_bytes -= bytes;
+  }
+  state.draining = false;
+}
+
+extern "C" int64_t thesis_live_objects() noexcept { return state.live_objects; }
+extern "C" uint64_t thesis_live_bytes() noexcept { return state.live_bytes; }
+
+extern "C" void *thesis_empty_list() noexcept {
+  return const_cast<ThesisListPayload *>(&emptyList.payload);
+}
+
+extern "C" void *thesis_list_alloc(uint32_t heap_type, int64_t capacity, int64_t stride) noexcept {
+  if (capacity < 0 || stride <= 0) fail("invalid List capacity or element size");
+  if (capacity == 0) return thesis_empty_list();
+  if (heap_type < THESIS_FIRST_DYNAMIC_HEAP) fail("nonempty List requires a dynamic heap type");
+  const auto count = static_cast<uint64_t>(capacity);
+  const auto size = static_cast<uint64_t>(stride);
+  if (count > (std::numeric_limits<uint64_t>::max() - sizeof(ThesisListPayload)) / size)
+    fail("List allocation size overflow");
+  auto *payload = static_cast<ThesisListPayload *>(thesis_alloc(heap_type, sizeof(ThesisListPayload) + count * size));
+  payload->count = 0;
+  payload->capacity = capacity;
+  return payload;
+}

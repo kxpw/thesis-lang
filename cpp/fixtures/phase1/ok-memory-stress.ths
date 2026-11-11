@@ -1,0 +1,36 @@
+enum MemoryError
+  Bad(message: Text)
+
+enum MemoryRecord
+  Data(word: Text, items: List<Text>, optional: Option<List<Text>>, status: Result<Option<List<Text>>, MemoryError>, callback: Fn<Int> -> Int)
+
+fn memory_use(value: MemoryRecord) -> Int
+  intent "只借用记录并调用其中的闭包，调用后不保留任一字段。"
+  example memory_use(MemoryRecord.Data("seed", ["seed"], Some(["seed"]), Ok(Some(["seed"])), |n: Int| → n)) => 1
+  otherwise → match value
+    MemoryRecord.Data(_, _, _, _, callback) → callback(1) - callback(0)
+
+fn memory_result(i: Int, optional: Option<List<Text>>, word: Text) -> Result<Option<List<Text>>, MemoryError>
+  intent "交替返回借用输入的成功聚合或具名错误，向调用者移交独立拥有的一份。"
+  example memory_result(0, Some(["seed"]), "seed") => Ok(Some(["seed"]))
+  example memory_result(1, Some(["seed"]), "seed") => Err(MemoryError.Bad("seed"))
+  when i % 2 == 0 → Ok(optional)
+  otherwise → Err(MemoryError.Bad(word))
+
+fn memory_stress(n: Int) -> Int
+  intent "每轮创建文本、列表、Option、Result、记录和闭包，作用域结束时释放所有拥有边。"
+  example memory_stress(0) => 0
+  example memory_stress(3) => 3
+  example memory_stress(1000000) => 1000000
+  let total = 0
+  let i = 0
+  while i < n
+    let word = text_from_int(i) + "!"
+    let items = [word, text_from_int(i + 1)]
+    let optional: Option<List<Text>> = Some(items)
+    let status = memory_result(i, optional, word)
+    let callback = |value: Int| → text_len(word) + len(items) + value
+    let record = MemoryRecord.Data(word, items, optional, status, callback)
+    total = total + memory_use(record)
+    i = i + 1
+  otherwise → total

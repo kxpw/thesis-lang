@@ -42,4 +42,4 @@ fn divide(n: Int) -> Result<Int, DivideError>
 
 编译器与测试产物通过独立的二进制文件交换状态和显示值：头部声明版本与用例数，每条记录有连续编号、状态和两份显示值的字节长度，最后必须有完整的结束记录。父进程严格检查数量、长度、编号、结束记录与 EOF；不会按 stdout 的行、Tab 或字符串相等猜测结果。该协议属于内部实现，公共机器接口的稳定化归路线图 3.1。
 
-可运行示例见 [typed_examples.ths](../../examples/typed_examples.ths)。通用内存释放与 leak-check 在工作包 1.4 完成。
+可运行示例见 [typed_examples.ths](../../examples/typed_examples.ths)。使用 `thesis test --leak-check 文件或目录` 在每例比较和显示完成后清理 actual、expected、实参及其它临时，再核对对象数与请求字节数回到本例开始的基线；值比较失败的例子也会清理。内存不平衡使测试失败并显示两项 before/after。检查模式使用内部协议v2，每个R必须紧跟同编号L，缺失或模式错误均拒绝；普通模式仍使用v1。当前共享可变集合可形成的真实RC环仍归1.8值语义处理，检查器不会强制清空对象伪造基线恢复。

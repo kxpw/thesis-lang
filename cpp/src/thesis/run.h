@@ -55,7 +55,8 @@ void discardBuild(const std::string &exePath, int64_t exitCode);
 
 /// 运行带类型的测试驱动。比较结果从独立二进制文件读取,stdout/stderr 保留为输出。
 /// `examples` 必须引用原始 AST,发射器使用推断后的具体类型；不得按输出文本判等。
-ExampleRun runExamples(Compiled &compiled, const std::vector<ExampleSpec> &examples);
+ExampleRun runExamples(Compiled &compiled, const std::vector<ExampleSpec> &examples,
+                       bool leakCheck = false);
 
 /// 先探一次工具链:没装 clang 是**环境问题**,不是这份程序的例子错了。
 /// 命令入口在动手之前调这个,失败就直接整体退出。

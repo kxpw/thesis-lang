@@ -250,6 +250,48 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
       Ty body = implInfer(impl, e.childAt(0), inner, bodyExpected);
       // 捕获 = 体里用到的、外层有而参数里没有的名字(以及不是函数名)。
       // 发射时要按这份清单建环境结构体,所以现在就得算出来。
+      std::set<std::string> used;
+      std::set<std::string> parameters;
+      for (const auto &parameter : e.closureParams) parameters.insert(parameter.name);
+      std::function<void(const Expr &, const std::set<std::string> &)> freeNames;
+      freeNames = [&](const Expr &node, const std::set<std::string> &bound) {
+        if (node.kind == ExprKind::Ident || node.kind == ExprKind::Assign) {
+          if (!bound.count(node.text)) used.insert(node.text);
+        }
+        if (node.kind == ExprKind::Closure) {
+          // Nested closures were already inferred. Propagate their true free
+          // names, not their parameters or locally bound names.
+          for (const auto &name : node.captures) if (!bound.count(name)) used.insert(name);
+          return;
+        }
+        if (node.kind == ExprKind::Field) return;  // resolved enum/trait path; value fields are Proj
+        if (node.kind == ExprKind::Match) {
+          freeNames(node.childAt(0), bound);
+          for (size_t i = 0; i < node.matchArms.size(); ++i) {
+            auto branchBound = bound;
+            for (const auto &name : node.matchArms[i].binders) if (name != "_") branchBound.insert(name);
+            freeNames(node.childAt(i + 1), branchBound);
+          }
+          return;
+        }
+        if (node.kind == ExprKind::Block) {
+          auto local = bound;
+          for (const auto &child : node.children) {
+            freeNames(child, local);
+            if (child.kind == ExprKind::Bind) local.insert(child.text);
+          }
+          return;
+        }
+        if (node.kind == ExprKind::For) {
+          auto bodyBound = bound;
+          bodyBound.insert(node.text);
+          for (const auto &child : node.children)
+            freeNames(child, &child == &node.loopBody() ? bodyBound : bound);
+          return;
+        }
+        for (const auto &child : node.children) freeNames(child, bound);
+      };
+      freeNames(e.childAt(0), parameters);
       std::vector<std::string> caps;
       e.captureTypes.clear();
       for (const auto &kv : inner) {
@@ -260,7 +302,7 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
             break;
           }
         }
-        if (!isParam && scope.count(kv.first)) {
+        if (!isParam && scope.count(kv.first) && used.count(kv.first)) {
           caps.push_back(kv.first);
           e.captureTypes.push_back(kv.second);
         }

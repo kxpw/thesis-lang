@@ -19,7 +19,7 @@ llvm::Module
 cd F:\thesis-lang\cpp
 
 build.cmd                              # 库 + thesis + 全部测试
-ctest --test-dir build                 # 10 个 CTest 测试目标
+ctest --test-dir build                 # 12 个 CTest 测试目标
 ./build/bin/thesis.exe test ../examples/   # 126 个例子通过
 ./build/bin/thesis.exe run  ../examples/main.ths
 ./build/bin/thesis.exe emit ../examples/greet.ths   # 打印 IR（不需要 LLVM）
@@ -68,7 +68,7 @@ $env:THESIS_LLVM_BIN = "$env\LLVM_ROOT\bin"
 
 ```
 cpp/
-├── CMakeLists.txt     thesis_lib + thesis + 10 个测试目标；LLVM 组件清单；占位 target
+├── CMakeLists.txt     thesis_lib + thesis + 12 个测试目标；LLVM 组件清单；占位 target
 ├── build.cmd          vcvars64 → cmake -G Ninja → ninja
 ├── fixtures/          28 个样本：合法的、编译错的
 ├── src/
@@ -115,6 +115,8 @@ cpp/
     ├── formatter.cpp  7300 项 formatter 检查（26 个文件语料）
     ├── collections_runtime.cpp / value_collections_runtime.cpp   集合、计数与结构显示
     ├── typed_examples.cpp    期望类型/常量、具名显示、输出隔离、长度协议及错误路径
+    ├── memory.cpp / memory_jit.cpp    逐例leak、百万轮RSS、ABI与执行域15例
+    ├── memory_runtime.cpp / runtime_type_resolver.cpp    深链、头/队列/字节与native表
     └── diagnostics.golden.json
 ```
 
@@ -133,11 +135,15 @@ v0 的类型集合很小，所以 IR 里全是标量。v0.1 破了这条：`Resu
 | `Unit` | `void` | 没有值，不参与调用约定 |
 | `Int` | `i64` | 字面量超出范围是编译错误，运算用 wrapping |
 | `Bool` | `i1` | |
-| `Text` | `ptr` | 指向 NUL 结尾的 C 字符串 |
+| `Text` | `ptr` | canonical payload为长度+bytes，前8字节统一头；C串边界显式text_data |
+| `List<T>` | `ptr` | payload为初始化count、capacity、连续T，按只读heap表visit释放 |
+| 集合 / `Iterator<T>` | `ptr` | 集合为native payload；Iterator持有snapshot List与cursor，均使用统一RC |
 | 枚举（含不带字段的变体） | `{ i64 编号, 负载 }` | 负载是「该枚举最宽那一支」的字段类型，没字段时填零 |
 | 带字段的变体 `E.V(f…)` | 同一个 `{ i64, 负载 }` | 编号 + 字段 |
 | `Result<A, B>` | `{ i8 tag, 成功值, 失败值 }`：两支各有自己带类型的位置 | `tag` 1 = Ok，0 = Err；`B` 必须是 enum |
-| `Fn<A, B> -> R`（闭包） | `{ ptr 函数指针, ptr 环境指针 }` | 环境是擦成 `ptr` 的结构体，见下 |
+| `Fn<A, B> -> R`（闭包） | `{ ptr 函数指针, ptr 环境指针 }` | env有统一heap头，类型按实际capture布局，空capture为null |
+
+**1.4内存实现**：值描述符与heap描述符分离，显式TempId/ScopeFrame覆盖所有临时、参数借用和拥有返回；只读类型表与迭代drain负责释放，`test --leak-check`逐例检查对象/字节基线。详见[ABI契约](../specs/runtime-abi-1.4.md)。本节后面保留的v0.x代码段用于解释实现沿革，旧内存分配/表示细节以当前契约为准。
 
 ### 枚举只有一个布局——这是必须的，不是偷懒
 

@@ -7,12 +7,16 @@ extern "C" {
 // sink is an opaque runtime-owned string builder. All formatting borrows values.
 void thesis_format_raw(void *sink, const char *text) noexcept;
 void thesis_format_int(void *sink, int64_t value) noexcept;
-void thesis_format_text(void *sink, const char *text) noexcept;
+void thesis_format_text(void *sink, const void *text) noexcept;
 void thesis_format_collection(void *sink, void *handle) noexcept;
 // Native collection storage contains std::string bytes, not Thesis Text headers.
 void thesis_format_quoted_bytes(void *sink, const char *bytes, int64_t length) noexcept;
 
 void *thesis_test_open(const char *utf8Path, int64_t count) noexcept;
+void *thesis_test_open_leak(const char *utf8Path, int64_t count) noexcept;
+void thesis_test_leaks(void *writer, int64_t index,
+                       int64_t before_objects, int64_t after_objects,
+                       uint64_t before_bytes, uint64_t after_bytes) noexcept;
 void thesis_test_record(void *writer, int64_t index, int64_t passed,
                         const ThesisValueType *type, const void *actual,
                         const void *expected) noexcept;

@@ -14,20 +14,15 @@
 
 ## 内存生命周期（已知边界）
 
-运行时对集合句柄做引用计数：`thesis_collection_new` 造出计数为 1 的句柄，`thesis_collection_retain` / `thesis_collection_release` 加减这个计数，归零时先从 `registry` 摘掉再销毁。发射器在句柄进入 `let` 槽时接管 `_new` 给出的那一份计数，在 `let` 重赋值（retain 新值、release 旧值）和槽所在作用域退出时各减一；`registry` 因此是**临时表**而不是永久登记册。List 的缓冲区同样带 `refs|count|elemKind` 头（`thesis_list_new` / `thesis_list_retain` / `thesis_list_release`），`Text` 元素在最后一份释放时递归释放。**中途没有垃圾回收，也没有手动的销毁 API**——回收是编译器插入的，不是你能写出来的动作。
+工作包1.4统一了所有计数对象：canonical指针前8字节是 `i32 refs | u32 heap_type`，0为永久，本地计数通过同一组retain/release入口；归零后按只读heap表访问子对象，由迭代队列释放，不对长链递归调用析构。List值是单指针，负载为初始化个数、容量和连续元素，不再使用旧elemKind三态头。
 
-仍未覆盖的泄漏（引用计数还没扫到的路径，照旧只涨不还）：
+形参借用，返回值拥有；let/const、字段、元素、闭包capture拥有。临时Text、Option/Result/枚举的活动字段、闭包环境、Iterator状态及snapshot buffer都纳入typed所有权。自赋值先取得新owner再释放旧owner，get/next从父容器复制拥有引用后才可释放父源。**没有追踪式GC，也没有语言层手动销毁API**。
 
-- 临时（非 `let`）的 `Text`、装在返回的 `Result`/`Option`/枚举里的 `Text`；
-- 闭包环境本身（捕获清单那块 env 只分配不释放；闭包体只能是表达式、没有 `let`）和迭代器状态；
+`registry` 本包只保留非拥有的旧membership诊断，不再负责计数或free；物理删除及COW仍归1.8。`graph_connect(g, 1, 1)` 只保存顶点值，不构成句柄环；但现共享可变Map存入捕获该Map的闭包确实能形成RC环。默认短命进程可运行这类程序，`thesis test --leak-check`会明确报告不平衡，1.8值语义将排除此类环，本包没有引入环检测器或退出时强行清空来掩盖它。
 
-`graph_connect(g, 1, 1)` 的图自环只保存一个顶点值，不构成集合句柄之间的计数环。复合 Map/Set 的盒在插入时持有自己的字段引用，在替换、删除与容器销毁时按类型释放；已有聚合临时值、闭包环境等完整回收仍属于工作包 1.4。
+使用 `thesis test --leak-check 文件或目录` 逐例核对对象数与请求字节数回到基线，程序stdout/stderr仍独立显示。JIT目前限一个闭合执行域，managed对象与literal不能逃逸到域外；退出前必须drain并回基线，才能卸载类型胶水。
 
-判据与落地顺序见 [memory-design.md](../../memory-design.md) §0.5 与 §3.6；对 `thesis test` / `thesis run` 这类短命进程，剩下的量仍有界。
-
-长循环和长命进程必须特别关注尚未覆盖的释放路径。复合集合采用按类型持有和释放；递归存储当前受限，1.8 的值语义将进一步排除共享可变引用形成的环。
-
-如果你在写循环内反复构造集合的程序，并在意 RSS 上涨：优先怀疑上面那几条已知泄漏，也请顺手在 issue 里记一笔。
+[ABI/所有权契约](../../specs/runtime-abi-1.4.md)描述布局、类型表和执行域；[验收记录](../../specs/verifications/PHASE-1.4.md)记录原生检查器、深链、逐例leak与压力验证。
 
 ## 构造
 

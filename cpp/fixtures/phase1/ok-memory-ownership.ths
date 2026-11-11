@@ -1,0 +1,137 @@
+const __thesis_module_types = 3
+
+fn thesis_type_info(n: Int) -> Int
+  intent "用户函数与内部ABI符号使用不同LLVM名字空间。"
+  example thesis_type_info(4) => 5
+  otherwise → n + 1
+
+fn memory_internal_namespace() -> Int
+  intent "用户常量不改名或覆盖内部只读类型表getter。"
+  example memory_internal_namespace() => 8
+  otherwise → thesis_type_info(__thesis_module_types) + 4
+
+enum OwnerError
+  Missing
+  Detail(word: Text)
+
+enum OwnerRecord
+  Data(word: Text, items: List<Text>, optional: Option<List<Text>>, status: Result<Option<List<Text>>, OwnerError>, callback: Fn<Int> -> Int)
+
+fn memory_word_factory(word: Text) -> Fn<Int> -> Int
+  intent "返回的闭包拥有文本快照，不借用创建者的调用帧。"
+  otherwise → |n: Int| → text_len(word) + n
+
+fn memory_int_factory(base: Int) -> Fn<Int> -> Int
+  intent "相同Fn签名可有不同环境布局，整数捕获不当成文本指针释放。"
+  otherwise → |n: Int| → base + n
+
+fn memory_keep_word(word: Text) -> Text
+  intent "借用参数作为返回值时向调用者移交独立拥有的一份。"
+  example memory_keep_word("kept") => "kept"
+  otherwise → word
+
+fn memory_return_local() -> Text
+  intent "本地文本通过借用形参转发后仍然存活。"
+  example memory_return_local() => "4"
+  let word = text_from_int(4)
+  otherwise → memory_keep_word(word)
+
+fn memory_record_use(value: OwnerRecord) -> Int
+  intent "只借用记录中的回调，返回前不保留记录。"
+  example memory_record_use(OwnerRecord.Data("x", ["x"], Some(["x"]), Ok(Some(["x"])), |n: Int| → n)) => 0
+  otherwise → match value
+    OwnerRecord.Data(_, _, _, _, callback) → callback(0)
+
+fn memory_self_assignment() -> Int
+  intent "各类拥有值自赋值时先保留新值再释放旧值。"
+  example memory_self_assignment() => 9
+  let word = text_from_int(7)
+  word = word
+  let items = [word]
+  items = items
+  let optional = Some(items)
+  optional = optional
+  let status: Result<Option<List<Text>>, OwnerError> = Ok(optional)
+  status = status
+  let first = memory_int_factory(5)
+  first = first
+  let second = memory_word_factory(word)
+  let selected = first
+  selected = second
+  let record = OwnerRecord.Data(word, items, optional, status, selected)
+  record = record
+  let cursor = iter(items)
+  cursor = cursor
+  let item = next(cursor)
+  item = item
+  let remaining = collect(cursor)
+  otherwise → first(1) + second(1) + memory_record_use(record) + len(remaining)
+
+fn memory_get_temporary() -> Text
+  intent "列表临时源释放后，get返回的文本仍有独立拥有引用；未选中的fallback也释放。"
+  example memory_get_temporary() => "7"
+  otherwise → list_get([text_from_int(7)], 0, text_from_int(-1))
+
+fn memory_next_temporary() -> Option<Text>
+  intent "next从临时状态和缓冲中复制拥有值，销毁源后Some仍有效。"
+  example memory_next_temporary() => Some("8")
+  otherwise → next(iter([text_from_int(8)]))
+
+fn memory_box_copy() -> Text
+  intent "boxed map读出后移除原项，聚合副本里的文本仍存活。"
+  example memory_box_copy() => "5"
+  let values = map_new("key", Some(text_from_int(5)))
+  let selected = map_get(values, "key", None)
+  map_remove(values, "key")
+  otherwise → match selected
+    Option.None → "missing"
+    Option.Some(word) → word
+
+fn memory_for_source() -> Int
+  intent "临时for源存活到循环结束，每一轮局部闭包和文本单独清理。"
+  example memory_for_source() => 6
+  let total = 0
+  for word in [text_from_int(1), text_from_int(2), text_from_int(3)]
+    let decorated = word + "x"
+    let count = |offset: Int| → text_len(decorated) + offset
+    total = total + count(0)
+  otherwise → total
+
+fn memory_continue(n: Int) -> Int
+  intent "continue清掉本轮列表和闭包，但保留外层计数状态。"
+  example memory_continue(0) => 0
+  example memory_continue(4) => 4
+  let i = 0
+  let total = 0
+  while i < n
+    let items = [text_from_int(i)]
+    let count = |offset: Int| → len(items) + offset
+    total = total + count(0)
+    i = i + 1
+    continue
+  otherwise → total
+
+fn memory_break() -> Int
+  intent "break展开本轮拥有根，跳出时不泄漏文本、列表或闭包环境。"
+  example memory_break() => 3
+  let total = 0
+  while true
+    let items = [text_from_int(1)]
+    let count = |offset: Int| → len(items) + offset
+    total = count(2)
+    break
+  otherwise → total
+
+fn memory_unused_map_capture() -> Int
+  intent "不引用外层Map的闭包不能捕获它并制造假引用环。"
+  example memory_unused_map_capture() => 7
+  let mapping = map_new("f", |n: Int| → n)
+  map_put(mapping, "f", |n: Int| → n + 3)
+  let selected = map_get(mapping, "f", |n: Int| → n)
+  otherwise → selected(4)
+
+fn memory_argument_temporaries() -> Int
+  intent "临时文本参数、返回的临时闭包和实参各保活到对应调用结束。"
+  example memory_argument_temporaries() => 2
+  let callback = memory_word_factory(text_from_int(8))
+  otherwise → callback(1)

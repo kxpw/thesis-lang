@@ -57,7 +57,7 @@ namespace {
 /// `main` 这个名字是 C 的:一台机器只能有一个,而用户写 `fn main` 的意图是
 /// 「程序从这里开始」,不是「我要接管链接」。改名之后 `thesis run` 出来的 exe
 /// 行为和普通程序一致(退出码 0),用户 `fn main` 返回非 Unit 也不影响退出码。
-std::string llvmName(const std::string &name) { return name == "main" ? "thesis_main" : name; }
+std::string llvmName(const std::string &name) { return name == "main" ? "thesis_main" : "f__" + name; }
 
 }  // namespace
 
@@ -71,10 +71,9 @@ Emitter::Emitter(const Program &program, const Typed &typed, llvm::Module &modul
   i32_ = llvm::Type::getInt32Ty(ctx_);
   ptr_ = llvm::PointerType::getUnqual(ctx_);
   voidTy_ = llvm::Type::getVoidTy(ctx_);
-  // 列表对所有元素类型都是同一个 `{ i64, ptr }` —— 元素是同构的裸指针,
-  // 读写都经过 GEP 和具体元素类型。这样不同元素类型的列表能出现在同一个
-  // phi 里(`when c → [] otherwise → [1, 2]`)。
-  listTy_ = llvm::StructType::get(ctx_, {i64_, ptr_});
+  // 1.4：List值统一为canonical payload指针；count/capacity在负载头，
+  // 元素经data+16和具体类型GEP访问，heap表决定其拥有边。空List使用永久布局。
+  listTy_ = ptr_;
   // 闭包固定是 `{ ptr 代码, ptr 环境 }`。环境擦成 ptr:调用点只知道
   // 「这是个闭包」,不知道它捕获了什么,于是调用永远是三条指令。
   closureTy_ = llvm::StructType::get(ctx_, {ptr_, ptr_});
@@ -146,12 +145,9 @@ void Emitter::emitGlobalConsts() {
         if (a && b) return std::strcmp(a->c_str(), b->c_str()) == 0;
         return std::nullopt;
       }
-      case Ty::List: {
-        auto *a = llvm::dyn_cast_or_null<llvm::ConstantInt>(left->getAggregateElement(0u));
-        auto *b = llvm::dyn_cast_or_null<llvm::ConstantInt>(right->getAggregateElement(0u));
-        if (a && b && a->isZero() && b->isZero()) return true;
+      case Ty::List:
+        if (left == emptyListConstant() && right == emptyListConstant()) return true;
         return std::nullopt;
-      }
       case Ty::Option: {
         auto *a = llvm::dyn_cast_or_null<llvm::ConstantInt>(left->getAggregateElement(0u));
         auto *b = llvm::dyn_cast_or_null<llvm::ConstantInt>(right->getAggregateElement(0u));
@@ -292,8 +288,7 @@ void Emitter::emitGlobalConsts() {
       }
       case ExprKind::List: {
         if (e.children.empty()) {
-          return llvm::ConstantStruct::get(listTy_, {llvm::ConstantInt::get(i64_, 0),
-                                                    llvm::Constant::getNullValue(ptr_)});
+          return emptyListConstant();
         }
         throw ThesisError("顶层 const 非空列表尚不支持；请在函数内定义")
             .withCode(DiagCode::ArgTypeMismatch).withFile(program_.file).at(e.line, 1);
@@ -311,7 +306,7 @@ void Emitter::emitGlobalConsts() {
     if (t == voidTy_) continue;
     llvm::Constant *c = constant(d.co.value);
     auto *gv = new llvm::GlobalVariable(mod_, t, true, llvm::GlobalValue::InternalLinkage,
-                                        c, d.co.name);
+                                        c, "g__" + d.co.name);
     gv->setAlignment(mod_.getDataLayout().getABITypeAlign(t));
     globals_[d.co.name] = gv;
   }
@@ -321,7 +316,8 @@ void Emitter::emitGlobalConsts() {
 /* 入口                                                                */
 /* ==================================================================== */
 
-void Emitter::run(const std::vector<ExampleSpec> &examples, const std::string &testResultPath) {
+void Emitter::run(const std::vector<ExampleSpec> &examples, const std::string &testResultPath, bool leakCheck) {
+  leakCheck_ = leakCheck;
   emitRuntime();
   collectEnums();
   collectFunctions();
@@ -332,15 +328,16 @@ void Emitter::run(const std::vector<ExampleSpec> &examples, const std::string &t
   }
   if (!examples.empty()) emitTestDriver(examples, testResultPath);
   emitCFunctions();
+  emitModuleTypes();
 }
 
 }  // namespace emit_detail
 
 void emitProgram(const Program &program, const Typed &typed,
                  const std::vector<ExampleSpec> &examples, llvm::Module &module,
-                 const std::string &testResultPath) {
+                 const std::string &testResultPath, bool leakCheck) {
   emit_detail::Emitter emitter(program, typed, module);
-  emitter.run(examples, testResultPath);
+  emitter.run(examples, testResultPath, leakCheck);
 }
 
 }  // namespace thesis

@@ -3,6 +3,7 @@
 #pragma once
 
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -35,19 +36,33 @@ struct EnumLayout {
   bool building = false;
 };
 
-/// `Ok` / `Err` 的目标类型表:AST 节点 → 上下文给出的 `Result<A, B>`。
-///
-/// `Ok(3)` 自己推出来的是半成品 `Result<Int, Int>`,真正选表示要知道声明里的
-/// `B`。所以 `emitFn` 先扫一遍函数体,把签名上的 Result 记进这张表。
-/// 它**是函数体自己的状态**,必须随递归发射路径传下去 —— 放进成员变量会被
-/// 内层调用覆盖(症状是莫名其妙地「变体放不进值槽」)。
-using CtorIntended = std::map<const Expr *, Ty>;
+enum class Ownership { Trivial, Immortal, Borrowed, OwnedTemp };
+using TempId = size_t;
+struct EmitValue {
+  llvm::Value *ir = nullptr;
+  Ty type;
+  Ownership ownership = Ownership::Trivial;
+  TempId root = 0;
+  bool stable = false;
+};
+struct OwnedRoot {
+  llvm::AllocaInst *slot = nullptr;
+  llvm::AllocaInst *active = nullptr;
+  Ty type;
+  size_t frame = 0;
+};
+struct ScopeFrame {
+  std::vector<TempId> roots;
+  bool temporary = false;
+  bool releases = false;
+};
+struct EvalFrame { std::optional<EmitValue> result; };
 
 class Emitter {
  public:
   Emitter(const Program &program, const Typed &typed, llvm::Module &module);
 
-  void run(const std::vector<ExampleSpec> &examples, const std::string &testResultPath);
+  void run(const std::vector<ExampleSpec> &examples, const std::string &testResultPath, bool leakCheck);
 
  private:
   /* ---------- 模块级 ---------- */
@@ -101,6 +116,43 @@ class Emitter {
   /* ---------- 表达式 ---------- */
 
   llvm::Value *emitExpr(const Expr &e);
+  llvm::Value *emitExprRaw(const Expr &e);
+  EmitValue emitValue(const Expr &e);
+  EmitValue emitArgument(const Expr &e);
+  llvm::Value *emitCallRaw(const Expr &e);
+  bool needsRc(const Ty &type) const;
+  llvm::Value *ownedResult(llvm::Value *value, const Ty &type);
+  llvm::Value *borrowedResult(llvm::Value *value, const Ty &type, bool stable = false);
+  llvm::Value *immortalResult(llvm::Value *value, const Ty &type);
+  llvm::Value *publish(const EmitValue &value);
+  EmitValue trackOwned(llvm::Value *value, const Ty &type);
+  llvm::Value *take(const EmitValue &value);
+  llvm::Value *copyValue(llvm::Value *value, const Ty &type);
+  void dropValue(llvm::Value *value, const Ty &type);
+  size_t beginLifetime(bool temporary = false);
+  void endLifetime();
+  void unwindLifetimes(size_t from);
+  TempId registerRoot(llvm::AllocaInst *slot, const Ty &type, size_t frame);
+  TempId createJoinRoot(const Ty &type);
+  void storeRoot(TempId root, const EmitValue &value);
+  EmitValue loadRoot(TempId root);
+  void storeOwned(llvm::AllocaInst *slot, const Ty &type, const EmitValue &value);
+  void registerOwnedSlot(llvm::AllocaInst *slot, const Ty &type);
+  void cleanupRoots(const ScopeFrame &frame);
+  llvm::Value *prepareReturn(const EmitValue &value, const Ty &type);
+  void noteReleaseEffect();
+  llvm::Value *listCount(llvm::Value *list);
+  llvm::Value *listData(llvm::Value *list);
+  llvm::Value *listAt(llvm::Value *list, llvm::Type *element, llvm::Value *index);
+  void setListCount(llvm::Value *list, llvm::Value *count);
+  llvm::Constant *emptyListConstant();
+  llvm::Constant *rawStringConstant(const std::string &text);
+  llvm::Value *textData(llvm::Value *text);
+  llvm::Function *valueVisitFor(const Ty &type);
+  llvm::Function *rcVisitor(bool retain);
+  unsigned listHeapType(const Ty &element);
+  unsigned environmentHeapType(const std::vector<Ty> &captures);
+  void emitModuleTypes();
   llvm::Value *emitIdentValue(const Expr &e);
   llvm::Value *emitBinary(const Expr &e);
   llvm::Value *emitUnary(const Expr &e);
@@ -129,9 +181,7 @@ class Emitter {
 
   /* ---------- 辅助 ---------- */
 
-  /// 发一次函数体(形参之后的 prelude + 分支表),把结果写进 `retSlot`。
   /// 闭包 thunk 和普通函数共用它,区别只在参数怎么进作用域。
-  void emitBody(const FnDecl &fn, llvm::Function *fnLLVM, const CtorIntended &intended);
 
   /// 闭包 thunk —— 它是**另一个函数**,插入点会被搬走,回来靠 InsertPointGuard。
   llvm::Function *thunkFor(const Expr &closure);
@@ -151,30 +201,7 @@ class Emitter {
 
   llvm::Constant *stringConstant(const std::string &text);
   static bool isText(const Ty &t);
-  /// Value about to be stored somewhere that outlives it: make it an owned reference.
-  llvm::Value *ownText(llvm::Value *v, const Ty &ty);
-  /// R2: 把一个 `List` 值(结构体 `{len,data}`)存进活得更久的槽 —— 对它的缓冲区加一。
-  /// 空列表的 `data` 是 null,运行期会跳过,所以不用先判空。
-  llvm::Value *ownList(llvm::Value *v, const Ty &ty);
-  /// R3: 对一个 `List` 值的缓冲区减一。和 `ownList` 严格成对。
-  void releaseList(llvm::Value *v, const Ty &ty);
-  /// `thesis_list_new` 的 `elemKind` 参数:决定运行期递归释放元素时该调哪个函数。
-  /// 元素类型在发射期已知(同构列表),所以这是一个编译期常量,不需要运行期反射。
-  llvm::Value *listElemKind(const Ty &elem);
-  /// 把一个 `List` 值的缓冲区登记为当前函数的 owned 槽(r3 在作用域/循环退出时释放)。
-  void ownListSlot(llvm::AllocaInst *slot);
-  /// 集合句柄槽。和 `ownSlot` 的差别:句柄已经带着 refs == 1(刚 `*_new` 出来),
-  /// 而槽自己也要持一份 —— 所以登记时 retain 一次、退出时 release 一次。
-  void ownHandleSlot(llvm::AllocaInst *slot);
-  /// 按类型把 `v` 变成「存进槽之后仍然有效」的拥有值:Text 加一、List 的 data 加一、
-  /// 集合句柄加一,其余原样返回。
-  llvm::Value *ownValue(llvm::Value *v, const Ty &ty);
-  /// Register a `let` Text slot with the innermost scope; it starts null.
-  void ownSlot(llvm::AllocaInst *slot);
-  /// R3: release (and null) every owned slot in scopes `from..` of the current function.
-  void releaseScopes(size_t from);
   llvm::Function *runtimeFn(const std::string &name, llvm::FunctionType *type);
-  const CtorIntended &intended() const { return *intended_; }
 
   [[noreturn]] void bug(const std::string &what) const;
 
@@ -190,7 +217,7 @@ class Emitter {
   llvm::Type *i32_ = nullptr;
   llvm::Type *ptr_ = nullptr;
   llvm::Type *voidTy_ = nullptr;
-  llvm::StructType *listTy_ = nullptr;
+  llvm::Type *listTy_ = nullptr;
   llvm::StructType *closureTy_ = nullptr;
 
   std::map<std::string, EnumLayout> enums_;
@@ -209,6 +236,19 @@ class Emitter {
   std::map<std::string, llvm::Function *> valueRetains_;
   std::map<std::string, llvm::Function *> valueReleases_;
   std::map<std::string, llvm::Function *> valuePrinters_;
+  std::map<std::string, llvm::Function *> valueVisits_;
+  std::map<std::string, unsigned> heapTypeIds_;
+  std::vector<llvm::GlobalVariable *> heapTypes_;
+  llvm::Function *retainVisitor_ = nullptr;
+  llvm::Function *releaseVisitor_ = nullptr;
+  llvm::Constant *emptyList_ = nullptr;
+  std::map<std::string, llvm::Constant *> rawStringPool_;
+  std::map<TempId, OwnedRoot> roots_;
+  std::vector<ScopeFrame> lifetimeFrames_;
+  std::vector<EvalFrame> evalFrames_;
+  std::map<llvm::AllocaInst *, TempId> ownedSlots_;
+  TempId nextRoot_ = 1;
+  bool leakCheck_ = false;
 
   /* ---------- 当前函数的状态 ---------- */
 
@@ -226,26 +266,15 @@ class Emitter {
     std::set<std::string> writable;
   };
   std::vector<SavedScope> scopeStack_;
-  /// Owned Text slots of the current function, one list per open scope (function, loop bodies).
-  /// **集合句柄故意不在这里** —— 见 `ownedHandles_`。
-  std::vector<std::vector<llvm::AllocaInst *>> owned_;
-  /// 同上,装的是 `List` 值的槽。和 `owned_` 分开存是因为释放函数不同(列表要对
-  /// `data` 调 `thesis_list_release`,Text 直接对槽值调 `thesis_release`)。
-  std::vector<std::vector<llvm::AllocaInst *>> ownedLists_;
-  /// 集合句柄槽。句柄会逃逸(`Iter` 包的就是句柄),所以登记时额外 `thesis_collection_retain`,
-  /// 槽本身只持有一份 —— 这样从函数返回的句柄仍然有效。
-  std::vector<std::vector<llvm::AllocaInst *>> ownedHandles_;
-  /// `owned_` index of each enclosing loop body: what break/continue leave behind.
+  // Cleanup frame depths for continue and break.
   std::vector<size_t> loopOwned_;
+  std::vector<size_t> breakOwned_;
   std::vector<llvm::BasicBlock *> breakStack_;
   std::vector<llvm::BasicBlock *> continueStack_;
   std::vector<std::string> labelStack_;
   size_t labelCounter_ = 0;
   size_t closureCounter_ = 0;
   size_t stringCounter_ = 0;
-  const CtorIntended *intended_ = nullptr;
-  llvm::AllocaInst *resultSlot_ = nullptr;
-  llvm::Type *resultTy_ = nullptr;
   Ty returnType_;
 };
 

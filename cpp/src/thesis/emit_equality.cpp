@@ -104,8 +104,8 @@ llvm::Function *Emitter::equalityFor(const Ty &type) {
       break;
     }
     case Ty::List: {
-      auto *leftCount = out.CreateExtractValue(left, 0);
-      auto *rightCount = out.CreateExtractValue(right, 0);
+      auto *leftCount = out.CreateLoad(i64_, left);
+      auto *rightCount = out.CreateLoad(i64_, right);
       auto *loop = llvm::BasicBlock::Create(ctx_, "list.loop", function);
       auto *body = llvm::BasicBlock::Create(ctx_, "list.item", function);
       auto *next = llvm::BasicBlock::Create(ctx_, "list.next", function);
@@ -120,8 +120,8 @@ llvm::Function *Emitter::equalityFor(const Ty &type) {
         out.CreateBr(next);
       } else {
         llvm::Type *itemTy = llvmType(element);
-        auto *a = out.CreateGEP(itemTy, out.CreateExtractValue(left, 1), index);
-        auto *b = out.CreateGEP(itemTy, out.CreateExtractValue(right, 1), index);
+        auto *a = out.CreateGEP(itemTy, out.CreateGEP(i8_, left, llvm::ConstantInt::get(i64_, 16)), index);
+        auto *b = out.CreateGEP(itemTy, out.CreateGEP(i8_, right, llvm::ConstantInt::get(i64_, 16)), index);
         auto *same = compare(element, out.CreateLoad(itemTy, a), out.CreateLoad(itemTy, b));
         out.CreateCondBr(same, next, no);
       }

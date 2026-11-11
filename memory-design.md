@@ -1,5 +1,7 @@
 # thesis 内存模型：不要 GC
 
+> **实现状态（工作包1.4，2026-11-11）**：当前实现以 [runtime ABI/所有权契约](specs/runtime-abi-1.4.md) 与 [验收记录](specs/verifications/PHASE-1.4.md) 为准：8字节统一对象头、0永久、只读heap表、显式临时/借用/拥有、按活动字段visit和非递归释放队列；Text/List/闭包环境/Iterator状态均纳管，可用 `thesis test --leak-check` 逐例检查。本文是早期设计历史，下面旧布局、"只malloc"、"未提交"与阶段计数不描述当前代码。共享可变集合的别名与RC环仍是1.8待解决的语义，不能再从"没有语言引用"直接推出"没有别名/环"。
+
 > **后续**：这份文件的主结论（不要追踪式 GC、不要手动释放、用引用计数）不变。对象头的布局、「永久」的编码、
 > 值语义、环、以及多线程下怎么计数，已由 [concurrency-memory-design.md](concurrency-memory-design.md) 接着定下；
 > 两者的差别逐条列在那份文件的 §14，冲突时以那份为准。

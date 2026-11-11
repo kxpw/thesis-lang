@@ -239,13 +239,15 @@ void writeProgramOutput(std::ostream &out, const std::string &text) {
 #endif
 }
 int cmdTest(const std::vector<std::string> &targets, const Style &st, std::ostream &out,
-            ErrorFormat format) {
+            ErrorFormat format, bool leakCheck) {
   // 先确认工具链在。没装的话下面每条 example 都会「失败」,
   // 那是把人往错的方向带——真正的问题和这份程序无关。
   requireToolchain();
 
   size_t passed = 0;
   size_t failed = 0;
+  size_t memoryChecked = 0;
+  size_t memoryFailures = 0;
 
   for (const fs::path &file : filesFor(targets)) {
     Compiled compiled = load(file);
@@ -269,7 +271,7 @@ int cmdTest(const std::vector<std::string> &targets, const Style &st, std::ostre
 
     ExampleRun exec;
     try {
-      exec = runExamples(compiled, examples);
+      exec = runExamples(compiled, examples, leakCheck);
     } catch (ThesisError &e) {
       // 编译不过：整个文件算失败，但要说清楚是哪个阶段出的问题
       for (const ExampleCase &c : cases) {
@@ -292,7 +294,11 @@ int cmdTest(const std::vector<std::string> &targets, const Style &st, std::ostre
       }
 
       const auto &result = exec.results.at(i);
-      if (result.passed) {
+      if (result.leakChecked) {
+        ++memoryChecked;
+        if (!result.memoryBalanced()) ++memoryFailures;
+      }
+      if (result.passed && result.memoryBalanced()) {
         passed += 1;
         out << "    " << st.green("ok") << "    " << c.callText << " => " << result.expected << "\n";
       } else {
@@ -301,6 +307,12 @@ int cmdTest(const std::vector<std::string> &targets, const Style &st, std::ostre
         out << "          " << st.dim("intent") << " " << c.intent << "\n";
         out << "          " << st.dim("期望") << " " << result.expected << "\n";
         out << "          " << st.dim("实际") << " " << result.actual << "\n";
+        if (!result.memoryBalanced()) {
+          out << "          " << st.dim("内存对象") << " " << result.objectsBefore
+              << " → " << result.objectsAfter << "\n";
+          out << "          " << st.dim("内存字节") << " " << result.bytesBefore
+              << " → " << result.bytesAfter << "\n";
+        }
       }
     }
     if (!exec.stdoutText.empty()) {
@@ -317,6 +329,8 @@ int cmdTest(const std::vector<std::string> &targets, const Style &st, std::ostre
   }
 
   size_t total = passed + failed;
+  if (leakCheck)
+    out << "内存检查：" << memoryChecked << " 个例子，" << memoryFailures << " 个不平衡\n";
   if (failed == 0) {
     out << st.green(std::to_string(total) + " 个例子通过") << "\n";
     return 0;
@@ -470,9 +484,9 @@ int cmdFormat(const std::vector<std::string> &args, std::ostream &out) {
 
 /// 从 argv 里摘掉选项，返回剩下的位置参数。
 ///
-/// 只认 `--error-format=值` 这一种写法：给空格式再开一条解析路径，就要再管一遍
-/// 「空格后面跟的是不是又一个选项」这类边界，而这里只有一个选项。
-std::vector<std::string> stripFlags(const std::vector<std::string> &argv, ErrorFormat &format) {
+/// Error format takes an explicit value; leak-check is a test-only boolean flag.
+std::vector<std::string> stripFlags(const std::vector<std::string> &argv, ErrorFormat &format,
+                                     bool &leakCheck) {
   const std::string prefix = "--error-format=";
   std::vector<std::string> rest;
   for (const std::string &a : argv) {
@@ -486,6 +500,10 @@ std::vector<std::string> stripFlags(const std::vector<std::string> &argv, ErrorF
             .withHint("例子：thesis check --error-format=json a.ths");
       continue;
     }
+    if (a == "--leak-check") {
+      leakCheck = true;
+      continue;
+    }
     // `--jit-host` 是命令本身,不是选项:它必须原样留着给 runCli 分派到宿主模式。
     if (a == kJitHostCommand) {
       rest.push_back(a);
@@ -497,6 +515,8 @@ std::vector<std::string> stripFlags(const std::vector<std::string> &argv, ErrorF
     }
     rest.push_back(a);
   }
+  if (leakCheck && (rest.empty() || (rest[0] != "test" && rest[0] != "--help" && rest[0] != "-h")))
+    throw ThesisError("--leak-check 只能用于 thesis test").withHint("例子：thesis test --leak-check examples/");
   return rest;
 }
 
@@ -529,6 +549,7 @@ const char *const kUsage =
     "\n"
     "选项:\n"
     "  --error-format=human|short|json   诊断怎么打印（默认 human）\n"
+    "  --leak-check                      test 逐例检查对象数和字节数回到基线\n"
     "\n"
     "例子:\n"
     "  thesis test examples/\n"
@@ -537,7 +558,7 @@ const char *const kUsage =
     "  thesis check --error-format=json examples/bad.ths";
 
 int runCli(const std::vector<std::string> &argv, std::ostream &out, ErrorFormat errorFormat,
-           const std::string &arg0) {
+           bool leakCheck, const std::string &arg0) {
   Style st = Style::detect();
 
   if (argv.empty()) {
@@ -561,7 +582,7 @@ int runCli(const std::vector<std::string> &argv, std::ostream &out, ErrorFormat 
 
   if (cmd == "format") return cmdFormat(args, out);
   if (cmd == "check") return cmdCheck(args, st, out, errorFormat);
-  if (cmd == "test") return cmdTest(args, st, out, errorFormat);
+  if (cmd == "test") return cmdTest(args, st, out, errorFormat, leakCheck);
   if (cmd == "build") return cmdBuild(args[0], st, out);
   if (cmd == "run") return cmdRun(args[0], st, out, arg0);
   if (cmd == "tokens") return cmdTokens(args[0], st, out);
@@ -581,11 +602,12 @@ int mainCli(const std::vector<std::string> &argv) {
   stdoutText().attach(std::cout);
   std::ostream &out = std::cout;
   ErrorFormat format = ErrorFormat::Human;
+  bool leakCheck = false;
   try {
     // 先摘选项再调用:实参的求值顺序没有规定,写在同一个调用里时 MSVC 会先把
     // `format` 按值拷走(还是 Human),`check` 逐文件报错就永远不认 --error-format。
-    const std::vector<std::string> rest = stripFlags(argv, format);
-    int code = runCli(rest, out, format, argv.empty() ? "" : argv[0]);
+    const std::vector<std::string> rest = stripFlags(argv, format, leakCheck);
+    int code = runCli(rest, out, format, leakCheck, argv.empty() ? "" : argv[0]);
     out.flush();
     stdoutText().flush();
     return code;

@@ -23,7 +23,7 @@ thesis-lang/
 ```bash
 cd F:\thesis-lang\cpp
 
-build.cmd                                    # 配置 + 编译（库、thesis + 10 个测试目标）
+build.cmd                                    # 配置 + 编译（库、thesis + 12 个测试目标）
 ./build/bin/thesis.exe test ../examples/         # 跑所有 example
 ./build/bin/thesis.exe run  ../examples/main.ths
 ./build/bin/thesis.exe check ../examples/        # 只做检查
@@ -132,8 +132,8 @@ Text 操作：`text_len` / `text_slice` / `text_contains` / `text_from_int` / `t
 | 实现规模 | 约 1.27 万行（`src/thesis` + `runtime`，含头文件） |
 | 结构 | 五段流水线：词法 → 语法 → 检查 → 类型推断 → 发射，加上代码生成、工具链、命令行 |
 | 诊断 | 每条报错带稳定 ID（`T0101`），三种渲染：人读 / `error[T…]` 一行 / JSON；`thesis codes` 与 `explain`；`T0431`/`T0450` 还会把函数的 `intent` 一起渲染出来 |
-| 测试 | 10 个 CTest 目标：单元 108 + 命令行集成 14 + 诊断快照 28 + phase3 131 + generic 65 + iterator 45 + module 69 + formatter + collections_runtime + typed_examples |
-| 回收 | 引用计数在落地：集合句柄 / `Text` / 列表缓冲已计数（[memory-design.md](memory-design.md) §3.6；第 1 步已提交，第 2–3 步未提交），闭包环境、迭代器状态和几条 `Text` 路径仍只涨不还 |
+| 测试 | 12 个 CTest 目标：单元 108 + 命令行集成 14 + 诊断快照 28 + phase3 131 + generic 65 + iterator 45 + module 69 + formatter + collections_runtime + typed_examples + memory + memory_jit |
+| 回收 | 8字节统一对象头、0永久、按类型visit与迭代释放；Text/List/聚合字段/闭包环境/Iterator/临时值均纳管，`test --leak-check`逐例检查对象与字节基线；alias环与COW仍归1.8，见[验收](specs/verifications/PHASE-1.4.md) |
 
 实现在 [cpp/](cpp/)，细节见 [cpp/README.md](cpp/README.md)。
 
@@ -181,13 +181,13 @@ python -m http.server 8000
 
 ```bash
 cd cpp
-build.cmd                                            # 一次编出 thesis + 10 个测试二进制
-ctest --test-dir build --output-on-failure           # 10 个 CTest 目标
+build.cmd                                            # 一次编出 thesis + 12 个测试二进制
+ctest --test-dir build --output-on-failure           # 12 个 CTest 目标
 ./build/bin/unit_tests.exe                           # 或者分别跑
 THESIS_BLESS=1 ./build/bin/golden_tests.exe ./build/bin/thesis.exe   # 改过诊断文案之后重刷快照
 ```
 
-十个目标都要在 `cpp/` 目录下跑（相对路径写进快照，也写进诊断文本）。其中三个是核心层：
+十二个目标都要在 `cpp/` 目录下跑（相对路径写进快照，也写进诊断文本）。其中三个是核心层：
 
 1. **单元测试**（108 条，`tests/unit.cpp`）：每个模块的内部契约——词法、语法、检查、
    推断、格式化、错误定位、AST JSON、码表契约，以及一小段「编译出来 IR 里应该有什么」。
@@ -198,9 +198,9 @@ THESIS_BLESS=1 ./build/bin/golden_tests.exe ./build/bin/thesis.exe   # 改过诊
    `check` 输出逐字节比对 `tests/diagnostics.golden.json`，每条另记诊断码，
    再确认夹具和快照一一对应。
 
-另外七个是按特性拆的回归套件：`phase3`（131 条）、`generic`（65 条）、`iterator`（45 条）、
+另外九个是按特性拆的回归套件：`phase3`（131 条）、`generic`（65 条）、`iterator`（45 条）、
 `module`（69 条回归）、`formatter`、`collections_runtime`（集合句柄 / 列表缓冲 / `Text` 的引用计数），
-以及 `typed_examples`（期望类型、常量规则、结构显示、程序输出隔离与结果协议的正反验收）。
+以及 `typed_examples`（期望类型、常量、输出隔离与协议）、`memory`（逐例leak、百万轮RSS和IR开销）、`memory_jit`（15个ABI/执行域/返回值/泄漏用例）。
 
 example 本身也是一层：`cd cpp && ./build/bin/thesis.exe test ../examples` 跑 31 个 `.ths`
 文件里的 232 条断言（包括被 import 的 `lib/math.ths` 模块）。
@@ -219,13 +219,11 @@ v0.1 相对 v0 的三处结构性变化写在 [INTERPRETER.md](INTERPRETER.md) �
 `Result` 成了独立类型，枚举变体可以带字段（IR 里第一次出现结构体和内存布局），
 以及 `let` 局部绑定（第一次出现栈上地址）。
 
-内存回收已经不是远期项。引用计数分六步走（[memory-design.md](memory-design.md) §3.6）：
-第 1 步（集合句柄释放前先 `registry.erase`）已提交，第 2–3 步（`Text` 的 `refs|size` 头、
-列表缓冲的 `refs|count|elemKind` 头与递归释放，`thesis_list_new` 取代 `thesis_list_allocate`）
-已在工作区实现、尚未提交（也就是说，已提交的 HEAD 上 `Text` 与列表缓冲仍然只 `malloc`）。
-**仍然只涨不还的**：临时 `Text`、
-装在返回的 `Result`/`Option`/枚举里的 `Text`、闭包环境本身、迭代器状态；`Text` 拼接仍是 O(n²)。
-`registry` 现在只是临时表，不再是「活到进程退出」的登记册。现状速查见 [PHASE-RC-STATUS.md](specs/verifications/PHASE-RC-STATUS.md)。
+工作包1.4统一了引用计数与所有权：canonical指针前为8字节头，Text指向长度字段、C边界显式取bytes，List是带count/capacity的单指针，值描述符与heap描述符分离；对象归零后通过迭代队列访问/释放子对象。参数借用、返回拥有，临时值、聚合字段、闭包capture、Iterator状态与snapshot均有明确清理点。
+
+运行 `thesis test --leak-check examples/` 可逐例验证对象数和请求字节数回到基线；232条现有例子全过，百万轮混合值压力与十万节点非递归释放有验收。普通模式输出与1.3基线逐字节相同。详见[ABI契约](specs/runtime-abi-1.4.md)和[验收记录](specs/verifications/PHASE-1.4.md)。
+
+共享可变集合的真实RC环仍待1.8值语义/COW排除，`registry`暂仅保留非拥有的诊断；未引入环检测或通过进程结束强制清空掩盖泄漏。Text反复拼接的算法改进仍归2.4，JIT目前限不逃逸managed值的单闭合模块执行域。
 
 > 这份仓库的后端换过三次。最早有 JavaScript 参考实现 + Rust 版两份实现，
 > 用一个 67 项的差分测试逐字节对齐，JS 版删掉后留下了**诊断快照**；

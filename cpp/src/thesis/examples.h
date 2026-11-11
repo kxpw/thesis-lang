@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <istream>
 #include <string>
 #include <vector>
@@ -23,6 +24,14 @@ struct ExampleResult {
   bool passed = false;
   std::string expected;
   std::string actual;
+  bool leakChecked = false;
+  int64_t objectsBefore = 0;
+  int64_t objectsAfter = 0;
+  uint64_t bytesBefore = 0;
+  uint64_t bytesAfter = 0;
+  bool memoryBalanced() const {
+    return !leakChecked || (objectsBefore == objectsAfter && bytesBefore == bytesAfter);
+  }
 };
 
 struct ExampleRun {
@@ -32,6 +41,7 @@ struct ExampleRun {
 };
 
 // Strict binary length framing; display text never decides whether a case passes.
-std::vector<ExampleResult> readExampleReport(std::istream &input, size_t expectedCount);
+std::vector<ExampleResult> readExampleReport(std::istream &input, size_t expectedCount,
+                                            bool requireLeakCheck = false);
 
 }  // namespace thesis

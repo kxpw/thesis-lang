@@ -24,6 +24,6 @@ namespace thesis {
 /// 空路径用于只构建/校验测试驱动、不执行的检查路径。
 void emitProgram(const Program &program, const Typed &typed,
                  const std::vector<ExampleSpec> &examples, llvm::Module &module,
-                 const std::string &testResultPath = {});
+                 const std::string &testResultPath = {}, bool leakCheck = false);
 
 }  // namespace thesis

@@ -42,12 +42,17 @@ set(THESIS_FRONTEND_SOURCES
   src/thesis/emit_values.cpp
   src/thesis/emit_boxed.cpp
   src/thesis/emit_format.cpp
+  src/thesis/emit_ownership.cpp
+  src/thesis/emit_heap.cpp
+  src/thesis/emit_closure.cpp
+  src/thesis/emit_iterator.cpp
   src/thesis/examples.cpp
   src/thesis/error.cpp
   src/thesis/format.cpp
   src/thesis/source_format.cpp
   src/thesis/host.cpp
   src/thesis/jit.cpp
+  src/thesis/runtime_types_host.cpp
   src/thesis/imports.cpp
   src/thesis/lexer.cpp
   src/thesis/out.cpp
@@ -92,8 +97,10 @@ if(MSVC)
   add_compile_options(/utf-8)
 endif()
 
-add_library(thesis_collections STATIC runtime/collections.cpp runtime/test_report.cpp)
-add_executable(collections_runtime_tests tests/collections_runtime.cpp tests/value_collections_runtime.cpp)
+# AOT runtime deliberately excludes compiler TLS providers and native test resolvers.
+add_library(thesis_collections STATIC runtime/memory.cpp runtime/text.cpp runtime/collections.cpp runtime/test_report.cpp)
+add_executable(collections_runtime_tests tests/collections_runtime.cpp tests/value_collections_runtime.cpp
+  tests/runtime_type_resolver.cpp tests/memory_runtime.cpp)
 target_link_libraries(collections_runtime_tests PRIVATE thesis_collections)
 
 add_library(thesis_lib STATIC ${THESIS_FRONTEND_SOURCES} ${THESIS_COMPAT_SOURCES})
@@ -164,6 +171,12 @@ target_link_libraries(formatter_tests PRIVATE thesis_lib)
 add_executable(typed_example_tests tests/typed_examples.cpp)
 target_link_libraries(typed_example_tests PRIVATE thesis_lib)
 
+add_executable(memory_tests tests/memory.cpp)
+target_link_libraries(memory_tests PRIVATE thesis_lib)
+
+add_executable(memory_jit_tests tests/memory_jit.cpp)
+target_link_libraries(memory_jit_tests PRIVATE thesis_lib)
+
 enable_testing()
 add_test(NAME phase3 COMMAND phase3_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME iterators COMMAND iterator_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
@@ -177,3 +190,7 @@ add_test(NAME unit COMMAND unit_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_D
 add_test(NAME cli COMMAND cli_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME golden COMMAND golden_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME typed_examples COMMAND typed_example_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+add_test(NAME memory COMMAND memory_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(memory PROPERTIES TIMEOUT 600)
+add_test(NAME memory_jit COMMAND memory_jit_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(memory_jit PROPERTIES TIMEOUT 120)

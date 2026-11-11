@@ -474,7 +474,8 @@ fn build() -> Option<Text>
   otherwise → Option.Some(items)
 )", "option.ths");
   const std::string ir = compileIR(c);
-  REQUIRE(ir.find("{ i8, { i64, ptr } }") != std::string::npos);
+  REQUIRE(ir.find("{ i8, ptr }") != std::string::npos);
+  REQUIRE(ir.find("call ptr @thesis_list_alloc(") != std::string::npos);
 }
 
 void option_and_result_match_diagnostics() {
@@ -545,7 +546,8 @@ fn f(x: Result<Int, E>, y: Result<Bool, E>) -> Result<Int, E>
 )", "result.ths");
   const std::string ir = compileIR(c);
   REQUIRE(ir.find("match.arm") != std::string::npos);
-  REQUIRE(ir.find("result.field") != std::string::npos);
+  REQUIRE(ir.find("extractvalue { i8, i1,") != std::string::npos);
+  checkBackend(c, {});
   // 两支各有自己带类型的位置:`Result<Bool, E>` 的成功值就是一个 i1,不再挤进 i64。
   REQUIRE(ir.find("{ i8, i1, { i64, { i64 } } }") != std::string::npos);
   REQUIRE(ir.find("try.fail") == std::string::npos);
@@ -775,7 +777,7 @@ void a_closure_is_a_function_pointer_and_an_environment() {
   std::string ir = compileIR(c);
   REQUIRE(ir.find("alloca { ptr, ptr }") != std::string::npos);
   // thunk 的签名必须带环境指针,而且是第一位。
-  REQUIRE(ir.find("define internal i64 @f__closure_0(ptr ") != std::string::npos);
+  REQUIRE(ir.find("define internal i64 @__thesis_closure_0(ptr ") != std::string::npos);
   REQUIRE(ir.find("extractvalue { ptr, ptr }") != std::string::npos);
 }
 
@@ -784,7 +786,7 @@ void a_closure_captures_by_value() {
   // 捕获是**此刻**的值拷进环境结构体:环境里出现 `{ i64 }`(只有一个 n),
   // 而且 thunk 从环境里 load 它。
   // 环境在**堆**上:闭包是可以返回的值,放在造它的函数的栈上会在返回后悬垂
-  // (ROADMAP.md §6)。所以这里要的是一次 `thesis_env_new`,而不是 `alloca { i64 }`。
+  // (ROADMAP.md §6)。1.4用统一thesis_alloc与只读heap类型表分配环境，不在栈上造环境。
   Compiled c = compileFrontend(
       "fn f(n: Int) -> Int\n"
       "  intent \"x\"\n"
@@ -792,11 +794,14 @@ void a_closure_captures_by_value() {
       "  otherwise → add(4)\n",
       "t.ths");
   std::string ir = compileIR(c);
-  REQUIRE(ir.find("call ptr @thesis_env_new(") != std::string::npos);
+  REQUIRE(ir.find("call ptr @thesis_alloc(") != std::string::npos);
   REQUIRE(ir.find("alloca { i64 }") == std::string::npos);
   REQUIRE(ir.find("getelementptr inbounds nuw { i64 }") != std::string::npos);
-  REQUIRE(ir.find("%n.slot") != std::string::npos);
-  REQUIRE(ir.find("%n.p") != std::string::npos);
+  REQUIRE(ir.find("%n = load i64") != std::string::npos);
+  const Expr *capture = findClosure(c.program);
+  REQUIRE(capture != nullptr);
+  if (capture) REQUIRE_EQ(capture->captures, std::vector<std::string>{"n"});
+  checkBackend(c, {});
 }
 
 void the_capture_list_is_sorted_and_excludes_parameters() {
@@ -815,6 +820,45 @@ void the_capture_list_is_sorted_and_excludes_parameters() {
   REQUIRE_EQ(closure->captures.size(), 2u);
   REQUIRE_EQ(closure->captures[0], std::string("x"));
   REQUIRE_EQ(closure->captures[1], std::string("y"));
+
+  Program unused = p("fn f(unused: Map<Text, Fn<Int> -> Int>) -> Fn<Int> -> Int\n"
+                     "  intent \"Do not retain unused outer values.\"\n"
+                     "  otherwise → |n: Int| → n + 3\n");
+  inferTypes(unused);
+  const Expr *none = findClosure(unused);
+  REQUIRE(none != nullptr);
+  if (none) REQUIRE(none->captures.empty());
+
+  Program nested = p("fn f(x: Int, unused: Text) -> Fn<Int> -> Fn<Int> -> Int\n"
+                     "  intent \"Nested closures propagate only true free variables.\"\n"
+                     "  otherwise → |left: Int| → |right: Int| → x + left + right\n");
+  inferTypes(nested);
+  const Expr *outer = findClosure(nested);
+  REQUIRE(outer != nullptr);
+  if (outer) {
+    REQUIRE_EQ(outer->captures, std::vector<std::string>{"x"});
+    const Expr &inner = outer->childAt(0);
+    REQUIRE_EQ(inner.kind, ExprKind::Closure);
+    REQUIRE_EQ(inner.captures, (std::vector<std::string>{"left", "x"}));
+  }
+
+  Program callback = p("fn f(callback: Fn<Int> -> Int, unused: Text) -> Fn<Int> -> Int\n"
+                       "  intent \"A called local function value is a free variable.\"\n"
+                       "  otherwise → |n: Int| → callback(n)\n");
+  inferTypes(callback);
+  const Expr *called = findClosure(callback);
+  REQUIRE(called != nullptr);
+  if (called) REQUIRE_EQ(called->captures, std::vector<std::string>{"callback"});
+
+  Program matched = p("enum Shape\n  Value(value: Int)\n"
+                      "fn f(shape: Shape, unused: Text) -> Fn<Int> -> Int\n"
+                      "  intent \"A returned closure captures its branch binder, not unrelated outer values.\"\n"
+                      "  otherwise → match shape\n"
+                      "    Shape.Value(value) → |n: Int| → value + n\n");
+  inferTypes(matched);
+  const Expr *pattern = findClosure(matched);
+  REQUIRE(pattern != nullptr);
+  if (pattern) REQUIRE_EQ(pattern->captures, std::vector<std::string>{"value"});
 }
 
 void a_closure_parameter_may_not_shadow_an_outer_name() {

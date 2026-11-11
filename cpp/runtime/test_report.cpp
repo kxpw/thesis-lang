@@ -26,8 +26,10 @@ struct TestWriter {
   std::ofstream stream;
   int64_t count;
   int64_t next = 0;
-  TestWriter(const char *path, int64_t total)
-      : stream(std::filesystem::u8path(path), std::ios::binary), count(total) {}
+  bool leakMode;
+  bool pendingLeak = false;
+  TestWriter(const char *path, int64_t total, bool leaks)
+      : stream(std::filesystem::u8path(path), std::ios::binary), count(total), leakMode(leaks) {}
 };
 void checked(TestWriter &writer) {
   if (!writer.stream) reportFailure("cannot write example result file");
@@ -69,16 +71,24 @@ extern "C" void thesis_format_quoted_bytes(void *sink, const char *bytes, int64_
   });
 }
 
-extern "C" void *thesis_test_open(const char *utf8Path, int64_t count) noexcept {
+namespace {
+void *openReport(const char *utf8Path, int64_t count, bool leaks) noexcept {
   return boundary([&]() -> void * {
     if (!utf8Path || !*utf8Path || count < 0) reportFailure("invalid example result destination");
-    auto writer = std::make_unique<TestWriter>(utf8Path, count);
+    auto writer = std::make_unique<TestWriter>(utf8Path, count, leaks);
     if (!writer->stream) reportFailure("cannot open example result file");
-    writer->stream << "THESIS-EXAMPLES 1 " << count << '\n';
+    writer->stream << "THESIS-EXAMPLES " << (leaks ? 2 : 1) << ' ' << count << '\n';
     writer->stream.flush();
     checked(*writer);
     return writer.release();
   });
+}
+}
+extern "C" void *thesis_test_open(const char *utf8Path, int64_t count) noexcept {
+  return openReport(utf8Path, count, false);
+}
+extern "C" void *thesis_test_open_leak(const char *utf8Path, int64_t count) noexcept {
+  return openReport(utf8Path, count, true);
 }
 extern "C" void thesis_test_record(void *opaque, int64_t index, int64_t passed,
                                     const ThesisValueType *type, const void *actual,
@@ -87,7 +97,7 @@ extern "C" void thesis_test_record(void *opaque, int64_t index, int64_t passed,
     if (!opaque || !type || !type->print || !actual || !expected)
       reportFailure("invalid typed example result");
     auto &writer = *static_cast<TestWriter *>(opaque);
-    if (index != writer.next || index >= writer.count || (passed != 0 && passed != 1))
+    if (writer.pendingLeak || index != writer.next || index >= writer.count || (passed != 0 && passed != 1))
       reportFailure("invalid example result order or status");
     std::string expectedText, actualText;
     type->print(expected, &expectedText);
@@ -100,13 +110,30 @@ extern "C" void thesis_test_record(void *opaque, int64_t index, int64_t passed,
     writer.stream.flush();
     checked(writer);
     ++writer.next;
+    writer.pendingLeak = writer.leakMode;
+  });
+}
+extern "C" void thesis_test_leaks(void *opaque, int64_t index,
+                                   int64_t beforeObjects, int64_t afterObjects,
+                                   uint64_t beforeBytes, uint64_t afterBytes) noexcept {
+  boundary([&] {
+    if (!opaque) reportFailure("null example result writer");
+    auto &writer = *static_cast<TestWriter *>(opaque);
+    if (!writer.leakMode || !writer.pendingLeak || index != writer.next - 1 ||
+        beforeObjects < 0 || afterObjects < 0)
+      reportFailure("invalid example leak statistics order");
+    writer.stream << "L " << index << ' ' << beforeObjects << ' ' << afterObjects
+                  << ' ' << beforeBytes << ' ' << afterBytes << '\n';
+    writer.stream.flush();
+    checked(writer);
+    writer.pendingLeak = false;
   });
 }
 extern "C" void thesis_test_close(void *opaque) noexcept {
   boundary([&] {
     if (!opaque) reportFailure("null example result writer");
     std::unique_ptr<TestWriter> writer(static_cast<TestWriter *>(opaque));
-    if (writer->next != writer->count) reportFailure("incomplete example result stream");
+    if (writer->next != writer->count || writer->pendingLeak) reportFailure("incomplete example result stream");
     writer->stream << "END " << writer->count << '\n';
     writer->stream.close();
     checked(*writer);

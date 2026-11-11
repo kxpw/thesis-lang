@@ -35,21 +35,21 @@ namespace thesis::emit_detail {
 /* 表达式                                                              */
 /* ==================================================================== */
 
-llvm::Value *Emitter::emitExpr(const Expr &e) {
+llvm::Value *Emitter::emitExprRaw(const Expr &e) {
   if (e.ty.kind == Ty::Option && (e.resultTag == 2 || e.resultTag == -2)) {
     llvm::Value *value = llvm::Constant::getNullValue(llvmType(e.ty));
     if (e.resultTag == 2) {
-      llvm::Value *payload = ownValue(emitExpr(e.argAt(0)), *e.ty.element);
+      llvm::Value *payload = take(emitValue(e.argAt(0)));
       value = builder_.CreateInsertValue(value, llvm::ConstantInt::get(i8_, 1), 0);
       if (!e.ty.element->isUnit()) value = builder_.CreateInsertValue(value, payload, 1);
     }
-    return value;
+    return ownedResult(value, e.ty);
   }
   switch (e.kind) {
     case ExprKind::Int:
       return llvm::ConstantInt::get(i64_, static_cast<uint64_t>(e.intValue), true);
     case ExprKind::Text:
-      return stringConstant(e.text);
+      return immortalResult(stringConstant(e.text), e.ty);
     case ExprKind::Bool:
       return llvm::ConstantInt::get(i1_, e.boolValue ? 1 : 0);
     case ExprKind::Unit:
@@ -57,7 +57,8 @@ llvm::Value *Emitter::emitExpr(const Expr &e) {
     case ExprKind::List:
       return emitList(e);
     case ExprKind::Ident:
-      return emitIdentValue(e);
+      return globals_.count(e.text) ? immortalResult(emitIdentValue(e), e.ty)
+          : borrowedResult(emitIdentValue(e), e.ty, scope_.count(e.text));
     case ExprKind::Unary:
       return emitUnary(e);
     case ExprKind::Binary:
@@ -147,7 +148,7 @@ llvm::Value *Emitter::emitBinary(const Expr &e) {
   if (op == "+" && lt.kind == Ty::Text) {
     llvm::Function *concat = mod_.getFunction("thesis_concat");
     if (concat == nullptr) bug("运行时还没有发 thesis_concat");
-    return builder_.CreateCall(concat, {l, r}, "concat");
+    return ownedResult(builder_.CreateCall(concat, {l, r}, "concat"), e.ty);
   }
   if (op == "==" || op == "!=") {
     // Both operands were evaluated exactly once above; helpers only borrow them.
@@ -220,7 +221,7 @@ llvm::Value *Emitter::emitField(const Expr &e) {
   v = builder_.CreateInsertValue(v, llvm::ConstantInt::get(i64_, tag->second), 0, "variant");
   v = builder_.CreateInsertValue(v, llvm::Constant::getNullValue(slotType(target.text)), 1,
                                  "variant");
-  return v;
+  return immortalResult(v, e.ty);
 }
 
 llvm::Value *Emitter::emitProj(const Expr &e) {
@@ -229,185 +230,161 @@ llvm::Value *Emitter::emitProj(const Expr &e) {
   const EnumLayout &layout = layoutOf(e.childAt(0).ty.enumName);
   llvm::Value *payload = builder_.CreateExtractValue(base, 1, "payload");
   // 负载是同构结构体 `{ i64, fields... }`;字段从下标 1 开始。
-  return builder_.CreateExtractValue(payload, fieldIndex(e, layout), e.text);
+  return ownedResult(copyValue(builder_.CreateExtractValue(payload, fieldIndex(e, layout), e.text), e.ty), e.ty);
 }
 
 llvm::Value *Emitter::emitList(const Expr &e) {
-  const Ty ty = e.hasTy ? e.ty : Ty::emptyList();
-  const Ty elem = (ty.element != nullptr && !ty.elementUnknown) ? *ty.element : Ty(Ty::Int);
-  llvm::Type *elemTy = llvmType(elem);
-  const size_t n = e.children.size();
-  llvm::Value *count = llvm::ConstantInt::get(i64_, n);
-  llvm::Value *buffer = llvm::Constant::getNullValue(ptr_);
-  if (n > 0) {
-    llvm::Function *alloc = mod_.getFunction("thesis_list_new");
-    if (alloc == nullptr) bug("运行时还没有发 thesis_list_new");
-    llvm::Constant *elemSize = llvm::ConstantExpr::getSizeOf(elemTy);
-    buffer = builder_.CreateCall(alloc, {count, elemSize, listElemKind(elem)}, "list.buf");
-    // `[a, b, c]` 发一次 malloc,再逐元素 store。
-    // 每个元素在存进去之前 own 一次(R2):缓冲区活得比求值临时值久。
-    llvm::Value *ptr = buffer;
-    for (size_t i = 0; i < n; ++i) {
-      llvm::Value *raw = emitExpr(e.childAt(i));
-      llvm::Value *item = ownValue(raw, elem);
-      llvm::Value *at = builder_.CreateGEP(
-          elemTy, ptr, llvm::ConstantInt::get(i64_, i), "list.at");
-      builder_.CreateStore(item, at);
-    }
+  const Ty &type = e.ty;
+  if (e.children.empty()) return immortalResult(emptyListConstant(), type);
+  const Ty &element = *type.element;
+  llvm::Type *itemTy = element.isUnit() ? i8_ : llvmType(element);
+  auto *list = builder_.CreateCall(mod_.getFunction("thesis_list_alloc"),
+      {llvm::ConstantInt::get(i32_, listHeapType(element)),
+       llvm::ConstantInt::get(i64_, e.children.size()), llvm::ConstantExpr::getSizeOf(itemTy)}, "list");
+  EmitValue result = trackOwned(list, type);
+  const bool managedElements = needsRc(element);
+  llvm::Value *data = listData(list);
+  llvm::Value *countAt = list;
+  // Keep large, pure integer literals as compact read-only data rather than a
+  // giant straight-line store sequence for LLVM's scalar memory passes.
+  if (!managedElements && element.kind == Ty::Int && e.children.size() >= 64 &&
+      std::all_of(e.children.begin(), e.children.end(),
+                  [](const Expr &child) { return child.kind == ExprKind::Int; })) {
+    std::vector<uint64_t> words;
+    words.reserve(e.children.size());
+    for (const Expr &child : e.children) words.push_back(static_cast<uint64_t>(child.intValue));
+    auto *literal = llvm::ConstantDataArray::get(ctx_, llvm::ArrayRef<uint64_t>(words));
+    auto *source = new llvm::GlobalVariable(mod_, literal->getType(), true,
+        llvm::GlobalValue::PrivateLinkage, literal, ".list.literal");
+    source->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+    source->setAlignment(llvm::Align(8));
+    builder_.CreateMemCpy(data, llvm::Align(8), source, llvm::Align(8),
+        static_cast<uint64_t>(words.size()) * uint64_t{8});
+    builder_.CreateStore(llvm::ConstantInt::get(i64_, words.size()), countAt);
+    return publish(result);
   }
-  llvm::Value *out = llvm::UndefValue::get(listTy_);
-  out = builder_.CreateInsertValue(out, count, 0, "list.len");
-  out = builder_.CreateInsertValue(out, buffer, 1, "list.data");
-  return out;
+  for (size_t i = 0; i < e.children.size(); ++i) {
+    auto value = emitValue(e.childAt(i));
+    llvm::Value *item = element.isUnit() ? llvm::ConstantInt::get(i8_, 0) : take(value);
+    auto *at = builder_.CreateGEP(itemTy, data, llvm::ConstantInt::get(i64_, i));
+    builder_.CreateStore(item, at);
+    // Only managed elements require a progressively initialized ownership prefix.
+    if (managedElements) builder_.CreateStore(llvm::ConstantInt::get(i64_, i + 1), countAt);
+  }
+  if (!managedElements)
+    builder_.CreateStore(llvm::ConstantInt::get(i64_, e.children.size()), countAt);
+  return publish(result);
 }
 
 llvm::Value *Emitter::emitTemplate(const Expr &e) {
-  // 按 TemplatePart 的原始顺序拼接:文本段和表达式段不能分开两趟处理。
-  llvm::Value *acc = nullptr;
-  size_t exprIdx = 0;
+  std::optional<EmitValue> accumulator; size_t index = 0;
   for (const TemplatePart &part : e.parts) {
-    llvm::Value *piece = part.isExpr ? emitExpr(e.childAt(exprIdx++))
-                                     : stringConstant(part.text);
-    acc = acc == nullptr ? piece
-                         : builder_.CreateCall(mod_.getFunction("thesis_concat"),
-                                               {acc, piece}, "concat");
+    if (!part.isExpr && part.text.empty()) continue;
+    EmitValue piece = part.isExpr ? emitValue(e.childAt(index++))
+        : EmitValue{stringConstant(part.text), Ty(Ty::Text), Ownership::Immortal, 0, true};
+    if (!accumulator) accumulator = piece;
+    else accumulator = trackOwned(builder_.CreateCall(mod_.getFunction("thesis_concat"),
+        {accumulator->ir, piece.ir}, "concat"), e.ty);
   }
-  return acc == nullptr ? stringConstant("") : acc;
+  if (!accumulator) return immortalResult(stringConstant(""), e.ty);
+  return publish(*accumulator);
 }
 
 llvm::Value *Emitter::emitWhen(const Expr &e) {
-  const Ty ty = e.hasTy ? e.ty : Ty(Ty::Unit);
-  llvm::Function *fn = builder_.GetInsertBlock()->getParent();
-  llvm::BasicBlock *end = llvm::BasicBlock::Create(ctx_, nextLabel("when.end"), fn);
-  struct Incoming { llvm::Value *value; llvm::BasicBlock *block; Ty type; };
-  std::vector<Incoming> incoming;
-  llvm::BasicBlock *current = builder_.GetInsertBlock();
-
+  const Ty &type = e.ty; bool managed = needsRc(type);
+  const TempId result = managed ? createJoinRoot(type) : 0;
+  auto *fn = builder_.GetInsertBlock()->getParent();
+  auto *end = llvm::BasicBlock::Create(ctx_, nextLabel("when.end"), fn);
+  std::vector<std::pair<llvm::Value *, llvm::BasicBlock *>> incoming;
   for (size_t i = 0; i < e.whenArms.size(); ++i) {
-    const Expr::WhenArm &arm = e.whenArms[i];
-    llvm::BasicBlock *hit = llvm::BasicBlock::Create(ctx_, nextLabel("when.hit"), fn);
-    if (arm.isOtherwise) {
-      if (current->getTerminatorOrNull() == nullptr) {
-        builder_.SetInsertPoint(current);
-        builder_.CreateBr(hit);
-      }
-      builder_.SetInsertPoint(hit);
-      llvm::Value *value = emitExpr(e.childAt(2 * i + 1));
-      llvm::BasicBlock *valueEnd = builder_.GetInsertBlock();
-      if (valueEnd->getTerminatorOrNull() == nullptr) {
-        if (!ty.isUnit() && value != nullptr) incoming.push_back({coerceSlot(value, e.childAt(2*i+1).ty, ty), valueEnd, ty});
-        builder_.CreateBr(end);
-      }
-      current = end;
-      break;
-    }
-
-    llvm::BasicBlock *next = llvm::BasicBlock::Create(ctx_, nextLabel("when.next"), fn);
-    builder_.SetInsertPoint(current);
-    llvm::Value *condition = emitExpr(e.childAt(2 * i));
-    llvm::BasicBlock *conditionEnd = builder_.GetInsertBlock();
-    if (conditionEnd->getTerminatorOrNull() == nullptr)
+    const auto &arm = e.whenArms[i];
+    auto *hit = llvm::BasicBlock::Create(ctx_, nextLabel("when.hit"), fn);
+    llvm::BasicBlock *next = nullptr;
+    if (arm.isOtherwise) builder_.CreateBr(hit);
+    else {
+      next = llvm::BasicBlock::Create(ctx_, nextLabel("when.next"), fn);
+      beginLifetime(true); auto *condition = emitExpr(e.childAt(2 * i)); endLifetime();
       builder_.CreateCondBr(condition, hit, next);
-    builder_.SetInsertPoint(hit);
-    llvm::Value *value = emitExpr(e.childAt(2 * i + 1));
-    llvm::BasicBlock *valueEnd = builder_.GetInsertBlock();
-    if (valueEnd->getTerminatorOrNull() == nullptr) {
-      if (!ty.isUnit() && value != nullptr) incoming.push_back({coerceSlot(value, e.childAt(2*i+1).ty, ty), valueEnd, ty});
+    }
+    builder_.SetInsertPoint(hit); pushScope(); beginLifetime(); beginLifetime(true);
+    auto value = emitValue(e.childAt(2 * i + 1));
+    if (!builder_.GetInsertBlock()->getTerminatorOrNull() && managed) storeRoot(result, value);
+    endLifetime(); endLifetime(); popScope();
+    if (!builder_.GetInsertBlock()->getTerminatorOrNull()) {
+      if (!type.isUnit() && !managed) incoming.push_back({value.ir, builder_.GetInsertBlock()});
       builder_.CreateBr(end);
     }
-    current = next;
+    if (next) builder_.SetInsertPoint(next);
+    else break;
   }
-
-  // Type checking guarantees an otherwise arm. Keep malformed ASTs verifiable too.
-  if (current != end && current->getTerminatorOrNull() == nullptr) builder_.SetInsertPoint(current), builder_.CreateBr(end);
+  if (!builder_.GetInsertBlock()->getTerminatorOrNull()) builder_.CreateUnreachable();
   builder_.SetInsertPoint(end);
-  if (ty.isUnit()) return nullptr;
-  llvm::PHINode *phi = builder_.CreatePHI(llvmType(ty), incoming.size(), "when");
-  for (const auto &entry : incoming)
-    phi->addIncoming(entry.value, entry.block);
+  if (type.isUnit()) return nullptr;
+  if (managed) return publish(loadRoot(result));
+  auto *phi = builder_.CreatePHI(llvmType(type), incoming.size(), "when");
+  for (const auto &entry : incoming) phi->addIncoming(entry.first, entry.second);
   return phi;
 }
 
 llvm::Value *Emitter::emitMatch(const Expr &e) {
-  // `match` 拆开带字段的变体:按 tag 走 switch,每支把字段绑到名字上,
-  // 最后 phi 归一 —— 和 `when` 是同一套形状,只是条件换成编号。
-  const Ty subjTy = e.childAt(0).ty;
-  const bool option = subjTy.kind == Ty::Option;
-  // `Result` 的布局是 `{ i8 tag, 值槽 }`,tag 1 = Ok、0 = Err(见 emitCtor)。
-  // 和 Option 一样没有 EnumLayout,所以分支编号和字段类型在这里直接给。
-  const bool isResult = subjTy.kind == Ty::Result;
-  const bool builtin = option || isResult;
-  const EnumLayout *layout = builtin ? nullptr : &layoutOf(subjTy.enumName);
-  llvm::Value *subject = emitExpr(e.childAt(0));
-  llvm::Value *tag = builder_.CreateExtractValue(subject, 0, "tag");
-  // 带字段的值要能读字段,所以放一份到栈槽里,再按字段下标取。
-  llvm::AllocaInst *subjSlot = createEntryAlloca(llvmType(subjTy), "match.subject");
-  builder_.CreateStore(subject, subjSlot);
-
-  const Ty ty = e.hasTy ? e.ty : Ty(Ty::Unit);
-  llvm::Function *fn = builder_.GetInsertBlock()->getParent();
-  llvm::BasicBlock *end = llvm::BasicBlock::Create(ctx_, nextLabel("match.end"), fn);
-  std::vector<std::pair<llvm::BasicBlock *, int>> cases;
-  llvm::BasicBlock *otherwise = nullptr;
-  std::vector<llvm::BasicBlock *> arms;
-  for (size_t i = 0; i < e.matchArms.size(); ++i) {
-    const MatchArm &arm = e.matchArms[i];
-    llvm::BasicBlock *bb = llvm::BasicBlock::Create(ctx_, nextLabel("match.arm"), fn);
-    arms.push_back(bb);
-    if (arm.isOtherwise) {
-      otherwise = bb;
-    } else {
-      const int tagValue = option ? (arm.variant == "Some" ? 1 : 0)
-          : isResult ? (arm.variant == "Ok" ? 1 : 0)
-          : static_cast<int>(layout->tags.at(arm.variant));
-      cases.push_back({bb, tagValue});
-    }
+  const Ty &subjectTy = e.childAt(0).ty; const Ty &type = e.ty;
+  auto subject = emitValue(e.childAt(0));
+  if (subject.ownership == Ownership::Borrowed) subject = trackOwned(copyValue(subject.ir, subjectTy), subjectTy);
+  const bool option = subjectTy.kind == Ty::Option, resultType = subjectTy.kind == Ty::Result;
+  const bool builtin = option || resultType;
+  const EnumLayout *layout = builtin ? nullptr : &layoutOf(subjectTy.enumName);
+  auto *tag = builder_.CreateExtractValue(subject.ir, 0, "tag");
+  auto *fn = builder_.GetInsertBlock()->getParent();
+  auto *end = llvm::BasicBlock::Create(ctx_, nextLabel("match.end"), fn);
+  bool managed = needsRc(type); TempId result = managed ? createJoinRoot(type) : 0;
+  std::vector<llvm::BasicBlock *> arms; llvm::BasicBlock *otherwise = nullptr;
+  for (const auto &arm : e.matchArms) {
+    auto *block = llvm::BasicBlock::Create(ctx_, nextLabel("match.arm"), fn); arms.push_back(block);
+    if (arm.isOtherwise) otherwise = block;
   }
-  llvm::BasicBlock *miss = otherwise != nullptr
-                              ? otherwise
-                              : llvm::BasicBlock::Create(ctx_, nextLabel("match.miss"), fn);
-  llvm::SwitchInst *sw = builder_.CreateSwitch(tag, miss, cases.size());
-  for (const auto &c : cases) sw->addCase(llvm::cast<llvm::ConstantInt>(llvm::ConstantInt::get(builtin ? i8_ : i64_, c.second)), c.first);
-  if (otherwise == nullptr) {
-    builder_.SetInsertPoint(miss);
-    builder_.CreateUnreachable();
+  auto *miss = otherwise ? otherwise : llvm::BasicBlock::Create(ctx_, "match.miss", fn);
+  auto *select = builder_.CreateSwitch(tag, miss, arms.size());
+  for (size_t i = 0; i < arms.size(); ++i) if (!e.matchArms[i].isOtherwise) {
+    const auto &arm = e.matchArms[i];
+    long long number = option ? (arm.variant == "Some" ? 1 : 0)
+        : resultType ? (arm.variant == "Ok" ? 1 : 0) : layout->tags.at(arm.variant);
+    select->addCase(llvm::cast<llvm::ConstantInt>(llvm::ConstantInt::get(builtin ? i8_ : i64_, number)), arms[i]);
   }
-
-  llvm::PHINode *phi = ty.isUnit() ? nullptr : llvm::PHINode::Create(llvmType(ty), 0, "match");
-  if (phi != nullptr) phi->insertInto(end, end->end());
-  for (size_t i = 0; i < e.matchArms.size(); ++i) {
-    const MatchArm &arm = e.matchArms[i];
-    builder_.SetInsertPoint(arms[i]);
+  if (!otherwise) { builder_.SetInsertPoint(miss); builder_.CreateUnreachable(); }
+  std::vector<std::pair<llvm::Value *, llvm::BasicBlock *>> incoming;
+  for (size_t i = 0; i < arms.size(); ++i) {
+    builder_.SetInsertPoint(arms[i]); pushScope(); beginLifetime();
+    const auto &arm = e.matchArms[i];
     if (!arm.isOtherwise) {
-      // 先把要用的字段读出来,再绑定名字 —— 体里那些名字是值,不是栈槽。
-      const std::vector<Ty> fields = option ? (arm.variant == "Some" ? std::vector<Ty>{*subjTy.element} : std::vector<Ty>{})
-          : isResult ? std::vector<Ty>{arm.variant == "Ok" ? *subjTy.ok : *subjTy.err}
+      auto fields = option ? (arm.variant == "Some" ? std::vector<Ty>{*subjectTy.element} : std::vector<Ty>{})
+          : resultType ? std::vector<Ty>{arm.variant == "Ok" ? *subjectTy.ok : *subjectTy.err}
           : layout->fields.at(arm.variant);
-      llvm::Value *payload = builder_.CreateLoad(llvmType(subjTy), subjSlot, "match.v");
-      llvm::Value *pl = builder_.CreateExtractValue(payload, 1, "match.payload");
       for (size_t f = 0; f < arm.binders.size() && f < fields.size(); ++f) {
         if (arm.binders[f] == "_") continue;
-        // Result 的两支各有自己的位置:Ok 在下标 1,Err 在下标 2,取出来就是那一支的类型。
-        llvm::Value *fv = option ? pl
-            : isResult ? builder_.CreateExtractValue(payload, arm.variant == "Ok" ? 1 : 2, "result.field")
-            : builder_.CreateExtractValue(pl, layout->indices.at(arm.variant).at(f), "field");
-        if (fields[f].isUnit()) continue;
-        llvm::Value *slot = createEntryAlloca(llvmType(fields[f]), arm.binders[f]);
-        builder_.CreateStore(fv, slot);
-        slots_[arm.binders[f]] = slot;
-        slotTy_[arm.binders[f]] = fields[f];
+        if (fields[f].isUnit()) { scope_[arm.binders[f]] = nullptr; slotTy_[arm.binders[f]] = fields[f]; continue; }
+        llvm::Value *value = option ? builder_.CreateExtractValue(subject.ir, 1)
+            : resultType ? builder_.CreateExtractValue(subject.ir, arm.variant == "Ok" ? 1 : 2)
+            : builder_.CreateExtractValue(builder_.CreateExtractValue(subject.ir, 1), layout->indices.at(arm.variant).at(f));
+        auto *slot = createEntryAlloca(llvmType(fields[f]), arm.binders[f]);
+        registerOwnedSlot(slot, fields[f]);
+        storeOwned(slot, fields[f], {value, fields[f], Ownership::Borrowed, 0, true});
+        slots_[arm.binders[f]] = slot; slotTy_[arm.binders[f]] = fields[f];
       }
     }
-    llvm::Value *v = emitExpr(e.childAt(1 + i));
-    llvm::BasicBlock *armEnd = builder_.GetInsertBlock();
-    if (armEnd->getTerminatorOrNull() == nullptr) {
-      if (phi != nullptr && v != nullptr) phi->addIncoming(coerceSlot(v, e.childAt(1+i).ty, ty), armEnd);
+    beginLifetime(true); auto value = emitValue(e.childAt(i + 1));
+    if (!builder_.GetInsertBlock()->getTerminatorOrNull() && managed) storeRoot(result, value);
+    endLifetime(); endLifetime(); popScope();
+    if (!builder_.GetInsertBlock()->getTerminatorOrNull()) {
+      if (!type.isUnit() && !managed) incoming.push_back({value.ir, builder_.GetInsertBlock()});
       builder_.CreateBr(end);
     }
   }
   builder_.SetInsertPoint(end);
+  if (type.isUnit()) return nullptr;
+  if (managed) return publish(loadRoot(result));
+  auto *phi = builder_.CreatePHI(llvmType(type), incoming.size(), "match");
+  for (const auto &entry : incoming) phi->addIncoming(entry.first, entry.second);
   return phi;
 }
-
 
 }  // namespace thesis::emit_detail

@@ -200,6 +200,8 @@ fn same(a: Shape, b: Shape) -> Bool
 
 ### 1.4 按类型释放，统一对象头
 
+**完成（2026-11-11）**：8字节统一头、0永久、值/heap描述符与访问胶水、迭代释放队列、完整临时/字段/闭包/Iterator所有权已实现。12个CTest全过，232例逐例leak-check与普通输出字节不变；百万轮500万分配/500采样在前1%后RSS恒定4362240字节；ASan/UBSan、十万深链、JIT15例、十万元素比较及greet/scalar IR指标均过。[完整验收](specs/verifications/PHASE-1.4.md)，[ABI契约](specs/runtime-abi-1.4.md)。真实alias RC环与registry删除仍归1.8，JIT当前限单闭合执行域。
+
 | | |
 |---|---|
 | 语法 | 无 |

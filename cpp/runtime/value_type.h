@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include "memory.h"
 
 // Compiler-generated, immutable descriptor for a concrete value type. All values
 // crossing this C ABI are passed by address; aggregate return ABIs vary by target.
@@ -12,6 +13,9 @@ struct ThesisValueType {
   void (*retain)(void *);
   void (*release)(void *);
   void (*print)(const void *value, void *sink);  // borrows value; null if not printable
+  // Borrows one value copy and enumerates each owned RC edge exactly once.
+  // retain/release glue derives from this traversal; visit never changes refs.
+  void (*visit)(const void *value, ThesisVisitFn visitor, void *context);
 };
 
 extern "C" {

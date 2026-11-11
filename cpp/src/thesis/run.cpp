@@ -55,13 +55,13 @@ struct Unit {
 };
 
 std::unique_ptr<Unit> buildModule(Compiled &compiled, const std::vector<ExampleSpec> &examples,
-                                  const std::string &testResultPath = {}) {
+                                  const std::string &testResultPath = {}, bool leakCheck = false) {
   try {
     // 穷尽性检查常开:`check`、`test`、`run`、`build` 拒绝的是同一批程序。
     Typed typed = inferTypes(compiled.program, /*requireExhaustive=*/true);
     auto unit = std::make_unique<Unit>();
     unit->mod = std::make_unique<llvm::Module>("thesis", unit->ctx);
-    emitProgram(compiled.program, typed, examples, *unit->mod, testResultPath);
+    emitProgram(compiled.program, typed, examples, *unit->mod, testResultPath, leakCheck);
     return unit;
   } catch (ThesisError &e) {
     // 有几处诊断(泛型实例化)抛的时候手里没有文件名;至少说清是哪一份文件。
@@ -208,7 +208,8 @@ std::string buildExecutable(Compiled &compiled) {
   return exe.string();
 }
 
-ExampleRun runExamples(Compiled &compiled, const std::vector<ExampleSpec> &examples) {
+ExampleRun runExamples(Compiled &compiled, const std::vector<ExampleSpec> &examples,
+                       bool leakCheck) {
   if (examples.empty()) {
     checkBackend(compiled, examples);
     return {};  // Never execute user main merely because a file has no examples.
@@ -216,7 +217,7 @@ ExampleRun runExamples(Compiled &compiled, const std::vector<ExampleSpec> &examp
   const std::filesystem::path dir = makeBuildDir("thesis-test-");
   BuildDirGuard cleanup(dir);
   const auto reportPath = dir / "results.bin";
-  std::unique_ptr<Unit> unit = buildModule(compiled, examples, reportPath.u8string());
+  std::unique_ptr<Unit> unit = buildModule(compiled, examples, reportPath.u8string(), leakCheck);
   std::filesystem::path exe;
   try {
     toExecutable(*unit, dir, "prog", exe);
@@ -238,7 +239,7 @@ ExampleRun runExamples(Compiled &compiled, const std::vector<ExampleSpec> &examp
   }
   ExampleRun result;
   try {
-    result.results = readExampleReport(report, examples.size());
+    result.results = readExampleReport(report, examples.size(), leakCheck);
   } catch (ThesisError &error) {
     cleanup.keep();
     error.hint += "；结果文件: " + reportPath.u8string();
