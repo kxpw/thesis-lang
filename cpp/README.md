@@ -82,9 +82,17 @@ cpp/
 │   │   ├── ast.h/.cpp        Expr / TypeRef / Param / FnDecl / EnumDecl / Program
 │   │   ├── parser.h/.cpp     递归下降 + Pratt；parseExpr(minPrec)
 │   │   ├── checker.h/.cpp    六条规则里能静态判定的部分
-│   │   ├── ty.h / types.h/.cpp   类型模型 + 推断（结果写进 AST 节点的 ty 字段）
+│   │   ├── ty.h/.cpp / types.h/.cpp   类型模型、公共入口与变体编号
+│   │   ├── types_internal.h     类型检查私有状态与跨文件声明
+│   │   ├── types_resolve.cpp / types_generics.cpp   类型解析、泛型实例化
+│   │   ├── types_compat.cpp / types_check.cpp       类型相容、函数体规则
+│   │   ├── types_infer.cpp / types_call.cpp         表达式推断、调用检查
 │   │   ├── format.h/.cpp     表达式 / 值 → 文本（诊断、example 比对、JSON 转义共用）
-│   │   ├── emit.h/.cpp       AST + 类型 → llvm::Module（IRBuilder）
+│   │   ├── emit.h/.cpp       AST + 类型 → llvm::Module，模块入口与全局常量
+│   │   ├── emit_internal.h    发射器私有状态与跨文件声明
+│   │   ├── emit_types.cpp / emit_runtime.cpp       LLVM 类型、运行时调用与计数
+│   │   ├── emit_expr.cpp / emit_calls.cpp          表达式、内建与函数调用
+│   │   ├── emit_functions.cpp / emit_test.cpp      函数体、测试驱动与打印
 │   │   ├── codegen.h/.cpp    Module → 优化 → .obj；出错时把 IR 一起带出来
 │   │   ├── toolchain.h/.cpp  找 clang、起子进程、双管道排空、命令行引号规则
 │   │   ├── run.h/.cpp        装载 → 检查 → 推断 → 建模块 → 出码 → 链接 → 跑

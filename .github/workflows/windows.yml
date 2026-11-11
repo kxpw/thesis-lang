@@ -1,0 +1,63 @@
+name: Windows
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      LLVM_VERSION: 23.1.5
+      LLVM_ARCHIVE_SHA256: 62fdada7f6fa2b73856486dfbbdba3d2c1882991621615bcb55c60207611c6d4
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache LLVM
+        id: llvm-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/llvm
+          key: llvm-${{ runner.os }}-x64-${{ env.LLVM_VERSION }}-${{ env.LLVM_ARCHIVE_SHA256 }}
+      - name: Download and verify LLVM
+        if: steps.llvm-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'llvm.tar.xz'
+          $name = "clang+llvm-$env:LLVM_VERSION-x86_64-pc-windows-msvc"
+          $url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-$env:LLVM_VERSION/$name.tar.xz"
+          Invoke-WebRequest $url -OutFile $archive
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $env:LLVM_ARCHIVE_SHA256) {
+            throw 'LLVM archive checksum mismatch'
+          }
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/llvm" | Out-Null
+          tar -xJf $archive -C "$env:RUNNER_TEMP/llvm" --strip-components=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Configure MSVC, build, and test
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VS_INSTALL=%%i"
+          if not defined VS_INSTALL exit /b 1
+          call "%VS_INSTALL%\VC\Auxiliary\Build\vcvars64.bat"
+          if errorlevel 1 exit /b 1
+          set "LLVM_ROOT=%RUNNER_TEMP%\llvm"
+          set "PATH=%LLVM_ROOT%\bin;%PATH%"
+          cmake -S cpp -B cpp/build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          if errorlevel 1 exit /b 1
+          cmake --build cpp/build --parallel 2
+          if errorlevel 1 exit /b 1
+          ctest --test-dir cpp/build --output-on-failure
+          if errorlevel 1 exit /b 1
+          cpp\build\bin\thesis.exe test examples
+          if errorlevel 1 exit /b 1
+      - name: Check source file size limits
+        shell: pwsh
+        run: |
+          $oversized = Get-ChildItem cpp/src/thesis -File | Where-Object {
+            $_.Extension -in '.cpp', '.h' -and (Get-Content $_.FullName).Count -gt 1000
+          }
+          if ($oversized) { throw "Source files exceed 1000 lines: $($oversized.Name -join ', ')" }

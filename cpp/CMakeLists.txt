@@ -32,6 +32,12 @@ set(THESIS_FRONTEND_SOURCES
   src/thesis/codegen.cpp
   src/thesis/codes.cpp
   src/thesis/emit.cpp
+  src/thesis/emit_types.cpp
+  src/thesis/emit_runtime.cpp
+  src/thesis/emit_expr.cpp
+  src/thesis/emit_calls.cpp
+  src/thesis/emit_functions.cpp
+  src/thesis/emit_test.cpp
   src/thesis/error.cpp
   src/thesis/format.cpp
   src/thesis/source_format.cpp
@@ -46,6 +52,12 @@ set(THESIS_FRONTEND_SOURCES
   src/thesis/toolchain.cpp
   src/thesis/ty.cpp
   src/thesis/types.cpp
+  src/thesis/types_resolve.cpp
+  src/thesis/types_generics.cpp
+  src/thesis/types_compat.cpp
+  src/thesis/types_check.cpp
+  src/thesis/types_infer.cpp
+  src/thesis/types_call.cpp
   src/thesis/generics.cpp
   src/thesis/utf8.cpp)
 

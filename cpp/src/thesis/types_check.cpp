@@ -1,0 +1,257 @@
+#include "thesis/types_internal.h"
+
+namespace thesis::types_detail {
+
+/// 一串语句的类型检查。`topLevel` 区分**函数体**和**循环体**,这不是细节:
+///
+/// - 函数体那一层,`let` 建立的名字活到函数结束,并且可以被后面的行改写 ——
+///   这是既有语义(见 `INTEPRETER.md` 的「一张表」读法)。
+/// - 循环体那一层,名字是**这一轮的**:出了循环就读不到,也不该读得到。
+///
+/// 两层共用同一个函数,是因为除了作用域边界之外,规则完全一样 ——
+/// 两套代码只会让「循环体里能不能写 X」变成要读两遍才知道的事。
+void checkStmts(Impl &impl, std::vector<Stmt> &stmts, Scope &scope, LoopEnv &env,
+                bool topLevel);
+
+/// 一条语句。返回「这条语句之后同一层还能不能继续执行」——
+/// `break` / `continue` 之后的那一行是走不到的,但**不报错**:
+/// 它和 `when` 的分支一样是「这一支已经结束了」,而语言没有 unreachable 诊断码,
+/// 硬造一个只会让读者去删一段本来表达意图的代码。
+void checkStmt(Impl &impl, Stmt &s, Scope &scope, LoopEnv &env, bool topLevel);
+
+/// 循环体:新建一层作用域再交给 `checkStmts`。
+void checkLoopBody(Impl &impl, Expr &block, Scope &scope, LoopEnv &env);
+
+void checkStmts(Impl &impl, std::vector<Stmt> &stmts, Scope &scope, LoopEnv &env,
+                bool topLevel) {
+  for (Stmt &s : stmts) checkStmt(impl, s, scope, env, topLevel);
+}
+
+void checkStmt(Impl &impl, Stmt &s, Scope &scope, LoopEnv &env, bool topLevel) {
+  if (s.isBinding()) {
+    if (scope.count(s.name)) {
+      throw impl.err(DiagCode::DuplicateName,
+                     "局部名字 " + s.name + " 和同作用域里已有的名字重复", s.line)
+          .withHint("改一个名字:形参、let 和 const 在同一个作用域里共用一张名字表");
+    }
+    const Ty annotation = s.hasAnno ? impl.resolve(s.anno) : Ty();
+    const Ty vt = implInfer(impl, s.expr, scope, s.hasAnno ? &annotation : nullptr);
+    requireKnown(impl, s.expr);
+    if (vt.isUnit()) {
+      throw impl.err(DiagCode::LetValueIsUnit,
+                     (s.kind == Stmt::Const ? "const " : "let ") + s.name +
+                         " 的初值没有类型（Unit），绑不住",
+                     s.line)
+          .withHint("绑一个有值的表达式，比如一个数字、一段文本或者一次调用");
+    }
+    // 注解是写给读者的,不是权威 —— 但写错了要报,而且要说清写的是什么。
+    if (s.hasAnno) {
+      const Ty at = impl.resolve(s.anno);
+      if (!resultCompatible(vt, at)) {
+        throw impl.err(DiagCode::AssignTypeMismatch,
+                       s.name + " 的注解是 " + at.displayName() + "，初值却是 " +
+                           vt.displayName(),
+                       s.line)
+            .withHint("注解可以不写；写了就要和推断出来的类型一致");
+      }
+    }
+    scope[s.name] = vt;
+    // 只有**函数体那一层**的 `let` 进全局可写集合:循环体里的名字出了那一层
+    // 就没了,把它加进去会让后面的语句以为自己能改一个不存在的变量。
+    if (topLevel) {
+      if (s.kind == Stmt::Let) {
+        impl.assignable.insert(s.name);
+      } else {
+        // 记下来是为了在 `Assign` 那里区分两种「不能赋值」:写了 `const`(T0429),
+        // 还是形参/捕获值(T0427)。两个集合都不在 = 后者。
+        impl.consts.insert(s.name);
+      }
+    } else if (s.kind == Stmt::Let) {
+      // 循环体里的 `let` 只在这一层可写。用一个内层的集合做判断:
+      // 直接并进 `impl.assignable` 会污染循环之后的作用域。
+      impl.assignable.insert(s.name);
+      impl.consts.erase(s.name);  // 内层 `let` 遮蔽外层 `const`
+    } else {
+      impl.assignable.erase(s.name);  // 内层 `const` 遮蔽外层 `let`
+      impl.consts.insert(s.name);
+    }
+    return;
+  }
+
+  if (s.isLoop()) {
+    // 循环节点自己走 `implInfer`(条件类型、范围类型都在那里判),
+    // 体是 Block,由那边递归下来。
+    impl.infer(s.expr, scope);
+    return;
+  }
+
+  // 语句:赋值,或者 `break` / `continue`。判完就得是 Unit 的语义,所以这里推一次并验形状。
+  if (isTerminatorExpr(s.expr.kind)) {
+    // 「在不在循环里」只有这里知道 —— `implInfer` 拿不到 `env`。
+    // 报错时点明是哪个词,因为这两个词的下一步动作完全不同。
+    if (env.depth == 0) {
+      const bool isBreak = s.expr.kind == ExprKind::Break;
+      throw impl.err(DiagCode::BreakOutsideLoop,
+                     isBreak ? "break 不在循环里" : "continue 不在循环里", s.line)
+          .withHint("把它挪进 while / for 的循环体；break 只跳出最近的一层");
+    }
+    implInfer(impl, s.expr, scope);
+    return;
+  }
+  implInfer(impl, s.expr, scope);
+  if (s.expr.kind != ExprKind::Assign && s.expr.kind != ExprKind::Bind &&
+      !(s.expr.kind == ExprKind::Call && s.expr.ty.isUnit())) {
+    throw impl.err(DiagCode::ExprNotAStatement,
+                   "这一行算出来的值没人用，只有赋值能单独成行", s.line)
+        .withHint("要保存这个值就用 let 起个名字");
+  }
+}
+
+void checkLoopBody(Impl &impl, Expr &block, Scope &scope, LoopEnv &env) {
+  // 一层新的作用域:循环体里的 `let` 出了这一层就消失。
+  Scope inner = scope;
+  // 可写集合也按层保存/恢复 —— 和 `Scope` 一样是「这一层的事」。
+  const std::set<std::string> outerAssignable = impl.assignable;
+  const std::set<std::string> outerConsts = impl.consts;
+  env.depth += 1;
+  for (Expr &item : block.children) {
+    Stmt s;
+    s.line = item.line;
+    // 块里的绑定走 `Bind` 节点:它是「从这一行起才有这个名字」,
+    // 而不是「改一个已经存在的名字」。两种 kind 在类型层要分别处理
+    // (`Bind` 建表、`Assign` 查表),所以这里还原成绑定语句再交下去。
+    if (item.kind == ExprKind::Bind) {
+      s.kind = item.boolValue ? Stmt::Const : Stmt::Let;
+      s.name = item.text;
+      s.expr = std::move(item.childAt(0));
+      checkStmt(impl, s, inner, env, /*topLevel=*/false);
+      // 判完把形状还原回去,发射层还要按 `Bind` 认这条语句。
+      item.childAt(0) = std::move(s.expr);
+      // 绑定自己的类型留在节点上 —— 发射层靠它给这个名字开栈槽。
+      auto it = inner.find(s.name);
+      if (it != inner.end()) {
+        item.ty = it->second;
+        item.hasTy = true;
+      }
+      continue;
+    }
+    s.expr = std::move(item);
+    // 体里的每一项要么是循环(自带 Stmt::Loop 的形状),要么是普通语句。
+    s.kind = isLoopExpr(s.expr.kind) ? Stmt::Loop : Stmt::Plain;
+    // `Assign` 在类型层已经能自己判「这个名字可不可写」,所以这里统一按 Plain 走。
+    checkStmt(impl, s, inner, env, /*topLevel=*/false);
+    item = std::move(s.expr);
+  }
+  env.depth -= 1;
+  impl.assignable = outerAssignable;
+  impl.consts = outerConsts;
+}
+
+/// `Result` 的分支穷尽性:when 分支要么同时给出 Ok 和 Err,要么以 otherwise 收尾。
+///
+/// 只在 `check` 那条路径上开。理由:现有样例把 `Result` 当「整数或错误编号」写,
+/// 打开会把它们判红;而 `test` / `run` 走的是同一套推断,不能因为检查而拒绝能跑的程序。
+///
+/// `match` 上线之后这条规矩还在:它管的是**函数体的分支表**有没有给 Result 的
+/// 两边留出路。而 `match` 自己已经强制穷尽(T0431),所以只要分支体里出现过
+/// `match`,这里就认它已经处理过两侧 —— 两个检查不要互相要求对方写一遍。
+void checkResultExhaustive(Impl &impl, const FnDecl &f, const Ty &ret) {
+  if (ret.kind != Ty::Result) return;
+  // 以 otherwise 收尾就认为「其余情况都归到那一支」——这是语言给的兜底出口。
+  const bool hasOtherwise =
+      !f.clauses.empty() && f.clauses.back().kind == Clause::Otherwise;
+  if (hasOtherwise) return;
+  bool sawOk = false;
+  bool sawErr = false;
+  for (const Clause &c : f.clauses) {
+    if (c.kind != Clause::When) continue;
+    bool isOk = false;
+    if (resultTagOf(c.body, isOk)) (isOk ? sawOk : sawErr) = true;
+  }
+  // 有 when 分支、但只写了 Ok 那一边:失败没有出路,报出来。
+  // 一条 otherwise 都没有的分支链在规则检查阶段就已经被拒了,轮不到这里。
+  if (sawErr || !sawOk) return;
+  throw impl.err(DiagCode::MissingResultBranch,
+                 "函数 " + f.name + " 返回 " + ret.displayName() + "，但 when 分支没有同时处理 Ok 和 Err",
+                 f.line)
+      .withHint("补一条 otherwise，或者把缺的那一支写成 Ok(...) / Err(...)");
+}
+
+/* ---------- 函数 ---------- */
+
+void implCheckFn(Impl &impl, FnDecl &f) {
+  // 整个函数体体检期间 ``currentFn`` 指向这个函数:诊断要能引它写下的 `intent`。
+  // RAII 还原而不是手动两行 —— 中途 throw 是常态(每条诊断都是一次 throw),
+  // 手动还原一定会漏一处,而漏了不会有症状,只会把别的函数的 intent 引错。
+  struct FnScope {
+    Impl &impl;
+    const FnDecl *saved;
+    FnScope(Impl &i, const FnDecl &fn) : impl(i), saved(i.currentFn) { impl.currentFn = &fn; }
+    ~FnScope() { impl.currentFn = saved; }
+  } fnScope(impl, f);
+
+  const Ty ret = impl.fnSig.count(f.name) ? impl.fnSig[f.name].ret : Ty(Ty::Unit);
+  // 参数作用域。先铺顶层常量,再让形参和局部覆盖 —— 这就是「内层优先」:
+  // 同一个名字,近的那个赢。不靠控制流判断,只看缩进深度。
+  Scope scope = impl.globals;
+  for (Param &p : f.params) scope[p.name] = impl.resolve(p.ty);
+  // 默认值也要推断:发射时在调用点补默认值,得知道它是什么类型。
+  Scope defaultScope = impl.globals;
+  for (Param &p : f.params) {
+    const Ty parameterType = impl.resolve(p.ty);
+    if (p.hasDefault) {
+      const Ty expected = parameterType;
+      const Ty actual = implInfer(impl, p.defaultExpr, defaultScope, &expected);
+      if (!resultCompatible(actual, expected)) throw impl.err(DiagCode::ArgTypeMismatch, "默认参数类型不相容", p.line);
+      requireKnown(impl, p.defaultExpr);
+    }
+    defaultScope[p.name] = parameterType;
+  }
+
+  // example 的期望值(右边)也要推
+  for (Example &ex : f.examples) {
+    implInfer(impl, ex.expected, scope, ret.kind == Ty::Option ? &ret : nullptr);
+    impl.infer(ex.call, scope);
+    impl.requireIteratorOutput(ex.call.ty, ex.call.line);
+  }
+
+  // 分支之前的语句,按书写顺序推 —— `let` / `const` / 循环 / 赋值走同一轮,
+  // 因为后面的行看得见前面的名字,而反过来不行。
+  //
+  // `assignable` 只装 `let` 建立的名字:形参是调用者给的,捕获值是闭包创建时
+  // 拍下的快照,`const` 是「不会变」的承诺 —— 三类都不该被本地代码改写
+  // (形参见 T0427,`const` 见 T0409)。
+  //
+  // 循环体里的名字**不**并进这两个集合:它们是那一层的局部量,
+  // 出了循环就不该再被改写(编译器也访问不到)。
+  impl.assignable.clear();
+  impl.consts.clear();
+  LoopEnv env;
+  checkStmts(impl, f.prelude, scope, env, /*topLevel=*/true);
+
+  // 分支:每条 body 的类型必须和返回类型一致
+  for (Clause &c : f.clauses) {
+    if (c.kind == Clause::When) {
+      const Ty ct = impl.infer(c.cond, scope);
+      requireKnown(impl, c.cond);
+      if (ct.kind != Ty::Bool) {
+        throw impl.err(DiagCode::GuardNotBool,
+                       "when 的条件必须是 Bool，这里是 " + ct.displayName(), c.line);
+      }
+    }
+    const Ty bt = implInfer(impl, c.body, scope, &ret);
+    requireKnown(impl, c.body);
+    if (!resultCompatible(bt, ret)) {
+      throw impl.err(DiagCode::ReturnTypeMismatch,
+                     f.name + " 声明返回 " + ret.displayName() + "，但这里给出 " +
+                         bt.displayName(),
+                     c.line);
+    }
+  }
+
+  if (impl.requireExhaustive) checkResultExhaustive(impl, f, ret);
+}
+
+void Impl::checkFn(FnDecl &f) { implCheckFn(*this, f); }
+
+}  // namespace thesis::types_detail

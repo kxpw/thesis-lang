@@ -1,5 +1,9 @@
 # thesis-lang
 
+[![Windows](https://github.com/kxpw/thesis-lang/actions/workflows/windows.yml/badge.svg?branch=main)](https://github.com/kxpw/thesis-lang/actions/workflows/windows.yml)
+
+许可证：[MIT](LICENSE)。
+
 一门把「意图、例子、结果」写进语法的语言。仓库现在有三部分：**语言设计**、**编译器**、**官网**。
 
 ```

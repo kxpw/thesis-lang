@@ -1,0 +1,136 @@
+// Shared checker state and declarations; implementations live in types_*.cpp.
+#pragma once
+
+#include "thesis/types.h"
+#include "thesis/error.h"
+
+#include <set>
+
+namespace thesis::types_detail {
+
+using Scope = std::map<std::string, Ty>;
+
+/// 循环的作用域环境:`break` / `continue` 要先知道「我在不在循环里」。
+///
+/// 为什么不是一个 int:报错时要说清**是哪一个** —— 只数层数的话,
+/// 「不在循环里」和「在循环里但你没写对」在诊断上是一样的,而它们完全不是一件事。
+struct LoopEnv {
+  /// 当前所在的循环层数。0 表示不在任何循环里(T0447 的判据)。
+  size_t depth = 0;
+  /// 外层循环的**循环变量名**(`for i in …` 的 `i`)。
+  ///
+  /// 单独记一份是为了报错时说得准:循环变量不可赋值,但它既不是形参也不是
+  /// 捕获值 —— `for` 每轮会把它重新绑定,写它是「想改这一轮的下标」,
+  /// 那句话该给的提示和「形参不能改」完全不同。
+  std::set<std::string> vars;
+};
+
+struct FnSig {
+  std::vector<Ty> params;
+  Ty ret;
+};
+
+/// 一个变体在声明里的形状:有没有字段、字段是什么类型。
+/// 字段类型要在检查阶段就 resolve,因为 `when` 的穷尽性判断不跑发射。
+struct VariantInfo {
+  std::vector<Ty> fields;
+  bool hasFields = false;
+  /// 字段名,顺序和 `fields` 一样。字段投影 `x.name` 要靠它找下标 ——
+  /// `Ty::fields` 只记类型,不记名字(类型相等就够了的地方不该背着名字)。
+  std::vector<std::string> fieldNames;
+};
+
+struct Impl {
+  Program &program;
+  std::map<std::string, FnSig> fnSig;
+  std::map<std::string, size_t> genericFns, genericEnums;
+  std::map<std::string, size_t> instances;
+  ConstraintCheck constraints;
+  std::map<std::string, size_t> traits;
+  std::map<std::pair<std::string, std::string>, std::map<std::string, std::string>> traitMethods;
+  bool preparingTraits = false;
+  std::vector<std::pair<TypeParameter, TypeRef>> traitObligations;
+  void prepareTraits();
+  void validateTraitCalls(FnDecl &function);
+  void checkConstraint(const TypeParameter &parameter, const TypeRef &argument);
+  std::map<std::string, Ty> enumTypes;
+  size_t typeDepth = 0;
+  std::vector<std::pair<Ty, size_t>> iteratorInputs;
+
+  bool iteratorElementSafe(const Ty &t, std::set<std::string> &seen);
+  bool containsIterator(const Ty &t, std::set<std::string> &seen);
+  void requireIteratorOutput(const Ty &t, size_t line);
+  TypeRef typeRef(const Ty &t);
+  size_t instantiate(const std::string &name, const std::vector<TypeRef> &args, bool isEnum);
+  void bind(const TypeRef &pattern, const Ty &actual, TypeBindings &bindings,
+            const std::vector<TypeParameter> &params);
+  void registerFn(size_t index);
+  void registerEnum(size_t index);
+  Variants variants;
+  std::map<std::string, size_t> enumNames;
+  std::map<std::pair<std::string, std::string>, VariantInfo> variantInfo;
+  bool requireExhaustive = false;
+  /// 当前函数里**可以**被赋值的名字。只有 `let` 建立的名字在这里;
+  /// 形参和闭包捕获的值不在 —— 见 T0427。
+  ///
+  /// 放在 Impl 上是因为 `infer` 处理 `Assign` 时要查它,而 `infer` 是逐层递归的:
+  /// 作用域是逐层传参的,而「哪些名字可写」在整个函数里是常量。
+  std::set<std::string> assignable;
+  /// 当前函数里**用 `const` 声明过**的名字。它和 `assignable` 不互补:
+  /// 既不在 `assignable` 也不在这里的,是形参和捕获值。
+  ///
+  /// 分成两个集合是因为「不能赋值」有两种不同的原因,而读者需要知道是哪种 ——
+  /// 报 `T0409` 才知道自己写的是 `const`;报 `T0427` 才知道那是形参。
+  std::set<std::string> consts;
+  /// 文件顶层的 `const`:名字 → 类型。整份文件可见,包括每条分支和每个 example。
+  /// 与函数体里的 `const` 不共用 `assignable` —— 本地的 `assignable` 每个函数清空一次。
+  std::map<std::string, Ty> globals;
+  /// 现在正处在第几层循环里。`break` / `continue` 要靠它判断位置(T0447)。
+  /// 循环体在 `checkLoopBody` 里进出时加减,所以它是「当前」而不是「曾经」。
+  LoopEnv loopEnv;
+
+  Impl(Program &p, bool exhaustive) : program(p), requireExhaustive(exhaustive) {}
+
+  /// 现在正在推的是哪个函数。诊断要引用 `intent`,而 `intent` 挂在**函数**上,
+  /// 不在表达式上 —— 所以这个指针是整个函数体体检期间不变的常量,
+  /// 由 `implCheckFn` 进出时设好、退出时还原(闭包/嵌套推推断会重入)。
+  /// 为 nullptr 时只能拿到**当前声明**的 intent,拿不到就说拿不到。
+  const FnDecl *currentFn = nullptr;
+
+  /// 当前函数写下的 `intent` 原文。没有、为空、或处在 `intent` 自己那一行
+  /// (比如「intent 写得太短」这类诊断)时返回空串 —— 不引用自己当前在说的那句话。
+  std::string quotedIntent(size_t errorLine) const;
+
+  /// 把 `intent` 挂进一条诊断。挂不上就原样返回 —— 渲染层会看码表开关,
+  /// 所以不需要「这条码支不支持」的判断。
+  ThesisError withIntent(ThesisError e, size_t errorLine) const;
+
+  ThesisError err(DiagCode code, const std::string &msg, size_t line) const;
+
+  /// 一个枚举声明了哪些变体,按声明顺序。`match` 的穷尽性判断要用它 ——
+  /// 「漏了哪几支」这句诊断必须能点名,所以不能只返回个数。
+  const std::vector<VariantDecl> &enumVariants(const std::string &enumName) const;
+
+  /// 把类型注解翻译成 Ty,能认得已声明的枚举名。
+  ///
+  /// 规范身份用枚举**名字**而不是下标:声明 `-> S` 和写法 `S.A` 必须能对上。
+  Ty resolve(const TypeRef &t);
+
+  void checkFn(FnDecl &f);
+  /// 推断一个表达式,结果写进节点的 `ty`,同时返回给调用方。
+  Ty infer(Expr &e, const Scope &scope);
+};
+
+std::optional<Ty> binaryResult(const std::string &op, const Ty &lt, const Ty &rt);
+bool dependsOnGeneric(Impl &impl, Expr &e, const Scope &known);
+bool resultCompatible(const Ty &a, const Ty &b);
+std::optional<Ty> mergeBranches(const Ty &a, const Ty &b);
+
+/// Infer an expression and write its type back to the AST node.
+Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected = nullptr);
+Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected);
+void contextualize(Impl &impl, Expr &e, const Ty &target);
+void requireKnown(Impl &impl, const Expr &e);
+void checkLoopBody(Impl &impl, Expr &block, Scope &scope, LoopEnv &env);
+
+}  // namespace thesis::types_detail

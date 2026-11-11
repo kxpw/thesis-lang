@@ -133,6 +133,8 @@ typeArgs   := '::' '<' type (',' type)* '>'
 
 ### 1.0 拆文件、最小 CI、许可证
 
+**进度（2026-11-11）：本地完成，待远端 CI 验收。** `src/thesis/` 全部源文件不超过 1000 行；29 份 example 的 emit 原始字节完全一致；9/9 CTest 与 195/195 example 全过。Windows workflow、主分支徽章及 MIT LICENSE 已加，workflow 通过 actionlint。远端 job 尚未运行，不计为全项验收完成。[验收记录](specs/verifications/PHASE-1.0.md)。
+
 | | |
 |---|---|
 | 语法 | 无 |
