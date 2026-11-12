@@ -295,6 +295,13 @@ struct Example {
   size_t line = 0;
 };
 
+/// 一个分支箭头 `->` 在源码里的位置（按 token 的行/列，列从 1 起、按码点计）。
+/// `thesis format` 靠它把这些 `->` 规范化成 `→`（见 source_format.cpp）。
+struct ArrowMark {
+  size_t line = 0;
+  size_t col = 0;
+};
+
 struct Clause {
   enum Kind { When, Otherwise };
   Kind kind = Otherwise;
@@ -466,6 +473,10 @@ struct Program {
     size_t end = 0;     ///< 终点(不含)
   };
   std::vector<ModuleRef> modules;
+
+  /// 源码里写成 `->` 的**分支箭头**。函数签名和 `Fn<…>` 里的 `->` 不在这里——
+  /// 那些是返回类型箭头，本来就该是 `->`。
+  std::vector<ArrowMark> branchArrows;
 };
 
 }  // namespace thesis

@@ -569,6 +569,39 @@ void check_command_reports_warnings_without_failing() {
   if (contains(r.stdoutText, "个文件失败")) report("check 不该失败:\n" + r.stdoutText);
 }
 
+void warning_json_carries_a_structured_fix() {
+  g_case = "warning_json_carries_a_structured_fix";
+  const fs::path dir = fs::temp_directory_path() /
+      ("thesis-cli-warn-" + std::to_string(thesis::currentProcessId()));
+  std::error_code ec;
+  fs::create_directories(dir, ec);
+  const fs::path file = dir / "redundant.ths";
+  const std::string source =
+      "fn f(n: Int) -> Int\n  intent \"x\"\n  example f(1) => 2\n  let x: Int = n + 1\n  otherwise → x\n";
+  {
+    std::ofstream out(file, std::ios::binary);
+    out << source;
+  }
+  Run r = run({"check", "--error-format=json", file.string()});
+  if (r.code != 0) report("退出码 " + std::to_string(r.code) + ",stderr: " + r.stderrText);
+  if (!contains(r.stdoutText, "\"level\":\"warning\"")) report("缺少警告 JSON:\n" + r.stdoutText);
+  if (!contains(r.stdoutText, "\"message\":\"`x` 的类型标注"))
+    report("警告消息不对:\n" + r.stdoutText);
+  // 结构化修复：位置（行/列）+ 替换文本。
+  if (!contains(r.stdoutText, "\"fix\":{\"line\":4,")) report("缺少结构化修复:\n" + r.stdoutText);
+  if (!contains(r.stdoutText, "\"replacement\":\" \"")) report("缺少替换文本:\n" + r.stdoutText);
+  // 应用修复（删掉 `: Int`）之后 check 不再有这条警告。
+  {
+    std::ofstream out(file, std::ios::binary);
+    out << "fn f(n: Int) -> Int\n  intent \"x\"\n  example f(1) => 2\n  let x = n + 1\n  otherwise → x\n";
+  }
+  Run done = run({"check", "--error-format=json", file.string()});
+  if (done.code != 0) report("修复后退出码 " + std::to_string(done.code));
+  if (contains(done.stdoutText, "\"level\":\"warning\""))
+    report("修复后仍有警告:\n" + done.stdoutText);
+  fs::remove_all(dir, ec);
+}
+
 void compile_errors_go_to_stderr_with_location_and_hint() {
   g_case = "compile_errors_go_to_stderr_with_location_and_hint";
   Run r = run({"test", "../examples/nope-missing-intent.ths"});
@@ -880,6 +913,7 @@ int main(int argc, char **argv) {
   run_command_executes_main();
   integers_beyond_32_bits_print_exactly();
   check_command_reports_warnings_without_failing();
+  warning_json_carries_a_structured_fix();
   compile_errors_go_to_stderr_with_location_and_hint();
   emit_command_prints_ir_without_needing_llvm();
   unknown_command_fails();

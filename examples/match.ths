@@ -18,6 +18,6 @@ fn describe(s: Shape) -> Text
     Shape.Circle(radius) → "circle"
     Shape.Rect(w, h) → "rect"
 
-fn main()
+fn main() -> Unit
   intent "演示 match"
   otherwise → ()

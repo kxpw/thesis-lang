@@ -17,6 +17,6 @@ fn empty() -> List<Int>
   example empty() => []
   otherwise → []
 
-fn main()
+fn main() -> Unit
   intent "演示列表"
   otherwise → ()

@@ -1,0 +1,3 @@
+fn f() -> Option<Int>
+  intent "None 不带括号。"
+  otherwise → None()

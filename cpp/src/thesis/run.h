@@ -19,7 +19,9 @@ struct Compiled {
   std::vector<std::string> lines;
   std::vector<Token> tokens;
   Program program;
-  std::vector<std::string> warnings;
+  // 警告也是结构化的一条：位置、提示、以及（可选）一个能直接应用的修复。
+  // 形状统一之后，JSON 输出不需要另开一路。
+  std::vector<Warning> warnings;
 };
 
 /// 词法 + 语法 + 规则检查。任何一步失败都抛带位置的 `ThesisError`。

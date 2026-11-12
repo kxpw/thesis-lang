@@ -1,0 +1,3 @@
+fn f() -> Int
+  intent "别的语言的 class 在这里没有语法。"
+  otherwise → class 1

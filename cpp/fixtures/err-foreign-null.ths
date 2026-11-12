@@ -1,0 +1,3 @@
+fn f() -> Option<Int>
+  intent "别的语言的 null 在这里没有语法。"
+  otherwise → null

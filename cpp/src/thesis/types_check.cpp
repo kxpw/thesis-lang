@@ -2,6 +2,73 @@
 
 namespace thesis::types_detail {
 
+namespace {
+
+/// 字节下标 → 码点下标（列按码点计，见 lexer.h）。
+size_t codePointIndex(const std::string &s, size_t byteIndex) {
+  size_t cp = 0;
+  for (size_t i = 0; i < byteIndex && i < s.size(); ++cp) {
+    const unsigned char c = static_cast<unsigned char>(s[i]);
+    if (c < 0x80) i += 1;
+    else if ((c >> 5) == 0x6) i += 2;
+    else if ((c >> 4) == 0xE) i += 3;
+    else if ((c >> 3) == 0x1E) i += 4;
+    else i += 1;
+  }
+  return cp;
+}
+
+/// 初值的类型是不是**只靠自己**就能推出来。多余标注的提示只在这种情况下发：
+/// 空列表、空集合、裸 None 的类型来自上下文，删掉注解程序就编译不过——
+/// 那不是「多余的标注」，是「必需的标注」。带调用的初值一律不莳。
+bool typeComesFromNowhere(const Expr &e) {
+  if (e.kind == ExprKind::Ident && e.text == "None") return true;
+  if (e.kind == ExprKind::List && e.children.empty()) return true;
+  if (e.kind == ExprKind::Call) return true;
+  // 分支表达式与闭包的类型可能带着未定的分支/参数，不冒险。
+  if (e.kind == ExprKind::When || e.kind == ExprKind::Match) return true;
+  if (e.kind == ExprKind::Closure) return true;
+  return false;
+}
+
+}  // namespace
+
+void Impl::warnShadow(const std::string &name, size_t line) {
+  Warning w;
+  w.file = program.file;
+  w.line = line;
+  w.col = 1;
+  if (src) w.sourceLine = src->lineText(line);
+  const auto it = globalConstLines.find(name);
+  const size_t topLine = it == globalConstLines.end() ? 0 : it->second;
+  w.message = "第 " + std::to_string(line) + " 行的 " + name + " 和顶层的 " + name +
+              "（第 " + std::to_string(topLine) + " 行）同名，函数里用的是局部这个";
+  w.hint = "内层优先；要读顶层那个常量就换一个名字，或者把它当参数传进来";
+  warnings.push_back(std::move(w));
+}
+
+void Impl::warnRedundantAnnotation(const std::string &name, size_t line) {
+  Warning w;
+  w.file = program.file;
+  w.line = line;
+  w.col = 1;
+  w.message = "`" + name + "` 的类型标注和推断出来的类型相同，是多余的";
+  w.hint = "删掉 `: 类型`；注解只在推断需要上下文时才有用";
+  if (src) {
+    const std::string text = src->lineText(line);
+    w.sourceLine = text;
+    const size_t colon = text.find(':');
+    const size_t eq = colon == std::string::npos ? std::string::npos : text.find('=', colon);
+    if (colon != std::string::npos && eq != std::string::npos && colon < eq) {
+      w.fixLine = line;
+      w.fixCol = codePointIndex(text, colon) + 1;
+      w.fixEndCol = codePointIndex(text, eq) + 1;
+      w.fixReplacement = " ";
+    }
+  }
+  warnings.push_back(std::move(w));
+}
+
 /// 一串语句的类型检查。`topLevel` 区分**函数体**和**循环体**,这不是细节:
 ///
 /// - 函数体那一层,`let` 建立的名字活到函数结束,并且可以被后面的行改写 ——
@@ -29,11 +96,16 @@ void checkStmts(Impl &impl, std::vector<Stmt> &stmts, Scope &scope, LoopEnv &env
 
 void checkStmt(Impl &impl, Stmt &s, Scope &scope, LoopEnv &env, bool topLevel) {
   if (s.isBinding()) {
-    if (scope.count(s.name)) {
+    // 撞了顶层的 `const`：内层优先是合法的，只提醒；撞了同作用域的局部名字
+    // 仍然是错误。`localNames` 就是用来分辨这两件事的——`scope` 里两者混在一起。
+    if (impl.globals.count(s.name) && !impl.localNames.count(s.name)) {
+      impl.warnShadow(s.name, s.line);
+    } else if (scope.count(s.name)) {
       throw impl.err(DiagCode::DuplicateName,
                      "局部名字 " + s.name + " 和同作用域里已有的名字重复", s.line)
           .withHint("改一个名字:形参、let 和 const 在同一个作用域里共用一张名字表");
     }
+    impl.localNames.insert(s.name);
     const Ty annotation = s.hasAnno ? impl.resolve(s.anno) : Ty();
     const Ty vt = implInfer(impl, s.expr, scope, s.hasAnno ? &annotation : nullptr);
     requireKnown(impl, s.expr);
@@ -53,6 +125,10 @@ void checkStmt(Impl &impl, Stmt &s, Scope &scope, LoopEnv &env, bool topLevel) {
                            vt.displayName(),
                        s.line)
             .withHint("注解可以不写；写了就要和推断出来的类型一致");
+      }
+      // 注解和推断出来的类型一致、而且初值不依赖上下文：提示删掉它。
+      if (vt == at && !typeComesFromNowhere(s.expr)) {
+        impl.warnRedundantAnnotation(s.name, s.line);
       }
     }
     scope[s.name] = vt;
@@ -114,6 +190,7 @@ void checkLoopBody(Impl &impl, Expr &block, Scope &scope, LoopEnv &env) {
   // 可写集合也按层保存/恢复 —— 和 `Scope` 一样是「这一层的事」。
   const std::set<std::string> outerAssignable = impl.assignable;
   const std::set<std::string> outerConsts = impl.consts;
+  const std::set<std::string> outerLocalNames = impl.localNames;
   env.depth += 1;
   for (Expr &item : block.children) {
     Stmt s;
@@ -146,6 +223,7 @@ void checkLoopBody(Impl &impl, Expr &block, Scope &scope, LoopEnv &env) {
   env.depth -= 1;
   impl.assignable = outerAssignable;
   impl.consts = outerConsts;
+  impl.localNames = outerLocalNames;
 }
 
 /// `Result` 的分支穷尽性:when 分支要么同时给出 Ok 和 Err,要么以 otherwise 收尾。
@@ -195,7 +273,13 @@ void implCheckFn(Impl &impl, FnDecl &f) {
   // 参数作用域。先铺顶层常量,再让形参和局部覆盖 —— 这就是「内层优先」:
   // 同一个名字,近的那个赢。不靠控制流判断,只看缩进深度。
   Scope scope = impl.globals;
-  for (Param &p : f.params) scope[p.name] = impl.resolve(p.ty);
+  impl.localNames.clear();
+  for (Param &p : f.params) {
+    // 形参和顶层常量同名：合法（内层优先），但提醒一句。
+    if (impl.globals.count(p.name)) impl.warnShadow(p.name, p.line);
+    impl.localNames.insert(p.name);
+    scope[p.name] = impl.resolve(p.ty);
+  }
   // 默认值也要推断:发射时在调用点补默认值,得知道它是什么类型。
   Scope defaultScope = impl.globals;
   for (Param &p : f.params) {

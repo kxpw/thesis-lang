@@ -145,7 +145,7 @@ pub fn measured<T: Measure>(x: T) -> Int
   put("optional.ths", R"(pub fn keep(value: Int) -> Option<Int>
   intent "Export an optional result."
   when value > 0 → Option.Some(value)
-  otherwise → Option.None
+  otherwise → None
 )");
   const std::string propagated = R"(fn adjusted(value: Int) -> Option<Int>
   intent "Open an imported optional result."
@@ -157,7 +157,7 @@ pub fn measured<T: Measure>(x: T) -> Int
 fn read(value: Option<Int>) -> Int
   intent "Match an optional value after name resolution."
   example read(m.keep(4)) => 4
-  example read(none) => 0
+  example read(None) => 0
   otherwise → match value
     Option.Some(found) → found
     Option.None → 0

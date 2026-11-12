@@ -88,6 +88,6 @@ fn last_char(word: Text) -> Text
   example last_char("") => ""
   otherwise → text_slice(word, text_len(word) - 1, text_len(word))
 
-fn main()
+fn main() -> Unit
   intent "跑一遍 Text 操作，看实际输出。"
   otherwise → println(greeting("thesis", 1))

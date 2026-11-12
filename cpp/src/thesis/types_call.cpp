@@ -43,11 +43,20 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
   const bool builtinName = callee.kind == ExprKind::Ident &&
       !scope.count(callee.text) && !impl.fnSig.count(callee.text);
   const bool some = (builtinName && callee.text == "Some") || (optionPath && callee.text == "Some");
-  const bool none = (builtinName && (callee.text == "None" || callee.text == "none")) || (optionPath && callee.text == "None");
-  if (some || none) {
-    if (argc != (some ? 1u : 0u)) throw impl.err(DiagCode::WrongArgCount, "Option 构造器参数个数不正确", e.line);
-    e.resultTag = some ? 2 : -2;
-    result = some ? Ty::option(implInfer(impl, e.argAt(0), scope, expected && expected->kind == Ty::Option ? expected->element.get() : nullptr)) : Ty::none();
+  // 空值只有 `None` 一种写法：`none`、`None()`、`Option.None` 都给同一条诊断。
+  const bool noneSpelling = (builtinName && callee.text == "none") ||
+      (callee.text == "None" && argc == 0 && (builtinName || optionPath));
+  if (noneSpelling) {
+    const std::string written =
+        optionPath ? "Option.None" : (callee.text == "none" ? "none" : "None");
+    throw impl.err(DiagCode::NoneSpelling, "None 只有一种写法：这里写的是 `" + written + "`",
+                   e.line)
+        .withHint("空值统一写成 `None`；`match` 的模式里才写 `Option.None`");
+  }
+  if (some) {
+    if (argc != 1u) throw impl.err(DiagCode::WrongArgCount, "Option 构造器参数个数不正确", e.line);
+    e.resultTag = 2;
+    result = Ty::option(implInfer(impl, e.argAt(0), scope, expected && expected->kind == Ty::Option ? expected->element.get() : nullptr));
     return result;
   }
   // `R.Ok(0)`:被调用者本身是一个变体路径,而不是函数名。

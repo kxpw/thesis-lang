@@ -399,6 +399,7 @@ fn first_or_zero(xs: List<Int>) -> Int
 |---|---|
 | 测试标准 | ① 上表每一行一个反例夹具，断言报的是专门的那句话而不是「看不懂的 token」；② `->` 写的分支经 `thesis format` 之后是 `→`，再格式化一次不变；③ 仓库里全部 `.ths` 文件在新规则下通过，或者已经改写；④ 多余标注的警告在 JSON 里带结构化的修复（位置加替换文本），应用修复之后再 `check` 没有这条警告；⑤ 遮蔽的三种情况各一条夹具，断言是警告、不是错误，且警告里有行号 |
 | 待定 | 同时保留将来要用的词（`spawn`、`extern`、`derive`、`select`、`type`、`where`），免得日后与用户的名字冲突——ROADMAP §10 第 7 条 |
+| 已落实 | 表达式里只留 `None`（`none`/`None()`/`Option.None` 报 `T0460`，模式里仍写 `Option.None`）；分支位置接受 `->`、`thesis format` 统一成 `→`（签名/`Fn<…>` 的 `->` 不变）；返回类型必填（`T0204`）；多余标注与遮蔽（let/const/形参对顶层 const）各一条警告，多余标注带结构化修复；习惯写法报 `T0205`，保留词报 `T0206`。警告升级为结构化 `Warning`，`check --error-format=json` 逐条输出（含 `fix`）。17 个 `fn main()` 补 `-> Unit`，`examples/option.ths` 的空值改写为 `None`。11 项 CTest、137 条单测、277 例逐例 leak 通过；新增 15 个夹具。[验收记录](specs/verifications/PHASE-1.10.md) |
 
 ### 1.11 诊断质量
 

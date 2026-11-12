@@ -24,7 +24,7 @@ struct Checked {
   /// 声明在 `program.decls` 里的下标,保持源码顺序。
   std::vector<size_t> fns;
   std::vector<size_t> enums;
-  std::vector<std::string> warnings;
+  std::vector<Warning> warnings;
 };
 
 Checked check(const Program &program, const Source &src);

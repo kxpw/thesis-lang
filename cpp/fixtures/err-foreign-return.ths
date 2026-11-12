@@ -1,0 +1,3 @@
+fn f(n: Int) -> Int
+  intent "别的语言的 return 在这里没有语法。"
+  return n

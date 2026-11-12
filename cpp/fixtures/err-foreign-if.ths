@@ -1,0 +1,3 @@
+fn f(n: Int) -> Int
+  intent "别的语言的 if 在这里没有语法。"
+  otherwise → if n > 0 → 1 otherwise → 2

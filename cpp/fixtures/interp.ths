@@ -15,6 +15,6 @@ fn braces() -> Text
   example braces() => "\{name\} is literal"
   otherwise → "\{name\} is literal"
 
-fn main()
+fn main() -> Unit
   intent "演示插值与跨行"
   otherwise → ()

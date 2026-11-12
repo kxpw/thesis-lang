@@ -391,10 +391,14 @@ void empty_program_serializes_like_js() {
 
 void fn_with_null_intent_and_ret() {
   g_case = "ast_json: fn_with_null_intent_and_ret";
-  std::string json = programToJson(p("fn f()\n  intent \"x\"\n  otherwise → 1\n"));
-  REQUIRE(json.find("\"ret\": null") != std::string::npos);
-  REQUIRE(json.find("\"kind\": \"int\"") != std::string::npos);
+  // 返回类型必填（1.10）之后，AST JSON 里不再可能出现 ret=null；
+  // 这里改验证显式 `-> Unit` 的形状，以及同名规则本身。
+  std::string json = programToJson(p("fn f() -> Unit\n  intent \"x\"\n  otherwise → ()\n"));
+  REQUIRE(json.find("\"kind\": \"unit\"") != std::string::npos);
   REQUIRE(json.find("\"params\": []") != std::string::npos);
+  Caught missing = captureError([&] { parse("fn f()\n  intent \"x\"\n  otherwise → 1\n", "t.ths"); });
+  REQUIRE(missing.threw);
+  REQUIRE_EQ(missing.code, DiagCode::MissingReturnType);
 }
 
 void param_default_serializes_as_null() {
@@ -452,6 +456,113 @@ void assigns_distinct_variant_numbers() {
 
 /* ---------- Result 是独立类型 ---------- */
 
+/* ---------- 1.10 一种写法 ---------- */
+
+void none_has_a_single_spelling() {
+  g_case = "types: none_has_a_single_spelling";
+  // 表达式里只留 `None`；`none`、`None()`、`Option.None` 各报一条改法明确的诊断。
+  for (const char *spelling : {"none", "None()", "Option.None"}) {
+    Caught c = inferOf(std::string("fn f() -> Option<Int>\n  intent \"x\"\n  otherwise → ") +
+                       spelling + "\n");
+    REQUIRE(c.threw);
+    REQUIRE_EQ(c.code, DiagCode::NoneSpelling);
+  }
+  // `match` 的模式里仍然写全名；裸 `None` 仍然是唯一写法。
+  REQUIRE(!inferOf("fn f(x: Option<Int>) -> Int\n  intent \"x\"\n  otherwise → match x\n    Option.Some(v) → v\n    Option.None → 0\n").threw);
+  REQUIRE(!inferOf("fn f() -> Option<Int>\n  intent \"x\"\n  otherwise → None\n").threw);
+}
+
+void foreign_habit_keywords_get_their_own_message() {
+  g_case = "parser: foreign_habit_keywords_get_their_own_message";
+  const std::vector<std::pair<std::string, std::string>> cases = {
+      {"if", "没有 if"},       {"else", "没有 if"},      {"return", "没有 return"},
+      {"null", "没有空值"},     {"nil", "没有空值"},      {"try", "没有异常"},
+      {"catch", "没有异常"},    {"throw", "没有异常"},    {"var", "没有 var"},
+      {"mut", "没有 mut"},      {"class", "没有 class"},  {"struct", "没有 struct"},
+      {"async", "不分同步和异步"}, {"await", "不分同步和异步"},
+  };
+  for (const auto &c : cases) {
+    Caught captured = captureError([&] {
+      parse("fn f() -> Int\n  intent \"x\"\n  otherwise → " + c.first + " 1\n", "t.ths");
+    });
+    REQUIRE(captured.threw);
+    REQUIRE_EQ(captured.code, DiagCode::ForeignKeyword);
+    REQUIRE(captured.message.find(c.second) != std::string::npos);
+  }
+}
+
+void reserved_words_are_rejected_as_names() {
+  g_case = "parser: reserved_words_are_rejected_as_names";
+  for (const char *word : {"spawn", "extern", "derive", "select", "type", "where"}) {
+    Caught c = captureError([&] {
+      parse(std::string("fn ") + word + "() -> Int\n  intent \"x\"\n  otherwise → 1\n",
+            "t.ths");
+    });
+    REQUIRE(c.threw);
+    REQUIRE_EQ(c.code, DiagCode::ReservedWord);
+  }
+}
+
+void redundant_annotation_warns_with_a_fix() {
+  g_case = "types: redundant_annotation_warns_with_a_fix";
+  const std::string source =
+      "fn f(n: Int) -> Int\n  intent \"x\"\n  let x: Int = n + 1\n  otherwise → x\n";
+  Program prog = parse(source, "t.ths");
+  Source src = srcFor(source, "t.ths");
+  Typed typed = inferTypes(prog, false, {}, &src);
+  REQUIRE_EQ(typed.warnings.size(), size_t(1));
+  const Warning &w = typed.warnings[0];
+  REQUIRE_EQ(w.line, size_t(3));
+  REQUIRE_EQ(w.fixLine, size_t(3));
+  REQUIRE(w.fixEndCol > w.fixCol);
+  REQUIRE(w.fixReplacement == " ");
+  // JSON 里带结构化的修复：位置 + 替换文本。
+  REQUIRE(w.formatJson().find("\"level\":\"warning\"") != std::string::npos);
+  REQUIRE(w.formatJson().find("\"fix\":{\"line\":3") != std::string::npos);
+  REQUIRE(w.formatJson().find("\"replacement\":\" \"") != std::string::npos);
+  // 应用修复（删掉 `: Int`）之后再推一遍，不再有这条警告。
+  const std::vector<std::string> lines = splitLines(source);
+  std::string fixed = lines[2];
+  fixed.erase(w.fixCol - 1, w.fixEndCol - w.fixCol);
+  fixed.insert(w.fixCol - 1, w.fixReplacement);
+  const std::string patched = lines[0] + "\n" + lines[1] + "\n" + fixed + "\n" + lines[3] + "\n";
+  Program prog2 = parse(patched, "t.ths");
+  Source src2 = srcFor(patched, "t.ths");
+  REQUIRE(inferTypes(prog2, false, {}, &src2).warnings.empty());
+  // 上下文必需的标注（空列表、None）不是「多余的」。
+  const std::string needsContext =
+      "fn f() -> List<Int>\n  intent \"x\"\n  let xs: List<Int> = []\n  otherwise → xs\n";
+  Program prog3 = parse(needsContext, "t.ths");
+  Source src3 = srcFor(needsContext, "t.ths");
+  REQUIRE(inferTypes(prog3, false, {}, &src3).warnings.empty());
+}
+
+void shadowing_a_top_level_const_warns_in_three_places() {
+  g_case = "types: shadowing_a_top_level_const_warns_in_three_places";
+  const std::string head = "const MAX = 10\n\nfn f() -> Int\n";
+  // let / const 写在函数体里（第 5 行），形参写在签名里（第 3 行）。
+  for (const auto &c : std::vector<std::pair<std::string, size_t>>{
+           {"  let MAX = 1\n", 5}, {"  const MAX = 1\n", 5}}) {
+    const std::string source = head + "  intent \"x\"\n" + c.first + "  otherwise → MAX\n";
+    Program prog = parse(source, "t.ths");
+    Source src = srcFor(source, "t.ths");
+    Typed typed = inferTypes(prog, false, {}, &src);
+    REQUIRE_EQ(typed.warnings.size(), size_t(1));
+    REQUIRE_EQ(typed.warnings[0].line, c.second);
+    REQUIRE(typed.warnings[0].message.find("第 " + std::to_string(c.second) + " 行") !=
+            std::string::npos);
+    REQUIRE(typed.warnings[0].message.find("第 1 行") != std::string::npos);
+  }
+  const std::string paramSource =
+      "const MAX = 10\n\nfn f(MAX: Int) -> Int\n  intent \"x\"\n  otherwise → MAX\n";
+  Program prog = parse(paramSource, "t.ths");
+  Source src = srcFor(paramSource, "t.ths");
+  Typed typed = inferTypes(prog, false, {}, &src);
+  REQUIRE_EQ(typed.warnings.size(), size_t(1));
+  REQUIRE_EQ(typed.warnings[0].line, size_t(3));
+  REQUIRE(typed.warnings[0].message.find("第 3 行") != std::string::npos);
+}
+
 void option_inference_and_typed_payloads() {
   g_case = "types: option_inference_and_typed_payloads";
   auto prog = p(R"(fn keep(value: Option<Text>) -> Option<Text>
@@ -459,7 +570,7 @@ void option_inference_and_typed_payloads() {
   otherwise → value
 fn build() -> Option<Text>
   intent "context"
-  let empty: Option<Text> = none
+  let empty: Option<Text> = None
   let mixed = when true → None otherwise → Some("text")
   let copied = keep(None)
   otherwise → mixed
@@ -483,8 +594,8 @@ fn build() -> Option<Text>
 void option_and_result_match_diagnostics() {
   g_case = "types: option_and_result_match_diagnostics";
   const std::vector<std::pair<std::string, DiagCode>> cases = {
-    {"fn f() -> Option<Missing>\n  otherwise → none\n", DiagCode::UnknownType},
-    {"fn f() -> Option<Int, Text>\n  otherwise → none\n", DiagCode::ArgTypeMismatch},
+    {"fn f() -> Option<Missing>\n  otherwise → None\n", DiagCode::UnknownType},
+    {"fn f() -> Option<Int, Text>\n  otherwise → None\n", DiagCode::ArgTypeMismatch},
     {"fn f() -> Int\n  let absent = None\n  otherwise → 1\n", DiagCode::UnknownType},
     {"fn f() -> Option<Int>\n  otherwise → Some(\"bad\")\n", DiagCode::ArgTypeMismatch},
     {"fn f() -> Int\n  otherwise → Unknown.Some(1)\n", DiagCode::UnknownTypeName},
@@ -2547,6 +2658,12 @@ const Case kCases[] = {
     {"rejects_unknown_name", rejects_unknown_name},
     {"assigns_distinct_variant_numbers", assigns_distinct_variant_numbers},
     {"option_inference_and_typed_payloads", option_inference_and_typed_payloads},
+    {"none_has_a_single_spelling", none_has_a_single_spelling},
+    {"foreign_habit_keywords_get_their_own_message", foreign_habit_keywords_get_their_own_message},
+    {"reserved_words_are_rejected_as_names", reserved_words_are_rejected_as_names},
+    {"redundant_annotation_warns_with_a_fix", redundant_annotation_warns_with_a_fix},
+    {"shadowing_a_top_level_const_warns_in_three_places",
+     shadowing_a_top_level_const_warns_in_three_places},
     {"option_and_result_match_diagnostics", option_and_result_match_diagnostics},
     {"unsupported_option_output_has_a_diagnostic", unsupported_option_output_has_a_diagnostic},
     {"nested_result_match_keeps_cfg_valid", nested_result_match_keeps_cfg_valid},

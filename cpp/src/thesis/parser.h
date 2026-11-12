@@ -71,6 +71,8 @@ struct Parser {
   std::vector<Token> toks_;
   size_t i_ = 0;
   Source src_;
+  /// 写成 `->` 的分支箭头的行/列，最终交给 `Program::branchArrows`。
+  std::vector<ArrowMark> branchArrows_;
   /// 当前的前缀深度。
   ///
   /// `parseUnary` 的 `-` / `not` / 括号 / 列表全是**直接递归**,不经过
@@ -92,6 +94,8 @@ struct Parser {
                      const Token &tok) const;
   ThesisError fail(DiagCode code, const std::string &message, const std::string &hint) const;
   Token expect(TokenKind kind, const char *value);
+  /// 分支箭头：`→` 与 `->` 都接受；写成 `->` 时记下位置，交给格式化器统一成 `→`。
+  Token expectBranchArrow();
 
   /// 插值字符串:走到 `parsePrimary` 见到 `STR_START` 时调用。
   Expr parseTemplate();
@@ -124,7 +128,6 @@ struct Parser {
   std::vector<Param> parseParams();
   TypeRef parseType();
   std::vector<TypeParameter> parseTypeParameters();
-
   Expr parseExpr(size_t minPrec);
   Expr parseUnary();
   Expr parsePostfix();
