@@ -5,6 +5,6 @@ fn scaled(n: Int) -> Int
   example scaled(9) => 40
   otherwise → half(n) * SCALE
 
-fn main()
+fn main() -> Unit
   intent "演示导入"
   otherwise → ()

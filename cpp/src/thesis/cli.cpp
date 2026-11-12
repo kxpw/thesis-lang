@@ -186,8 +186,13 @@ int cmdCheck(const std::vector<std::string> &targets, const Style &st, std::ostr
       suffix = st.dim("  (" + std::to_string(compiled.warnings.size()) + " 条警告)");
     }
     out << st.green("ok") << "    " << label(file) << suffix << "\n";
-    for (const std::string &msg : compiled.warnings) {
-      out << "      " << st.dim("warning:") << " " << msg << "\n";
+    for (const Warning &w : compiled.warnings) {
+      // 人读一行，工具读 JSON；两种渲染来自同一个结构，不会对不上。
+      if (format == ErrorFormat::Json) {
+        out << w.formatJson() << "\n";
+      } else {
+        out << "      " << st.dim("warning:") << " " << w.message << "\n";
+      }
     }
   }
 
@@ -366,8 +371,8 @@ int cmdRun(const std::string &file, const Style &st, std::ostream &out, const st
   // IPC authentication and JIT stream handling are not release-ready.
   requireToolchain();
   Compiled compiled = load(fs::path(file));
-  for (const std::string &w : compiled.warnings) {
-    out << st.dim("warning:") << " " << w << "\n";
+  for (const Warning &w : compiled.warnings) {
+    out << st.dim("warning:") << " " << w.message << "\n";
   }
   out.flush();
   const std::string exe = buildExecutable(compiled);

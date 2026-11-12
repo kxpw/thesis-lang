@@ -10,7 +10,7 @@ const GLOBAL_ENUM = Failure.Missing
 fn pick(n: Int) -> Option<Int>
   intent "Keep positive values."
   when n > 0 → Some(n)
-  otherwise → none
+  otherwise → None
 
 fn unwrap_or(value: Option<Int>) -> Int
   intent "Read an optional integer with a fallback."
@@ -131,11 +131,11 @@ fn optional_nested() -> Option<Option<Int>>
 fn absent_text() -> Option<Text>
   intent "Infer None from the return annotation."
   example absent_text() => None
-  otherwise → Option.None
+  otherwise → None
 
 fn absent_arg(value: Option<Bool>) -> Option<Bool>
-  intent "Infer lowercase none from the parameter annotation."
-  example absent_arg(none) => None
+  intent "Infer None from the parameter annotation."
+  example absent_arg(None) => None
   otherwise → value
 
 fn capture_globals() -> Text

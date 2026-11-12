@@ -195,7 +195,11 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
         result = it->second;
         break;
       }
-      if ((e.text == "none" || e.text == "None") && !impl.fnSig.count(e.text)) {
+      if (e.text == "none" && !impl.fnSig.count(e.text)) {
+        throw impl.err(DiagCode::NoneSpelling, "None 只有一种写法：这里写的是 `none`", e.line)
+            .withHint("空值统一写成 `None`");
+      }
+      if (e.text == "None" && !impl.fnSig.count(e.text)) {
         e.resultTag = -2;
         result = Ty::none();
         break;
@@ -217,9 +221,14 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
       std::vector<Ty> ps;
       for (const ParamLite &p : e.closureParams) {
         if (scope.count(p.name)) {
-          throw impl.err(DiagCode::DuplicateName,
-                         "闭包的参数 " + p.name + " 和外层已有的名字重复", p.line)
-              .withHint("改一个名字：闭包里的参数和外面的 let、形参是两套作用域，但这里要求不重名");
+          // 顶层常量：内层优先是合法的，只提醒；别的同名（外层 let/形参）是错误。
+          if (impl.globals.count(p.name) && !impl.localNames.count(p.name)) {
+            impl.warnShadow(p.name, p.line);
+          } else {
+            throw impl.err(DiagCode::DuplicateName,
+                           "闭包的参数 " + p.name + " 和外层已有的名字重复", p.line)
+                .withHint("改一个名字：闭包里的参数和外面的 let、形参是两套作用域，但这里要求不重名");
+          }
         }
         Ty pt = impl.resolve(p.ty);
         ps.push_back(pt);
@@ -392,9 +401,9 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
       }
       const std::string &enumName = target.text;
       if (enumName == "Option" && e.text == "None" && !impl.enumNames.count(enumName)) {
-        e.resultTag = -2;
-        result = Ty::none();
-        break;
+        throw impl.err(DiagCode::NoneSpelling, "None 只有一种写法：这里写的是 `Option.None`",
+                       e.line)
+            .withHint("表达式里的空值写成 `None`；`match` 的模式里才写 `Option.None`");
       }
       if (!impl.enumNames.count(enumName)) {
         throw impl.err(DiagCode::UnknownTypeName, "没有定义的类型名 " + enumName, e.line);

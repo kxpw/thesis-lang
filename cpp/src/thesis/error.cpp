@@ -137,6 +137,46 @@ std::string ThesisError::formatJson() const {
   return out;
 }
 
+std::string Warning::format() const {
+  std::string out;
+  if (line > 0) {
+    out += diagnosticFile(file) + ":" + std::to_string(line);
+    if (col > 0) out += ":" + std::to_string(col);
+  } else {
+    out += diagnosticFile(file);
+  }
+  out += ": warning";
+  if (code != DiagCode::None) out += "[" + std::string(codeId(code)) + "]";
+  out += ": " + message;
+  if (!hint.empty()) out += "\n  hint: " + hint;
+  return out;
+}
+
+std::string Warning::formatJson() const {
+  std::string out = "{";
+  out += strField("level", "warning") + ",";
+  out += field("code", code == DiagCode::None ? "null" : jsonQuote(codeId(code))) + ",";
+  out += strField("message", message) + ",";
+  out += strField("file", diagnosticFile(file)) + ",";
+  out += field("line", num(line)) + ",";
+  out += field("col", num(col)) + ",";
+  out += field("hint", hint.empty() ? "null" : jsonQuote(hint)) + ",";
+  // 结构化修复：「怎么改」是机器可读的，工具不必从 rendered 里截字符串。
+  if (fixEndCol > 0) {
+    out += "\"fix\":{";
+    out += field("line", num(fixLine)) + ",";
+    out += field("col", num(fixCol)) + ",";
+    out += field("end_col", num(fixEndCol)) + ",";
+    out += strField("replacement", fixReplacement);
+    out += "},";
+  } else {
+    out += "\"fix\":null,";
+  }
+  out += strField("rendered", format());
+  out += "}";
+  return out;
+}
+
 std::vector<std::string> splitLines(const std::string &text) {
   std::vector<std::string> lines;
   size_t row = 0;

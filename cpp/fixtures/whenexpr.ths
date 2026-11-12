@@ -5,6 +5,6 @@ fn label(n: Int) -> Text
   example label(1 - 5) => "negative"
   otherwise → when n > 0 → "positive" when n == 0 → "zero" otherwise → "negative"
 
-fn main()
+fn main() -> Unit
   intent "演示 when 表达式"
   otherwise → ()

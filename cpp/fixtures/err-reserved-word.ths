@@ -1,0 +1,3 @@
+fn where(n: Int) -> Int
+  intent "where 保留给将来的语法，现在不能当名字。"
+  otherwise → n

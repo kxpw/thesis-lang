@@ -1,6 +1,8 @@
 #include "thesis/source_format.h"
 
 #include <algorithm>
+#include <map>
+#include <string>
 #include <vector>
 
 #include "thesis/parser.h"
@@ -40,11 +42,29 @@ size_t stringEnd(const std::string &s, size_t i) {
   return i;
 }
 
+/// 码点下标 → 字节下标（列按码点计，见 lexer.h）。非法字节当一个码点，不卡死。
+size_t byteOffsetOfCodePoint(const std::string &s, size_t cpIndex) {
+  size_t i = 0;
+  for (size_t cp = 0; cp < cpIndex && i < s.size(); ++cp) {
+    const unsigned char c = static_cast<unsigned char>(s[i]);
+    if (c < 0x80) i += 1;
+    else if ((c >> 5) == 0x6) i += 2;
+    else if ((c >> 4) == 0xE) i += 3;
+    else if ((c >> 3) == 0x1E) i += 4;
+    else i += 1;
+  }
+  return i;
+}
+
 }  // namespace
 
 std::string formatSource(const std::string &source, const std::string &file) {
   // Validation only: never reconstruct source from the AST (which discards comments).
-  parse(source, file);
+  const Program program = parse(source, file);
+  // 写成 `->` 的分支箭头：格式化器把它们统一成 `→`。函数签名与 `Fn<…>` 的
+  // `->` 不在里面——那些是返回类型箭头，本来就该保留。
+  std::map<size_t, std::vector<size_t>> branchArrowCols;
+  for (const ArrowMark &mark : program.branchArrows) branchArrowCols[mark.line].push_back(mark.col);
   const Source src(file, splitLines(source));
   const auto tokens = tokenize(source, src);
 
@@ -78,6 +98,7 @@ std::string formatSource(const std::string &source, const std::string &file) {
     const size_t end = nl == std::string::npos ? source.size() : nl;
     size_t contentEnd = end;
     if (contentEnd > start && source[contentEnd - 1] == '\r') --contentEnd;
+    const size_t lineStart = start;
     size_t first = start;
     while (first < contentEnd && source[first] == ' ') ++first;
 
@@ -100,7 +121,19 @@ std::string formatSource(const std::string &source, const std::string &file) {
     size_t trimmed = contentEnd;
     while (trimmed > start && (source[trimmed - 1] == ' ' || source[trimmed - 1] == '\t') &&
            !protectedByte[trimmed - 1]) --trimmed;
-    out.append(source, start, trimmed - start);
+    // 分支箭头的列的基准是**行首**，所以先拼整行再按需只取 [start, trimmed)。
+    std::string piece = source.substr(lineStart, trimmed - lineStart);
+    const auto arrows = branchArrowCols.find(line);
+    if (arrows != branchArrowCols.end()) {
+      std::vector<size_t> cols = arrows->second;
+      std::sort(cols.begin(), cols.end(), [](size_t a, size_t b) { return a > b; });
+      for (size_t col : cols) {
+        const size_t byte = byteOffsetOfCodePoint(piece, col - 1);
+        if (byte + 2 <= piece.size() && piece.compare(byte, 2, "->") == 0)
+          piece.replace(byte, 2, "\xE2\x86\x92");  // U+2192
+      }
+    }
+    out += piece.substr(start - lineStart);
     if (end > contentEnd) out.push_back('\r');
     out.push_back('\n');
     if (nl == std::string::npos) break;

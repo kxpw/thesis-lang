@@ -94,6 +94,34 @@ struct ThesisError : std::runtime_error {
   std::string formatJson() const;
 };
 
+/// 一条警告。和 `ThesisError` 共用位置/提示的形状，但不阻断编译。
+///
+/// 警告可以带一个**结构化修复**：`fixEndCol > 0` 时，把源码里
+/// `[fixLine:fixCol, fixLine:fixEndCol)` 这一段换成 `fixReplacement`。
+/// 工具照这个区间替换就能消掉警告，不需要去解析 `rendered` 里的文字。
+struct Warning {
+  /// 语言诊断编号；`None` 表示这是「这个文件有两处 X」式的提示，不对应一条规则。
+  DiagCode code = DiagCode::None;
+  std::string message;
+  std::string file = "<input>";
+  /// 1 起；0 表示「不知道位置」。
+  size_t line = 0;
+  size_t col = 0;
+  std::string hint;
+  std::string sourceLine;
+
+  /// 结构化修复的区间（列按码点计，1 起，右端开）。`fixEndCol == 0` 表示没有修复。
+  size_t fixLine = 0;
+  size_t fixCol = 0;
+  size_t fixEndCol = 0;
+  std::string fixReplacement;
+
+  /// `file:line:col: warning: message` + hint；末尾不带换行。
+  std::string format() const;
+  /// 单行 JSON，字段顺序固定，和 `ThesisError::formatJson()` 同一套字段名。
+  std::string formatJson() const;
+};
+
 /// 按 '\n' 切行。行尾的 '\r' 保留在行文本里,末尾的空行也保留 ——
 /// 和 Rust 的 `split('\n')` 一模一样,诊断里的源码行才不会错位。
 std::vector<std::string> splitLines(const std::string &text);

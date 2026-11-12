@@ -18,6 +18,47 @@ namespace {
                                    "as",     "while",  "for",     "in",     "break",
                                    "continue", "pub", "trait", "impl"};
 
+  // 别的语言的习惯写法。它们在 thesis 里没有语法，但**必须是关键字**：
+  // 被当成普通名字时，读者得到的只是「没有定义的名字」，而不是那句能照着改的话。
+  // 每一条配一句替读者写出本语言等价的提示（ROADMAP-DETAIL §1.10 那张表）。
+  struct KeywordAdviceRow {
+    const char *word;
+    const char *message;
+    const char *hint;
+  };
+  const KeywordAdviceRow kForeignAdvice[] = {
+      {"if", "thesis 没有 if：从几个结果里挑一个，写 `when 条件 → 结果`，最后一行 `otherwise → …`",
+       "把 if / else 改写成 when / otherwise 分支表"},
+      {"else", "thesis 没有 if：从几个结果里挑一个，写 `when 条件 → 结果`，最后一行 `otherwise → …`",
+       "把 if / else 改写成 when / otherwise 分支表"},
+      {"return", "thesis 没有 return：函数的结果是命中的那条分支的值",
+       "把要返回的值写在那条分支的 → 后面"},
+      {"null", "thesis 没有空值：可能没有的值用 `Option<T>`，写 `None`",
+       "用 Some(值) / None 表示有值与无值"},
+      {"nil", "thesis 没有空值：可能没有的值用 `Option<T>`，写 `None`",
+       "用 Some(值) / None 表示有值与无值"},
+      {"try", "thesis 没有异常：失败是 `Result<T, E>`，在 `match` 里处理",
+       "把可能失败的结果写成 Result，用 match 拆开"},
+      {"catch", "thesis 没有异常：失败是 `Result<T, E>`，在 `match` 里处理",
+       "把可能失败的结果写成 Result，用 match 拆开"},
+      {"throw", "thesis 没有异常：失败是 `Result<T, E>`，在 `match` 里处理",
+       "把可能失败的结果写成 Result，用 match 拆开"},
+      {"var", "thesis 没有 var：`let` 建立的名字本来就可以赋值",
+       "可变的用 let，不变的用 const"},
+      {"mut", "thesis 没有 mut：`let` 建立的名字本来就可以赋值",
+       "可变的用 let，不变的用 const"},
+      {"class", "thesis 没有 class：数据用 `enum` 声明，只有一个变体时可以直接取字段",
+       "用单变体 enum 当记录"},
+      {"struct", "thesis 没有 struct：数据用 `enum` 声明，只有一个变体时可以直接取字段",
+       "用单变体 enum 当记录"},
+      {"async", "thesis 的函数不分同步和异步", "直接调用函数；并发在路线图里"},
+      {"await", "thesis 的函数不分同步和异步", "直接调用函数；并发在路线图里"},
+  };
+
+  // 保留给后面阶段的关键字（ROADMAP §10 第 7 条）。先占住名字，
+  // 将来加语法时就不会和用户已经写下的名字冲突。
+  const char *const kReservedWords[] = {"spawn", "extern", "derive", "select", "type", "where"};
+
 /// 顺序重要:长的放前面("=>" 要在 "=" 之前,"->" 要在 "-" 之前)。
 /// 每一项同时备好码点形式,匹配时按码点比。
 struct Punct {
@@ -67,6 +108,30 @@ const char *Token::kindName() const { return tokenKindName(kind); }
 
 bool thesis::isKeyword(const std::string &word) {
   for (const char *k : kKeywords) {
+    if (word == k) return true;
+  }
+  for (const auto &row : kForeignAdvice) {
+    if (word == row.word) return true;
+  }
+  for (const char *k : kReservedWords) {
+    if (word == k) return true;
+  }
+  return false;
+}
+
+bool thesis::foreignKeywordAdvice(const std::string &word, KeywordAdvice &out) {
+  for (const auto &row : kForeignAdvice) {
+    if (word == row.word) {
+      out.message = row.message;
+      out.hint = row.hint;
+      return true;
+    }
+  }
+  return false;
+}
+
+bool thesis::isReservedWord(const std::string &word) {
+  for (const char *k : kReservedWords) {
     if (word == k) return true;
   }
   return false;

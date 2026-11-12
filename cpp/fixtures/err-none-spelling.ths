@@ -1,0 +1,3 @@
+fn f() -> Option<Int>
+  intent "空值只有 None 一种写法。"
+  otherwise → none

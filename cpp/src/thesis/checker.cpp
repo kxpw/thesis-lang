@@ -130,8 +130,12 @@ Checked check(const Program &program, const Source &src) {
     }
 
     if (f.examples.empty()) {
-      out.warnings.push_back("fn " + f.name + " 没有 example " + kEmDash2 +
-                             " 例子就是这个函数的规格");
+      Warning w;
+      w.message = "fn " + f.name + " 没有 example " + kEmDash2 + " 例子就是这个函数的规格";
+      w.file = src.file;
+      w.line = f.line;
+      w.col = 1;
+      out.warnings.push_back(std::move(w));
     }
   }
 

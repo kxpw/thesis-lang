@@ -57,8 +57,13 @@ struct Unit {
 std::unique_ptr<Unit> buildModule(Compiled &compiled, const std::vector<ExampleSpec> &examples,
                                   const std::string &testResultPath = {}, bool leakCheck = false) {
   try {
-    // 穷尽性检查常开:`check`、`test`、`run`、`build` 拒绝的是同一批程序。
-    Typed typed = inferTypes(compiled.program, /*requireExhaustive=*/true);
+    // 穷尽性检查常开：`check`、`test`、`run`、`build` 拒绝的是同一批程序。
+    const Source src(compiled.file, compiled.lines);
+    Typed typed = inferTypes(compiled.program, /*requireExhaustive=*/true, {}, &src);
+    // 推断期收集的提示（多余标注、遮蔽）并进这份编译的警告清单；
+    // `check` / `test` / `run` 都从 `Compiled::warnings` 读出它们。
+    compiled.warnings.insert(compiled.warnings.end(), typed.warnings.begin(),
+                             typed.warnings.end());
     auto unit = std::make_unique<Unit>();
     unit->mod = std::make_unique<llvm::Module>("thesis", unit->ctx);
     emitProgram(compiled.program, typed, examples, *unit->mod, testResultPath, leakCheck);

@@ -251,7 +251,7 @@ struct Resolver {
 
 struct Loader {
   Program program;
-  std::vector<std::string> warnings;
+  std::vector<Warning> warnings;
   std::map<fs::path, Names> loaded;
   std::vector<fs::path> chain;
   Names packages;

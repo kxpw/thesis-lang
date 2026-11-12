@@ -9,6 +9,6 @@ fn pass(xs: List<Int>) -> List<Int>
   example pass([]) => []
   otherwise → xs
 
-fn main()
+fn main() -> Unit
   intent "演示列表字面量"
   otherwise → ()

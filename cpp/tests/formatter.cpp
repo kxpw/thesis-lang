@@ -34,7 +34,10 @@ void sameTokens(const std::string &a, const std::string &b) {
   for (size_t i = 0; i < before.size(); ++i) {
     const auto &x = before[i];
     const auto &y = after[i];
-    require(x.kind == y.kind && x.vk == y.vk && x.strValue == y.strValue, "token text changed");
+    const bool arrowEquiv = (x.strValue == "->" && y.strValue == "\xE2\x86\x92") ||
+                            (x.strValue == "\xE2\x86\x92" && y.strValue == "->");
+    require(x.kind == y.kind && x.vk == y.vk && (x.strValue == y.strValue || arrowEquiv),
+            "token text changed");
     if (x.kind == thesis::TokenKind::Number) require(x.intValue == y.intValue, "number changed");
   }
 }
@@ -70,6 +73,11 @@ void unit() {
   exact(quotes, quotes + "\n");
   exact("fn f() -> Int\n intent \"one-space nesting\"\n let x = 0\n while x < 2\n  while x < 1\n   x = x + 1\n  x = x + 1\n otherwise → x",
         "fn f() -> Int\n  intent \"one-space nesting\"\n  let x = 0\n  while x < 2\n    while x < 1\n      x = x + 1\n    x = x + 1\n  otherwise → x\n");
+  // 分支箭头：`->` 也接受，格式化器统一成 `→`；签名里的 `->` 保持不变（1.10）。
+  exact("fn f() -> Int\n  intent \"arrow\"\n  when true -> 1\n  otherwise -> 2\n",
+        "fn f() -> Int\n  intent \"arrow\"\n  when true → 1\n  otherwise → 2\n");
+  exact("fn f(x: Option<Int>) -> Int\n  intent \"match arrow\"\n  otherwise -> match x\n    Option.Some(v) -> v\n    Option.None -> 0\n",
+        "fn f(x: Option<Int>) -> Int\n  intent \"match arrow\"\n  otherwise → match x\n    Option.Some(v) → v\n    Option.None → 0\n");
   bool rejected = false;
   try { thesis::formatSource("fn bad(", "bad.ths"); }
   catch (const thesis::ThesisError &) { rejected = true; }

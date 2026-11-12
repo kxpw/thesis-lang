@@ -1,0 +1,7 @@
+const MAX = 10
+
+fn local_max() -> Int
+  intent "函数体里的 let 和顶层 const 同名是合法的，只给一条提示。"
+  example local_max() => 1
+  let MAX = 1
+  otherwise → MAX

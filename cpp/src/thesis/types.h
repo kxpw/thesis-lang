@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "thesis/ast.h"
+#include "thesis/error.h"
 #include "thesis/generics.h"
 #include "thesis/ty.h"
 
@@ -66,6 +67,8 @@ struct Typed {
   // (concrete enum, variant) -> declaration field indices boxed as a whole value.
   // Canonical pointer containers are already indirect and do not need another box.
   std::map<std::pair<std::string, std::string>, std::set<size_t>> boxedFields;
+  /// 推断期间收集的非阻断提示（多余标注、遮蔽等）；`check` 逐条打印。
+  std::vector<Warning> warnings;
 };
 
 /// 推断并把结果写回 AST 节点;推不出来就抛 `ThesisError`。
@@ -74,7 +77,7 @@ struct Typed {
 /// 分支必须同时给出 `Ok` 和 `Err`(或者用 `otherwise` 兜底)。默认关,
 /// 因为现有样例里 `Result` 被当成「整数或错误编号」直接写在 `example` 里,
 /// 打开会把它们判错。`check` 会用打开的那一次。
-Typed inferTypes(Program &program, bool requireExhaustive = false, const ConstraintCheck &constraints = {});
+Typed inferTypes(Program &program, bool requireExhaustive = false, const ConstraintCheck &constraints = {}, const Source *src = nullptr);
 
 /// 两个 Result 分支合并成一个表示;合不了返回 nullopt。
 std::optional<Ty> mergeResultBranches(const Ty &a, const Ty &b);

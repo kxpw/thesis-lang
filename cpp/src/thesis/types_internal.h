@@ -91,12 +91,27 @@ struct Impl {
   /// 文件顶层的 `const`:名字 → 类型。整份文件可见,包括每条分支和每个 example。
   /// 与函数体里的 `const` 不共用 `assignable` —— 本地的 `assignable` 每个函数清空一次。
   std::map<std::string, Ty> globals;
+  /// 顶层 `const` 的名字 → 声明行号。遮蔽提示要说清「顶层的那个在第几行」。
+  std::map<std::string, size_t> globalConstLines;
+  /// 当前函数（含参数与分支体）已经声明过的局部名字。它和 `Scope` 的区别：
+  /// `Scope` 从 `globals` 开场，所以「同名」分不出是撞了顶层常量（提示）
+  /// 还是撞了同一作用域的局部名字（`T0301`）。
+  std::set<std::string> localNames;
+  /// 源文件（诊断要取源码行、算修复区间）。可能为空：单测直接调 inferTypes
+  /// 时不提供源码，此时警告只带行号、不带修复。
+  const Source *src = nullptr;
+  /// 推断期间收集的提示（多余标注、遮蔽）。见 `Typed::warnings`。
+  std::vector<Warning> warnings;
+
+  /// 遮蔽提示：局部名字和顶层 `const` 同名。警告不阻断编译。
+  void warnShadow(const std::string &name, size_t line);
+  /// 多余的类型标注提示：注解和推断出来的类型相同，删掉不影响编译。
+  void warnRedundantAnnotation(const std::string &name, size_t line);
   /// 现在正处在第几层循环里。`break` / `continue` 要靠它判断位置(T0447)。
   /// 循环体在 `checkLoopBody` 里进出时加减,所以它是「当前」而不是「曾经」。
   LoopEnv loopEnv;
 
   Impl(Program &p, bool exhaustive) : program(p), requireExhaustive(exhaustive) {}
-
   /// 现在正在推的是哪个函数。诊断要引用 `intent`,而 `intent` 挂在**函数**上,
   /// 不在表达式上 —— 所以这个指针是整个函数体体检期间不变的常量,
   /// 由 `implCheckFn` 进出时设好、退出时还原(闭包/嵌套推推断会重入)。

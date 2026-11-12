@@ -76,8 +76,10 @@ bool thesis::resultTagOf(const Expr &e, bool &isOk) {
 
 /// 推断入口。顺序有讲究:枚举编号 → 变体形状 → 函数签名 → 函数体,
 /// 因为后面的每一步都会引用前面那一步建好的表。
-Typed thesis::inferTypes(Program &program, bool requireExhaustive, const ConstraintCheck &constraints) {
+Typed thesis::inferTypes(Program &program, bool requireExhaustive, const ConstraintCheck &constraints,
+                        const Source *src) {
   Impl impl(program, requireExhaustive);
+  impl.src = src;
   impl.constraints = [&](const TypeParameter &p, const TypeRef &a) {
     // Existing hook-only constraints remain supported; declared traits are always enforced.
     TypeParameter declared{p.name, {}};
@@ -189,6 +191,7 @@ Typed thesis::inferTypes(Program &program, bool requireExhaustive, const Constra
       }
     }
     impl.globals.insert({c.name, vt});
+    impl.globalConstLines[c.name] = c.line;
   }
 
   // 4. 函数体(需要非 const 才能把类型写回节点)
@@ -246,6 +249,7 @@ Typed thesis::inferTypes(Program &program, bool requireExhaustive, const Constra
   typed.recursiveEnums = impl.recursiveEnums;
   typed.boxedFields = impl.boxedFields;
   typed.variants = impl.variants;
+  typed.warnings = std::move(impl.warnings);
   return typed;
 }
 

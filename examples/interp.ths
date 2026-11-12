@@ -8,6 +8,6 @@ fn braces() -> Text
   example braces() => "\{literal\} braces"
   otherwise → "\{literal\} braces"
 
-fn main()
+fn main() -> Unit
   intent "演示插值与跨行表达式"
   otherwise → ()

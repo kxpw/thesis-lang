@@ -70,6 +70,17 @@ struct Token {
 
 bool isKeyword(const std::string &word);
 
+/// 别的语言的习惯写法在本语言里的替代：`message` 与 `hint` 分别进诊断的两个字段。
+/// 返回 `false` 表示这个 `word` 不是这类词。
+struct KeywordAdvice {
+  const char *message = nullptr;
+  const char *hint = nullptr;
+};
+bool foreignKeywordAdvice(const std::string &word, KeywordAdvice &out);
+
+/// 保留给后面阶段的关键字（ROADMAP §10 第 7 条）：现在不能当名字。
+bool isReservedWord(const std::string &word);
+
 /// 某个 token 类型的名字。语法报错时「这里应该是 X」的 X 来自**期望的**类型,
 /// 不是读到的那个,所以需要一个不依赖 Token 实例的版本。
 const char *tokenKindName(TokenKind kind);

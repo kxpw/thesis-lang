@@ -1,0 +1,3 @@
+fn f(n: Int)
+  intent "漏写返回类型。"
+  otherwise → n

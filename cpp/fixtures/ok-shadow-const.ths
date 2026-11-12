@@ -1,0 +1,7 @@
+const MAX = 10
+
+fn local_const() -> Int
+  intent "函数体里的 const 和顶层 const 同名是合法的，只给一条提示。"
+  example local_const() => 1
+  const MAX = 1
+  otherwise → MAX

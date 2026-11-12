@@ -1,0 +1,6 @@
+const MAX = 10
+
+fn param_max(MAX: Int) -> Int
+  intent "形参和顶层 const 同名是合法的，只给一条提示。"
+  example param_max(7) => 7
+  otherwise → MAX

@@ -18,6 +18,6 @@ fn describe(s: Shape) -> Text
     Shape.Circle(r) → "circle"
     otherwise → "other"
 
-fn main()
+fn main() -> Unit
   intent "demo match"
   otherwise → ()
