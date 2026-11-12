@@ -1,0 +1,4 @@
+fn bad(m: Map<Text, Int>) -> Int
+  intent "借用的集合形参不能重新赋值。"
+  m = map_put(m, "k", 1)
+  otherwise → len(m)

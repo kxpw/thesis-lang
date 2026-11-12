@@ -64,7 +64,7 @@ fn float_containers() -> Bool
   example float_containers() => true
   let numbers = [1.5, 2.5]
   let mapping = map_new("value", 1.5)
-  map_put(mapping, "value", 2.5)
+  mapping = map_put(mapping, "value", 2.5)
   let selected = map_get(mapping, "value", 0.0)
   otherwise → numbers == [1.5, 2.5] and selected == 2.5 and Some(1.5) == Some(1.5)
 

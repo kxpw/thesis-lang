@@ -1,0 +1,4 @@
+fn bad() -> Map<Text, Int>
+  intent "example 期望位置不允许集合更新。"
+  example bad() => map_put(map_new(), "k", 1)
+  otherwise → map_new("k", 1)

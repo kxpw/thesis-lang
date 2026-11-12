@@ -1,0 +1,4 @@
+fn bad() -> Int
+  intent "检查集合值语义的前端规则。"
+  let m = map_put(map_new(), 1.0, 1)
+  otherwise → len(m)

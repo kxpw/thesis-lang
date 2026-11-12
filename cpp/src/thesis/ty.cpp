@@ -40,6 +40,7 @@ Ty::Ty(const Ty &o)
       ret(o.ret),
       element(o.element),
       elementUnknown(o.elementUnknown),
+      pendingArgs(o.pendingArgs),
       resultPartial(o.resultPartial) {
   copyResultFrom(o);
 }
@@ -54,6 +55,7 @@ Ty &Ty::operator=(const Ty &o) {
   ret = o.ret;
   element = o.element;
   elementUnknown = o.elementUnknown;
+  pendingArgs = o.pendingArgs;
   resultPartial = o.resultPartial;
   copyResultFrom(o);
   return *this;
@@ -70,6 +72,7 @@ Ty::Ty(Ty &&o) noexcept
       ret(std::move(o.ret)),
       element(std::move(o.element)),
       elementUnknown(o.elementUnknown),
+      pendingArgs(o.pendingArgs),
       resultPartial(o.resultPartial) {
   o.ok = nullptr;
   o.err = nullptr;
@@ -88,6 +91,7 @@ Ty &Ty::operator=(Ty &&o) noexcept {
   ret = std::move(o.ret);
   element = std::move(o.element);
   elementUnknown = o.elementUnknown;
+  pendingArgs = o.pendingArgs;
   resultPartial = o.resultPartial;
   o.ok = nullptr;
   o.err = nullptr;
@@ -166,15 +170,14 @@ Ty Ty::emptyList() {
 }
 
 bool Ty::isCollectionName(const std::string &name) {
-  return name == "Map" || name == "Set" || name == "Stack" ||
-         name == "Queue" || name == "Deque" || name == "LinkedList" ||
-         name == "Tree" || name == "Graph";
+  return name == "Map" || name == "Set";
 }
 
 Ty Ty::collection(std::string name, std::vector<Ty> args) {
   Ty t(Collection);
   t.enumName = std::move(name);
   t.fields = std::move(args);
+  t.pendingArgs = t.fields.empty() && (t.enumName == "Map" || t.enumName == "Set");
   return t;
 }
 
@@ -233,6 +236,7 @@ std::string Ty::displayName() const {
       return s + "> -> " + (ret ? ret->displayName() : std::string("Unit"));
     }
     case Collection: {
+      if (pendingArgs) return enumName == "Map" ? "Map<?, ?>" : "Set<?>";
       std::string s = enumName + "<";
       for (size_t i = 0; i < fields.size(); ++i) {
         if (i) s += ", ";
@@ -261,7 +265,8 @@ bool Ty::operator==(const Ty &o) const {
     return resultPartial == o.resultPartial && *ok == *o.ok && *err == *o.err;
   }
   if (kind == Payload || kind == Collection) {
-    return enumName == o.enumName && variantName == o.variantName && fields == o.fields;
+    return enumName == o.enumName && variantName == o.variantName &&
+        pendingArgs == o.pendingArgs && fields == o.fields;
   }
   if (kind == Closure) {
     // 参数逐个比、返回类型只比一层:函数类型不做子类型判断,相等就是相等。

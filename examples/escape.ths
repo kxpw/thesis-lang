@@ -44,7 +44,7 @@ fn closure_survives_reassign(n: Int) -> Int
   example closure_survives_reassign(1) => 1
   let s = set_new(n)
   let size = |k: Int| → len(s) + k
-  s = set_empty(0)
+  s = set_add(s, n + 1)
   otherwise → size(0)
 
 fn picker(n: Int) -> Fn<Int> -> Int

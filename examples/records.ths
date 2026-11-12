@@ -68,7 +68,7 @@ fn map_record_name() -> Text
   example map_record_name() => "7"
   let records = map_new("key", make_buyer(7))
   let selected = map_get(records, "key", make_buyer(-1))
-  map_remove(records, "key")
+  records = map_remove(records, "key")
   otherwise → selected.name
 
 fn result_record_name() -> Text

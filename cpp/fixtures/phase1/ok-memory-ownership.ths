@@ -82,7 +82,7 @@ fn memory_box_copy() -> Text
   example memory_box_copy() => "5"
   let values = map_new("key", Some(text_from_int(5)))
   let selected = map_get(values, "key", None)
-  map_remove(values, "key")
+  values = map_remove(values, "key")
   otherwise → match selected
     Option.None → "missing"
     Option.Some(word) → word
@@ -126,7 +126,7 @@ fn memory_unused_map_capture() -> Int
   intent "不引用外层Map的闭包不能捕获它并制造假引用环。"
   example memory_unused_map_capture() => 7
   let mapping = map_new("f", |n: Int| → n)
-  map_put(mapping, "f", |n: Int| → n + 3)
+  mapping = map_put(mapping, "f", |n: Int| → n + 3)
   let selected = map_get(mapping, "f", |n: Int| → n)
   otherwise → selected(4)
 

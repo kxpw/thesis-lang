@@ -44,9 +44,9 @@ fn expect_map() -> Map<List<Option<Int>>, Result<List<Int>, ExpectError>>
   otherwise → map_new([Some(1), None], Ok([]))
 
 fn expect_set() -> Set<Option<Text>>
-  intent "空 Set 的 None 样本也要补全类型。"
-  example expect_set() => set_empty(None)
-  otherwise → set_empty(None)
+  intent "无参 Set 由返回类型补全元素类型。"
+  example expect_set() => set_new()
+  otherwise → set_new()
 
 fn expect_unit() -> Unit
   intent "Unit 是唯一值，example 仍然执行调用。"

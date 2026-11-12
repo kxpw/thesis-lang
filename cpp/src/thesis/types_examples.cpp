@@ -5,6 +5,7 @@ namespace thesis::types_detail {
 namespace {
 
 bool concreteType(const Ty &type) {
+  if (type.pendingArgs) return false;
   if (type.kind == Ty::List || type.kind == Ty::Option)
     return !type.elementUnknown && type.element && concreteType(*type.element);
   if (type.kind == Ty::Result)
@@ -57,6 +58,8 @@ void checkExample(Impl &impl, const FnDecl &owner, Example &example) {
 
   // This happens outside the expected-value catch: bad call arguments retain
   // their own diagnostics, and RHS values never choose generic specializations.
+  validateCollectionUpdateExpression(impl, example.call);
+  validateCollectionUpdateExpression(impl, example.expected);
   const Ty target = implInfer(impl, example.call, impl.globals);
   requireKnown(impl, example.call);
   if (!concreteType(target))

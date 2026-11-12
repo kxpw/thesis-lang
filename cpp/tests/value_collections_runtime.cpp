@@ -54,6 +54,21 @@ void taggedVisit(const void *slot, ThesisVisitFn visitor, void *context) {
 void taggedRetain(void *slot) { taggedVisit(slot, retainEdge, nullptr); }
 void taggedRelease(void *slot) { taggedVisit(slot, releaseEdge, nullptr); }
 const ThesisValueType tagged{sizeof(Tagged), nullptr, taggedRetain, taggedRelease, nullptr, taggedVisit};
+
+/// A Map/Set whose writes are the real COW update: a shared value detaches once
+/// and the caller's slot adopts the detached copy.
+struct ValueBox {
+  Owner owner;
+  explicit ValueBox(int64_t kind, const ThesisValueType *key, const ThesisValueType *value)
+      : owner(thesis_value_collection_new(kind, key, value)) {}
+  void *get() const { return owner.get(); }
+  operator void *() const { return owner.get(); }
+  void write(int64_t op, const void *key, const void *value) {
+    owner = Owner(thesis_value_collection_write(owner.take(), op, key, value));
+  }
+  // Drop this name's reference (writes already replaced the owner).
+  void reset() { owner = Owner(); }
+};
 }
 
 void test_value_collections_runtime() {
@@ -61,134 +76,126 @@ void test_value_collections_runtime() {
   const auto baseline = thesis_live_objects();
   const auto bytes = thesis_live_bytes();
   {
-    Owner a(thesis_collection_new(0, 2, 0)), b(thesis_collection_new(0, 2, 0));
-    thesis_collection_write(a, 0, 0, Text("a"), 1, nullptr);
-    thesis_collection_write(a, 0, 0, Text("b"), 2, nullptr);
-    thesis_collection_write(b, 0, 0, Text("b"), 2, nullptr);
-    thesis_collection_write(b, 0, 0, Text("a"), 1, nullptr);
-    assert(thesis_collection_equal(a, b) && thesis_collection_equal(b, a));
-    std::string display;
-    thesis_format_collection(&display, a);
-    assert(display == "Map{\"a\": 1, \"b\": 2}");
-    thesis_collection_write(b, 0, 0, Text("a"), 9, nullptr);
-    assert(!thesis_collection_equal(a, b));
-    Owner x(thesis_collection_new(1, 0, 0)), y(thesis_collection_new(1, 0, 0));
-    for (int64_t i : {1, 2}) thesis_collection_write(x, 0, i, nullptr, 0, nullptr);
-    for (int64_t i : {2, 1}) thesis_collection_write(y, 0, i, nullptr, 0, nullptr);
-    assert(thesis_collection_equal(x, y));
-    thesis_collection_write(y, 2, 1, nullptr, 0, nullptr);
-    assert(!thesis_collection_equal(x, y));
-  }
-  {
-    Owner a(thesis_value_collection_new(0, &integers, &lists));
-    Owner b(thesis_value_collection_new(0, &integers, &lists));
+    ValueBox a(0, &integers, &lists), b(0, &integers, &lists);
     int64_t one = 1, two = 2, missing = 99;
     void *x = makeList(3, 4), *y = makeList(5, 6);
     void *xCopy = makeList(3, 4), *yCopy = makeList(5, 6);
-    thesis_value_collection_write(a, 0, &one, &x);
-    thesis_value_collection_write(a, 0, &two, &y);
-    thesis_value_collection_write(b, 0, &two, &yCopy);
-    thesis_value_collection_write(b, 0, &one, &xCopy);
+    a.write(0, &one, &x);
+    a.write(0, &two, &y);
+    b.write(0, &two, &yCopy);
+    b.write(0, &one, &xCopy);
     assert(header(x).refs == 2 && header(y).refs == 2);
     std::string display;
-    thesis_format_collection(&display, a);
+    thesis_format_collection(&display, a.get());
     assert(display == "Map{1: [3, 4], 2: [5, 6]}");
-    assert(thesis_collection_equal(a, b) && thesis_collection_equal(b, a) && thesis_collection_equal(a, a));
+    assert(thesis_collection_equal(a.get(), b.get()) && thesis_collection_equal(b.get(), a.get()) &&
+           thesis_collection_equal(a.get(), a.get()));
     thesis_release(xCopy); thesis_release(yCopy);
     void *found = nullptr;
-    assert(thesis_value_collection_read(b, &one, &found) && listEqual(&found, &x));
-    assert(header(found).refs == 1);  // A hit still returns borrowed bytes.
+    assert(thesis_value_collection_read_owned(b.get(), &one, &found) && listEqual(&found, &x));
+    assert(header(found).refs == 2);  // The hit adds a caller-owned reference.
+    thesis_release(found);
     void *untouched = reinterpret_cast<void *>(uintptr_t{1});
-    assert(!thesis_value_collection_read(a, &missing, &untouched));
+    assert(!thesis_value_collection_read_owned(a.get(), &missing, &untouched));
     assert(untouched == reinterpret_cast<void *>(uintptr_t{1}));
-    assert(thesis_value_collection_contains(a, &one) && !thesis_value_collection_contains(a, &missing));
-    thesis_value_collection_write(a, 0, &one, &x);
-    assert(header(x).refs == 2 && thesis_collection_size(a) == 2);
-    thesis_value_collection_write(a, 0, &one, &y);
-    assert(header(x).refs == 1 && header(y).refs == 3 && !thesis_collection_equal(a, b));
-    thesis_value_collection_write(a, 2, &one, nullptr);
-    thesis_value_collection_write(a, 2, &missing, nullptr);
-    assert(header(y).refs == 2 && thesis_collection_size(a) == 1);
-    thesis_release(a.take()); thesis_release(b.take());
+    assert(thesis_value_collection_contains(a.get(), &one) &&
+           !thesis_value_collection_contains(a.get(), &missing));
+    // Replacing an existing key keeps its position and leaves the other value alone.
+    // The write detaches the map once, so the replaced value's reference moves
+    // from the old payload to the new one.
+    a.write(0, &one, &x);
+    assert(header(x).refs == 2 && thesis_collection_size(a.get()) == 2);
+    a.write(0, &one, &y);
+    assert(header(x).refs == 1 && header(y).refs == 3 && !thesis_collection_equal(a.get(), b.get()));
+    a.write(2, &one, nullptr);
+    a.write(2, &missing, nullptr);
+    assert(header(y).refs == 2 && thesis_collection_size(a.get()) == 1);
+    a.reset(); b.reset();
     assert(header(x).refs == 1 && header(y).refs == 1);
     thesis_release(x); thesis_release(y);
   }
+  thesis_drain();
   {
-    Owner a(thesis_value_collection_new(1, &lists, nullptr));
-    Owner b(thesis_value_collection_new(1, &lists, nullptr));
+    ValueBox a(1, &lists, nullptr), b(1, &lists, nullptr);
     void *x = makeList(1, 2), *copy = makeList(1, 2), *y = makeList(3, 4);
-    thesis_value_collection_write(a, 0, &x, nullptr);
-    thesis_value_collection_write(a, 0, &y, nullptr);
-    thesis_value_collection_write(a, 0, &copy, nullptr);
-    assert(thesis_collection_size(a) == 2 && header(copy).refs == 1);
-    thesis_value_collection_write(b, 0, &y, nullptr);
-    thesis_value_collection_write(b, 0, &copy, nullptr);
-    assert(thesis_collection_equal(a, b) && thesis_value_collection_contains(a, &copy));
+    a.write(0, &x, nullptr);
+    a.write(0, &y, nullptr);
+    a.write(0, &copy, nullptr);  // Duplicate element: no new entry, no new reference.
+    assert(thesis_collection_size(a.get()) == 2 && header(copy).refs == 1);
+    b.write(0, &y, nullptr);
+    b.write(0, &copy, nullptr);
+    assert(thesis_collection_equal(a.get(), b.get()) && thesis_value_collection_contains(a.get(), &copy));
     void *borrowed = nullptr;
-    thesis_value_collection_at(a, 0, &borrowed, nullptr);
+    thesis_value_collection_at(a.get(), 0, &borrowed, nullptr);
     assert(listEqual(&borrowed, &x));
-    thesis_value_collection_write(a, 2, &copy, nullptr);
-    assert(!thesis_value_collection_contains(a, &x) && !thesis_collection_equal(a, b));
-    thesis_release(a.take()); thesis_release(b.take());
+    a.write(2, &copy, nullptr);
+    assert(!thesis_value_collection_contains(a.get(), &x) && !thesis_collection_equal(a.get(), b.get()));
+    a.reset(); b.reset();
     assert(header(x).refs == 1 && header(copy).refs == 1 && header(y).refs == 1);
     thesis_release(x); thesis_release(copy); thesis_release(y);
   }
+  thesis_drain();
   {
-    Owner map(thesis_value_collection_new(0, &lists, &texts));
+    ValueBox map(0, &lists, &texts);
     void *key = makeList(1, 2), *equalKey = makeList(1, 2);
     void *text = thesis_concat(Text("owned"), Text(" text"));
-    thesis_value_collection_write(map, 0, &key, &text);
+    map.write(0, &key, &text);
     thesis_release(text);
     void *out = nullptr;
-    assert(thesis_value_collection_read(map, &equalKey, &out));
+    assert(thesis_value_collection_read_owned(map.get(), &equalKey, &out));
     assert(std::strcmp(thesis_text_data(out), "owned text") == 0);
-    thesis_release(map.take());
+    thesis_release(out);
+    map.reset();
     thesis_release(key); thesis_release(equalKey);
   }
+  thesis_drain();
   {
     Text child("active");
-    Owner map(thesis_value_collection_new(0, &integers, &options));
+    ValueBox map(0, &integers, &options);
     int64_t first = 1, second = 2;
     OptionText some{1, child.get()}, none{0, reinterpret_cast<void *>(uintptr_t{1})};
-    thesis_value_collection_write(map, 0, &first, &some);
-    thesis_value_collection_write(map, 0, &second, &none);
+    map.write(0, &first, &some);
+    map.write(0, &second, &none);
     assert(header(child).refs == 2);
-    thesis_release(map.take());
+    map.reset();
     assert(header(child).refs == 1);  // visit + native drop must not double-release.
   }
+  thesis_drain();
   {
     Text text("tagged");
-    Owner child(thesis_collection_new(1, 0, 0));
-    Owner map(thesis_value_collection_new(0, &integers, &tagged));
+    void *child = thesis_text_from_utf8("child", 5);
+    ValueBox map(0, &integers, &tagged);
     int64_t key = 1;
     Tagged textValue{0, text.get(), reinterpret_cast<void *>(uintptr_t{1})};
-    Tagged collectionValue{1, reinterpret_cast<void *>(uintptr_t{1}), child.get()};
-    thesis_value_collection_write(map, 0, &key, &textValue);
+    Tagged taggedValue{1, reinterpret_cast<void *>(uintptr_t{1}), child};
+    map.write(0, &key, &textValue);
     assert(header(text).refs == 2);
-    thesis_value_collection_write(map, 0, &key, &collectionValue);
-    assert(header(text).refs == 1 && header(child).refs == 2);
-    thesis_release(map.take());
-    assert(header(child).refs == 1);
+    map.write(0, &key, &taggedValue);
+    assert(header(text).refs == 1);
+    map.reset();
+    thesis_release(child);
   }
+  thesis_drain();
   {
     auto *env = static_cast<Env *>(thesis_alloc(ENV, sizeof(Env)));
     env->text = thesis_text_from_utf8("captured", 8);
     env->list = makeList(1, 2);
     Closure closure{reinterpret_cast<void *>(uintptr_t{1}), env};
-    Owner map(thesis_value_collection_new(0, &integers, &closures));
+    ValueBox map(0, &integers, &closures);
     int64_t key = 1;
-    thesis_value_collection_write(map, 0, &key, &closure);
+    map.write(0, &key, &closure);
     assert(header(env).refs == 2);
     thesis_release(env);
-    thesis_release(map.take());  // Enqueues Env, then both captured objects.
+    map.reset();  // Enqueues Env, then both captured objects.
   }
+  thesis_drain();
   for (int i = 0; i < 2000; ++i) {
-    Owner map(thesis_value_collection_new(0, &integers, &lists));
+    ValueBox map(0, &integers, &lists);
     int64_t key = i;
     void *value = makeList(i, i + 1);
-    thesis_value_collection_write(map, 0, &key, &value);
-    thesis_value_collection_write(map, 0, &key, &value);
-    thesis_value_collection_write(map, 2, &key, nullptr);
+    map.write(0, &key, &value);
+    map.write(0, &key, &value);
+    map.write(2, &key, nullptr);
     assert(header(value).refs == 1);
     thesis_release(value);
   }

@@ -220,8 +220,9 @@ std::string formatExpr(const Expr &e) {
     case ExprKind::While:
       return "while " + formatExpr(e.childAt(0)) + " " + formatExpr(e.loopBody());
     case ExprKind::For:
-      return "for " + e.text + " in " + formatExpr(e.childAt(0)) + ".." +
-             formatExpr(e.childAt(1)) + " " + formatExpr(e.loopBody());
+      return "for " + e.text + (e.forValueName.empty() ? "" : ", " + e.forValueName) +
+             " in " + formatExpr(e.childAt(0)) +
+             (e.boolValue ? "" : ".." + formatExpr(e.childAt(1))) + " " + formatExpr(e.loopBody());
     case ExprKind::Break:
       return "break";
     case ExprKind::Continue:

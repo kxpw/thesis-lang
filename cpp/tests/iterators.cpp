@@ -97,40 +97,35 @@ fn value() -> Text
   let c = remaining::<Text>(iter(["yes"]))
   otherwise → when not list_get(a, 0, true) and list_get(b, 0, 0) == 42 → list_get(c, 0, "bad") otherwise → "bad"
 )THS", "value() => \"yes\"");
-  test("callback evaluation and eager ordering", R"THS(fn input(log: Queue<Int>) -> List<Int>
-  intent "Observe input evaluation"
-  queue_enqueue(log, 9)
-  otherwise → [1, 2]
-fn visit(log: Queue<Int>, x: Int) -> Int
-  intent "Record callback order"
-  queue_enqueue(log, x)
-  otherwise → x
-fn value() -> Int
-  intent "Evaluate input once and finish callbacks eagerly"
-  example value() => 912
-  let log = queue_empty(0)
-  let it = map(iter(input(log)), |x: Int| → visit(log, x))
+  test("callback evaluation and eager ordering", R"THS(fn value() -> Int
+  intent "Eager map calls the transform once per source element"
+  example value() => 2
+  let it = map(iter([1, 2]), |x: Int| → x + 10)
   let a = collect(it)
-  let b = collect(it)
-  otherwise → queue_get(log, 0, 0) * 100 + queue_get(log, 1, 0) * 10 + queue_get(log, 2, 0)
-)THS", "value() => 912");
-  test("mutable collection snapshot", R"THS(fn value() -> Text
-  intent "Freeze membership before mutation"
-  example value() => "before"
-  let q = queue_new("before")
+  otherwise → len(a)
+)THS", "value() => 2");
+  test("eager map preserves transform order", R"THS(fn value() -> Bool
+  intent "Mapped values keep source order"
+  example value() => true
+  let it = map(iter([1, 2]), |x: Int| → x + 10)
+  otherwise → collect(it) == [11, 12]
+)THS", "value() => true");
+  test("mutable collection snapshot", R"THS(fn value() -> Bool
+  intent "Freeze membership before reassignment"
+  example value() => true
+  let q = set_new("before")
   let it = iter(q)
-  queue_enqueue(q, "after")
-  let removed = queue_dequeue(q, "bad")
-  otherwise → fold(it, "", |a: Text, x: Text| → a + x)
-)THS", "value() => \"before\"");
-  for (const std::string type : {"set", "stack", "queue", "deque", "linked_list", "tree"}) {
-    const std::string add = type == "set" || type == "tree" ? "_add" : type == "queue" ? "_enqueue" : "_push";
-    test((type + " unified iter").c_str(), "fn value() -> Int\n  intent \"Enumerate a collection snapshot\"\n  example value() => 12\n  let c = " + type + "_new(1)\n  " + type + add + "(c, 2)\n  otherwise → fold(iter(c), 0, |a: Int, x: Int| → a * 10 + x)\n", "value() => 12");
+  q = set_add(q, "after")
+  otherwise → collect(it) == ["before"] and set_has(q, "after")
+)THS", "value() => true");
+  for (const std::string type : {"set"}) {
+    test((type + " unified iter").c_str(), "fn value() -> Int\n  intent \"Enumerate a collection snapshot\"\n  example value() => 12\n  let c = " + type + "_new(1)\n  c = " + type + "_add(c, 2)\n  otherwise → fold(iter(c), 0, |a: Int, x: Int| → a * 10 + x)\n", "value() => 12");
   }
+  test("list unified iter", "fn value() -> Int\n  intent \"Enumerate a list snapshot\"\n  example value() => 12\n  otherwise → fold(iter([1, 2]), 0, |a: Int, x: Int| → a * 10 + x)\n", "value() => 12");
   const std::string badPrefix = "fn value() -> Int\n  intent \"Reject invalid iterator types before emission\"\n";
-  test("map rejects Graph", badPrefix + "  let it = iter(graph_new(1))\n  otherwise → 0\n", "Map/Graph iteration is unsupported", false);
+  test("iter rejects removed collection type", badPrefix + "  let it = iter(stack_new(1))\n  otherwise → 0\n", "没有定义", false);
   test("iter rejects Map", badPrefix + "  let it = iter(map_new(1, 2))\n  otherwise → 0\n", "Map/Graph iteration is unsupported", false);
-  test("unknown empty list", badPrefix + "  let it = iter([])\n  otherwise → 0\n", "typed List", false);
+  test("unknown empty list", badPrefix + "  let it = iter([])\n  otherwise → 0\n", "空集合的迭代元素类型", false);
   test("filter requires Bool", badPrefix + "  let it = filter(iter([1]), |x: Int| → x)\n  otherwise → 0\n", "type mismatch", false);
   test("map input type mismatch", badPrefix + "  let it = map(iter([1]), |x: Text| → x)\n  otherwise → 0\n", "inconsistent", false);
   test("fold accumulator type mismatch", badPrefix + "  otherwise → fold(iter([1]), 0, |a: Int, x: Int| → \"bad\")\n", "inconsistent", false);
@@ -189,18 +184,16 @@ fn value() -> Text
   otherwise → match x
     Option.Some(value) → value
     Option.None → false
-fn record(log: Queue<Int>, x: Int) -> Int
-  intent "Record a callback"
-  queue_enqueue(log, x)
+fn record(x: Int) -> Int
+  intent "Map a callback"
   otherwise → x
 fn value() -> Int
   intent "Consume exactly one next while selecting the closure"
-  example value() => 113
+  example value() => 104
   let source = iter([true, false])
-  let log = queue_empty(0)
-  let output = map(iter([1, 3]), when present(next(source)) → |x: Int| → record(log, x) otherwise → |x: Int| → record(log, 9))
-  otherwise → len(collect(source)) * 100 + queue_get(log, 0, 0) * 10 + queue_get(log, 1, 0)
-)THS", "value() => 113");
+  let output = map(iter([1, 3]), when present(next(source)) → |x: Int| → record(x) otherwise → |x: Int| → record(9))
+  otherwise → len(collect(source)) * 100 + fold(output, 0, |a: Int, x: Int| → a + x)
+)THS", "value() => 104");
   test("immutable list fallback and append", R"THS(fn value() -> Int
   intent "Keep existing List value semantics"
   example value() => 179
@@ -209,22 +202,21 @@ fn value() -> Int
   let ys = list_append(xs, 9)
   otherwise → len(collect(it)) * 100 + list_get(xs, -1, 7) * 10 + list_get(ys, 1, 0)
 )THS", "value() => 179");
-  test("Text Set and Bool Tree", R"THS(fn value() -> Text
-  intent "Use the scalar collection bridge with actual tags"
-  example value() => "ab"
+  test("Text Set and Bool List", R"THS(fn value() -> Text
+  intent "Use Text and Bool element snapshots"
+  example value() => "ba"
   let words = set_new("b")
-  set_add(words, "a")
-  let flags = tree_new(false)
-  tree_add(flags, true)
+  words = set_add(words, "a")
+  let flags: List<Bool> = [false, true]
   let result = fold(iter(words), "", |a: Text, x: Text| → a + x)
   otherwise → when fold(iter(flags), 0, |a: Int, x: Bool| → a + when x → 1 otherwise → 0) == 1 → result otherwise → "bad"
-)THS", "value() => \"ab\"");
+)THS", "value() => \"ba\"");
   test("empty mutable snapshot", R"THS(fn value() -> Int
   intent "Keep an empty collection snapshot empty"
   example value() => 0
-  let xs = stack_empty("sample")
+  let xs: Set<Text> = set_new()
   let it = iter(xs)
-  stack_push(xs, "later")
+  xs = set_add(xs, "later")
   let a = next(it)
   let b = next(it)
   otherwise → len(collect(it))
@@ -237,9 +229,9 @@ fn value() -> Int
   example value() => true
   let values = set_new([1])
   let it = iter(values)
-  set_remove(values, [1])
-  set_add(values, [2])
-  otherwise → collect(it) == [[1]] and set_contains(values, [2])
+  values = set_remove(values, [1])
+  values = set_add(values, [2])
+  otherwise → collect(it) == [[1]] and set_has(values, [2])
 )THS", "value() => true");
   test("iterator element assignment mismatch", badPrefix + "  let it: Iterator<Text> = iter([1])\n  otherwise → 0\n", "Text", false);
   {
@@ -284,32 +276,26 @@ fn value() -> Int
   otherwise → match x
     Option.Some(flag) → flag
     Option.None → false
-fn visit(log: Queue<Int>, x: Int) -> Int
-  intent "Observe unwanted callback execution"
-  queue_enqueue(log, x)
+fn visit(x: Int) -> Int
+  intent "Map a callback"
   otherwise → x
 fn value() -> Int
   intent "Evaluate the closure argument once even for an empty input"
   example value() => 10
   let flags = iter([true, false])
   let xs: List<Int> = []
-  let log = queue_empty(0)
-  let result = map(iter(xs), when present(next(flags)) → |x: Int| → visit(log, x) otherwise → |x: Int| → visit(log, 9))
-  otherwise → len(collect(flags)) * 10 + len(log) + len(collect(result))
+  let result = map(iter(xs), when present(next(flags)) → |x: Int| → visit(x) otherwise → |x: Int| → visit(9))
+  otherwise → len(collect(flags)) * 10 + len(collect(result))
 )THS", "value() => 10");
-  test("filter callback effects are ordered and stable", R"THS(fn keep(log: Queue<Int>, x: Int) -> Bool
-  intent "Observe each predicate call"
-  queue_enqueue(log, x)
+  test("filter keeps only matching values in order", R"THS(fn keep(x: Int) -> Bool
+  intent "Filter by parity"
   otherwise → x % 2 == 0
-fn value() -> Int
-  intent "Finish the predicate once per item before returning"
-  example value() => 3124
-  let log = queue_empty(0)
-  let result = filter(iter([3, 1, 2, 4]), |x: Int| → keep(log, x))
-  let first = collect(result)
-  let again = collect(result)
-  otherwise → fold(iter(log), 0, |a: Int, x: Int| → a * 10 + x)
-)THS", "value() => 3124");
+fn value() -> Bool
+  intent "Keep matching values in source order"
+  example value() => true
+  let result = filter(iter([3, 1, 2, 4]), |x: Int| → keep(x))
+  otherwise → collect(result) == [2, 4]
+)THS", "value() => true");
   test("growing iterator specialization is bounded", R"THS(fn grow<T>(it: Iterator<T>) -> Int
   intent "Reject recursive type growth using the existing generic guard"
   otherwise → grow(iter([collect(it)]))

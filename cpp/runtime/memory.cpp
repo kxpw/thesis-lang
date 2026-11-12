@@ -22,6 +22,7 @@
 
 extern const ThesisHeapTypeInfo thesis_text_heap_type;
 extern const ThesisHeapTypeInfo thesis_collection_heap_type;
+extern "C" const ThesisHeapTypeInfo *thesis_scalar_collection_type_info() noexcept;
 
 namespace {
 [[noreturn]] void fail(const char *message) noexcept {
@@ -131,14 +132,15 @@ extern "C" const ThesisHeapTypeInfo *thesis_builtin_type_info(uint32_t id) noexc
     case THESIS_HEAP_COLLECTION: return &thesis_collection_heap_type;
     case THESIS_HEAP_ITERATOR: return &iteratorType;
     case THESIS_HEAP_EMPTY_LIST: return &emptyListType;
+    case THESIS_HEAP_SCALAR_COLLECTION: return thesis_scalar_collection_type_info();
     default: return nullptr;
   }
 }
 
 extern "C" void *thesis_alloc(uint32_t heap_type, uint64_t payload_bytes) noexcept {
   initializeProfile();
-  const auto &info = type(heap_type);
   if (heap_type == THESIS_HEAP_EMPTY_LIST) fail("permanent empty List cannot be allocated");
+  const auto &info = type(heap_type);
   if (!payload_bytes || payload_bytes > std::numeric_limits<size_t>::max() - sizeof(ThesisHeader) ||
       (info.fixed_size && payload_bytes != info.fixed_size)) fail("invalid managed allocation size");
   const uint64_t bytes = payload_bytes + sizeof(ThesisHeader);

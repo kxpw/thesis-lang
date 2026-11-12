@@ -1,0 +1,5 @@
+fn bad() -> Int
+  intent "检查集合值语义的前端规则。"
+  let m = map_new("k", 1)
+  when (when true → map_remove(m, "k") otherwise → m) == m → 1
+  otherwise → 0

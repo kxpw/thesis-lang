@@ -1,5 +1,6 @@
 #include "thesis/types_internal.h"
 #include "thesis/collections.h"
+#include <algorithm>
 
 namespace thesis::types_detail {
 
@@ -50,8 +51,8 @@ bool resultCompatible(const Ty &a, const Ty &b) {
   }
   if (a.kind == Ty::Collection && b.kind == Ty::Collection && a.enumName == b.enumName &&
       (a.enumName == "Iterator" || a.enumName == "Map" || a.enumName == "Set")) {
-    if (a.fields.size() != b.fields.size()) return false;
-    for (size_t i = 0; i < a.fields.size(); ++i)
+    if (!a.pendingArgs && !b.pendingArgs && a.fields.size() != b.fields.size()) return false;
+    for (size_t i = 0; i < a.fields.size() && i < b.fields.size(); ++i)
       if (!resultCompatible(a.fields[i], b.fields[i])) return false;
     return true;
   }
@@ -76,6 +77,27 @@ bool resultCompatible(const Ty &a, const Ty &b) {
 /// 「半成品的 Result」和「空列表」这两种「还不知道具体类型」的形状:
 /// 合流之后应该取那一边知道得更多的,而不是停在半成品上。
 std::optional<Ty> mergeBranches(const Ty &a, const Ty &b) {
+  if (a.kind == Ty::Collection && b.kind == Ty::Collection && a.enumName == b.enumName &&
+      (a.enumName == "Map" || a.enumName == "Set")) {
+    std::vector<Ty> fields;
+    const size_t count = std::max(a.fields.size(), b.fields.size());
+    for (size_t i = 0; i < count; ++i) {
+      if (i >= a.fields.size()) fields.push_back(b.fields[i]);
+      else if (i >= b.fields.size()) fields.push_back(a.fields[i]);
+      else { const auto field = mergeBranches(a.fields[i], b.fields[i]); if (!field) return std::nullopt; fields.push_back(*field); }
+    }
+    Ty result = Ty::collection(a.enumName, fields);
+    result.pendingArgs = count < (a.enumName == "Map" ? 2u : 1u);
+    return result;
+  }
+  if (a.kind == Ty::List && b.kind == Ty::List) {
+    if (a.elementUnknown) return b;
+    if (b.elementUnknown) return a;
+    const auto element = mergeBranches(*a.element, *b.element);
+    if (element) return Ty::list(*element);
+    return std::nullopt;
+  }
+
   if ((a.kind == Ty::Variant || a.kind == Ty::Payload) &&
       (b.kind == Ty::Variant || b.kind == Ty::Payload) && a.enumName == b.enumName && a != b)
     return Ty::variant(a.enumName, "");
@@ -149,8 +171,13 @@ void contextualize(Impl &impl, Expr &e, const Ty &target) {
     if (e.kind == ExprKind::Call && e.callee().kind == ExprKind::Ident) {
       const auto *builtin = collectionBuiltin(e.callee().text);
       if (builtin && (builtin->action == 'n' || builtin->action == 'e'))
-        for (size_t i = 0; i < target.fields.size(); ++i)
+        for (size_t i = 0; i < target.fields.size() && i < e.argCount(); ++i)
           contextualize(impl, e.argAt(i), target.fields[i]);
+      if (builtin && builtin->action == 'w') {
+        contextualize(impl, e.argAt(0), target);
+        if (!target.fields.empty()) contextualize(impl, e.argAt(1), target.fields[0]);
+        if (e.argCount() == 3 && target.fields.size() == 2) contextualize(impl, e.argAt(2), target.fields[1]);
+      }
     }
   }
   // A comparison may supply the first concrete payload type for read/append builtins.
@@ -161,9 +188,9 @@ void contextualize(Impl &impl, Expr &e, const Ty &target) {
       contextualize(impl, e.argAt(0), Ty::list(target));
       contextualize(impl, e.argAt(2), target);
       e.ty = target;
-    } else if (name == "list_append" && e.argCount() == 2 && target.kind == Ty::List && target.element) {
+    } else if ((name == "list_append" || name == "list_set") && target.kind == Ty::List && target.element) {
       contextualize(impl, e.argAt(0), target);
-      contextualize(impl, e.argAt(1), *target.element);
+      contextualize(impl, e.argAt(e.argCount() - 1), *target.element);
       e.ty = target;
     } else if (name == "map_get" && e.argCount() == 3 && e.argAt(0).ty.kind == Ty::Collection) {
       Ty collection = e.argAt(0).ty;
@@ -181,11 +208,9 @@ void contextualize(Impl &impl, Expr &e, const Ty &target) {
 }
 
 void requireKnown(Impl &impl, const Expr &e) {
-  if (e.hasTy && e.ty.kind == Ty::Collection &&
-      (e.ty.enumName == "Map" || e.ty.enumName == "Set") && !e.ty.fields.empty()) {
-    requireFiniteValue(impl, e.ty, e.line);
-    requireCollectionKey(impl, e.ty.fields[0], e.line, e.ty.enumName + ".key");
-  }
+  if (e.hasTy && pendingCollectionType(e.ty))
+    throw impl.err(DiagCode::UnknownType, "无法推断值的完整类型（空集合需要注解或上下文）", e.line);
+  if (e.hasTy) validateCollectionType(impl, e.ty, e.line);
   if (e.hasTy && e.ty.kind == Ty::Option && e.ty.elementUnknown)
     throw impl.err(DiagCode::UnknownType, "无法推导 None 的 Option 元素类型", e.line);
   // 半成品的 Result 没有运行期表示:`let r = Ok(1)` 不知道失败那一支是什么。

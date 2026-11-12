@@ -134,6 +134,7 @@ struct Expr {
   bool boolValue = false;
   /// Text 的内容 / Ident 的名字 / Field 的变体名 / 一元二元的运算符。
   std::string text;
+  std::string forValueName;  // Second Map for binder; empty for ranges/List/Set.
   // Source spelling survives namespace resolution for example output.
   std::string sourceText;
   std::vector<TypeRef> typeArgs;

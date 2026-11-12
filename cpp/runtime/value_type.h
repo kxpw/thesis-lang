@@ -21,8 +21,10 @@ struct ThesisValueType {
 extern "C" {
 void *thesis_value_collection_new(int64_t kind, const ThesisValueType *key,
                                  const ThesisValueType *value) noexcept;
-void thesis_value_collection_write(void *handle, int64_t op, const void *key,
-                                   const void *value) noexcept;
+// Consumes the caller's reference and returns the single owning reference to the
+// updated value (the same payload when unique, a private copy when shared).
+void *thesis_value_collection_write(void *handle, int64_t op, const void *key,
+                                    const void *value) noexcept;
 // On a hit, copies a borrowed value to out. On a miss, leaves out unchanged.
 int64_t thesis_value_collection_read(void *handle, const void *key, void *out) noexcept;
 int64_t thesis_value_collection_contains(void *handle, const void *key) noexcept;

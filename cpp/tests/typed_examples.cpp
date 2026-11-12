@@ -198,6 +198,8 @@ void frontend_rules() {
     if (name == "err-example-type-unknown-name.ths") code = "T0408";
     if (name == "err-example-type-constructor-arity.ths") code = "T0413";
     if (name == "err-example-type-closure.ths") code = "T0411";
+    // 1.8: mutating a collection inside an example is now a position violation.
+    if (name == "err-example-constant-map-write.ths") code = "T0459";
     for (const std::string &command : {"check", "test"}) {
       for (const std::string &format : {"human", "json", "short"}) {
         const auto result = run({command, "--error-format=" + format, entry.path().string()});

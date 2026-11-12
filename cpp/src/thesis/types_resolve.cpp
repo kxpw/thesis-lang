@@ -1,4 +1,5 @@
 #include "thesis/types_internal.h"
+#include "thesis/collections.h"
 
 namespace thesis::types_detail {
 
@@ -61,6 +62,8 @@ const std::vector<VariantDecl> &Impl::enumVariants(const std::string &enumName) 
 
 Ty Impl::resolve(const TypeRef &t) {
   typeKey(t);
+  if (removedCollectionType(t.name) && !enumNames.count(t.name) && !genericEnums.count(t.name))
+    throw err(DiagCode::UnknownType, "集合类型已删除：" + t.name, t.line).withHint("1.8只留下List、Map、Set");
   if (traits.count(t.name)) throw err(DiagCode::UnknownType, "dynamic trait objects are not supported: " + t.name, t.line);
   if (genericEnums.count(t.name)) {
     const size_t i = instantiate(t.name, t.args, true);
@@ -102,7 +105,10 @@ Ty Impl::resolve(const TypeRef &t) {
     if (t.args.size() != 1) {
       throw err(DiagCode::ListArity, "List 需要一个元素类型：List<Int>", t.line);
     }
-    return Ty::list(resolve(t.args[0]));
+    Ty value = Ty::list(resolve(t.args[0]));
+    collectionInputs.emplace_back(value, t.line);
+    validateCollectionType(*this, value, t.line, true);
+    return value;
   }
   if (t.name == "Iterator") {
     if (t.args.size() != 1) throw err(DiagCode::ArgTypeMismatch, "Iterator requires one type argument", t.line);
@@ -129,7 +135,9 @@ Ty Impl::resolve(const TypeRef &t) {
       collectionInputs.emplace_back(Ty::collection(t.name, args), t.line);
       requireCollectionKey(*this, args[0], t.line, t.name + ".key");
     }
-    return Ty::collection(t.name, std::move(args));
+    Ty value = Ty::collection(t.name, std::move(args));
+    validateCollectionType(*this, value, t.line, true);
+    return value;
   }
   if (t.name == "Fn") {
     // `Fn<A, B> -> R`:至少一个参数、必须有返回类型。零参数在语法上

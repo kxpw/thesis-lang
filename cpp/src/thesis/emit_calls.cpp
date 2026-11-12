@@ -143,7 +143,7 @@ llvm::Value *Emitter::emitCallRaw(const Expr &e) {
       }
       return nullptr;
     }
-    if (name == "len" || name == "list_get" || name == "list_append" || name == "text") {
+    if (name == "len" || name == "list_get" || name == "list_append" || name == "list_set" || name == "text") {
       return emitBuiltin(e, name);
     }
     if (name == "iter" || name == "_iterator_next" || name == "_iterator_collect") return emitIterator(e, name);
@@ -231,12 +231,12 @@ llvm::Value *Emitter::emitFunctionCall(const Expr &e, llvm::Function *fn) {
 llvm::Value *Emitter::emitBuiltin(const Expr &e, const std::string &name) {
   if (name == "text") return publish(emitValue(e.argAt(0)));
   if (name == "len") {
-    auto value = emitArgument(e.argAt(0));
+    auto value = emitValue(e.argAt(0));
     if (e.argAt(0).ty.kind == Ty::Collection) return builder_.CreateCall(mod_.getFunction("thesis_collection_size"), {value.ir}, "size");
     return listCount(value.ir);
   }
   if (name == "list_get") {
-    const Ty &element = e.ty; auto list = emitArgument(e.argAt(0));
+    const Ty &element = e.ty; auto list = emitValue(e.argAt(0));
     auto index = emitArgument(e.argAt(1)); auto fallback = emitArgument(e.argAt(2));
     auto *fn = builder_.GetInsertBlock()->getParent();
     const bool managed = needsRc(element); const TempId result = managed ? createJoinRoot(element) : 0;
@@ -254,121 +254,25 @@ llvm::Value *Emitter::emitBuiltin(const Expr &e, const std::string &name) {
     if (managed) return publish(loadRoot(result));
     auto *phi = builder_.CreatePHI(llvmType(element), 2); phi->addIncoming(loaded, hitEnd); phi->addIncoming(fallback.ir, missEnd); return phi;
   }
-  if (name == "list_append") {
-    const Ty &element = *e.ty.element; auto list = emitArgument(e.argAt(0));
-    auto item = emitArgument(e.argAt(1)); auto *count = listCount(list.ir);
-    auto *itemTy = llvmType(element); auto *capacity = builder_.CreateAdd(count, llvm::ConstantInt::get(i64_, 1));
-    auto *copy = builder_.CreateCall(mod_.getFunction("thesis_list_alloc"),
-        {llvm::ConstantInt::get(i32_, listHeapType(element)), capacity, llvm::ConstantExpr::getSizeOf(itemTy)});
-    auto result = trackOwned(copy, e.ty);
-    auto *fn = builder_.GetInsertBlock()->getParent(); auto *before = builder_.GetInsertBlock();
-    auto *loop = llvm::BasicBlock::Create(ctx_, "append.loop", fn);
-    auto *body = llvm::BasicBlock::Create(ctx_, "append.item", fn);
-    auto *done = llvm::BasicBlock::Create(ctx_, "append.done", fn);
-    builder_.CreateBr(loop); builder_.SetInsertPoint(loop);
-    auto *index = builder_.CreatePHI(i64_, 2); index->addIncoming(llvm::ConstantInt::get(i64_, 0), before);
-    builder_.CreateCondBr(builder_.CreateICmpULT(index, count), body, done); builder_.SetInsertPoint(body);
-    auto *old = builder_.CreateLoad(itemTy, listAt(list.ir, itemTy, index));
-    builder_.CreateStore(copyValue(old, element), listAt(copy, itemTy, index));
-    auto *next = builder_.CreateAdd(index, llvm::ConstantInt::get(i64_, 1)); setListCount(copy, next);
-    builder_.CreateBr(loop); index->addIncoming(next, builder_.GetInsertBlock());
-    builder_.SetInsertPoint(done); builder_.CreateStore(take(item), listAt(copy, itemTy, count));
-    setListCount(copy, capacity); return publish(result);
+  if (name == "list_append" || name == "list_set") {
+    const Ty &element = *e.ty.element;
+    auto source = emitValue(e.argAt(0));
+    llvm::Value *index = nullptr;
+    if (name == "list_set") index = emitArgument(e.argAt(1)).ir;
+    auto item = emitArgument(e.argAt(name == "list_set" ? 2 : 1));
+    auto *itemAt = valueAddress(item, "list.item");
+    auto *owned = takeUpdateSource(e, source);
+    auto *heap = llvm::ConstantInt::get(i32_, listHeapType(element));
+    auto *size = llvm::ConstantExpr::getSizeOf(element.isUnit() ? i8_ : llvmType(element));
+    llvm::Value *updated;
+    if (name == "list_set") updated = builder_.CreateCall(mod_.getFunction("thesis_list_set_take"),
+        {owned, index, heap, size, itemAt}, "list.updated");
+    else updated = builder_.CreateCall(mod_.getFunction("thesis_list_append_take"),
+        {owned, heap, size, itemAt}, "list.updated");
+    noteReleaseEffect();
+    return updated;
   }
-  // 集合:句柄 + 标量参数。类型参数只在推断层用到,运行期只传 tag。
-  const CollectionBuiltin *b = collectionBuiltin(name);
-  if (b == nullptr) bug("没有处理的内置函数 " + name);
-  const bool creating = b->action == 'n' || b->action == 'e';
-  if (usesBoxedCollection(creating ? e.ty : e.argAt(0).ty)) return emitBoxedBuiltin(e, name);
-  std::vector<Ty> argTys;
-  for (size_t i = 0; i < e.argCount(); ++i) argTys.push_back(e.argAt(i).ty);
-
-  auto i64c = [&](long long v) { return llvm::ConstantInt::get(i64_, v); };
-  auto tyTag = [](const Ty &t) -> long long {
-    return t.kind == Ty::Text ? 2 : t.kind == Ty::Bool ? 1 : 0;
-  };
-  if (b->action == 'n' || b->action == 'e') {
-    std::vector<llvm::Value *> samples;
-    for (size_t i = 0; i < e.argCount(); ++i) samples.push_back(emitArgument(e.argAt(i)).ir);
-    llvm::Value *keyTag = i64c(b->kind == 0 ? tyTag(argTys[0])
-                                            : tyTag(argTys.back()));
-    llvm::Value *valueTag = i64c(tyTag(argTys.back()));
-    llvm::Value *handle = builder_.CreateCall(mod_.getFunction("thesis_collection_new"),
-                                              {i64c(b->kind), keyTag, valueTag}, "coll");
-    // Both forms evaluate samples once, left to right; only new inserts them.
-    if (b->action == 'n') {
-      llvm::Value *first = samples[0];
-      auto number = [&](llvm::Value *v, const Ty &t) -> llvm::Value * {
-        if (t.kind == Ty::Text) return i64c(0);
-        return t.kind == Ty::Bool ? builder_.CreateZExt(v, i64_, "new.bool") : v;
-      };
-      llvm::Value *a0 = number(first, argTys[0]);
-      llvm::Value *at0 = argTys[0].kind == Ty::Text ? first : llvm::Constant::getNullValue(ptr_);
-      llvm::Value *b0 = i64c(0);
-      llvm::Value *bt0 = llvm::Constant::getNullValue(ptr_);
-      if (b->kind == 0) {
-        llvm::Value *second = samples[1];
-        b0 = number(second, argTys[1]);
-        bt0 = argTys[1].kind == Ty::Text ? second : bt0;
-      }
-      builder_.CreateCall(mod_.getFunction("thesis_collection_write"),
-                          {handle, i64c(0), a0, at0, b0, bt0});
-    }
-    return handle;
-  }
-  llvm::Value *handle = emitArgument(e.argAt(0)).ir;
-  // 第一个参数之后的都按「(a, at, b, bt)」摊平:运行时的签名是这样,
-  // 而具体哪几个是键、哪几个是值由 `builtin->action` 决定。
-  llvm::Value *a = i64c(0);
-  llvm::Value *at = llvm::Constant::getNullValue(ptr_);
-  llvm::Value *bv = i64c(0);
-  llvm::Value *bt = llvm::Constant::getNullValue(ptr_);
-  auto setRuntimeValue = [&](size_t index, llvm::Value *value, const Ty &type) {
-    llvm::Value *number = value;
-    if (type.kind == Ty::Bool) number = builder_.CreateZExt(value, i64_, "bool.value");
-    if (index == 1) {
-      if (type.kind == Ty::Text) at = value; else a = number;
-    } else {
-      if (type.kind == Ty::Text) bt = value; else bv = number;
-    }
-  };
-  std::vector<llvm::Value *> arguments{handle};
-  for (size_t i = 1; i < e.argCount(); ++i) {
-    llvm::Value *value = emitArgument(e.argAt(i)).ir;
-    arguments.push_back(value);
-    setRuntimeValue(i, value, argTys[i]);
-  }
-  if (b->action == 'r') {
-    const Ty valueTy = argTys.back();
-    if (valueTy.kind == Ty::Text) {
-      // 读文本要一个非空 fallback —— 越界时原样返回它。
-      llvm::Value *fb = arguments.back();
-      return builder_.CreateCall(mod_.getFunction("thesis_collection_read_text"),
-                                 {handle, i64c(b->op), a, at, fb}, "read.text");
-    }
-    llvm::Value *fb = arguments.back();
-    if (valueTy.kind == Ty::Bool) fb = builder_.CreateZExt(fb, i64_, "fallback.bool");
-    llvm::Value *raw = builder_.CreateCall(mod_.getFunction("thesis_collection_read_int"),
-                                           {handle, i64c(b->op), a, at, fb}, "read.int");
-    if (valueTy.kind == Ty::Bool) return builder_.CreateICmpNE(raw, i64c(0), "read.bool");
-    return raw;
-  }
-  if (b->action == 'q') {
-    llvm::Value *raw = builder_.CreateCall(mod_.getFunction("thesis_collection_query"),
-                                           {handle, i64c(b->op), a, at, bv, bt}, "query");
-    if (e.ty.kind == Ty::Int) return raw;  // graph_degree is a count, not a predicate.
-    return builder_.CreateICmpNE(raw, i64c(0), "query.bool");
-  }
-  noteReleaseEffect();
-  if (b->kind == 0 || b->kind == 1 || b->kind == 5 || b->kind == 6 || b->kind == 7) {
-    builder_.CreateCall(mod_.getFunction("thesis_collection_write"),
-                        {handle, i64c(b->op), a, at, bv, bt});
-  } else {
-    builder_.CreateCall(mod_.getFunction("thesis_collection_write"),
-                        {handle, i64c(b->op), a, at, bv, bt});
-  }
-  return nullptr;
+  return emitBoxedBuiltin(e, name);
 }
-
 
 }  // namespace thesis::emit_detail

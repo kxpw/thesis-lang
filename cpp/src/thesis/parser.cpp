@@ -361,6 +361,8 @@ Stmt Parser::parseStmt() {
     s.kind = Stmt::Loop;
     const size_t line = nextTok().line;
     const std::string name = expect(TokenKind::Ident, nullptr).text();
+    std::string valueName;
+    if (atOp(",")) { nextTok(); valueName = expect(TokenKind::Ident, nullptr).text(); }
     expect(TokenKind::Kw, "in");
     Expr from = parseExpr(1);
     Expr to;
@@ -374,6 +376,7 @@ Stmt Parser::parseStmt() {
     std::vector<Stmt> body = parseLoopBody("for");
     Expr loop = mkFor(name, std::move(from), std::move(to), {}, line);
     loop.boolValue = listLoop;
+    loop.forValueName = valueName;
     loop.children.push_back(bodyToBlock(body, line));
     s.expr = std::move(loop);
     return s;

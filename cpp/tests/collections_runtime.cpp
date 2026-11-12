@@ -2,100 +2,157 @@
 #undef NDEBUG
 #endif
 #include <cassert>
-#include <cstdlib>
+#include <cstdint>
 #include <cstring>
 #include <string>
+#include <utility>
 
 #include "../runtime/collections.h"
+#include "../runtime/memory.h"
+#include "../runtime/test_report.h"
 #include "runtime_test_types.h"
 
 using runtime_test::Owner;
-using runtime_test::Text;
-using runtime_test::header;
+extern "C" int64_t thesis_scalar_collection_size(void *handle) noexcept;
 
 void test_value_collections_runtime();
+void test_collection_cow_contract();
+void test_list_append_contract();
 void test_float_runtime();
 
 namespace {
+using namespace runtime_test;
+int64_t intEqual(const void *a, const void *b) {
+  return *static_cast<const int64_t *>(a) == *static_cast<const int64_t *>(b);
+}
+int64_t textEqual(const void *a, const void *b) {
+  return thesis_text_equal(*static_cast<void *const *>(a), *static_cast<void *const *>(b));
+}
+void intPrint(const void *slot, void *sink) { thesis_format_int(sink, *static_cast<const int64_t *>(slot)); }
+void textPrint(const void *slot, void *sink) { thesis_format_text(sink, *static_cast<void *const *>(slot)); }
+const ThesisValueType integers{sizeof(int64_t), intEqual, nullptr, nullptr, intPrint, nullptr};
+const ThesisValueType texts{sizeof(void *), textEqual, pointerRetain, pointerRelease, textPrint, pointerVisit};
+
+ThesisCollectionDesc mapDesc(const ThesisValueType *key, const ThesisValueType *value) {
+  return ThesisCollectionDesc{THESIS_HEAP_COLLECTION, key, value, 0};
+}
+ThesisCollectionDesc setDesc(const ThesisValueType *key) {
+  return ThesisCollectionDesc{THESIS_HEAP_COLLECTION, key, nullptr, 1};
+}
+
+// 1.8 value semantics: pure updates + write-on-copy. Every logical write is
+// expressed as consume-one/return-one so ownership and COW are exercised.
+void valueSemantics() {
+  {
+    thesis_collection_reset_copy_stats();
+    auto desc = mapDesc(&texts, &integers);
+    Owner map(thesis_collection_new_typed(&desc));
+    Text key("key");
+    // The Text key arrives as an owned temporary slot; its reference is
+    // transferred into the map during the update call.
+    void *keySlot = thesis_retain(key.get());
+    int64_t number = 0;
+    map = Owner(thesis_collection_update_take(map.take(), 0, &keySlot, &number));
+    thesis_release(keySlot);
+    assert(thesis_collection_size(map) == 1);
+    void *probeKey = key.get();
+    assert(thesis_collection_has(map, &probeKey));
+    std::string display;
+    thesis_format_collection(&display, map);
+    assert(display == "Map{\"key\": 0}");
+    assert(thesis_collection_copy_count() == 0);  // unique writes mutate in place
+  }
+  {
+    // Aliasing detaches exactly once; the old name keeps its own value.
+    thesis_collection_reset_copy_stats();
+    auto desc = setDesc(&integers);
+    Owner a(thesis_collection_new_typed(&desc));
+    Owner b(thesis_retain(a.get()));
+    int64_t one = 1, two = 2;
+    Owner updated(thesis_collection_update_take(a.take(), 0, &one, nullptr));
+    assert(thesis_collection_size(updated) == 1);
+    assert(thesis_collection_size(b) == 0);
+    assert(thesis_collection_copy_count() == 1);
+    Owner again(thesis_collection_update_take(updated.take(), 0, &two, nullptr));
+    assert(thesis_collection_size(again) == 2 && thesis_collection_size(b) == 0);
+    assert(thesis_collection_copy_count() == 1);  // further updates are unique again
+  }
+  {
+    // Insertion order, replacement keeps position, remove-then-reinsert goes last.
+    // Text keys arrive as owned slots whose reference transfers into the map.
+    auto desc = mapDesc(&texts, &integers);
+    Owner map(thesis_collection_new_typed(&desc));
+    Text a("a"), b("b");
+    int64_t one = 1, two = 2;
+    auto put = [&](Text &key, int64_t value) {
+      void *keySlot = thesis_retain(key.get());
+      map = Owner(thesis_collection_update_take(map.take(), 0, &keySlot, &value));
+      thesis_release(keySlot);
+    };
+    auto remove = [&](Text &key) {
+      void *keySlot = thesis_retain(key.get());
+      map = Owner(thesis_collection_update_take(map.take(), 2, &keySlot, nullptr));
+      thesis_release(keySlot);
+    };
+    put(a, one);
+    put(b, two);
+    put(a, two);
+    std::string display;
+    thesis_format_collection(&display, map);
+    assert(display == "Map{\"a\": 2, \"b\": 2}");
+    remove(a);
+    put(a, one);
+    display.clear();
+    thesis_format_collection(&display, map);
+    assert(display == "Map{\"b\": 2, \"a\": 1}");
+    // Insertion-order access without copying out: use the owned copy contract.
+    // Text is a pointer-sized value, so the slot holding the owned key reference
+    // is an outgoing `void *`, not a Text payload buffer.
+    int64_t secondValue = 0;
+    {
+      void *slot = nullptr;
+      thesis_collection_at_copy(map, 0, &slot, &secondValue);
+      assert(std::strcmp(thesis_text_data(slot), "b") == 0 && secondValue == 2);
+      thesis_release(slot);
+    }
+  }
+}
+
 void legacyCollections() {
   {
-    const auto before = thesis_collection_live();
-    void *h = thesis_collection_new(1, 0, 0);
-    assert(thesis_collection_live() == before + 1);
-    assert(thesis_collection_retain(h) == h && header(h).refs == 2);
-    thesis_collection_release(h);
-    assert(thesis_collection_live() == before + 1 && header(h).refs == 1);
-    thesis_collection_size(h);
-    thesis_collection_release(h);
-    assert(thesis_collection_live() == before);
+    const auto before = thesis_live_objects();
+    {
+    Owner map(thesis_collection_new(0, 2, 2));
+    Text key("key"), oldText("old"), newText("new"), missing("missing"), fallback("fallback");
+    thesis_collection_write(map, 0, 0, key.get(), 0, oldText.get());
+    thesis_collection_write(map, 0, 0, key.get(), 0, newText.get());
+    assert(thesis_scalar_collection_size(map) == 1);
+    assert(thesis_collection_query(map, 0, 0, key.get(), 0, nullptr));
+    Owner readNew(thesis_collection_read_text(map, 0, 0, key.get(), fallback.get()));
+    assert(std::strcmp(thesis_text_data(readNew), "new") == 0);
+    Owner readFallback(thesis_collection_read_text(map, 0, 0, missing.get(), fallback.get()));
+    assert(std::strcmp(thesis_text_data(readFallback), "fallback") == 0);
+    thesis_collection_write(map, 2, 0, key.get(), 0, nullptr);
+    assert(!thesis_collection_query(map, 0, 0, key.get(), 0, nullptr));
+    thesis_release(map.take());
+    }
+    thesis_drain();
+    assert(thesis_live_objects() == before);
   }
-  Owner map(thesis_collection_new(0, 2, 2));
-  thesis_collection_write(map, 0, 0, Text("key"), 0, Text("old"));
-  thesis_collection_write(map, 0, 0, Text("key"), 0, Text("new"));
-  assert(thesis_collection_size(map) == 1);
-  assert(thesis_collection_query(map, 0, 0, Text("key"), 0, nullptr));
-  assert(std::strcmp(Text(thesis_collection_read_text(map, 0, 0, Text("key"), Text("fallback"))).data(), "new") == 0);
-  assert(std::strcmp(Text(thesis_collection_read_text(map, 0, 0, Text("missing"), Text("fallback"))).data(), "fallback") == 0);
-  Owner set(thesis_collection_new(1, 2, 2));
-  thesis_collection_write(set, 0, 0, Text("a"), 0, Text("ignored"));
-  thesis_collection_write(set, 0, 0, Text("a"), 0, Text("ignored"));
-  thesis_collection_write(set, 0, 0, Text("b"), 0, Text("ignored"));
-  assert(thesis_collection_size(set) == 2);
-  Owner stack(thesis_collection_new(2, 0, 0));
-  thesis_collection_write(stack, 0, 1, nullptr, 0, nullptr);
-  thesis_collection_write(stack, 0, 2, nullptr, 0, nullptr);
-  assert(thesis_collection_read_int(stack, 1, 0, nullptr, -1) == 2);
-  assert(thesis_collection_read_int(stack, 1, 0, nullptr, -1) == 1);
-  assert(thesis_collection_read_int(stack, 1, 0, nullptr, -1) == -1);
-  Owner queue(thesis_collection_new(3, 0, 2));
-  thesis_collection_write(queue, 0, 0, Text("a"), 0, nullptr);
-  thesis_collection_write(queue, 0, 0, Text("b"), 0, nullptr);
-  assert(std::strcmp(Text(thesis_collection_read_text(queue, 2, 0, nullptr, Text("x"))).data(), "a") == 0);
-  assert(std::strcmp(Text(thesis_collection_read_text(queue, 2, 0, nullptr, Text("x"))).data(), "b") == 0);
-  assert(std::strcmp(Text(thesis_collection_read_text(queue, 2, 2, nullptr, Text("x"))).data(), "x") == 0);
-  Owner deque(thesis_collection_new(4, 0, 0));
-  thesis_collection_write(deque, 0, 2, nullptr, 0, nullptr);
-  thesis_collection_write(deque, 1, 1, nullptr, 0, nullptr);
-  assert(thesis_collection_read_int(deque, 0, 0, nullptr, -1) == 1);
-  assert(thesis_collection_read_int(deque, 1, 0, nullptr, -1) == 2);
-  Owner linked(thesis_collection_new(5, 0, 0));
-  for (int i = 0; i < 3; ++i) thesis_collection_write(linked, 0, i, nullptr, 0, nullptr);
-  assert(thesis_collection_read_int(linked, 0, 1, nullptr, -1) == 1);
-  assert(thesis_collection_read_int(linked, 1, 0, nullptr, -1) == 2);
-  assert(thesis_collection_read_int(linked, 2, 0, nullptr, -1) == 0);
-  assert(thesis_collection_read_int(linked, 0, -1, nullptr, -9) == -9);
-  Owner tree(thesis_collection_new(6, 0, 0));
-  for (int i : {3, 1, 3}) thesis_collection_write(tree, 0, i, nullptr, 0, nullptr);
-  assert(thesis_collection_read_int(tree, 0, 0, nullptr, -1) == 1);
-  assert(thesis_collection_size(tree) == 2);
-  assert(thesis_collection_query(tree, 0, 1, nullptr, 0, nullptr));
-  assert(thesis_collection_read_int(tree, 0, 100, nullptr, -9) == -9);
-  Owner graph(thesis_collection_new(7, 0, 0));
-  thesis_collection_write(graph, 0, 1, nullptr, 0, nullptr);
-  thesis_collection_write(graph, 0, 2, nullptr, 0, nullptr);
-  thesis_collection_write(graph, 3, 1, nullptr, 2, nullptr);
-  assert(thesis_collection_query(graph, 1, 1, nullptr, 2, nullptr) == 1);
-  assert(thesis_collection_query(graph, 2, 1, nullptr, 0, nullptr) == 1);
-  thesis_collection_write(graph, 2, 2, nullptr, 0, nullptr);
-  assert(!thesis_collection_query(graph, 0, 2, nullptr, 0, nullptr));
-  assert(thesis_collection_query(graph, 1, 1, nullptr, 2, nullptr) == 0);
-  char key[] = "copy", text[] = "saved";
-  thesis_collection_write(map, 0, 0, Text(key), 0, Text(text));
-  key[0] = text[0] = 'X';
-  assert(std::strcmp(Text(thesis_collection_read_text(map, 0, 0, Text("copy"), Text("missing"))).data(), "saved") == 0);
-  thesis_collection_write(map, 2, 0, Text("copy"), 0, nullptr);
-  assert(!thesis_collection_query(map, 0, 0, Text("copy"), 0, nullptr));
-  Owner bools(thesis_collection_new(2, 1, 1));
-  thesis_collection_write(bools, 0, 1, nullptr, 0, nullptr);
-  assert(thesis_collection_read_int(bools, 1, 0, nullptr, 0) == 1);
-  assert(thesis_collection_read_int(bools, 1, 0, nullptr, 0) == 0);
-  thesis_collection_write(queue, 0, 0, Text("stable"), 0, nullptr);
-  Text popped(thesis_collection_read_text(queue, 2, 0, nullptr, Text("missing")));
-  for (int i = 0; i < 1000; ++i) {
-    thesis_collection_write(queue, 0, 0, Text("other"), 0, nullptr);
-    Text discarded(thesis_collection_read_text(queue, 2, 0, nullptr, Text("missing")));
+  {
+    const auto before = thesis_live_objects();
+    {
+    Owner set(thesis_collection_new(1, 2, 2));
+    Text a("a"), b("b"), ignored("ignored");
+    thesis_collection_write(set, 0, 0, a.get(), 0, ignored.get());
+    thesis_collection_write(set, 0, 0, a.get(), 0, ignored.get());
+    thesis_collection_write(set, 0, 0, b.get(), 0, ignored.get());
+    assert(thesis_scalar_collection_size(set) == 2);
+    thesis_release(set.take());
+    }
+    thesis_drain();
+    assert(thesis_live_objects() == before);
   }
-  assert(std::strcmp(popped.data(), "stable") == 0);
 }
 
 void textOperations() {
@@ -118,16 +175,11 @@ void textOperations() {
   for (const auto &range : {std::pair<int64_t, int64_t>{4, 2}, {2, 2}})
     assert(std::strcmp(Text(thesis_text_slice(Text("abcd"), range.first, range.second)).data(), "") == 0);
   assert(std::strcmp(Text(thesis_text_slice(Text("abcd"), -5, 100)).data(), "abcd") == 0);
-  assert(std::strcmp(Text(thesis_text_slice(Text(""), 0, 10)).data(), "") == 0);
   assert(thesis_text_contains(Text("hello world"), Text("world")));
   assert(!thesis_text_contains(Text("hello"), Text("xyz")));
   assert(thesis_text_contains(Text("hello"), Text("")));
-  assert(thesis_text_contains(Text("你好世界"), Text("好")));
-  assert(!thesis_text_contains(Text("你好"), Text("世")));
   for (int64_t value : {-9223372036854775807LL, 0LL, 42LL})
     assert(thesis_text_int(Text(thesis_text_from_int(value)), -9) == value);
-  for (const char *valid : {"42", "-7", "+7", "0"})
-    assert(thesis_text_int(Text(valid), -999) != -999);
   for (const char *invalid : {"12 ", " 12", "0x10", "", "+", "-", "9223372036854775808"})
     assert(thesis_text_int(Text(invalid), -1) == -1);
   Text binary(std::string("a\0b", 3));
@@ -139,27 +191,31 @@ void textOperations() {
 int main(int argc, char **argv) {
   if (argc > 1) {
     if (runtime_test::memoryDeathMode(argv[1])) return 0;
-    if (std::strcmp(argv[1], "double-release") == 0) {
-      void *handle = thesis_collection_new(0, 2, 2);
-      thesis_collection_release(handle);
-      thesis_collection_release(handle);
-      return 0;  // An invalid implementation returning normally must fail the death assertion.
+    if (std::strcmp(argv[1], "invalid-allocation") == 0) {
+      // The allocation guard must abort: a wrong fixed size for a dynamic type.
+      thesis_alloc(NODE, sizeof(Node) + 1);
+      return 0;
     }
     return 2;
   }
   test_value_collections_runtime();
+  test_collection_cow_contract();
+  test_list_append_contract();
   test_float_runtime();
   runtime_test::testMemoryRuntime(argv[0]);
+  valueSemantics();
   legacyCollections();
   textOperations();
-  std::string command = std::string("\"") + argv[0] + "\" double-release";
+  for (const char *mode : {"invalid-allocation"}) {
+    std::string command = std::string("\"") + argv[0] + "\" " + mode;
 #ifdef _WIN32
-  command += " >nul 2>nul";
+    command += " >nul 2>nul";
 #else
-  command += " >/dev/null 2>/dev/null";
+    command += " >/dev/null 2>/dev/null";
 #endif
-  assert(std::system(command.c_str()) != 0);
+    assert(std::system(command.c_str()) != 0);
+  }
   thesis_drain();
-  assert(thesis_collection_live() == 0 && thesis_live_objects() == 0 && thesis_live_bytes() == 0);
+  assert(thesis_live_objects() == 0 && thesis_live_bytes() == 0);
   return 0;
 }

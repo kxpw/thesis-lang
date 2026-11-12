@@ -1,0 +1,192 @@
+#include "thesis/types_internal.h"
+#include "thesis/collections.h"
+
+namespace thesis::types_detail {
+namespace {
+void position(Impl &impl, const Expr &e, bool valueRoot, bool statement = false) {
+  if (e.kind == ExprKind::Assign) {
+    if (!statement)
+      throw impl.err(DiagCode::StatementNotValue, "赋值只能单独写成语句，不能放进表达式", e.line)
+          .withHint("将赋值写在分支之前或循环体内，例如 x = map_put(x, k, v)");
+    position(impl, e.childAt(0), true);
+    return;
+  }
+  if (e.kind == ExprKind::Call && e.callee().kind == ExprKind::Ident && isCollectionUpdate(e.callee().text)) {
+    if (!valueRoot)
+      throw impl.err(DiagCode::CollectionUpdatePosition, "集合更新只能作为赋值右侧、绑定初值或分支值", e.line)
+          .withHint("单独写成 x = " + e.callee().text + "(x, …)，再读取更新后的集合");
+    impl.collectionUpdateRoots.insert(&e);
+  }
+  if (e.kind == ExprKind::When) {
+    for (size_t i = 0; i < e.whenArms.size(); ++i) {
+      position(impl, e.childAt(i * 2), false);
+      position(impl, e.childAt(i * 2 + 1), valueRoot);
+    }
+    return;
+  }
+  if (e.kind == ExprKind::Match) {
+    position(impl, e.childAt(0), false);
+    for (size_t i = 0; i < e.matchArms.size(); ++i) position(impl, e.childAt(i + 1), valueRoot);
+    return;
+  }
+  if (e.kind == ExprKind::Closure) { position(impl, e.childAt(0), true); return; }
+  if (e.kind == ExprKind::Block) {
+    for (const auto &child : e.children) {
+      if (child.kind == ExprKind::Bind) position(impl, child.childAt(0), true);
+      else position(impl, child, false, true);
+    }
+    return;
+  }
+  for (const auto &child : e.children) position(impl, child, false);
+}
+Ty join(Impl &impl, const Ty &a, const Ty &b, const Expr &at) {
+  const auto merged = mergeBranches(a, b);
+  if (!merged)
+    throw impl.err(DiagCode::ArgTypeMismatch, "集合参数类型不匹配：" + a.displayName() + " 和 " + b.displayName(), at.line);
+  return containerType(*merged);
+}
+}
+
+void validateCollectionUpdateExpression(Impl &impl, const Expr &e, bool valueRoot) { position(impl, e, valueRoot); }
+void validateCollectionUpdates(Impl &impl, const FnDecl &function) {
+  for (const auto &parameter : function.params) if (parameter.hasDefault) position(impl, parameter.defaultExpr, false);
+  for (const auto &example : function.examples) {
+    position(impl, example.call, false); position(impl, example.expected, false);
+  }
+  for (const auto &statement : function.prelude)
+    position(impl, statement.expr, statement.isBinding(), !statement.isBinding());
+  for (const auto &clause : function.clauses) {
+    position(impl, clause.cond, false); position(impl, clause.body, true);
+  }
+}
+
+bool pendingCollectionType(const Ty &type) {
+  if (type.pendingArgs || ((type.kind == Ty::List || type.kind == Ty::Option) && type.elementUnknown) ||
+      (type.kind == Ty::Result && type.resultPartial)) return true;
+  if ((type.kind == Ty::List || type.kind == Ty::Option) && type.element)
+    return pendingCollectionType(*type.element);
+  if (type.kind == Ty::Result && type.ok && type.err)
+    return pendingCollectionType(*type.ok) || pendingCollectionType(*type.err);
+  for (const auto &field : type.fields) if (pendingCollectionType(field)) return true;
+  if (type.kind == Ty::Closure) {
+    for (const auto &parameter : type.params) if (pendingCollectionType(parameter)) return true;
+    if (type.ret && pendingCollectionType(*type.ret)) return true;
+  }
+  return false;
+}
+
+void validateCollectionType(Impl &impl, const Ty &type, size_t line, bool allowUnknown) {
+  if (type.kind == Ty::List) {
+    if (type.elementUnknown || !type.element) {
+      if (!allowUnknown) throw impl.err(DiagCode::UnknownType, "无法推断空列表的元素类型", line);
+      return;
+    }
+    // List elements remain unrestricted; only full type inference is required.
+  } else if (type.kind == Ty::Collection && (type.enumName == "Map" || type.enumName == "Set")) {
+    if (type.pendingArgs) {
+      if (!type.fields.empty()) requireCollectionKey(impl, type.fields[0], line, type.enumName + ".key", true);
+      if (!allowUnknown) throw impl.err(DiagCode::UnknownType, "无法推断 " + type.enumName + " 的类型参数", line);
+      return;
+    }
+    requireFiniteValue(impl, type, line);
+    requireCollectionKey(impl, type.fields.at(0), line, type.enumName + ".key", allowUnknown);
+    // Map values may contain closures; structural comparison checks them when used.
+  }
+}
+
+Ty inferCollectionCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
+  const auto *builtin = collectionBuiltin(e.callee().text);
+  if (!builtin) throw impl.err(DiagCode::UnknownFunction, "没有这个集合内建", e.line);
+  if (builtin->action == 'w' && !impl.collectionUpdateRoots.count(&e))
+    throw impl.err(DiagCode::CollectionUpdatePosition, "集合更新只能作为赋值右侧、绑定初值或分支值", e.line)
+        .withHint("写成 x = " + builtin->name + "(x, …)");
+  const size_t arity = builtin->kind == 0 ? 2 : 1;
+  const Ty *context = expected && expected->kind == Ty::Collection && expected->enumName == builtin->type ? expected : nullptr;
+  if (builtin->action == 'n') {
+    if (e.argCount() != 0 && e.argCount() != arity)
+      throw impl.err(DiagCode::WrongArgCount, builtin->name + " 接受零个参数或完整的兼容样本", e.line)
+          .withHint("例如 let x: " + builtin->type + "<…> = " + builtin->name + "()");
+    if (e.argCount() == 0) return context ? *context : Ty::collection(builtin->type, {});
+    std::vector<Ty> fields;
+    for (size_t i = 0; i < arity; ++i) {
+      const Ty *hint = context && i < context->fields.size() ? &context->fields[i] : nullptr;
+      const Ty actual = implInfer(impl, e.argAt(i), scope, hint);
+      if (actual.isUnit() || (hint && !resultCompatible(actual, *hint)))
+        throw impl.err(DiagCode::ArgTypeMismatch, "集合样本类型与上下文不匹配", e.line);
+      fields.push_back(containerType(actual));
+    }
+    const Ty result = Ty::collection(builtin->type, fields);
+    validateCollectionType(impl, result, e.line, true);
+    return result;
+  }
+  if (e.argCount() != static_cast<size_t>(builtin->argc))
+    throw impl.err(DiagCode::WrongArgCount, builtin->name + " 参数数量错误", e.line);
+  Ty collection = implInfer(impl, e.argAt(0), scope, context);
+  if (collection.kind != Ty::Collection || collection.enumName != builtin->type)
+    throw impl.err(DiagCode::ArgTypeMismatch, builtin->name + " 需要 " + builtin->type, e.line);
+  std::vector<Ty> fields = collection.fields;
+  const Ty *keyHint = !fields.empty() ? &fields[0] : nullptr;
+  Ty key = implInfer(impl, e.argAt(1), scope, keyHint);
+  if (keyHint) key = join(impl, *keyHint, key, e);
+  if (fields.empty()) fields.push_back(containerType(key)); else fields[0] = containerType(key);
+  if (builtin->kind == 0 && (builtin->action == 'r' || (builtin->action == 'w' && builtin->op == 0))) {
+    const Ty *valueHint = fields.size() == 2 ? &fields[1] : nullptr;
+    Ty value = implInfer(impl, e.argAt(2), scope, valueHint);
+    if (valueHint) value = join(impl, *valueHint, value, e);
+    if (fields.size() == 1) fields.push_back(containerType(value)); else fields[1] = containerType(value);
+  }
+  collection = Ty::collection(builtin->type, fields);
+  collection.pendingArgs = fields.size() < arity;
+  if (context) {
+    const auto merged = mergeBranches(collection, *context);
+    if (!merged) throw impl.err(DiagCode::ArgTypeMismatch, "集合更新与目标类型不相容", e.line);
+    collection = *merged;
+  }
+  contextualize(impl, e.argAt(0), collection);
+  contextualize(impl, e.argAt(1), collection.fields[0]);
+  if (e.argCount() == 3) contextualize(impl, e.argAt(2), collection.fields[1]);
+  validateCollectionType(impl, collection, e.line, true);
+  if (builtin->action == 'r') return collection.fields[1];
+  if (builtin->action == 'q') return Ty(Ty::Bool);
+  return collection;
+}
+
+Ty inferCollectionFor(Impl &impl, Expr &e, const Scope &scope) {
+  const Ty source = implInfer(impl, e.childAt(0), scope);
+  if (pendingCollectionType(source))
+    throw impl.err(DiagCode::UnknownType, "无法推断遍历集合的类型参数", e.line);
+  std::vector<std::pair<std::string, Ty>> binders;
+  if (!e.boolValue) {
+    if (!e.forValueName.empty()) throw impl.err(DiagCode::ArgTypeMismatch, "范围遍历只能绑定一个名字", e.line);
+    const Ty end = implInfer(impl, e.childAt(1), scope);
+    if (source.kind != Ty::Int)
+      throw impl.err(DiagCode::LoopRangeNotInt, "for 的起点是 " + source.displayName() + "，不是 Int", e.line)
+          .withHint("两端都写成 Int，例如 for i in 0..n");
+    if (end.kind != Ty::Int)
+      throw impl.err(DiagCode::LoopRangeNotInt, "for 的终点是 " + end.displayName() + "，不是 Int", e.line)
+          .withHint("两端都写成 Int，例如 for i in 0..n");
+    binders.push_back({e.text, Ty(Ty::Int)});
+  } else if (source.kind == Ty::Collection && source.enumName == "Map") {
+    if (e.forValueName.empty())
+      throw impl.err(DiagCode::ArgTypeMismatch, "Map 遍历必须绑定键和值两个名字", e.line)
+          .withHint("写成 for key, value in mapping");
+    binders = {{e.text, source.fields[0]}, {e.forValueName, source.fields[1]}};
+  } else if (source.kind == Ty::List || (source.kind == Ty::Collection && source.enumName == "Set")) {
+    if (!e.forValueName.empty()) throw impl.err(DiagCode::ArgTypeMismatch, "List/Set 遍历只能绑定一个名字", e.line);
+    binders.push_back({e.text, source.kind == Ty::List ? *source.element : source.fields[0]});
+  } else throw impl.err(DiagCode::ArgTypeMismatch, "for 遍历只支持 List、Map、Set 或 Int 范围", e.line);
+  Scope inner = scope;
+  const auto saved = impl.loopEnv.vars;
+  for (const auto &binder : binders) {
+    if (binder.first == "_") continue;
+    if (inner.count(binder.first))
+      throw impl.err(DiagCode::DuplicateName, "循环变量 " + binder.first + " 和已有名字重复", e.line);
+    inner[binder.first] = binder.second;
+    impl.loopEnv.vars.insert(binder.first);
+  }
+  checkLoopBody(impl, e.loopBody(), inner, impl.loopEnv);
+  impl.loopEnv.vars = saved;
+  return Ty(Ty::Unit);
+}
+
+}  // namespace thesis::types_detail

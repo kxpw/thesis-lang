@@ -225,6 +225,7 @@ Typed thesis::inferTypes(Program &program, bool requireExhaustive, const Constra
   for (const Decl &d : program.decls) {
     if (d.kind != Decl::Const) continue;
     const ConstDecl &c = d.co;
+    validateCollectionUpdateExpression(impl, c.value, true);
     if (impl.globals.count(c.name) || impl.fnSig.count(c.name) || impl.enumNames.count(c.name)) {
       throw impl.err(DiagCode::DuplicateName,
                      "顶层名字 " + c.name + " 和文件里已有的名字重复", c.line)
@@ -265,6 +266,15 @@ Typed thesis::inferTypes(Program &program, bool requireExhaustive, const Constra
     }
     if (d.kind != Decl::Fn) continue;
     if (!d.fn.typeParams.empty()) {
+      struct GenericBindings {
+        Impl &impl;
+        std::set<std::string> assignable, consts;
+        explicit GenericBindings(Impl &value) : impl(value), assignable(value.assignable), consts(value.consts) {
+          impl.assignable.clear(); impl.consts.clear();
+        }
+        ~GenericBindings() { impl.assignable = std::move(assignable); impl.consts = std::move(consts); }
+      } genericBindings(impl);
+      validateCollectionUpdates(impl, d.fn);
       impl.validateTraitCalls(d.fn);
       Scope independent = impl.globals;
       std::function<void(Expr &)> validate = [&](Expr &e) {
@@ -276,6 +286,8 @@ Typed thesis::inferTypes(Program &program, bool requireExhaustive, const Constra
       for (auto &s : d.fn.prelude) {
         validate(s.expr);
         if (s.isBinding() && s.expr.hasTy) independent[s.name] = s.expr.ty;
+        if (s.kind == Stmt::Let) impl.assignable.insert(s.name);
+        if (s.kind == Stmt::Const) impl.consts.insert(s.name);
       }
       for (auto &c : d.fn.clauses) {
         if (c.kind == Clause::When) {

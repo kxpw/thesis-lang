@@ -12,6 +12,8 @@ namespace thesis::example_detail {
 inline void collectRuntimeBindings(const Expr &expression, std::set<std::string> &names) {
   if (expression.kind == ExprKind::For || expression.kind == ExprKind::Bind)
     names.insert(expression.text);
+  if (expression.kind == ExprKind::For && !expression.forValueName.empty())
+    names.insert(expression.forValueName);
   for (const auto &child : expression.children) collectRuntimeBindings(child, names);
 }
 

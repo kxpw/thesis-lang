@@ -1,0 +1,3 @@
+fn bad() -> Int
+  intent "检查集合值语义的前端规则。"
+  otherwise → stack_pop(stack_new(1), 0)

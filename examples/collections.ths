@@ -1,101 +1,46 @@
 fn lists() -> Int
-  intent "列表安全索引、长度和不可变追加。"
+  intent "列表安全索引、长度和按值追加。"
   example lists() => 43
   let xs = list_append([10, 20], 30)
   otherwise → len(xs) + list_get(xs, 1, 0) + list_get(xs, -1, 20)
 
 fn maps() -> Int
-  intent "字典按文本键覆盖和删除。"
+  intent "字典更新显式重新赋值，按文本键覆盖和删除。"
   example maps() => 22
-  let m = map_empty("", 0)
-  map_put(m, "answer", 10)
-  map_put(m, "answer", 21)
-  map_put(m, "gone", 5)
-  map_remove(m, "gone")
+  let m: Map<Text, Int> = map_new()
+  m = map_put(m, "answer", 10)
+  m = map_put(m, "answer", 21)
+  m = map_put(m, "gone", 5)
+  m = map_remove(m, "gone")
   otherwise → map_get(m, "answer", 0) + len(m)
 
 fn sets() -> Int
-  intent "集合去重。"
+  intent "集合更新返回新值，重复元素只保留一份。"
   example sets() => 2
   let s = set_new(3)
-  set_add(s, 3)
-  set_add(s, 4)
+  s = set_add(s, 3)
+  s = set_add(s, 4)
   otherwise → len(s)
 
-fn stacks() -> Int
-  intent "栈后进先出，空栈使用默认值。"
-  example stacks() => 11
-  let s = stack_empty(0)
-  stack_push(s, 1)
-  stack_push(s, 2)
-  let a = stack_pop(s, 0)
-  let b = stack_pop(s, 0)
-  otherwise → a + b * 10 + stack_pop(s, -1)
-
-fn queues() -> Int
-  intent "队列先进先出。"
-  example queues() => 12
-  let q = queue_new(1)
-  queue_enqueue(q, 2)
-  let a = queue_dequeue(q, 0)
-  let b = queue_dequeue(q, 0)
-  otherwise → a * 10 + b
-
-fn deques() -> Int
-  intent "双端队列两端插入和弹出。"
-  example deques() => 123
-  let d = deque_new(2)
-  deque_push_front(d, 1)
-  deque_push_back(d, 3)
-  let a = deque_pop_front(d, 0)
-  let c = deque_pop_back(d, 0)
-  otherwise → a * 100 + deque_get(d, 0, 0) * 10 + c
-
-fn linked_lists() -> Int
-  intent "链表两端插入，按索引读取。"
-  example linked_lists() => 123
-  let xs = linked_list_new(2)
-  linked_list_push_front(xs, 1)
-  linked_list_push_back(xs, 3)
-  otherwise → linked_list_get(xs, 0, 0) * 100 + linked_list_get(xs, 1, 0) * 10 + linked_list_get(xs, 2, 0)
-
-fn trees() -> Int
-  intent "有序搜索树去重，并按排序索引读取。"
-  example trees() => 13
-  let t = tree_new(3)
-  tree_add(t, 1)
-  tree_add(t, 3)
-  otherwise → tree_get(t, 0, 0) * 10 + tree_get(t, 1, 0)
-
-fn graphs() -> Bool
-  intent "有向图添加边，并在删除顶点时清理关联边。"
-  example graphs() => true
-  let g = graph_new("a")
-  graph_add(g, "b")
-  graph_connect(g, "a", "b")
-  let connected = graph_has_edge(g, "a", "b")
-  graph_remove(g, "b")
-  otherwise → connected and graph_degree(g, "a") == 0
-
 fn text_values() -> Text
-  intent "字典和栈保留文本内容。"
+  intent "字典和列表按值保留文本内容。"
   example text_values() => "hello"
   let m = map_new("key", "hello")
-  let s = stack_new(map_get(m, "key", "missing"))
-  otherwise → stack_pop(s, "empty")
+  let words = [map_get(m, "key", "missing")]
+  otherwise → list_get(words, 0, "empty")
 
 fn empty_list() -> Int
-  intent "空列表用默认值推断元素类型。"
+  intent "空列表用默认值推断元素类型，保留现有读取接口。"
   example empty_list() => 7
   otherwise → list_get([], 0, 7)
 
 fn boolean_values() -> Bool
-  intent "布尔值集合和按值传递的别名共享同一可变集合。"
+  intent "集合别名保留原值，更新一个名字不改变另一个名字。"
   example boolean_values() => true
-  let s = set_empty(false)
+  let s: Set<Bool> = set_new()
   let alias = s
-  set_add(alias, true)
-  otherwise → set_contains(s, true)
+  alias = set_add(alias, true)
+  otherwise → set_has(alias, true) and not set_has(s, true)
 
 fn list_boundaries() -> Bool
   intent "追加保留旧列表，空列表和文本列表均安全读取。"
@@ -103,39 +48,24 @@ fn list_boundaries() -> Bool
   let original = [true]
   let updated = list_append(original, false)
   let texts = list_append([], "hello")
-  otherwise → (len([]) == 0 and len(original) == 1 and len(updated) == 2
+  let empty: List<Bool> = []
+  otherwise → (len(empty) == 0 and len(original) == 1 and len(updated) == 2
     and list_get(original, 0, false) and not list_get(updated, 1, true)
     and list_get(texts, 0, "") == "hello" and list_get(texts, 1, "missing") == "missing")
 
 fn collection_loop() -> Int
-  intent "循环内可执行集合修改与局部绑定。"
+  intent "循环中显式追加本地列表，再按进入遍历时的顺序累计。"
   example collection_loop() => 6
-  let q = queue_empty(0)
+  let values: List<Int> = []
   for i in 1..4
     let value = i
-    queue_enqueue(q, value)
-  let a = queue_dequeue(q, 0)
-  let b = queue_dequeue(q, 0)
-  let c = queue_dequeue(q, 0)
-  otherwise → a + b + c
-
-fn bool_stack() -> Bool
-  intent "布尔栈弹出保留布尔类型。"
-  example bool_stack() => true
-  otherwise → stack_pop(stack_new(true), false)
-
-fn graph_boundaries() -> Bool
-  intent "图不会隐式创建顶点，断边和自环可正常处理。"
-  example graph_boundaries() => true
-  let g = graph_new(1)
-  graph_connect(g, 1, 2)
-  let missing = graph_has_edge(g, 1, 2)
-  graph_connect(g, 1, 1)
-  let degree = graph_degree(g, 1)
-  graph_disconnect(g, 1, 1)
-  otherwise → not missing and degree == 1 and graph_degree(g, 1) == 0
+    values = list_append(values, value)
+  let total = 0
+  for value in values
+    total = total + value
+  otherwise → total
 
 fn typed_map(m: Map<Text, Int>) -> Int
-  intent "字典可作为有类型参数传递。"
+  intent "字典可作为带类型参数的借用值传递。"
   example typed_map(map_new("x", 8)) => 8
   otherwise → map_get(m, "x", -1)

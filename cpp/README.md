@@ -114,7 +114,7 @@ cpp/
     ├── iterators.cpp  45 条 迭代器
     ├── modules.cpp    69 条 模块回归
     ├── formatter.cpp  7300 项 formatter 检查（26 个文件语料）
-    ├── collections_runtime.cpp / value_collections_runtime.cpp   集合、计数与结构显示
+    ├── collections_runtime.cpp / value_collections_runtime.cpp / collection_semantics.cpp   集合、COW 契约、计数与结构显示
     ├── typed_examples.cpp    期望类型/常量、具名显示、输出隔离、长度协议及错误路径
     ├── memory.cpp / memory_jit.cpp    逐例leak、百万轮RSS、ABI与执行域17例
     ├── float_runtime.cpp    10000个有限位模式文本往返、解析边界与locale独立性
@@ -149,6 +149,8 @@ v0 的类型集合很小，所以 IR 里全是标量。v0.1 破了这条：`Resu
 **1.4内存实现**：值描述符与heap描述符分离，显式TempId/ScopeFrame覆盖所有临时、参数借用和拥有返回；只读类型表与迭代drain负责释放，`test --leak-check`逐例检查对象/字节基线。详见[ABI契约](../specs/runtime-abi-1.4.md)。本节后面保留的v0.x代码段用于解释实现沿革，旧内存分配/表示细节以当前契约为准。
 
 **1.6递归类型**：需要间接化的字段使用自动Box，语义Ty不变；构造、match、记录投影、相等、显示和常量共用声明字段mask。Box使用1.4的heap表和迭代释放，十万节点释放不会按链深递归调用。没有有限构造基底报T0457，见[规则](docs/recursive-types.md)与[验收](../specs/verifications/PHASE-1.6.md)。
+
+**1.8集合值语义**：只保留List/Map/Set；更新返回新值并写成赋值，运行时在唯一持有时原地改、共享时分离一次；Map/Set按插入序遍历，`for k, v in m`两binder；全局`registry`删除，集合直接使用1.4的规范对象头与迭代释放。见[规则](docs/collections.md)与[验收](../specs/verifications/PHASE-1.8.md)。
 
 **1.7浮点数**：AST/Token显式区分Float与Int，发射double算术/ordered比较，常量运算用IEEE语义折叠。四个转换共享locale无关文本解析/最短格式化，int_from_float的fptosi仅在安全分支；Float不产生RC边，Map值可用但键及Set元素禁用。见[规则](docs/floats.md)与[验收](../specs/verifications/PHASE-1.7.md)。
 
@@ -589,12 +591,11 @@ thesis explain T0101    # 某一条的说明和改法
   但临时（非 `let`）`Text`、装在返回的 `Result`/`Option`/枚举里的 `Text`、闭包环境本身
   仍然只涨不还，见 [../memory-design.md](../memory-design.md) §3.6。
   （这条不是 GC 的问题：`Ty::Text` 仍然是一个裸 `ptr`，头在 payload 前面，`printf` / `strcmp` 那侧一个字节都没改。）
-- **集合句柄的计数挂在 `let` 槽上**。`emitBind` 把 `_new` 给出的计数 1 直接交给槽（不再 `retain`），
-  `emitAssign` 重赋值时 retain 新值、release 旧值，槽所在作用域退出时再 release 一次。
-  `Iter` 不在这套计数里——它的运行期表示是 `emitIterator` 自己 `malloc` 的 `{count, buffer, cursor}`，
-  不是 `registry` 里的句柄，代码里按 `enumName == "Iterator"` 显式跳过。
-  跑通的是 phase3 / iterator / module 的回归，但「句柄在别处被复制、副本活得比 `let` 久」这种形状
-  目前没有专门的反例夹具——漏掉一对 retain/release 功能上看不出来。
+- **集合是普通计数对象，赋值走写时复制**。`emitBind` 把构造给出的计数 1 交给槽，
+  `x = map_put(x, …)` 这类更新把本地槽的所有权转移进运行时更新入口，结果再存回槽；
+  唯一持有时原地修改，共享时分离一次。形参、捕获与 `const` 是只读。`Iter` 不在这套计数里——
+  它的运行期表示是 `emitIterator` 自己 `malloc` 的 `{count, buffer, cursor}`，按 `enumName == "Iterator"`
+  显式跳过。运行时的全局 `registry` 已在 1.8 删除。
 - **源码 formatter 已实现。** `source_format.cpp` 提供 `format` 与 `format --check`，规范缩进和字符串/注释外空白，保留 intent 原文且不写源文件；详见 [FORMATTER.md](FORMATTER.md)。`format.cpp` 继续负责诊断、example 比对和 JSON 转义。Option 与 `?` 的类型和打印限制见 [Option 文档](docs/option.md)。
 - **模块级 O2，别的一律不做。** 常量折叠、寄存器分配、内联都来自
   `buildPerModuleDefaultPipeline(OptimizationLevel::O2)`，发射器自己不做任何优化。

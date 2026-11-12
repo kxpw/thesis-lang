@@ -91,24 +91,24 @@ void leak_checks() {
             contains(result.stdoutText, "0 个不平衡"),
             std::string(file) + " per-example live baseline\n" + result.stderrText + result.stdoutText);
   }
-  // The pre-1.8 shared-mutable Map semantics can form an RC cycle. It supplies a
-  // real, well-typed leak to validate CLI failure, not just a fabricated L frame.
-  // When 1.8 COW prevents the cycle, update this to a balanced positive; the real
-  // native held-object negative in typed_examples remains an independent guard.
+  // 1.8 value semantics remove the language-level RC cycle: a closure captured by
+  // a map captures a snapshot, and later updates produce new values. The same
+  // program must therefore stay balanced. The genuine leak negative is provided
+  // independently by native held-object tests in typed_examples.
   Temp temp;
-  const auto cycle = temp.write("cycle.ths", R"ths(fn deliberate_cycle() -> Int
-  intent "A well-typed value result does not excuse a retained ownership cycle."
-  example deliberate_cycle() => 1
+  const auto snapshot = temp.write("snapshot.ths", R"ths(fn capture_snapshot() -> Int
+  intent "A closure captured by a Map sees the snapshot, and later updates free cleanly."
+  example capture_snapshot() => 1
   let mapping = map_new("self", |n: Int| → n)
   let callback = |n: Int| → len(mapping) + n
-  map_put(mapping, "self", callback)
-  otherwise → 1
+  mapping = map_put(mapping, "self", callback)
+  let selected = map_get(mapping, "self", |n: Int| → 0)
+  otherwise → selected(0)
 )ths");
-  const auto normal = run({"test", cycle.string()});
-  const auto checked = run({"test", "--leak-check", cycle.string()});
-  require(normal.code == 0 && checked.code != 0 && contains(checked.stdoutText, "内存对象") &&
-          contains(checked.stdoutText, "内存字节"),
-          "a genuine ownership leak fails leak-check despite typed equality passing\n" + checked.stderrText + checked.stdoutText);
+  const auto normal = run({"test", snapshot.string()});
+  const auto checked = run({"test", "--leak-check", snapshot.string()});
+  require(normal.code == 0 && checked.code == 0 && contains(checked.stdoutText, "0 个不平衡"),
+          "value semantics release a captured Map snapshot with no leak\n" + checked.stderrText + checked.stdoutText);
 }
 
 struct Sample {

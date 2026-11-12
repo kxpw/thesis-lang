@@ -85,6 +85,7 @@ struct Impl {
   /// 放在 Impl 上是因为 `infer` 处理 `Assign` 时要查它,而 `infer` 是逐层递归的:
   /// 作用域是逐层传参的,而「哪些名字可写」在整个函数里是常量。
   std::set<std::string> assignable;
+  std::set<const Expr *> collectionUpdateRoots;
   /// 当前函数里**用 `const` 声明过**的名字。它和 `assignable` 不互补:
   /// 既不在 `assignable` 也不在这里的,是形参和捕获值。
   ///
@@ -140,6 +141,12 @@ std::optional<Ty> mergeBranches(const Ty &a, const Ty &b);
 Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected = nullptr);
 Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected);
 Ty inferEquality(Impl &impl, Expr &e, const Scope &scope);
+Ty inferCollectionCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected);
+Ty inferCollectionFor(Impl &impl, Expr &e, const Scope &scope);
+void validateCollectionUpdates(Impl &impl, const FnDecl &function);
+void validateCollectionUpdateExpression(Impl &impl, const Expr &expression, bool valueRoot = false);
+void validateCollectionType(Impl &impl, const Ty &type, size_t line, bool allowUnknown = false);
+bool pendingCollectionType(const Ty &type);
 void requireComparable(Impl &impl, const Ty &type, size_t line,
                        const std::string &path, bool allowUnknown = false);
 void requireCollectionKey(Impl &impl, const Ty &type, size_t line,

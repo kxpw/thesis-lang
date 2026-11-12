@@ -227,10 +227,19 @@ void structural_equality_acceptance() {
       {"nested-hidden-closure", "T0411"}, {"map-value-closure", "T0411"},
       {"map-key-closure", "T0411"}, {"set-closure", "T0411"}, {"forward-map-key", "T0411"},
       {"enum-only-map-key", "T0411"},
-      {"unknown-none", "T0411"}, {"unknown-list", "T0411"}, {"unknown-result", "T0411"},
-      {"unknown-map", "T0411"}, {"mismatch", "T0411"}, {"ordering", "T0411"},
-      {"iterator", "T0411"}, {"other-collection", "T0411"},
+      {"unknown-none", "T0411"}, {"unknown-list", "T0403"}, {"unknown-result", "T0411"},
+      {"mismatch", "T0411"}, {"ordering", "T0411"},
       {"nonscalar-stack", "T0414"}};
+  const std::vector<std::pair<std::string, std::string>> removedCollections = {
+      {"unknown-map", "T0403"}, {"other-collection", "T0409"}};
+  for (const auto &test : removedCollections) {
+    const std::string file = "fixtures/phase1/err-equality-" + test.first + ".ths";
+    for (const std::string &command : {"check", "test"}) {
+      const Run json = run({command, "--error-format=json", file});
+      if (json.code == 0 || !contains(json.stderrText, "\"code\":\"" + test.second + "\""))
+        report(file + ": wrong JSON diagnostic\n" + json.stderrText);
+    }
+  }
   for (const auto &test : rejected) {
     const std::string file = "fixtures/phase1/err-equality-" + test.first + ".ths";
     for (const std::string &command : {"check", "test"}) {

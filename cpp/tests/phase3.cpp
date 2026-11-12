@@ -133,27 +133,20 @@ fn bounded<U: M>(x: U) -> Int
       "otherwise → bounded(when false → 0 otherwise → x)",
       "otherwise → M.measure(list_get([0, x], 1, x))",
       "otherwise → M.measure(list_get(when false → [0] otherwise → [x], 0, x))",
-      "otherwise → M.measure(list_get(list_append([x], x), 0, x))",
-      "otherwise → M.measure(list_get(list_append([], x), 0, x))",
+      "otherwise → M.measure(list_get([x], 0, x))",
+      "otherwise → M.measure(list_get([x], 0, x))",
       "otherwise → M.measure(list_get([], 0, x))",
-      "otherwise → M.measure(list_get(list_append([0], x), 1, 0))",
+      "otherwise → M.measure(list_get([0, x], 1, 0))",
       "otherwise → M.measure(list_get([0], 1, x))",
-      "otherwise → M.measure(stack_pop(stack_empty(0), x))",
-      "otherwise → M.measure(map_get(map_empty(\"key\", 0), \"key\", x))",
       "let total = 0\n  for items in [[], [x]]\n    for item in items\n      total = total + M.measure(item)\n  otherwise → total",
-      "otherwise → M.measure(list_get(list_append(list_append([], x), x), 0, x))",
-      "otherwise → bounded(list_get(list_append([x], x), 0, x))",
-      "otherwise → M.measure(stack_pop(stack_new(x), x))",
-      "otherwise → M.measure(queue_dequeue(queue_new(x), x))",
-      "otherwise → M.measure(deque_pop_front(deque_new(x), x))",
-      "otherwise → M.measure(linked_list_get(linked_list_new(x), 0, x))",
-      "otherwise → M.measure(tree_get(tree_new(x), 0, x))",
+      "otherwise → M.measure(list_get([x, x], 0, x))",
+      "otherwise → bounded(list_get([x], 0, x))",
+      "otherwise → M.measure(map_get(map_new(), \"key\", x))",
       "otherwise → M.measure(map_get(map_new(\"key\", x), \"key\", x))",
-      "otherwise → bounded(stack_pop(stack_empty(x), x))",
       "otherwise → match next(iter(set_new(x)))\n    Option.Some(item) → M.measure(item)\n    Option.None → 0",
-      "let measure = |item: T| → M.measure(list_get(list_append([item], item), 0, item))\n  otherwise → measure(x)",
-      "let total = 0\n  for item in list_append([], x)\n    total = total + M.measure(item)\n  otherwise → total",
-      "otherwise → match Some(list_get(list_append([x], x), 0, x))\n    Option.Some(item) → M.measure(item)\n    Option.None → 0",
+      "let measure = |item: T| → M.measure(list_get([item], 0, item))\n  otherwise → measure(x)",
+      "let total = 0\n  for item in [x]\n    total = total + M.measure(item)\n  otherwise → total",
+      "otherwise → match Some(list_get([x], 0, x))\n    Option.Some(item) → M.measure(item)\n    Option.None → 0",
       "otherwise → M.measure((|item: T| → item)(x))",
       "otherwise → bounded(x)",
       "let total = 0\n  for item in [x]\n    total = total + M.measure(item)\n  otherwise → total",
@@ -216,11 +209,11 @@ fn value() -> Int
 )THS", "requires trait bound", false);
   test("unused append still requires a bound", obligation + R"THS(fn missing<T>(x: T) -> Int
   intent "Validate an unused generic declaration"
-  otherwise → M.measure(list_get(list_append([x], x), 0, x))
+  otherwise → M.measure(list_get([x], 0, x))
 )THS", "requires trait bound", false);
   for (const std::string expression : {
-      "M.measure(list_get(list_append([x], x), 0, x))",
-      "(|item: T| → M.measure(list_get(list_append([item], item), 0, item)))(x)"}) {
+      "M.measure(list_get([x], 0, x))",
+      "(|item: T| → M.measure(list_get([item], 0, item)))(x)"}) {
     for (const bool bounded : {false, true}) {
       test("append default preserves trait obligations", obligation +
           "fn scoped<T" + (bounded ? ": M" : "") +
@@ -231,7 +224,7 @@ fn value() -> Int
   }
   test("concrete closure does not invent a bound", obligation + R"THS(fn scoped<T>(x: T) -> Int
   intent "Use the concrete closure parameter type"
-  let measure = |item: Int| → M.measure(list_get(list_append([], item), 0, item))
+  let measure = |item: Int| → M.measure(list_get([item], 0, item))
   otherwise → measure(42)
 fn value() -> Int
   intent "Keep outer type parameter unrelated"

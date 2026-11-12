@@ -3,11 +3,6 @@
 #include "llvm/IR/Function.h"
 
 namespace thesis::emit_detail {
-bool Emitter::usesBoxedCollection(const Ty &type) {
-  if (type.kind != Ty::Collection || (type.enumName != "Map" && type.enumName != "Set")) return false;
-  for (const Ty &t : type.fields) if (t.kind != Ty::Int && t.kind != Ty::Bool && t.kind != Ty::Text) return true;
-  return false;
-}
 llvm::Function *Emitter::valueOwnershipFor(const Ty &type, bool retain) {
   auto &cache = retain ? valueRetains_ : valueReleases_;
   const auto key = valueTypeKey(type); auto found = cache.find(key);

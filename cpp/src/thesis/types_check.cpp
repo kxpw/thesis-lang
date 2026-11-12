@@ -99,6 +99,7 @@ void checkStmt(Impl &impl, Stmt &s, Scope &scope, LoopEnv &env, bool topLevel) {
     return;
   }
   implInfer(impl, s.expr, scope);
+  requireKnown(impl, s.expr);
   if (s.expr.kind != ExprKind::Assign && s.expr.kind != ExprKind::Bind &&
       !(s.expr.kind == ExprKind::Call && s.expr.ty.isUnit())) {
     throw impl.err(DiagCode::ExprNotAStatement,
@@ -249,6 +250,7 @@ void implCheckFn(Impl &impl, FnDecl &f) {
 }
 
 void Impl::checkFn(FnDecl &f) {
+  validateCollectionUpdates(*this, f);
   // resolve() can encounter a forward enum key before its fields are registered.
   // At function checking time every declared enum shape is available.
   validateCollectionInputs(*this);

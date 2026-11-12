@@ -59,6 +59,7 @@ struct Ty {
   /// List:空列表 `[]` 还没有元素类型。它要等到上下文给出类型才能定下来,
   /// 判断相容时要认这种「半成品」—— 和 `isPlaceholderResult` 是同一类处理。
   bool elementUnknown = false;
+  bool pendingArgs = false;  // Inference-only zero-argument Map/Set construction.
   /// Result:`Ok(x)` / `Err(x)` 只知道自己那一支。这时 `ok` 和 `err` 都装着 `x` 的
   /// 类型,哪一支是真的由表达式节点上的 `resultTag` 说。以前靠「两支类型相同」来认
   /// 半成品,于是声明出来的 `Result<E, E>` 和半成品分不开,也没有标签 —— 现在显式记。

@@ -1,4 +1,3 @@
 fn invalid() -> Int
-  intent "Map 和 Set 的复合支持不扩展到其他集合。"
-  let a = stack_new([1])
-  otherwise → len(a)
+  intent "栈在 1.8 已删除，嵌套集合键仍按集合键规则拒绝。"
+  otherwise → len(map_get(map_new([[1]], 1), [1], 0))

@@ -42,6 +42,7 @@ Shape shapeOf(const Ty &t, const Expr *e = nullptr) {
     }
   } else if (t.kind == Ty::Collection) {
     for (const auto &field : t.fields) out.parts.push_back(shapeOf(field));
+    if (t.pendingArgs) out.parts.resize(t.enumName == "Map" ? 2 : 1);
   }
   if (!e) return out;
   const auto merge = [&](Shape &part, const Expr &child) {
@@ -61,7 +62,7 @@ Shape shapeOf(const Ty &t, const Expr *e = nullptr) {
              e->callee().kind == ExprKind::Ident) {
     const auto *builtin = collectionBuiltin(e->callee().text);
     if (builtin && (builtin->action == 'n' || builtin->action == 'e'))
-      for (size_t i = 0; i < out.parts.size(); ++i) merge(out.parts[i], e->argAt(i));
+      for (size_t i = 0; i < out.parts.size() && i < e->argCount(); ++i) merge(out.parts[i], e->argAt(i));
   }
   if (e->kind == ExprKind::When)
     for (size_t i = 0; i < e->whenArms.size(); ++i) merge(out, e->childAt(2 * i + 1));
@@ -87,6 +88,16 @@ std::optional<Ty> concrete(const Shape &shape) {
     case Ty::Collection: return Ty::collection(shape.type.enumName, parts);
     default: return shape.type;
   }
+}
+
+bool unresolvedCollection(const Ty &type) {
+  if (type.pendingArgs || (type.kind == Ty::List && type.elementUnknown)) return true;
+  if ((type.kind == Ty::List || type.kind == Ty::Option) && type.element)
+    return unresolvedCollection(*type.element);
+  if (type.kind == Ty::Result && type.ok && type.err)
+    return unresolvedCollection(*type.ok) || unresolvedCollection(*type.err);
+  for (const auto &field : type.fields) if (unresolvedCollection(field)) return true;
+  return false;
 }
 
 std::string incomparable(Impl &impl, const Ty &t, const std::string &path,
@@ -162,9 +173,7 @@ void requireCollectionKey(Impl &impl, const Ty &type, size_t line,
 
 void validateCollectionInputs(Impl &impl) {
   for (const auto &input : impl.collectionInputs) {
-    requireFiniteValue(impl, input.first, input.second);
-    requireCollectionKey(impl, input.first.fields[0], input.second,
-        input.first.enumName + ".key");
+    validateCollectionType(impl, input.first, input.second);
   }
 }
 
@@ -179,6 +188,8 @@ Ty inferEquality(Impl &impl, Expr &e, const Scope &scope) {
   const Shape other = shapeOf(right.ty, &right);
   const bool compatible = mergeShape(common, other);
   const auto target = compatible ? concrete(common) : std::optional<Ty>{};
+  if (!target && compatible && (unresolvedCollection(left.ty) || unresolvedCollection(right.ty)))
+    throw impl.err(DiagCode::UnknownType, "无法推断比较中空集合的具体类型", e.line);
   if (!target || target->isUnit())
     throw impl.err(DiagCode::BinaryNotApplicable,
         e.text + " 的两边没有共同的具体可比较类型：" + left.ty.displayName() +

@@ -209,6 +209,11 @@ void Impl::validateTraitCalls(FnDecl &function) {
       inner.erase(e.text);
       if (source && !source->args.empty()) inner[e.text] = source->args[0];
       else inner[e.text] = TypeRef{"Int"};
+      if (!e.forValueName.empty()) {
+        inner.erase(e.forValueName);
+        if (source && source->name == "Map" && source->args.size() == 2)
+          inner[e.forValueName] = source->args[1];
+      }
       visit(e.loopBody(), inner);
       return TypeRef{"Unit"};
     }
@@ -340,7 +345,8 @@ void Impl::validateTraitCalls(FnDecl &function) {
       if (callee.text == "Some") return TypeRef{"Option", {*children[1]}};
       if (callee.text == "iter" && children[1]->args.size() == 1) return TypeRef{"Iterator", {children[1]->args[0]}};
     }
-    if ((callee.text == "list_append" && e.argCount() == 2) ||
+    if ((callee.text == "list_set" && e.argCount() == 3) ||
+        (callee.text == "list_append" && e.argCount() == 2) ||
         (callee.text == "list_get" && e.argCount() == 3)) {
       MaybeType element;
       if (children[1] && children[1]->name == "List" && children[1]->args.size() == 1)
@@ -362,7 +368,10 @@ void Impl::validateTraitCalls(FnDecl &function) {
     if (callee.text == "text_from_int" && e.argCount() == 1) return TypeRef{"Text"};
     if (callee.text == "text_to_int" && e.argCount() == 2) return TypeRef{"Int"};
     if (const auto *builtin = collectionBuiltin(callee.text)) {
-      if (e.argCount() != static_cast<size_t>(builtin->argc)) return std::nullopt;
+      if (builtin->action == 'n') {
+        const size_t samples = builtin->kind == 0 ? 2 : 1;
+        if (e.argCount() != 0 && e.argCount() != samples) return std::nullopt;
+      } else if (e.argCount() != static_cast<size_t>(builtin->argc)) return std::nullopt;
       if (builtin->action == 'n' || builtin->action == 'e') {
         TypeRef collection{builtin->type};
         for (size_t i = 1; i < children.size(); ++i) {
@@ -378,7 +387,8 @@ void Impl::validateTraitCalls(FnDecl &function) {
         mergeResult(value, children.back());
         return value;
       }
-      return TypeRef{builtin->action == 'w' ? "Unit" : builtin->op == 2 ? "Int" : "Bool"};
+      if (builtin->action == 'w') return children.size() > 1 ? children[1] : MaybeType{};
+      return TypeRef{"Bool"};
     }
     return std::nullopt;
   };

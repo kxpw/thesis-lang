@@ -33,6 +33,8 @@ constexpr uint32_t THESIS_HEAP_TEXT = 1;
 constexpr uint32_t THESIS_HEAP_COLLECTION = 2;
 constexpr uint32_t THESIS_HEAP_ITERATOR = 3;
 constexpr uint32_t THESIS_HEAP_EMPTY_LIST = 4;
+// Native-only scalar collection payload used by the transitional ABI.
+constexpr uint32_t THESIS_HEAP_SCALAR_COLLECTION = 5;
 constexpr uint32_t THESIS_FIRST_DYNAMIC_HEAP = 256;
 
 struct ThesisListPayload {

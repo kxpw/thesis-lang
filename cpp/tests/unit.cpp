@@ -1186,8 +1186,6 @@ void collection_builtins_check_types_and_arity() {
   REQUIRE_EQ(valid.decls[0].fn.clauses[0].body.ty.kind, Ty::Int);
   const std::vector<std::string> invalid = {
       "fn f() -> Unit\n  intent \"x\"\n  otherwise → map_put(map_new(1, 2), \"bad\", 3)\n",
-      "fn f() -> Int\n  intent \"x\"\n  otherwise → stack_pop(stack_new(1), false)\n",
-      "fn f() -> Unit\n  intent \"x\"\n  otherwise → queue_enqueue(stack_new(1), 2)\n",
       "fn f() -> Int\n  intent \"x\"\n  otherwise → map_get(map_new(1, 2), 1)\n",
       "fn f() -> Int\n  intent \"x\"\n  otherwise → list_get([1], false, 0)\n",
       "fn f(m: Map<Int>) -> Int\n  intent \"x\"\n  otherwise → 0\n",
@@ -1747,6 +1745,194 @@ fn sum() -> Float
   REQUIRE(specialization);
   const auto second = inferTypes(program, true);
   REQUIRE_EQ(typed.boxedFields, second.boxedFields);
+}
+
+void collection_empty_constructors_resolve_explicit_and_update_contexts() {
+  g_case = "collections: empty_constructors_resolve_explicit_and_update_contexts";
+  auto program = p(R"ths(fn value() -> Int
+  intent "No-argument constructors use annotations or a pure update's arguments."
+  let explicit_map: Map<Text, Int> = map_new()
+  let explicit_set: Set<Int> = set_new()
+  let explicit_list: List<Int> = []
+  let inferred = map_put(map_new(), "k", 1)
+  let selected = set_add(set_new(), 2)
+  explicit_map = map_put(explicit_map, "k", 1)
+  explicit_set = set_add(explicit_set, 2)
+  explicit_list = list_append(explicit_list, 3)
+  explicit_list = list_set(explicit_list, 0, 4)
+  const without = map_remove(explicit_map, "k")
+  otherwise → len(inferred) + len(selected) + len(without)
+)ths");
+  inferTypes(program, true);
+  for (const auto &statement : program.decls[0].fn.prelude)
+    if (statement.isBinding() && statement.expr.ty.kind == Ty::Collection) {
+      REQUIRE(!statement.expr.ty.pendingArgs);
+      REQUIRE(!statement.expr.ty.fields.empty());
+    }
+  const Ty pending = Ty::collection("Map", {});
+  REQUIRE(pending.pendingArgs);
+  Ty copied = pending;
+  REQUIRE(copied.pendingArgs);
+  Ty moved = std::move(copied);
+  REQUIRE(moved.pendingArgs);
+  inferTypes(program, true);
+}
+
+void collection_contexts_merge_branches_nested_literals_and_fallbacks() {
+  g_case = "collections: contexts_merge_branches_nested_literals_and_fallbacks";
+  auto program = p(R"ths(fn value(flag: Bool) -> Int
+  intent "Empty Map/Set arguments merge before concrete type checking."
+  let mapping = when flag → map_remove(map_new(), "k") otherwise → map_new("v", 1)
+  let nested = [map_new(), map_new("v", 1)]
+  let selected = map_get(map_new(), "missing", 7)
+  let present = set_has(set_new(), 2)
+  otherwise → len(mapping) + len(nested) + selected
+fn equality() -> Bool
+  intent "The other comparison operand supplies the empty collection's type."
+  otherwise → map_new() == map_new("x", 1) and set_new() == set_new(1)
+)ths");
+  inferTypes(program, true);
+  const auto &statements = program.decls[0].fn.prelude;
+  REQUIRE_EQ(statements[0].expr.ty.fields.size(), size_t(2));
+  REQUIRE(!statements[0].expr.ty.pendingArgs);
+  REQUIRE(!statements[1].expr.ty.element->pendingArgs);
+  REQUIRE_EQ(statements[2].expr.ty.kind, Ty::Int);
+  REQUIRE_EQ(statements[3].expr.ty.kind, Ty::Bool);
+  inferTypes(program, true);
+}
+
+void collection_for_binders_are_typed_captured_and_scoped() {
+  g_case = "collections: for_binders_are_typed_captured_and_scoped";
+  auto program = p(R"ths(fn callbacks() -> List<Fn<Int> -> Int>
+  intent "Both Map binders can be captured independently by this iteration's closure."
+  let mapping = map_new(1, 2)
+  let result: List<Fn<Int> -> Int> = []
+  for key, value in mapping
+    let callback = |argument: Int| → key + value + argument
+    result = list_append(result, callback)
+    mapping = map_put(mapping, key, value + 1)
+  for _, _ in mapping
+    println("visited")
+  otherwise → result
+)ths");
+  inferTypes(program, true);
+  const auto &loop = program.decls[0].fn.prelude[2].expr;
+  REQUIRE_EQ(loop.text, std::string("key"));
+  REQUIRE_EQ(loop.forValueName, std::string("value"));
+  const auto &closure = loop.loopBody().children[0].childAt(0);
+  REQUIRE_EQ(closure.captures, (std::vector<std::string>{"key", "value"}));
+  REQUIRE_EQ(closure.captureTypes[0].kind, Ty::Int);
+  REQUIRE_EQ(closure.captureTypes[1].kind, Ty::Int);
+  REQUIRE(formatExpr(loop).find("for key, value in mapping") == 0);
+  REQUIRE(programToJson(program).find("\"valueName\": \"value\"") != std::string::npos);
+  const auto escaped = captureError([&] {
+    auto bad = p("fn value() -> Int\n  intent \"Loop binders end with their body.\"\n  let m = map_new(1, 2)\n  for k, v in m\n    println(k)\n  otherwise → v\n");
+    inferTypes(bad);
+  });
+  REQUIRE(escaped.threw);
+  REQUIRE_EQ(escaped.code, DiagCode::UnknownName);
+}
+
+void collection_generics_infer_empty_arguments_and_mutable_loop_locals() {
+  g_case = "collections: generics_infer_empty_arguments_and_mutable_loop_locals";
+  auto program = p(R"ths(fn added<T>(m: Map<Text, T>, value: T) -> Map<Text, T>
+  intent "A later generic argument determines the empty Map value type."
+  otherwise → map_put(m, "k", value)
+fn count<T>(m: Map<Text, T>) -> Int
+  intent "A known local accumulator remains assignable during template checking."
+  let total = 0
+  for key, value in m
+    total = total + 1
+  otherwise → total
+fn value() -> Int
+  intent "Instantiate both generic Map operations with Int."
+  let m = added(map_new(), 3)
+  otherwise → count(m)
+)ths");
+  inferTypes(program, true);
+  REQUIRE_EQ(program.decls[2].fn.prelude[0].expr.ty.fields[1].kind, Ty::Int);
+  inferTypes(program, true);
+}
+
+void collection_updates_are_restricted_to_value_roots() {
+  g_case = "collections: updates_are_restricted_to_value_roots";
+  for (const auto &body : {
+      "map_put(m, \"b\", 2)\n  otherwise → 0",
+      "when map_put(m, \"b\", 2) == m → 1\n  otherwise → 0",
+      "let size = len(map_remove(m, \"a\"))\n  otherwise → size",
+      "let size = len(list_append([1], 2))\n  otherwise → size",
+      "when (when true → map_remove(m, \"a\") otherwise → m) == m → 1\n  otherwise → 0"}) {
+    const auto error = captureError([&] {
+      auto program = p("fn value() -> Int\n  intent \"Reject hidden and discarded updates.\"\n  let m = map_new(\"a\", 1)\n  " + std::string(body) + "\n");
+      inferTypes(program);
+    });
+    REQUIRE(error.threw);
+    REQUIRE_EQ(error.code, DiagCode::CollectionUpdatePosition);
+  }
+  auto allowed = p("fn value(flag: Bool) -> Map<Text, Int>\n  intent \"Selected branches are legal value roots.\"\n  let m = map_new(\"a\", 1)\n  otherwise → when flag → map_put(m, \"b\", 2) otherwise → map_remove(m, \"a\")\n");
+  inferTypes(allowed);
+  REQUIRE_EQ(std::string(codeId(DiagCode::CollectionUpdatePosition)), std::string("T0459"));
+}
+
+void collection_unknown_arguments_and_deleted_builtins_fail_explicitly() {
+  g_case = "collections: unknown_arguments_and_deleted_builtins_fail_explicitly";
+  for (const auto &initializer : {"map_new()", "set_new()", "[]", "map_remove(map_new(), \"k\")"}) {
+    const auto error = captureError([&] {
+      auto program = p("fn value() -> Int\n  intent \"Do not silently invent empty collection types.\"\n  let value = " + std::string(initializer) + "\n  otherwise → len(value)\n");
+      inferTypes(program);
+    });
+    REQUIRE(error.threw);
+    REQUIRE_EQ(error.code, DiagCode::UnknownType);
+  }
+  auto comparison = captureError([&] {
+    auto program = p("fn value() -> Bool\n  intent \"Both empty operands still need a type.\"\n  otherwise → map_new() == map_new()\n");
+    inferTypes(program);
+  });
+  REQUIRE(comparison.threw);
+  REQUIRE_EQ(comparison.code, DiagCode::UnknownType);
+  for (const auto &type : {"Stack", "Queue", "Deque", "LinkedList", "Tree", "Graph"}) {
+    REQUIRE(!Ty::isCollectionName(type));
+    const auto error = captureError([&] {
+      auto program = p("fn value(x: " + std::string(type) + "<Int>) -> Int\n  intent \"Only the remaining collection types are standard.\"\n  otherwise → 0\n");
+      inferTypes(program);
+    });
+    REQUIRE(error.threw);
+    REQUIRE_EQ(error.code, DiagCode::UnknownType);
+  }
+  for (const auto &name : {"stack_new", "queue_new", "deque_new", "linked_list_new", "tree_new", "graph_new"}) {
+    const auto error = captureError([&] {
+      auto program = p("fn value() -> Int\n  intent \"Removed standard constructors have no compatibility implementation.\"\n  otherwise → " + std::string(name) + "(1)\n");
+      inferTypes(program);
+    });
+    REQUIRE(error.threw);
+    REQUIRE_EQ(error.code, DiagCode::UnknownFunction);
+  }
+}
+
+void collection_closure_values_and_borrowed_assignability_remain_distinct() {
+  g_case = "collections: closure_values_and_borrowed_assignability_remain_distinct";
+  auto program = p(R"ths(fn value() -> Int
+  intent "Map values may be closures and a closure can compute a new captured Map value."
+  let mapping = map_new("f", |argument: Int| → argument)
+  mapping = map_put(mapping, "f", |argument: Int| → argument + 1)
+  let callback = map_get(mapping, "f", |argument: Int| → argument)
+  otherwise → callback(2)
+fn captured() -> Map<Text, Int>
+  intent "Captures retain their semantic snapshot while pure updates compute new values."
+  let mapping = map_new("a", 1)
+  let updated = |value: Int| → map_put(mapping, "a", value)
+  otherwise → updated(2)
+)ths");
+  inferTypes(program, true);
+  REQUIRE_EQ(program.decls[0].fn.prelude[0].expr.ty.fields[1].kind, Ty::Closure);
+  REQUIRE_EQ(program.decls[1].fn.prelude[1].expr.captures, (std::vector<std::string>{"mapping"}));
+  for (const auto &test : std::vector<std::pair<std::string, DiagCode>>{
+      {"fn bad() -> Int\n  intent \"Const is not an assignable slot.\"\n  const m = map_new(\"k\", 1)\n  m = map_put(m, \"k\", 2)\n  otherwise → 0\n", DiagCode::ConstAssigned},
+      {"fn bad(m: Map<Text, Int>) -> Int\n  intent \"A parameter is borrowed.\"\n  m = map_put(m, \"k\", 2)\n  otherwise → 0\n", DiagCode::AssignImmutable}}) {
+    const auto error = captureError([&] { auto value = p(test.first); inferTypes(value); });
+    REQUIRE(error.threw);
+    REQUIRE_EQ(error.code, test.second);
+  }
 }
 
 /* ---------- v0.6:while / for / break / continue ---------- */
@@ -2413,6 +2599,13 @@ const Case kCases[] = {
     {"float_constant_evaluation_uses_ieee_and_checked_conversions", float_constant_evaluation_uses_ieee_and_checked_conversions},
     {"float_collection_keys_reject_hidden_recursive_components", float_collection_keys_reject_hidden_recursive_components},
     {"float_generics_iterators_and_recursive_fields_keep_their_types", float_generics_iterators_and_recursive_fields_keep_their_types},
+    {"collection_empty_constructors_resolve_explicit_and_update_contexts", collection_empty_constructors_resolve_explicit_and_update_contexts},
+    {"collection_contexts_merge_branches_nested_literals_and_fallbacks", collection_contexts_merge_branches_nested_literals_and_fallbacks},
+    {"collection_for_binders_are_typed_captured_and_scoped", collection_for_binders_are_typed_captured_and_scoped},
+    {"collection_generics_infer_empty_arguments_and_mutable_loop_locals", collection_generics_infer_empty_arguments_and_mutable_loop_locals},
+    {"collection_updates_are_restricted_to_value_roots", collection_updates_are_restricted_to_value_roots},
+    {"collection_unknown_arguments_and_deleted_builtins_fail_explicitly", collection_unknown_arguments_and_deleted_builtins_fail_explicitly},
+    {"collection_closure_values_and_borrowed_assignability_remain_distinct", collection_closure_values_and_borrowed_assignability_remain_distinct},
     {"a_loop_is_a_statement_not_a_value", a_loop_is_a_statement_not_a_value},
     {"a_while_body_is_a_block_child", a_while_body_is_a_block_child},
     {"a_for_carries_name_bounds_and_body", a_for_carries_name_bounds_and_body},

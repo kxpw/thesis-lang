@@ -202,6 +202,8 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
     if (argc != 1 || !callee.typeArgs.empty())
       throw impl.err(DiagCode::WrongArgCount, name + " requires one typed argument", e.line);
     const Ty input = implInfer(impl, e.argAt(0), scope);
+    if (name == "iter" && pendingCollectionType(input))
+      throw impl.err(DiagCode::UnknownType, "无法推断空集合的迭代元素类型", e.line);
     if (name != "iter") {
       if (input.kind != Ty::Collection || input.enumName != "Iterator" || input.fields.size() != 1)
         throw impl.err(DiagCode::ArgTypeMismatch, name + " requires Iterator<T>", e.line);
@@ -222,8 +224,11 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
     }
     return result;
   }
-  if (name == "len" || name == "list_get" || name == "list_append") {
-    const size_t expected = name == "len" ? 1 : name == "list_get" ? 3 : 2;
+  if (name == "len" || name == "list_get" || name == "list_append" || name == "list_set") {
+    if (isCollectionUpdate(name) && !impl.collectionUpdateRoots.count(&e))
+      throw impl.err(DiagCode::CollectionUpdatePosition, "集合更新只能作为赋值右侧、绑定初值或分支值", e.line)
+          .withHint("单独写成 xs = " + name + "(xs, …)");
+    const size_t expected = name == "len" ? 1 : name == "list_append" ? 2 : 3;
     if (argc != expected)
       throw impl.err(DiagCode::WrongArgCount, name + " 参数数量错误", e.line);
     Ty list = implInfer(impl, e.argAt(0), scope);
@@ -236,7 +241,7 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
     if (list.kind != Ty::List)
       throw impl.err(DiagCode::ArgTypeMismatch, name + " 需要 List", e.line);
     if (name == "len") { result = Ty(Ty::Int); return result; }
-    if (name == "list_get" && implInfer(impl, e.argAt(1), scope).kind != Ty::Int)
+    if ((name == "list_get" || name == "list_set") && implInfer(impl, e.argAt(1), scope).kind != Ty::Int)
       throw impl.err(DiagCode::ArgTypeMismatch, "列表下标需要 Int", e.line);
     const Ty *element = !list.elementUnknown && list.element ? list.element.get() : nullptr;
     Ty value = implInfer(impl, e.argAt(expected - 1), scope, element);
@@ -250,56 +255,11 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
     result = name == "list_get" ? value : Ty::list(value);
     return result;
   }
-  if (const auto *builtin = collectionBuiltin(name)) {
-    if (argc != static_cast<size_t>(builtin->argc))
-      throw impl.err(DiagCode::WrongArgCount, name + " 参数数量错误", e.line);
-    const bool structural = builtin->kind == 0 || builtin->kind == 1;
-    if (builtin->action == 'n' || builtin->action == 'e') {
-      std::vector<Ty> args;
-      for (size_t i = 0; i < argc; ++i) {
-        const Ty *context = expected && expected->kind == Ty::Collection &&
-            expected->enumName == builtin->type && i < expected->fields.size() ?
-            &expected->fields[i] : nullptr;
-        Ty arg = implInfer(impl, e.argAt(i), scope, context);
-        if (arg.isUnit() || (!structural && arg.kind != Ty::Int &&
-            arg.kind != Ty::Bool && arg.kind != Ty::Text))
-          throw impl.err(DiagCode::ArgTypeMismatch, structural ?
-              "集合的样本需要一个值" : "这个集合目前仅支持 Int、Bool、Text", e.line);
-        if (context && !resultCompatible(arg, *context))
-          throw impl.err(DiagCode::ArgTypeMismatch, name + " 样本类型与注解不相容", e.line);
-        args.push_back(structural ? containerType(arg) : arg);
-      }
-      result = Ty::collection(builtin->type, args);
-      if (structural) {
-        requireFiniteValue(impl, result, e.line);
-        requireCollectionKey(impl, args[0], e.line, builtin->type + ".key", true);
-      }
-      return result;
-    }
-    const Ty collection = implInfer(impl, e.argAt(0), scope);
-    if (collection.kind != Ty::Collection || collection.enumName != builtin->type)
-      throw impl.err(DiagCode::ArgTypeMismatch, name + " 需要 " + builtin->type, e.line);
-    auto require = [&](size_t i, const Ty &context) {
-      const Ty actual = implInfer(impl, e.argAt(i), scope, &context);
-      if (!resultCompatible(actual, context))
-        throw impl.err(DiagCode::ArgTypeMismatch, name + " 参数类型不匹配", e.line);
-      contextualize(impl, e.argAt(i), context);
-    };
-    const Ty &key = collection.fields[0];
-    const Ty &value = collection.fields.back();
-    if (structural)
-      requireCollectionKey(impl, key, e.line, builtin->type + ".key", true);
-    if (builtin->action == 'r') {
-      if (builtin->argc == 3) require(1, builtin->kind == 0 ? key : Ty(Ty::Int));
-      require(argc - 1, value);
-      result = value;
-    } else {
-      require(1, key);
-      if (argc == 3) require(2, builtin->kind == 0 ? value : key);
-      result = builtin->action == 'w' ? Ty(Ty::Unit) : Ty(builtin->op == 2 ? Ty::Int : Ty::Bool);
-    }
-    return result;
-  }
+  if (collectionBuiltin(name)) return inferCollectionCall(impl, e, scope, expected);
+  if (removedCollectionBuiltin(name) && !impl.fnSig.count(name))
+    throw impl.err(DiagCode::UnknownFunction, "集合内建已删除：" + name, e.line)
+        .withHint("1.8只留下List、Map、Set；空集合使用 map_new()/set_new()，查询使用 map_has/set_has");
+
   if (name == "println") {
     for (size_t i = 0; i < argc; ++i)
       impl.requireIteratorOutput(implInfer(impl, e.argAt(i), scope), e.line);

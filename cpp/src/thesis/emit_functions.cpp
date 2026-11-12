@@ -4,12 +4,24 @@
 
 namespace thesis::emit_detail {
 void Emitter::emitAssign(const Expr &e) {
-  auto value = emitValue(e.childAt(0));
+  const auto savedTransfer = assignmentTransfer_;
+  assignmentTransfer_ = {};
+  const Expr &rhs = e.childAt(0);
+  auto found = slots_.find(e.text);
+  if (isCollectionUpdate(rhs) && rhs.argCount() && rhs.argAt(0).kind == ExprKind::Ident &&
+      rhs.argAt(0).text == e.text && found != slots_.end()) {
+    auto *slot = llvm::dyn_cast<llvm::AllocaInst>(found->second);
+    auto owner = slot ? ownedSlots_.find(slot) : ownedSlots_.end();
+    if (owner != ownedSlots_.end()) assignmentTransfer_ = {&rhs, slot, owner->second};
+  }
+  auto value = emitValue(rhs);
+  assignmentTransfer_ = savedTransfer;
   const Ty type = slotTy_.at(e.text); if (type.isUnit()) return;
-  auto found = slots_.find(e.text); if (found == slots_.end()) bug("assignment missing slot " + e.text);
-  llvm::Value *replacement = take(value);
-  llvm::Value *old = needsRc(type) ? builder_.CreateLoad(llvmType(type), found->second) : nullptr;
-  builder_.CreateStore(replacement, found->second);
+  found = slots_.find(e.text);
+  if (found == slots_.end()) bug("assignment missing slot " + e.text);
+  auto *slot = llvm::cast<llvm::AllocaInst>(found->second);
+  llvm::Value *old = needsRc(type) ? builder_.CreateLoad(llvmType(type), slot) : nullptr;
+  storeOwned(slot, type, value);
   if (old) dropValue(old, type);
 }
 void Emitter::emitBind(const Expr &e) {
@@ -55,12 +67,20 @@ void Emitter::emitWhile(const Expr &e) {
 void Emitter::emitFor(const Expr &e) {
   const size_t loop = beginLifetime();
   beginLifetime(true); auto source = emitValue(e.childAt(0));
-  llvm::Value *from = llvm::ConstantInt::get(i64_, 0), *to = nullptr, *list = nullptr;
-  Ty element(Ty::Int);
+  llvm::Value *from = llvm::ConstantInt::get(i64_, 0), *to = nullptr, *snapshot = nullptr;
+  const Ty &sourceType = e.childAt(0).ty;
+  const bool collection = e.boolValue && sourceType.kind == Ty::Collection;
+  const bool map = collection && sourceType.enumName == "Map";
+  Ty element(Ty::Int), second(Ty::Unit);
   if (e.boolValue) {
-    element = *e.childAt(0).ty.element;
+    if (collection) {
+      if (!map && sourceType.enumName != "Set") bug("unsupported for collection type");
+      element = sourceType.fields.at(0);
+      if (map) second = sourceType.fields.at(1);
+    } else element = *sourceType.element;
     auto *hold = createEntryAlloca(ptr_, "for.source"); registerOwnedSlot(hold, source.type);
-    storeOwned(hold, source.type, source); list = builder_.CreateLoad(ptr_, hold); to = listCount(list);
+    storeOwned(hold, source.type, source); snapshot = builder_.CreateLoad(ptr_, hold);
+    to = collection ? builder_.CreateCall(mod_.getFunction("thesis_collection_size"), {snapshot}) : listCount(snapshot);
   } else { from = source.ir; to = emitExpr(e.childAt(1)); }
   endLifetime();
   auto *fn = builder_.GetInsertBlock()->getParent();
@@ -71,14 +91,37 @@ void Emitter::emitFor(const Expr &e) {
   auto *index = createEntryAlloca(i64_, "for.index"); builder_.CreateStore(from, index);
   auto *itemTy = element.isUnit() ? i8_ : llvmType(element);
   auto *item = createEntryAlloca(itemTy, e.text);
+  auto *valueTy = second.isUnit() ? i8_ : llvmType(second);
+  auto *mapValue = map ? createEntryAlloca(valueTy, e.forValueName) : nullptr;
   builder_.CreateBr(condition); builder_.SetInsertPoint(condition);
   auto *current = builder_.CreateLoad(i64_, index);
   auto *more = e.boolValue ? builder_.CreateICmpULT(current, to) : builder_.CreateICmpSLT(current, to);
   builder_.CreateCondBr(more, body, end); builder_.SetInsertPoint(body);
-  pushScope(); const size_t depth = beginLifetime(); registerOwnedSlot(item, element);
-  llvm::Value *value = e.boolValue ? builder_.CreateLoad(itemTy, listAt(list, itemTy, current)) : current;
-  if (!element.isUnit()) storeOwned(item, element, {value, element, Ownership::Borrowed, 0, true});
-  slots_[e.text] = item; slotTy_[e.text] = element;
+  pushScope(); const size_t depth = beginLifetime();
+  auto bind = [&](llvm::AllocaInst *slot, const Ty &type, const std::string &name) {
+    if (name == "_") return;
+    slotTy_[name] = type;
+    if (type.isUnit()) { scope_[name] = nullptr; return; }
+    slots_[name] = slot; registerOwnedSlot(slot, type);
+  };
+  bind(item, element, e.text);
+  if (map) bind(mapValue, second, e.forValueName);
+  if (collection) {
+    llvm::Value *outKey = llvm::Constant::getNullValue(ptr_);
+    if (e.text != "_" && !element.isUnit()) outKey = item;
+    llvm::Value *outValue = llvm::Constant::getNullValue(ptr_);
+    if (map && e.forValueName != "_" && !second.isUnit()) outValue = mapValue;
+    builder_.CreateCall(mod_.getFunction("thesis_collection_at_copy"), {snapshot, current, outKey, outValue});
+    // Unlike read_copy, at_copy returns owned values. Activate their binding
+    // roots directly: adding another retain here would leak each iteration.
+    if (e.text != "_" && needsRc(element))
+      builder_.CreateStore(llvm::ConstantInt::getTrue(ctx_), roots_.at(ownedSlots_.at(item)).active);
+    if (map && e.forValueName != "_" && needsRc(second))
+      builder_.CreateStore(llvm::ConstantInt::getTrue(ctx_), roots_.at(ownedSlots_.at(mapValue)).active);
+  } else if (e.text != "_" && !element.isUnit()) {
+    llvm::Value *value = e.boolValue ? builder_.CreateLoad(itemTy, listAt(snapshot, itemTy, current)) : current;
+    storeOwned(item, element, {value, element, Ownership::Borrowed, 0, true});
+  }
   loopOwned_.push_back(depth); breakOwned_.push_back(loop); breakStack_.push_back(end); continueStack_.push_back(step);
   emitBlock(e.loopBody()); endLifetime(); popScope();
   loopOwned_.pop_back(); breakOwned_.pop_back(); breakStack_.pop_back(); continueStack_.pop_back();

@@ -1,0 +1,3 @@
+fn bad() -> Int
+  intent "检查集合值语义的前端规则。"
+  otherwise → len(list_append([1], 2))

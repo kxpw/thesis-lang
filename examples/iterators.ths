@@ -23,12 +23,12 @@ fn shared_cursor() -> Int
   otherwise → first * 100 + remaining * 10 + second + exhausted
 
 fn snapshot() -> Text
-  intent "Snapshot collection membership before later mutation."
+  intent "Snapshot Set membership before later value updates."
   example snapshot() => "before"
-  let queue = queue_new("before")
-  let cursor = iter(queue)
-  queue_enqueue(queue, "after")
-  let removed = queue_dequeue(queue, "fallback")
+  let values = set_new("before")
+  let cursor = iter(values)
+  values = set_add(values, "after")
+  values = set_remove(values, "before")
   otherwise → fold(cursor, "", |acc: Text, word: Text| → acc + word)
 
 fn empty() -> Int

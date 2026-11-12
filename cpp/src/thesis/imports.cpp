@@ -31,7 +31,7 @@ void bind(Names &names, const std::string &name, const Symbol &symbol, size_t li
 
 bool builtin(const std::string &name) {
   static const std::set<std::string> names = {"println", "Ok", "Err", "Some", "None", "none", "len",
-      "list_get", "list_append", "path_join", "path_name", "env_get",
+      "list_get", "list_append", "list_set", "path_join", "path_name", "env_get",
       "text_len", "text_slice", "text_contains", "text_from_int", "text_to_int",
       "float_from_int", "int_from_float", "text_from_float", "text_to_float",
       "iter", "next", "map", "filter", "fold", "collect", "_iterator_next", "_iterator_collect"};
@@ -58,6 +58,8 @@ struct Resolver {
     const std::string prefix = code == DiagCode::UnknownFunction ? "没有定义的函数 " :
         code == DiagCode::UnknownTypeName ? "没有定义的类型名 " :
         code == DiagCode::UnknownType ? "不认识的类型 " : "没有定义的名字 ";
+    if (removedCollectionBuiltin(name))
+      throw error(code, prefix + name, line, file).withHint("1.8只留下List、Map、Set；使用 map_new/set_new 和 map_has/set_has");
     throw error(code, prefix + name, line, file);
   }
 
@@ -67,6 +69,9 @@ struct Resolver {
       if (!t.args.empty() || !t.ret.empty()) throw error(DiagCode::TypeArgMismatch, "type parameter cannot take type arguments", t.line, file);
       return;
     }
+    if (removedCollectionType(t.name) && !names.count(t.name))
+      throw error(DiagCode::UnknownType, "集合类型已删除：" + t.name, t.line, file)
+          .withHint("1.8只留下List、Map、Set");
     static const std::set<std::string> builtins = {"Unit", "Int", "Float", "Bool", "Text",
         "Path", "Result", "Option", "List", "Iterator", "Fn"};
     if ((t.name == "List" || t.name == "Option" || t.name == "Iterator") && t.args.size() != 1)
@@ -148,6 +153,7 @@ struct Resolver {
       expr(e.children[0], locals, false, expected);
       expr(e.children[1], locals, false, expected);
       locals.insert(e.text);
+      if (!e.forValueName.empty()) locals.insert(e.forValueName);
       expr(e.children[2], locals, false, expected);
       return;
     }

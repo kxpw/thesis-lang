@@ -1,5 +1,6 @@
 // Included inside the checker implementation's anonymous namespace.
 TypeRef Impl::typeRef(const Ty &t) {
+  if (t.pendingArgs) throw err(DiagCode::UnknownType, "无法推断空集合的类型参数", 0);
   TypeRef out;
   out.name = t.displayName();
   if (t.kind == Ty::Variant || t.kind == Ty::Payload) {
@@ -26,13 +27,13 @@ void Impl::bind(const TypeRef &pattern, const Ty &actual, TypeBindings &bindings
                 const std::vector<TypeParameter> &params) {
   for (const auto &p : params) if (pattern.name == p.name) {
     if (!pattern.args.empty() || !pattern.ret.empty()) throw ThesisError("type parameter cannot take type arguments").withCode(DiagCode::TypeArgMismatch);
-    if (actual.elementUnknown) return;
+    if (actual.elementUnknown || actual.pendingArgs) return;
     auto found = bindings.find(p.name);
     if (found == bindings.end()) bindings[p.name] = typeRef(actual);
     else if (resolve(found->second) != resolve(typeRef(actual))) throw ThesisError("inconsistent type argument: " + p.name).withCode(DiagCode::TypeArgMismatch);
     return;
   }
-  if (actual.elementUnknown) return;
+  if (actual.elementUnknown || actual.pendingArgs) return;
   const auto concrete = typeRef(actual);
   if (pattern.name != concrete.name || pattern.args.size() != concrete.args.size() || pattern.ret.size() != concrete.ret.size())
     throw ThesisError("generic argument type mismatch").withCode(DiagCode::TypeArgMismatch);

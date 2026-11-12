@@ -57,6 +57,11 @@ struct ScopeFrame {
   bool releases = false;
 };
 struct EvalFrame { std::optional<EmitValue> result; };
+struct AssignmentTransfer {
+  const Expr *update = nullptr;
+  llvm::AllocaInst *slot = nullptr;
+  TempId root = 0;
+};
 
 class Emitter {
  public:
@@ -110,8 +115,11 @@ class Emitter {
   llvm::Function *valueOwnershipFor(const Ty &type, bool retain);
   llvm::Function *valuePrinterFor(const Ty &type);
   std::string enumDisplayName(const Ty &type) const;
-  static bool usesBoxedCollection(const Ty &type);
   llvm::Value *emitBoxedBuiltin(const Expr &e, const std::string &name);
+  llvm::GlobalVariable *collectionDescriptor(const Ty &type);
+  llvm::AllocaInst *valueAddress(const EmitValue &value, const std::string &name);
+  llvm::Value *takeUpdateSource(const Expr &call, const EmitValue &source);
+  static bool isCollectionUpdate(const Expr &e);
 
   /* ---------- 表达式 ---------- */
 
@@ -247,6 +255,7 @@ class Emitter {
   std::map<std::string, llvm::Constant *> stringPool_;
   std::map<std::string, llvm::Function *> equalityFns_;
   std::map<std::string, llvm::GlobalVariable *> valueDescriptors_;
+  std::map<std::string, llvm::GlobalVariable *> collectionDescriptors_;
   std::map<std::string, llvm::Function *> valueRetains_;
   std::map<std::string, llvm::Function *> valueReleases_;
   std::map<std::string, llvm::Function *> valuePrinters_;
@@ -264,6 +273,7 @@ class Emitter {
   std::map<llvm::AllocaInst *, TempId> ownedSlots_;
   TempId nextRoot_ = 1;
   bool leakCheck_ = false;
+  AssignmentTransfer assignmentTransfer_;
 
   /* ---------- 当前函数的状态 ---------- */
 

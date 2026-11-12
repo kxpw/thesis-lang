@@ -140,6 +140,16 @@ llvm::orc::SymbolMap runtimeSymbols(llvm::orc::ExecutionSession &es,
   add("thesis_path_name", reinterpret_cast<void *>(&thesis_path_name));
   // thesis_type_info is defined by IR for AOT. Native runtime calls in this host
   // resolve through runtime_types_host.cpp; never absolute-register its name.
+  add("thesis_collection_new_typed", reinterpret_cast<void *>(&thesis_collection_new_typed));
+  add("thesis_collection_update_take", reinterpret_cast<void *>(&thesis_collection_update_take));
+  add("thesis_collection_has", reinterpret_cast<void *>(&thesis_collection_has));
+  add("thesis_collection_read_copy", reinterpret_cast<void *>(&thesis_collection_read_copy));
+  add("thesis_collection_at_copy", reinterpret_cast<void *>(&thesis_collection_at_copy));
+  add("thesis_collection_reset_copy_stats", reinterpret_cast<void *>(&thesis_collection_reset_copy_stats));
+  add("thesis_collection_copy_count", reinterpret_cast<void *>(&thesis_collection_copy_count));
+  add("thesis_collection_copy_bytes", reinterpret_cast<void *>(&thesis_collection_copy_bytes));
+  add("thesis_list_append_take", reinterpret_cast<void *>(&thesis_list_append_take));
+  add("thesis_list_set_take", reinterpret_cast<void *>(&thesis_list_set_take));
   add("thesis_collection_new", reinterpret_cast<void *>(&thesis_collection_new));
   add("thesis_collection_size", reinterpret_cast<void *>(&thesis_collection_size));
   add("thesis_collection_write", reinterpret_cast<void *>(&thesis_collection_write));
@@ -149,11 +159,16 @@ llvm::orc::SymbolMap runtimeSymbols(llvm::orc::ExecutionSession &es,
   add("thesis_collection_retain", reinterpret_cast<void *>(&thesis_collection_retain));
   add("thesis_collection_release", reinterpret_cast<void *>(&thesis_collection_release));
   add("thesis_collection_equal", reinterpret_cast<void *>(&thesis_collection_equal));
-  add("thesis_value_collection_new", reinterpret_cast<void *>(&thesis_value_collection_new));
-  add("thesis_value_collection_write", reinterpret_cast<void *>(&thesis_value_collection_write));
-  add("thesis_value_collection_read", reinterpret_cast<void *>(&thesis_value_collection_read));
-  add("thesis_value_collection_contains", reinterpret_cast<void *>(&thesis_value_collection_contains));
-  add("thesis_value_collection_at", reinterpret_cast<void *>(&thesis_value_collection_at));
+  add("thesis_collection_new_typed", reinterpret_cast<void *>(&thesis_collection_new_typed));
+  add("thesis_collection_update_take", reinterpret_cast<void *>(&thesis_collection_update_take));
+  add("thesis_collection_has", reinterpret_cast<void *>(&thesis_collection_has));
+  add("thesis_collection_read_copy", reinterpret_cast<void *>(&thesis_collection_read_copy));
+  add("thesis_collection_at_copy", reinterpret_cast<void *>(&thesis_collection_at_copy));
+  add("thesis_collection_reset_copy_stats", reinterpret_cast<void *>(&thesis_collection_reset_copy_stats));
+  add("thesis_collection_copy_count", reinterpret_cast<void *>(&thesis_collection_copy_count));
+  add("thesis_collection_copy_bytes", reinterpret_cast<void *>(&thesis_collection_copy_bytes));
+  add("thesis_list_append_take", reinterpret_cast<void *>(&thesis_list_append_take));
+  add("thesis_list_set_take", reinterpret_cast<void *>(&thesis_list_set_take));
   add("thesis_format_raw", reinterpret_cast<void *>(&thesis_format_raw));
   add("thesis_format_text", reinterpret_cast<void *>(&thesis_format_text));
   add("thesis_format_int", reinterpret_cast<void *>(&thesis_format_int));

@@ -47,6 +47,7 @@ set(THESIS_FRONTEND_SOURCES
   src/thesis/emit_closure.cpp
   src/thesis/emit_iterator.cpp
   src/thesis/emit_recursive.cpp
+  src/thesis/emit_collections.cpp
   src/thesis/emit_float.cpp
   src/thesis/examples.cpp
   src/thesis/error.cpp
@@ -73,6 +74,7 @@ set(THESIS_FRONTEND_SOURCES
   src/thesis/types_equality.cpp
   src/thesis/types_examples.cpp
   src/thesis/types_example_constants.cpp
+  src/thesis/types_collections.cpp
   src/thesis/types_recursive.cpp
   src/thesis/generics.cpp
   src/thesis/utf8.cpp)
@@ -101,9 +103,9 @@ if(MSVC)
 endif()
 
 # AOT runtime deliberately excludes compiler TLS providers and native test resolvers.
-add_library(thesis_collections STATIC runtime/memory.cpp runtime/text.cpp runtime/float.cpp runtime/collections.cpp runtime/test_report.cpp)
+add_library(thesis_collections STATIC runtime/memory.cpp runtime/text.cpp runtime/float.cpp runtime/collections.cpp runtime/collections_legacy.cpp runtime/test_report.cpp)
 add_executable(collections_runtime_tests tests/collections_runtime.cpp tests/value_collections_runtime.cpp
-  tests/runtime_type_resolver.cpp tests/memory_runtime.cpp tests/float_runtime.cpp)
+  tests/collection_semantics.cpp tests/runtime_type_resolver.cpp tests/memory_runtime.cpp tests/float_runtime.cpp)
 target_link_libraries(collections_runtime_tests PRIVATE thesis_collections)
 
 add_library(thesis_lib STATIC ${THESIS_FRONTEND_SOURCES} ${THESIS_COMPAT_SOURCES})

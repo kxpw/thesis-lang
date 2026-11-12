@@ -1,0 +1,3 @@
+fn bad(value: Queue<Int>) -> Int
+  intent "旧集合类型已删除。"
+  otherwise → 0

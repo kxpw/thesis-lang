@@ -26,19 +26,9 @@ llvm::Value *Emitter::emitIterator(const Expr &e, const std::string &name) {
       auto *index = builder_.CreatePHI(i64_, 2); index->addIncoming(number(0), before);
       builder_.CreateCondBr(builder_.CreateICmpULT(index, count), body, done); builder_.SetInsertPoint(body);
       auto *at = listAt(list, itemTy, index);
-      if (usesBoxedCollection(input)) {
-        builder_.CreateCall(mod_.getFunction("thesis_value_collection_at"),
-            {source.ir, index, at, llvm::Constant::getNullValue(ptr_)});
-        if (needsRc(element)) builder_.CreateCall(valueOwnershipFor(element, true), {at});
-      } else {
-        llvm::Value *item;
-        if (isText(element)) item = builder_.CreateCall(mod_.getFunction("thesis_collection_read_text"),
-            {source.ir, number(0), index, llvm::Constant::getNullValue(ptr_), stringConstant("")});
-        else { item = builder_.CreateCall(mod_.getFunction("thesis_collection_read_int"),
-            {source.ir, number(0), index, llvm::Constant::getNullValue(ptr_), number(0)});
-          if (element.kind == Ty::Bool) item = builder_.CreateICmpNE(item, number(0)); }
-        builder_.CreateStore(item, at);
-      }
+      // at_copy transfers an owned element into the snapshot buffer.
+      builder_.CreateCall(mod_.getFunction("thesis_collection_at_copy"),
+          {source.ir, index, at, llvm::Constant::getNullValue(ptr_)});
       auto *next = builder_.CreateAdd(index, number(1)); setListCount(list, next);
       builder_.CreateBr(loop); index->addIncoming(next, body); builder_.SetInsertPoint(done);
     }

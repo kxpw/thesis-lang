@@ -187,6 +187,7 @@ void expr(Out &o, const Expr &e) {
         // 循环变量是**名字**,不是子表达式 —— 和 `assign` 的 `name` 同一种处理。
         o.field(&first, "name");
         o.text(e.text);
+        if (!e.forValueName.empty()) { o.field(&first, "valueName"); o.text(e.forValueName); }
         o.field(&first, "from");
         expr(o, e.childAt(0));
         o.field(&first, "to");

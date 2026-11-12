@@ -97,44 +97,9 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
       result = Ty(Ty::Unit);
       break;
     }
-    case ExprKind::For: {
-      const std::string &name = e.text;
-      const Ty sourceTy = implInfer(impl, e.childAt(0), scope);
-      Ty itemTy;
-      if (e.boolValue) {
-        if (sourceTy.kind != Ty::List || sourceTy.elementUnknown || !sourceTy.element) {
-          throw impl.err(DiagCode::ArgTypeMismatch, "for 遍历需要元素类型已知的 List", e.line)
-              .withHint("写成 for item in [1, 2]");
-        }
-        itemTy = *sourceTy.element;
-      } else {
-        const Ty toTy = implInfer(impl, e.childAt(1), scope);
-        if (sourceTy.kind != Ty::Int) {
-          throw impl.err(DiagCode::LoopRangeNotInt,
-                         "for 的起点是 " + sourceTy.displayName() + "，不是 Int", e.line)
-              .withHint("两端都写成 Int，例如 for i in 0..n");
-        }
-        if (toTy.kind != Ty::Int) {
-          throw impl.err(DiagCode::LoopRangeNotInt,
-                         "for 的终点是 " + toTy.displayName() + "，不是 Int", e.line)
-              .withHint("两端都写成 Int，例如 for i in 0..n");
-        }
-        itemTy = Ty(Ty::Int);
-      }
-      Scope bodyScope = scope;
-      if (bodyScope.count(name)) {
-        throw impl.err(DiagCode::DuplicateName,
-                       "for 的循环变量 " + name + " 和外层已有的名字重复", e.line)
-            .withHint("改一个名字：循环变量只在这一层可见");
-      }
-      bodyScope[name] = itemTy;
-      const bool wasVar = impl.loopEnv.vars.count(name) != 0;
-      impl.loopEnv.vars.insert(name);
-      checkLoopBody(impl, e.childAt(2), bodyScope, impl.loopEnv);
-      if (!wasVar) impl.loopEnv.vars.erase(name);
-      result = Ty(Ty::Unit);
+    case ExprKind::For:
+      result = inferCollectionFor(impl, e, scope);
       break;
-    }
     case ExprKind::List: {
       // 元素类型由**第一个元素**定下来,后面的必须和它相容。
       // 空列表 `[]` 没有第一个元素,所以它的类型带着 `elementUnknown` 出发,
@@ -299,6 +264,7 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
         if (node.kind == ExprKind::For) {
           auto bodyBound = bound;
           bodyBound.insert(node.text);
+          if (!node.forValueName.empty()) bodyBound.insert(node.forValueName);
           for (const auto &child : node.children)
             freeNames(child, &child == &node.loopBody() ? bodyBound : bound);
           return;
