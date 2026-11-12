@@ -9,9 +9,12 @@ void Impl::checkConstraint(const TypeParameter &parameter, const TypeRef &argume
   if (preparingTraits) { traitObligations.emplace_back(parameter, argument); return; }
   for (const auto &constraint : parameter.constraints) {
     if (!traits.count(constraint.name) || !constraint.args.empty() || !constraint.ret.empty())
-      throw err(DiagCode::UnknownType, "unknown trait constraint: " + constraint.name, constraint.line);
+      throw genericErr(DiagCode::UnknownType, "没有这个 trait 约束：" + constraint.name, constraint.line,
+                       "约束只能写本文件声明过的 trait 名字；检查拼写，或者先声明这个 trait");
     if (!traitMethods.count({constraint.name, typeKey(argument)}))
-      throw err(DiagCode::ArgTypeMismatch, "unsatisfied trait constraint: " + constraint.name + " for " + formatType(argument), constraint.line);
+      throw genericErr(DiagCode::ArgTypeMismatch,
+                       "类型 " + formatType(argument) + " 没有实现 " + constraint.name, constraint.line,
+                       "给 " + formatType(argument) + " 写一份 impl " + constraint.name + "；约束只约束得住声明过实现的目标");
   }
 }
 
@@ -21,15 +24,19 @@ void Impl::prepareTraits() {
     const auto &trait = program.decls[entry.second].tr;
     std::set<std::string> names;
     for (const auto &method : trait.methods) {
-      if (!names.insert(method.name).second) throw err(DiagCode::DuplicateName, "duplicate trait method: " + method.name, method.line);
+      if (!names.insert(method.name).second) throw genericErr(DiagCode::DuplicateName, "trait 里有两个同名方法：" + method.name, method.line,
+                                                             "一个 trait 里方法名不能重复；改一个名字，或者合并成一个");
       if (method.params.empty() || typeKey(method.params[0].ty) != typeKey(TypeRef{"Self"}))
-        throw err(DiagCode::ArgTypeMismatch, "trait method requires first parameter self: Self", method.line);
+        throw genericErr(DiagCode::ArgTypeMismatch, "trait 方法的第一个参数必须写 self: Self", method.line,
+                         "trait 方法靠接收者静态分发；把第一个参数改成 self: Self");
       for (const auto &p : method.params) if (p.hasDefault)
-        throw err(DiagCode::ArgTypeMismatch, "trait method defaults are not supported", p.line);
+        throw genericErr(DiagCode::ArgTypeMismatch, "trait 方法不支持默认参数", p.line,
+                         "默认值写在实现里；trait 只约定签名");
       std::function<void(const TypeRef &)> validate = [&](const TypeRef &t) {
         typeKey(t);
         if (t.name == "Self") {
-          if (!t.args.empty() || !t.ret.empty()) throw err(DiagCode::ArgTypeMismatch, "Self cannot take type arguments", t.line);
+          if (!t.args.empty() || !t.ret.empty()) throw genericErr(DiagCode::ArgTypeMismatch, "Self 不能带类型实参", t.line,
+                                                                  "Self 就是实现的那个类型，本身不是泛型的");
           return;
         }
         std::function<bool(const TypeRef &)> containsSelf = [&](const TypeRef &v) {
@@ -40,15 +47,20 @@ void Impl::prepareTraits() {
         };
         if (!containsSelf(t)) { resolve(t); return; }
         if (t.name == "List" || t.name == "Option") {
-          if (t.args.size() != 1 || !t.ret.empty()) throw err(DiagCode::ArgTypeMismatch, "trait signature type arity mismatch", t.line);
+          if (t.args.size() != 1 || !t.ret.empty()) throw genericErr(DiagCode::ArgTypeMismatch, "trait 签名里的 " + t.name + " 参数个数不对", t.line,
+                                                                    "List / Option 要一个类型参数：List<Int>、Option<Text>");
         } else if (t.name == "Result") {
-          if (t.args.size() != 2 || !t.ret.empty()) throw err(DiagCode::ArgTypeMismatch, "trait signature type arity mismatch", t.line);
+          if (t.args.size() != 2 || !t.ret.empty()) throw genericErr(DiagCode::ArgTypeMismatch, "trait 签名里的 Result 参数个数不对", t.line,
+                                                                     "Result 要两个类型参数：Result<值, 错误枚举>");
         } else if (t.name == "Fn") {
-          if (t.ret.size() != 1) throw err(DiagCode::ArgTypeMismatch, "trait signature type arity mismatch", t.line);
+          if (t.ret.size() != 1) throw genericErr(DiagCode::ArgTypeMismatch, "trait 签名里的 Fn 缺返回类型", t.line,
+                                                  "Fn 要写全：Fn<参数类型…> -> 返回类型");
         } else if (genericEnums.count(t.name)) {
           if (program.decls[genericEnums.at(t.name)].en.typeParams.size() != t.args.size())
-            throw err(DiagCode::ArgTypeMismatch, "trait signature type arity mismatch", t.line);
-        } else throw err(DiagCode::UnknownType, "unknown trait signature type: " + t.name, t.line);
+            throw genericErr(DiagCode::ArgTypeMismatch, "trait 签名里 " + t.name + " 的类型实参个数不对", t.line,
+                             "按枚举声明写全类型实参");
+        } else throw genericErr(DiagCode::UnknownType, "trait 签名里有不认识的类型：" + t.name, t.line,
+                                "签名里的类型必须是内建类型或本文件声明过的名字");
         for (const auto &a : t.args) validate(a);
         for (const auto &r : t.ret) validate(r);
       };
@@ -62,29 +74,37 @@ void Impl::prepareTraits() {
     if (d.kind != Decl::Implementation) continue;
     auto &im = program.decls[i].implementation;
     if (!traits.count(im.trait.name) || !im.trait.args.empty() || !im.trait.ret.empty())
-      throw err(DiagCode::UnknownType, "impl requires a non-generic trait: " + im.trait.name, im.line);
-    const TypeRef target = typeRef(resolve(im.target));
-    if (target.name == "Unit") throw err(DiagCode::ArgTypeMismatch, "Unit cannot implement a receiver trait", im.line);
+      throw genericErr(DiagCode::UnknownType, "impl 的 trait 必须是本文件声明的非泛型 trait：" + im.trait.name, im.line,
+                       "检查 trait 名字；泛型 trait 不支持");
+    const TypeRef target = typeRef(resolve(im.target), im.line);
+    if (target.name == "Unit") throw genericErr(DiagCode::ArgTypeMismatch, "Unit 不能作为 trait 的实现目标", im.line,
+                                                "换成一个有具体值的类型；Unit 没有接收者");
     const auto key = std::make_pair(im.trait.name, typeKey(target));
-    if (traitMethods.count(key)) throw err(DiagCode::DuplicateName, "duplicate or overlapping trait impl: " + im.trait.name, im.line);
+    if (traitMethods.count(key)) throw genericErr(DiagCode::DuplicateName, "同一个 trait 对同一个类型实现了两次：" + im.trait.name, im.line,
+                                                  "合并成一份 impl；重叠的实现会让分发结果不确定");
     auto &methods = traitMethods[key];
     const auto &trait = program.decls[traits.at(im.trait.name)].tr;
     const TypeBindings binding{{"Self", target}};
     std::set<std::string> provided;
     for (auto &method : im.methods) {
-      if (!provided.insert(method.name).second) throw err(DiagCode::DuplicateName, "duplicate impl method: " + method.name, method.line);
+      if (!provided.insert(method.name).second) throw genericErr(DiagCode::DuplicateName, "实现里有两个同名方法：" + method.name, method.line,
+                                                                 "合成一个；同一个方法只写一遍");
       const FnDecl *signature = nullptr;
       for (const auto &candidate : trait.methods) if (candidate.name == method.name) signature = &candidate;
-      if (!signature) throw err(DiagCode::UnknownFunction, "unknown impl method: " + method.name, method.line);
+      if (!signature) throw genericErr(DiagCode::UnknownFunction, "trait 里没有这个方法：" + method.name, method.line,
+                                       "方法名要和 trait 声明逐字一致；多余的方法删掉");
       if (!method.typeParams.empty() || !method.hasRet || method.params.size() != signature->params.size())
-        throw err(DiagCode::ArgTypeMismatch, "trait method signature mismatch: " + method.name, method.line);
-      if (resolve(method.ret) != resolve(substituteType(signature->ret, binding)))
-        throw err(DiagCode::ArgTypeMismatch, "trait method return type mismatch: " + method.name, method.line);
+        throw genericErr(DiagCode::ArgTypeMismatch, "方法签名和 trait 对不上：" + method.name, method.line,
+                         "参数个数和返回类型要和 trait 声明一模一样");
+      if (resolve(method.ret) != resolve(substituteType(signature->ret, binding, program.file, method.line)))
+        throw genericErr(DiagCode::ArgTypeMismatch, "方法的返回类型和 trait 对不上：" + method.name, method.line,
+                         "把返回类型改成 trait 里声明的那个（Self 换成实现的具体类型）");
       for (size_t p = 0; p < method.params.size(); ++p)
-        if (method.params[p].hasDefault || resolve(method.params[p].ty) != resolve(substituteType(signature->params[p].ty, binding)))
-          throw err(DiagCode::ArgTypeMismatch, "trait method parameter type mismatch: " + method.name, method.line);
+        if (method.params[p].hasDefault || resolve(method.params[p].ty) != resolve(substituteType(signature->params[p].ty, binding, program.file, method.line)))
+          throw genericErr(DiagCode::ArgTypeMismatch, "方法的参数类型和 trait 对不上：" + method.name, method.line,
+                           "参数类型要和 trait 声明一致；trait 方法不能写默认值");
       const auto &identity = trait.canonicalIdentity.empty() ? im.trait.name : trait.canonicalIdentity;
-      const std::string symbol = "$trait$" + specializationName(identity + "." + method.name, {typeIdentity(program, target)});
+      const std::string symbol = "$trait$" + specializationName(identity + "." + method.name, {typeIdentity(program, target)}, program.file, method.line);
       methods[method.name] = symbol;
       bool exists = false;
       for (const auto &f : program.decls) if (f.kind == Decl::Fn && f.fn.name == symbol) exists = true;
@@ -99,7 +119,8 @@ void Impl::prepareTraits() {
       }
     }
     for (const auto &method : trait.methods) if (!methods.count(method.name))
-      throw err(DiagCode::UnknownFunction, "missing trait method: " + method.name, im.line);
+      throw genericErr(DiagCode::UnknownFunction, "实现里缺了 trait 方法：" + method.name, im.line,
+                       "trait 里的每个方法都要在 impl 里实现一遍");
   }
   preparingTraits = false;
   for (const auto &obligation : traitObligations) checkConstraint(obligation.first, obligation.second);
@@ -144,7 +165,8 @@ void Impl::validateTraitCalls(FnDecl &function) {
     }
     for (const auto &p : function.typeParams) if (receiver.name == p.name) {
       for (const auto &c : p.constraints) if (c.name == trait) return;
-      throw err(DiagCode::ArgTypeMismatch, "dependent method requires trait bound: " + p.name + ": " + trait, line);
+      throw genericErr(DiagCode::ArgTypeMismatch, "依赖类型的方法要先声明 trait 约束：" + p.name + ": " + trait, line,
+                       "给类型参数加上约束：<" + p.name + ": " + trait + ">");
     }
   };
   std::function<void(const TypeRef &, size_t)> validateType;
@@ -238,7 +260,7 @@ void Impl::validateTraitCalls(FnDecl &function) {
               bindings[declaration.typeParams[j].name] = source->args[j];
             for (const auto &v : declaration.variants) if (v.name == arm.variant)
               for (size_t j = 0; j < arm.binders.size() && j < v.params.size(); ++j)
-                inner[arm.binders[j]] = substituteType(v.params[j].ty, bindings);
+                inner[arm.binders[j]] = substituteType(v.params[j].ty, bindings, program.file, e.line);
           }
         }
         mergeResult(result, visit(e.children[i + 1], inner));
@@ -290,7 +312,7 @@ void Impl::validateTraitCalls(FnDecl &function) {
         for (size_t i = 0; i < declaration.typeParams.size() && i < source.args.size(); ++i)
           bindings[declaration.typeParams[i].name] = source.args[i];
         for (const auto &p : declaration.variants.front().params)
-          if (p.name == e.text) return substituteType(p.ty, bindings);
+          if (p.name == e.text) return substituteType(p.ty, bindings, program.file, e.line);
         throw err(DiagCode::ProjNotStruct, source.name + " 没有字段 " + e.text, e.line)
             .withHint("检查字段名的拼写；字段名就是唯一变体声明里的参数名");
       }
@@ -308,12 +330,14 @@ void Impl::validateTraitCalls(FnDecl &function) {
       if (found != traits.end() && !scope.count(base.text)) {
         const FnDecl *signature = nullptr;
         for (const auto &m : program.decls[found->second].tr.methods) if (m.name == callee.text) signature = &m;
-        if (!signature) throw err(DiagCode::UnknownFunction, "unknown trait method: " + callee.text, e.line);
+        if (!signature) throw genericErr(DiagCode::UnknownFunction, "trait 里没有这个方法：" + callee.text, e.line,
+                                         "检查方法名；可用方法就是 trait 声明里的那些");
         if (e.argCount() != signature->params.size())
-          throw err(DiagCode::WrongArgCount, "trait method argument count mismatch: " + callee.text, e.line);
+          throw genericErr(DiagCode::WrongArgCount, "trait 方法 " + callee.text + " 的参数个数不对", e.line,
+                           "按 trait 声明传参：接收者在前，其余参数按声明顺序");
         if (!children[1]) return std::nullopt;
         requireBound(*children[1], found->first, e.line);
-        return substituteType(signature->ret, TypeBindings{{"Self", *children[1]}});
+        return substituteType(signature->ret, TypeBindings{{"Self", *children[1]}}, program.file, e.line);
       }
       if (base.text == "Option" && !enumNames.count(base.text) && callee.text == "Some" &&
           e.argCount() == 1 && children[1]) return TypeRef{"Option", {*children[1]}};
@@ -337,7 +361,7 @@ void Impl::validateTraitCalls(FnDecl &function) {
       for (const auto &p : signature->typeParams) if (bindings.count(p.name))
         for (const auto &c : p.constraints) requireBound(bindings.at(p.name), c.name, e.line);
       if (!signature->hasRet) return TypeRef{"Unit"};
-      const auto result = substituteType(signature->ret, bindings);
+      const auto result = substituteType(signature->ret, bindings, program.file, e.line);
       validateType(result, e.line);
       return result;
     }

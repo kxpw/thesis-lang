@@ -563,6 +563,37 @@ void shadowing_a_top_level_const_warns_in_three_places() {
   REQUIRE(typed.warnings[0].message.find("第 3 行") != std::string::npos);
 }
 
+void language_diagnostics_always_carry_a_line() {
+  g_case = "types: language diagnostics always carry a line";
+  // 标准 ⑤：语言诊断必须带行号。这里挑的是一批曾经抛在 line 0 的路径
+  // （泛型嵌套/实例化上限、类型实参、未绑定类型、泛型枚举实参数目、
+  //  None 元素类型、只写一支的 Result、未满足的约束）；具体码不重要，
+  // 要钉的是「码非空且 line > 0」。这里走的路径和 `thesis check` 相同
+  // （compileFrontend 的规则检查 + inferTypes 的推断）。
+  const auto checkOf = [](const std::string &src) {
+    return captureError([&] {
+      Compiled c = compileFrontend(src, "t.ths");
+      Source s = srcFor(src, "t.ths");
+      inferTypes(c.program, /*requireExhaustive=*/true, {}, &s);
+    });
+  };
+  const std::vector<std::string> programs = {
+      "fn grow<T>(x: T) -> Int\n  intent \"x\"\n  otherwise → grow([x])\nfn value() -> Int\n  intent \"x\"\n  otherwise → grow(1)\n",
+      "fn first<T>(a: T, b: T) -> T\n  intent \"x\"\n  otherwise → a\nfn value() -> Int\n  intent \"x\"\n  otherwise → first(1, \"bad\")\n",
+      "fn make<T>() -> T\n  intent \"x\"\n  otherwise → make::<T>()\nfn value() -> Int\n  intent \"x\"\n  otherwise → make()\n",
+      "enum Box<T>\n  Value(value: T)\nfn bad(x: Box<Int, Text>) -> Int\n  intent \"x\"\n  otherwise → 1\n",
+      "fn f() -> Int\n  intent \"x\"\n  let o = None\n  otherwise → 1\n",
+      "enum E\n  Bad\nfn f(n: Int) -> Int\n  intent \"x\"\n  let r = Ok(n)\n  otherwise → n\n",
+      "trait Measure\n  fn measure(self: Self) -> Int\nfn value<T: Measure>(x: T) -> Int\n  intent \"x\"\n  otherwise → Measure.measure(x)\nfn v() -> Int\n  intent \"x\"\n  otherwise → value(true)\n",
+  };
+  for (const std::string &src : programs) {
+    Caught c = checkOf(src);
+    REQUIRE(c.threw);
+    REQUIRE(c.code != DiagCode::None);
+    REQUIRE(c.line > 0);
+  }
+}
+
 void option_inference_and_typed_payloads() {
   g_case = "types: option_inference_and_typed_payloads";
   auto prog = p(R"(fn keep(value: Option<Text>) -> Option<Text>
@@ -2370,9 +2401,9 @@ void json_exposes_intent_as_its_own_field() {
   REQUIRE(err.formatJson().find("\"intent_line\":3") != std::string::npos);
 }
 
-/// 真正端到端的一条:intent 点了 Shape.Rect,match 没写 -> T0450。
-void intent_contradiction_names_the_unhandled_variant() {
-  g_case = "intent: contradiction names the variant";
+/// 1.11：intent 点了 Shape.Rect、match 用 otherwise 接住 -> 只提示，不拒编（ROADMAP §6）。
+void intent_contradiction_is_only_a_warning() {
+  g_case = "intent: contradiction is only a warning";
   const std::string program =
       "enum Shape\n"
       "  Circle(radius: Int)\n"
@@ -2382,14 +2413,15 @@ void intent_contradiction_names_the_unhandled_variant() {
       "  intent \"Shape.Circle 和 Shape.Rect 都要算。\"\n"
       "  example area(Shape.Circle(2)) => 12\n"
       "  otherwise \u2192 match s\n"
-      "    Shape.Circle(r) \u2192 r * r * 3\n";
-  Caught c = captureError([&] {
-    Program prog = parse(program, "t.ths");
-    inferTypes(prog, /*requireExhaustive=*/true);
-  });
-  REQUIRE(c.threw);
-  REQUIRE(c.code == DiagCode::IntentContradiction);
-  REQUIRE(c.message.find("Shape.Rect") != std::string::npos);
+      "    Shape.Circle(r) \u2192 r * r * 3\n"
+      "    otherwise \u2192 0\n";
+  Program prog = parse(program, "t.ths");
+  Typed typed;
+  Caught c = captureError([&] { typed = inferTypes(prog, /*requireExhaustive=*/true); });
+  REQUIRE(!c.threw);
+  REQUIRE_EQ(typed.warnings.size(), size_t(1));
+  REQUIRE_EQ(typed.warnings[0].code, DiagCode::IntentContradiction);
+  REQUIRE(typed.warnings[0].message.find("Shape.Rect") != std::string::npos);
 }
 
 /// 反方向:intent 没点名的分支漏了,那是普通 T0431,不该变成「违背意图」。
@@ -2659,6 +2691,7 @@ const Case kCases[] = {
     {"assigns_distinct_variant_numbers", assigns_distinct_variant_numbers},
     {"option_inference_and_typed_payloads", option_inference_and_typed_payloads},
     {"none_has_a_single_spelling", none_has_a_single_spelling},
+    {"language_diagnostics_always_carry_a_line", language_diagnostics_always_carry_a_line},
     {"foreign_habit_keywords_get_their_own_message", foreign_habit_keywords_get_their_own_message},
     {"reserved_words_are_rejected_as_names", reserved_words_are_rejected_as_names},
     {"redundant_annotation_warns_with_a_fix", redundant_annotation_warns_with_a_fix},
@@ -2761,7 +2794,7 @@ const Case kCases[] = {
     {"intent_section_renders_between_source_and_hint", intent_section_renders_between_source_and_hint},
     {"codes_off_the_list_stay_silent_about_intent", codes_off_the_list_stay_silent_about_intent},
     {"json_exposes_intent_as_its_own_field", json_exposes_intent_as_its_own_field},
-    {"intent_contradiction_names_the_unhandled_variant", intent_contradiction_names_the_unhandled_variant},
+    {"intent_contradiction_is_only_a_warning", intent_contradiction_is_only_a_warning},
     {"unmentioned_variants_are_not_intent_contradictions", unmentioned_variants_are_not_intent_contradictions},
     {"missing_intent_does_not_produce_intent_contradiction", missing_intent_does_not_produce_intent_contradiction},
     {"code_does_not_touch_the_human_rendering", code_does_not_touch_the_human_rendering},

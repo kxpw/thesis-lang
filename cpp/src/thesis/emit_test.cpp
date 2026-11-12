@@ -51,7 +51,8 @@ void Emitter::emitTestScalar(llvm::Value *payload, const Ty &inner, const char *
   else if (inner.kind == Ty::Int || inner.kind == Ty::Variant || inner.kind == Ty::Payload)
     builder_.CreateCall(print, {rawStringConstant("%lld"), coerceSlot(payload, inner, Ty(Ty::Int))});
   else throw ThesisError(std::string("不支持打印 ") + what + " " + inner.displayName())
-      .withCode(DiagCode::ArgTypeMismatch).withFile(program_.file);
+      .withCode(DiagCode::ArgTypeMismatch).withFile(program_.file).at(currentLine_, 1)
+      .withHint("example 的结果只能打印 Int / Bool / Text / Float / Unit 以及它们组成的 Option / Result / List");
 }
 
 void Emitter::emitResultValue(llvm::Value *value, const Ty &type) {
@@ -64,12 +65,12 @@ void Emitter::emitResultValue(llvm::Value *value, const Ty &type) {
   builder_.CreateCondBr(builder_.CreateICmpNE(tag, llvm::ConstantInt::get(i8_, 0)), ok, err);
   builder_.SetInsertPoint(ok);
   builder_.CreateCall(print, {rawStringConstant("Ok(")});
-  emitTestScalar(builder_.CreateExtractValue(value, 1), *type.ok, "Result payload");
+  emitTestScalar(builder_.CreateExtractValue(value, 1), *type.ok, "Result 的负载");
   builder_.CreateCall(print, {rawStringConstant(")")});
   builder_.CreateBr(end);
   builder_.SetInsertPoint(err);
   builder_.CreateCall(print, {rawStringConstant("Err(")});
-  emitTestScalar(builder_.CreateExtractValue(value, 2), *type.err, "Result payload");
+  emitTestScalar(builder_.CreateExtractValue(value, 2), *type.err, "Result 的负载");
   builder_.CreateCall(print, {rawStringConstant(")")});
   builder_.CreateBr(end);
   builder_.SetInsertPoint(end);
@@ -89,7 +90,7 @@ void Emitter::emitOptionValue(llvm::Value *value, const Ty &type) {
   builder_.SetInsertPoint(some);
   builder_.CreateCall(print, {rawStringConstant("Some(")});
   llvm::Value *payload = builder_.CreateExtractValue(value, 1);
-  emitTestScalar(payload, *type.element, "Option payload");
+  emitTestScalar(payload, *type.element, "Option 的负载");
   builder_.CreateCall(print, {rawStringConstant(")")});
   builder_.CreateBr(end);
   builder_.SetInsertPoint(end);
@@ -134,7 +135,8 @@ void Emitter::emitListTestValue(llvm::Value *list, const Ty &listTy,
     builder_.CreateCall(printfFn, {rawStringConstant("%lld"), n});
   } else {
     throw ThesisError("不支持打印 List 元素 " + elem.displayName())
-        .withCode(DiagCode::ArgTypeMismatch).withFile(program_.file);
+        .withCode(DiagCode::ArgTypeMismatch).withFile(program_.file).at(currentLine_, 1)
+        .withHint("List 的元素只能是 Int / Bool / Text / Float / Unit 以及它们的 Option / Result 组合");
   }
   builder_.CreateStore(builder_.CreateAdd(iv, llvm::ConstantInt::get(i64_, 1)), i);
   builder_.CreateBr(cond);

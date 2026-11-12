@@ -31,6 +31,9 @@ bool Emitter::needsRc(const Ty &type) const {
 }
 
 EmitValue Emitter::emitValue(const Expr &e) {
+  // 后端诊断也要有行号（标准 ⑤）。表达式层是唯一知道「现在在发射哪一行」的地方，
+  // 所以在这里记一个游标；emit_types 的文件布局诊断没有 Expr 可问，就用它。
+  if (e.line != 0) currentLine_ = e.line;
   evalFrames_.push_back({});
   llvm::Value *value = emitExprRaw(e);
   auto result = evalFrames_.back().result;

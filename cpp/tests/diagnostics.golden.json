@@ -117,7 +117,7 @@
       "command": "check",
       "diag_code": "T0202",
       "name": "err-import-name.ths",
-      "stderr": "fixtures/err-import-name.ths:1:8: 这里应该是 IDENT，但读到了关键字 import\n  import import-lib (nope)\n         ^\n",
+      "stderr": "fixtures/err-import-name.ths:1:8: 这里应该是 IDENT，但读到了关键字 import\n  import import-lib (nope)\n         ^\n  hint: 每个结构的位置是固定的；看看上一行是不是少了或者多了东西\n",
       "stdout": ""
     },
     {
@@ -125,7 +125,7 @@
       "command": "check",
       "diag_code": "T0202",
       "name": "err-indent-mismatch.ths",
-      "stderr": "fixtures/err-indent-mismatch.ths:5:5: 这里应该是 DEDENT，但读到了缩进\n      otherwise → 1\n      ^\n  hint: 缩进决定块：这一层写完了就该退回上一层，不能比上一层更深\n",
+      "stderr": "fixtures/err-indent-mismatch.ths:5:5: 这里应该取消缩进，但读到了缩进\n      otherwise → 1\n      ^\n  hint: 缩进决定块：这一层写完了就该退回上一层，不能比上一层更深\n",
       "stdout": ""
     },
     {
@@ -271,6 +271,14 @@
       "name": "match.ths",
       "stderr": "",
       "stdout": "ok    fixtures\\match.ths  (1 条警告)\n      warning: fn main 没有 example —— 例子就是这个函数的规格\n\n1 个文件通过，1 条警告\n"
+    },
+    {
+      "code": 0,
+      "command": "check",
+      "diag_code": "",
+      "name": "ok-intent-warning.ths",
+      "stderr": "",
+      "stdout": "ok    fixtures\\ok-intent-warning.ths  (1 条警告)\n      warning: intent 提到了 Shape.Rect，但 match 里没有单独写这一支\n\n1 个文件通过，1 条警告\n"
     },
     {
       "code": 0,

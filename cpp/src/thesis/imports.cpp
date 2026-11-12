@@ -65,7 +65,9 @@ struct Resolver {
   mutable std::set<std::string> typeParameters;
   void type(TypeRef &t) const {
     if (typeParameters.count(t.name)) {
-      if (!t.args.empty() || !t.ret.empty()) throw error(DiagCode::TypeArgMismatch, "type parameter cannot take type arguments", t.line, file);
+      if (!t.args.empty() || !t.ret.empty())
+        throw error(DiagCode::TypeArgMismatch, "类型参数不能带类型实参：" + t.name, t.line, file)
+            .withHint("类型参数只能单独写；实参写在调用处的 ::<…> 里");
       return;
     }
     if (removedCollectionType(t.name) && !names.count(t.name))
@@ -82,10 +84,13 @@ struct Resolver {
     if (t.name == "Fn" && t.ret.size() != 1) throw error(DiagCode::FnTypeArity, "Fn 需要返回类型", t.line, file);
     if (builtins.count(t.name) && t.name != "List" && t.name != "Option" &&
         t.name != "Result" && t.name != "Fn" && !t.args.empty())
-      throw error(DiagCode::ArgTypeMismatch, "primitive type has type arguments", t.line, file);
+      throw error(DiagCode::ArgTypeMismatch, "基础类型 " + t.name + " 不能带类型实参", t.line, file)
+          .withHint("Int / Bool / Text / Unit / Float / Path 都是单个类型，没有参数");
     if (names.count(t.name) || (!builtins.count(t.name) && !Ty::isCollectionName(t.name))) {
       Symbol s = lookup(t.name, t.line, DiagCode::UnknownType);
-      if (s.kind == Decl::Trait) throw error(DiagCode::UnknownType, "dynamic trait objects are not supported: " + t.name, t.line, file);
+      if (s.kind == Decl::Trait)
+        throw error(DiagCode::UnknownType, "不支持动态 trait 对象：" + t.name, t.line, file)
+            .withHint("trait 只做静态分发：写 fn f<T: " + t.name + ">(x: T)，或者直接用实现类型");
       if (s.kind != Decl::Enum) throw error(DiagCode::UnknownType, "不认识的类型 " + t.name, t.line, file);
       t.name = s.name;
     }
@@ -194,7 +199,8 @@ struct Resolver {
       auto &im = d.implementation;
       const auto symbol = lookup(im.trait.name, im.line, DiagCode::UnknownType);
       if (symbol.kind != Decl::Trait || !im.trait.args.empty())
-        throw error(DiagCode::TypeArgMismatch, "impl requires a non-generic trait", im.line, file);
+        throw error(DiagCode::TypeArgMismatch, "impl 的 trait 必须是本文件声明的非泛型 trait：" + im.trait.name, im.line, file)
+            .withHint("检查 trait 名字；泛型 trait 不支持");
       im.trait.name = symbol.name;
       type(im.target);
       for (auto &m : im.methods) {
@@ -210,13 +216,16 @@ struct Resolver {
     }
     const auto &params = d.kind == Decl::Fn ? d.fn.typeParams : d.en.typeParams;
     for (const auto &p : params) {
-      if (!typeParameters.insert(p.name).second) throw error(DiagCode::DuplicateName, "duplicate type parameter: " + p.name, d.line(), file);
+      if (!typeParameters.insert(p.name).second)
+        throw error(DiagCode::DuplicateName, "类型参数 " + p.name + " 声明了两次", d.line(), file)
+            .withHint("每个类型参数只能出现一次；删掉重复的名字");
     }
     auto &binders = d.kind == Decl::Fn ? d.fn.typeParams : d.en.typeParams;
     for (auto &p : binders) for (auto &c : p.constraints) {
       const auto s = lookup(c.name, c.line, DiagCode::UnknownType);
       if (s.kind != Decl::Trait || !c.args.empty() || !c.ret.empty())
-        throw error(DiagCode::TypeArgMismatch, "constraint requires a non-generic trait", c.line, file);
+        throw error(DiagCode::TypeArgMismatch, "约束必须是本文件声明的非泛型 trait：" + c.name, c.line, file)
+            .withHint("约束只能是 trait 名，而且不能带类型实参");
       c.name = s.name;
     }
     if (d.kind == Decl::Enum) {
@@ -257,14 +266,19 @@ struct Loader {
   Names packages;
   size_t nextId = 0;
 
-  Names expandImports(const fs::path &file, bool packageEntry = false, bool executableEntry = false) {
+  Names expandImports(const fs::path &file, bool packageEntry = false, bool executableEntry = false,
+                      size_t line = 0) {
     std::error_code ec;
     const fs::path canon = fs::weakly_canonical(file, ec);
     if (ec) throw ThesisError("无法解析导入路径: " + file.string());
     auto cached = loaded.find(canon);
     if (cached != loaded.end()) return cached->second;
     if (chain.size() >= 64 || nextId >= 256)
-      throw ThesisError("模块导入超过限制（深度 64，模块数 256）").withCode(DiagCode::ResourceLimit);
+      throw ThesisError("模块导入超过限制（深度 64，模块数 256）")
+          .withCode(DiagCode::ResourceLimit)
+          .withFile(file.generic_string())
+          .at(line != 0 ? line : 1, 1)
+          .withHint("导入链太深；把公共部分抽成一个模块，别互相串成一长串");
     const size_t moduleId = nextId++;
     const std::string prefix = "$m" + std::to_string(moduleId) + "$";
     chain.push_back(canon);
@@ -307,7 +321,7 @@ struct Loader {
       if (std::find(chain.begin(), chain.end(), tcanon) != chain.end())
         throw error(DiagCode::ImportCycle, "模块循环导入:" + im.path, im.line, file.string())
             .withHint("把两边共用的部分抽到第三个模块里，让它们都导入它");
-      Names sub = expandImports(target), selected;
+      Names sub = expandImports(target, false, false, im.line), selected;
       if (im.names.empty()) selected = sub;
       for (const auto &name : im.names) {
         auto it = sub.find(name);

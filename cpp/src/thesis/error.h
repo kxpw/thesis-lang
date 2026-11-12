@@ -110,6 +110,12 @@ struct Warning {
   std::string hint;
   std::string sourceLine;
 
+  /// 出错的函数自己写下的 `intent` 原文与它所在的行。只有 `codeQuotesIntent` 为真的码
+  /// 才渲染它（和 `ThesisError` 同一套开关）。
+  std::string intent;
+  size_t intentLine = 0;
+  std::string intentSourceLine;
+
   /// 结构化修复的区间（列按码点计，1 起，右端开）。`fixEndCol == 0` 表示没有修复。
   size_t fixLine = 0;
   size_t fixCol = 0;

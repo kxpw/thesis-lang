@@ -107,7 +107,7 @@ Token Parser::expect(TokenKind kind, const char *value) {
     const std::string want =
         value != nullptr ? "「" + std::string(value) + "」" : std::string(tokenKindName(kind));
     throw failAt(DiagCode::TokenExpected, "这里应该是 " + want + "，但读到了" + describe(peek(0)),
-                 "", peek(0));
+                 "每个结构的位置是固定的；看看上一行是不是少了或者多了东西", peek(0));
   }
   return nextTok();
 }
@@ -136,19 +136,22 @@ Program Parser::parseProgram() {
       nextTok();
       d.isPublic = true;
       if (!atKw("fn") && !atKw("enum") && !atKw("const") && !atKw("trait") && !atKw("impl"))
-        throw fail(DiagCode::DeclExpected, "pub 后面只能声明 fn、enum 或 const", "");
+        throw fail(DiagCode::DeclExpected, "pub 后面只能声明 fn、enum 或 const",
+                   "pub 是导出标记，写在声明的开头");
     }
     if (atKw("trait")) {
       d.kind = Decl::Trait;
       d.tr.line = nextTok().line;
       d.tr.name = expect(TokenKind::Ident, nullptr).text();
-      if (atOp("<")) throw fail(DiagCode::ArgTypeMismatch, "generic traits are not supported", "");
+      if (atOp("<")) throw fail(DiagCode::ArgTypeMismatch, "trait 不支持类型参数",
+                                 "trait 只对具体类型生效；泛型写成方法上的 <T>");
       expect(TokenKind::Newline, nullptr);
       expect(TokenKind::Indent, nullptr);
       skipNewlines();
       while (!at(TokenKind::Dedent, nullptr)) {
         if (atKw("type"))
-          throw fail(DiagCode::ArgTypeMismatch, "associated types are not supported", "");
+          throw fail(DiagCode::ArgTypeMismatch, "trait 不支持关联类型",
+                     "trait 里只写方法；类型参数写在用到它的函数上");
         FnDecl method;
         method.line = expect(TokenKind::Kw, "fn").line;
         method.name = expect(TokenKind::Ident, nullptr).text();
@@ -166,7 +169,8 @@ Program Parser::parseProgram() {
       d.kind = Decl::Implementation;
       auto &im = d.implementation;
       im.line = nextTok().line;
-      if (atOp("<")) throw fail(DiagCode::ArgTypeMismatch, "generic or blanket impls are not supported", "");
+      if (atOp("<")) throw fail(DiagCode::ArgTypeMismatch, "impl 不支持泛型或兜底写法",
+                                 "impl 要为具体类型写：impl Trait for Int");
       im.trait = parseType();
       expect(TokenKind::Kw, "for");
       im.target = parseType();
@@ -233,7 +237,8 @@ ImportDecl Parser::parseImport() {
   if (atOp("(")) {
     nextTok();
     if (atOp(")")) {
-      throw failAt(DiagCode::TokenExpected, "import 的括号里至少要有一个名字", "", peek(0));
+      throw failAt(DiagCode::TokenExpected, "import 的括号里至少要有一个名字",
+                   "import 模块(名字, 名字) 里列的是要导入的名字", peek(0));
     }
     while (true) {
       im.names.push_back(expect(TokenKind::Ident, nullptr).text());
@@ -476,9 +481,9 @@ std::vector<Stmt> Parser::parseLoopBody(const char *what) {
   nextTok();
   std::vector<Stmt> body = parseStmts();
   if (!at(TokenKind::Dedent, nullptr)) {
-    throw failAt(DiagCode::TokenExpected, "循环体里这里应该是 Dedent，但读到了 " +
+    throw failAt(DiagCode::TokenExpected, "循环体里这里应该取消缩进，但读到了 " +
                                               describe(peek(0)),
-                 "", peek(0));
+                 "循环体的每条语句缩进要一致；写完后退回上一层", peek(0));
   }
   nextTok();
   return body;
@@ -554,7 +559,9 @@ std::vector<TypeParameter> Parser::parseTypeParameters() {
 
 TypeRef Parser::parseType() {
   const Token name = expect(TokenKind::Ident, nullptr);
-  if (name.text() == "dyn") throw failAt(DiagCode::UnknownType, "dynamic trait objects are not supported", "", name);
+  if (name.text() == "dyn")
+    throw failAt(DiagCode::UnknownType, "不支持动态 trait 对象",
+                 "trait 只做静态分发：写 fn f<T: Trait>(x: T)，或者直接用实现类型", name);
   TypeRef t;
   t.name = name.text();
   while (atOp(".")) {
@@ -760,12 +767,12 @@ Expr Parser::parsePrimary() {
       break;
   }
 
-  // 读到缩进却在要一个表达式:多缩进了一层。读者真正做错的是**这一层**的边界,
-  // 所以说「这里应该是 DEDENT」,而不是「缺一个表达式」——
+  // 读到缩进却在要一个表达式：多缩进了一层。读者真正做错的是**这一层**的边界，
+  // 所以说「这里应该取消缩进」，而不是「缺一个表达式」——
   // 后一句会让人去找一个根本不缺的表达式。
   if (tk.kind == TokenKind::Indent) {
     throw failAt(DiagCode::TokenExpected,
-                 "这里应该是 DEDENT，但读到了" + describe(tk),
+                 "这里应该取消缩进，但读到了" + describe(tk),
                  "缩进决定块：这一层写完了就该退回上一层，不能比上一层更深", tk);
   }
 
@@ -777,7 +784,8 @@ Expr Parser::parsePrimary() {
       throw failAt(reject.code, reject.message, reject.hint, tk);
   }
 
-  throw failAt(DiagCode::ExpressionExpected, "这里应该是一个表达式，但读到了" + describe(tk), "",
+  throw failAt(DiagCode::ExpressionExpected, "这里应该是一个表达式，但读到了" + describe(tk),
+               "表达式的位置要写一个值：数字、文本、名字、调用，或者 when / match",
                tk);
 }
 

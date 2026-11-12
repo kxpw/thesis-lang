@@ -148,6 +148,7 @@ std::string Warning::format() const {
   out += ": warning";
   if (code != DiagCode::None) out += "[" + std::string(codeId(code)) + "]";
   out += ": " + message;
+  if (!intent.empty() && codeQuotesIntent(code)) out += "\n  intent: " + intent;
   if (!hint.empty()) out += "\n  hint: " + hint;
   return out;
 }
@@ -161,6 +162,9 @@ std::string Warning::formatJson() const {
   out += field("line", num(line)) + ",";
   out += field("col", num(col)) + ",";
   out += field("hint", hint.empty() ? "null" : jsonQuote(hint)) + ",";
+  const bool quotes = !intent.empty() && codeQuotesIntent(code);
+  out += field("intent", quotes ? jsonQuote(intent) : "null") + ",";
+  out += field("intent_line", quotes ? num(intentLine) : "null") + ",";
   // 结构化修复：「怎么改」是机器可读的，工具不必从 rendered 里截字符串。
   if (fixEndCol > 0) {
     out += "\"fix\":{";

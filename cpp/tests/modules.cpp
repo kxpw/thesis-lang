@@ -59,8 +59,8 @@ pub fn measured<T: Measure>(x: T) -> Int
   check("trait repeated aliases share impl identity", "import traits as a\nimport traits as b\n" + traitValue, "", "test", "value() => 42");
   check("trait qualified direct dispatch", "import traits as a\n" + fn("value", "a.Measure.measure(a.Number.Value(42))"));
   check("trait alias constraint and method", "import traits as a\nfn local<T: a.Measure>(x: T) -> Int\n  intent \"alias constraint\"\n  otherwise → a.Measure.measure(x)\nfn value() -> Int\n  intent \"alias dispatch\"\n  example value() => 42\n  otherwise → local(a.Number.Value(42))\n", "", "test", "value() => 42");
-  check("trait nominal receiver distinct", "import traits as a\nimport othertraits as b\n" + fn("value", "a.measured(b.Number.Value(1))"), "unsatisfied trait constraint");
-  check("duplicate impl through aliases", "import traits as a\nimport traits as b\nimpl b.Measure for a.Number\n  fn measure(self: a.Number) -> Int\n    intent \"duplicate\"\n    otherwise → 0\n", "duplicate or overlapping");
+  check("trait nominal receiver distinct", "import traits as a\nimport othertraits as b\n" + fn("value", "a.measured(b.Number.Value(1))"), "没有实现");
+  check("duplicate impl through aliases", "import traits as a\nimport traits as b\nimpl b.Measure for a.Number\n  fn measure(self: a.Number) -> Int\n    intent \"duplicate\"\n    otherwise → 0\n", "同一个 trait 对同一个类型实现了两次");
   put("private_trait.ths", "trait Hidden\n  fn value(self: Self) -> Int\npub " + fn("visible", "1"));
   check("private trait alias inaccessible", "import private_trait as a\nfn local<T: a.Hidden>(x: T) -> Int\n  intent \"private\"\n  otherwise → 0\n", "没有导出的名字");
   check("independent same-name trait impls coexist", "import traits as a\nimport othertraits as b\nfn value() -> Int\n  intent \"distinct nominal traits\"\n  example value() => 42\n  otherwise → a.measured(a.Number.Value(20)) + b.measured(b.Number.Value(22))\n", "", "test", "value() => 42");

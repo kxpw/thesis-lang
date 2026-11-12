@@ -47,6 +47,29 @@ void Impl::warnShadow(const std::string &name, size_t line) {
   warnings.push_back(std::move(w));
 }
 
+void Impl::warnIntentContradiction(const std::string &unhandled, size_t line) {
+  const std::string message =
+      "intent 提到了 " + unhandled + "，但 match 里没有单独写这一支";
+  // 同一个 match 节点可能被推断两次（例如作为调用的被调用者），去重。
+  for (const Warning &w : warnings) {
+    if (w.code == DiagCode::IntentContradiction && w.line == line && w.message == message) return;
+  }
+  Warning w;
+  w.code = DiagCode::IntentContradiction;
+  w.message = message;
+  w.hint = "补上这些分支，或者把 intent 改写成代码真正覆盖的范围";
+  w.file = program.file;
+  w.line = line;
+  w.col = 1;
+  if (src) w.sourceLine = src->lineText(line);
+  w.intent = quotedIntent(line);
+  if (currentFn) {
+    w.intentLine = currentFn->intent.line;
+    w.intentSourceLine = currentFn->intent.sourceLine;
+  }
+  warnings.push_back(std::move(w));
+}
+
 void Impl::warnRedundantAnnotation(const std::string &name, size_t line) {
   Warning w;
   w.file = program.file;
