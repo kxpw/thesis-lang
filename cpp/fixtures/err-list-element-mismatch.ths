@@ -1,0 +1,6 @@
+# error T0436: 列表元素的类型不一致
+
+fn f() -> Int
+  intent "列表元素的类型不一致。"
+  let xs = [1, "a"]
+  otherwise → 1

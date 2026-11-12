@@ -29,6 +29,21 @@ void bind(Names &names, const std::string &name, const Symbol &symbol, size_t li
   names[name] = symbol;
 }
 
+/// 把导入的名字并进顶层表。
+///
+/// 和 `bind` 分开是因为修法不同:本文件里写了两遍同一个名字(T0301)要改名字;
+/// 导入带来的冲突(T0442)要加 `as` 别名或者用导入列表挑名字,本文件那一份
+/// 往往是对的。两个文件各有一个 `half` 时,调用点分不清说的是哪一个 —— 那正是
+/// T0442 说明里描述的场景,所以这里报它而不是笼统的「重复定义」。
+void bindImported(Names &names, const std::string &name, const Symbol &symbol, size_t line,
+                  const std::string &file) {
+  auto it = names.find(name);
+  if (it != names.end() && it->second.module != symbol.module)
+    throw error(DiagCode::ImportDuplicate, "导入的名字 " + name + " 和已有的名字冲突", line, file)
+        .withHint("给 import 加 `as 别名`，或者用导入列表只拿需要的名字");
+  names[name] = symbol;
+}
+
 bool builtin(const std::string &name) {
   static const std::set<std::string> names = {"println", "Ok", "Err", "Some", "None", "none", "len",
       "list_get", "list_append", "list_set", "path_join", "path_name", "env_get",
@@ -78,8 +93,14 @@ struct Resolver {
           .withHint("1.9 删除了迭代器和组合子；遍历用 for");
     static const std::set<std::string> builtins = {"Unit", "Int", "Float", "Bool", "Text",
         "Path", "Result", "Option", "List", "Fn"};
-    if ((t.name == "List" || t.name == "Option") && t.args.size() != 1)
-      throw error(DiagCode::ArgTypeMismatch, t.name + " 需要一个类型参数", t.line, file);
+    // List 的类型参数个数有自己的一条码（T0444）：它说的是「`List` 只收一个元素
+    // 类型」这件事，而不是「这个位置的实参类型不对」。两者混用会让读者以为
+    // 元素类型写对了、只是位置不对。Option 没有这条码，仍然报 T0414。
+    if (t.name == "List" && t.args.size() != 1)
+      throw error(DiagCode::ListArity, "List 需要一个元素类型：List<Int>", t.line, file)
+          .withHint("写成 List<元素类型>；`List` 只收一个类型参数");
+    if (t.name == "Option" && t.args.size() != 1)
+      throw error(DiagCode::ArgTypeMismatch, "Option 需要一个类型参数", t.line, file);
     if (t.name == "Result" && t.args.size() != 2) throw error(DiagCode::ResultArity, "Result 需要两个类型参数", t.line, file);
     if (t.name == "Fn" && t.ret.size() != 1) throw error(DiagCode::FnTypeArity, "Fn 需要返回类型", t.line, file);
     if (builtins.count(t.name) && t.name != "List" && t.name != "Option" &&
@@ -308,7 +329,7 @@ struct Loader {
       const fs::path importPath(im.path);
       if (importPath.has_root_path() || im.path.find(':') != std::string::npos ||
           std::any_of(importPath.begin(), importPath.end(), [](const fs::path &p) { return p == ".."; }))
-        throw ThesisError("导入路径越界: " + im.path).withCode(DiagCode::ImportOutOfBounds).at(im.line, 1).withFile(file.string());
+        throw ThesisError("导入路径越界: " + im.path).at(im.line, 1).withFile(file.string());
       const fs::path target = file.parent_path() / (im.path + ".ths");
       if (!fs::exists(target))
         throw error(DiagCode::ImportNotFound, "导入的模块不存在:" + im.path, im.line, file.string())
@@ -317,7 +338,7 @@ struct Loader {
       if (ec) throw ThesisError("无法解析导入路径: " + target.string());
       const fs::path relative = tcanon.lexically_relative(canon.parent_path());
       if (relative.empty() || relative.has_root_path() || relative.begin()->string() == "..")
-        throw ThesisError("导入路径越界: " + im.path).withCode(DiagCode::ImportOutOfBounds).at(im.line, 1).withFile(file.string());
+        throw ThesisError("导入路径越界: " + im.path).at(im.line, 1).withFile(file.string());
       if (std::find(chain.begin(), chain.end(), tcanon) != chain.end())
         throw error(DiagCode::ImportCycle, "模块循环导入:" + im.path, im.line, file.string())
             .withHint("把两边共用的部分抽到第三个模块里，让它们都导入它");
@@ -332,12 +353,16 @@ struct Loader {
       }
       if (!im.alias.empty()) {
         if (visible.count(im.alias) || !aliases.emplace(im.alias, selected).second)
-          throw error(DiagCode::DuplicateName, "名字 " + im.alias + " 重复定义", im.line, file.string());
+          throw error(DiagCode::ImportDuplicate,
+                      "导入的别名 " + im.alias + " 和已有的名字冲突", im.line, file.string())
+              .withHint("换一个别名，或者删掉本文件里同名的声明");
       } else {
         for (const auto &s : selected) {
           if (aliases.count(s.first))
-            throw error(DiagCode::DuplicateName, "名字 " + s.first + " 重复定义", im.line, file.string());
-          bind(visible, s.first, s.second, im.line, file.string());
+            throw error(DiagCode::ImportDuplicate,
+                        "导入的名字 " + s.first + " 和已有的名字冲突", im.line, file.string())
+                .withHint("给 import 加 `as 别名`，或者用导入列表只拿需要的名字");
+          bindImported(visible, s.first, s.second, im.line, file.string());
           // Legacy modules retain their transitive, unqualified exports.
           if (!explicitExports) bind(exports, s.first, s.second, im.line, file.string());
         }

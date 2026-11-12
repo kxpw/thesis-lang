@@ -1,0 +1,10 @@
+# error T0434: match 的值不是枚举
+
+enum B
+  I(v: Int)
+
+fn f(n: Int) -> Int
+  intent "match 的值不是枚举。"
+  otherwise → match n
+    B.I(v) → v
+    otherwise → 0

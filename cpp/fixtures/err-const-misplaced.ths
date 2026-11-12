@@ -1,0 +1,6 @@
+# error T0430: const 只能写在分支之前
+
+fn f() -> Int
+  intent "const 只能写在分支之前。"
+  otherwise → 1
+  const C = 1

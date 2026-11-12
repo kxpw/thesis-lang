@@ -1,0 +1,5 @@
+# error: 条件不是 Bool
+
+fn f(n: Int) -> Int
+  intent "when 的条件不是 Bool。"
+  otherwise → when n → 1 otherwise → 2

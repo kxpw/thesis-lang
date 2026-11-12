@@ -1,0 +1,5 @@
+# error: 插值没有结束
+
+fn f() -> Text
+  intent "插值没有结束。"
+  otherwise → "a{1"

@@ -1,0 +1,6 @@
+# error: example 左边不是函数调用
+
+fn f() -> Int
+  intent "example 左边不是函数调用。"
+  example 1 => 1
+  otherwise → 1

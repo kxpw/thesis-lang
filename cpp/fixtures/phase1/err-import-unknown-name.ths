@@ -1,0 +1,5 @@
+import importmod (nope)
+
+fn f() -> Int
+  intent "导入的名字在那个模块里不存在。"
+  otherwise → 1

@@ -1,0 +1,7 @@
+# error T0448: while 的条件不是 Bool
+
+fn f() -> Int
+  intent "while 的条件不是 Bool。"
+  while 1
+    break
+  otherwise → 1

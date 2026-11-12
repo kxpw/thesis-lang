@@ -1,0 +1,11 @@
+# error T0415: match 分支左边要写全路径
+
+enum S
+  A
+  B
+
+fn f() -> Int
+  intent "match 分支左边要写全路径。"
+  otherwise → match S.A
+    A → 1
+    otherwise → 0

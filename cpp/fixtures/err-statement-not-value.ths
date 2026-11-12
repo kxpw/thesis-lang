@@ -1,0 +1,7 @@
+# error T0446: 语句不能放在要值的位置
+
+fn f() -> Int
+  intent "语句不能放在要值的位置。"
+  let x = while true
+    break
+  otherwise → 1

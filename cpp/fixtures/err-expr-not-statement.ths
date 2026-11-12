@@ -1,0 +1,6 @@
+# error T0428: 这一行算出来的值没人用
+
+fn f() -> Int
+  intent "这一行算出来的值没人用。"
+  1 + 1
+  otherwise → 1

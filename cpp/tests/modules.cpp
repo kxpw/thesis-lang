@@ -94,9 +94,9 @@ pub fn measured<T: Measure>(x: T) -> Int
   check("repeat identical import", "import a (value)\nimport a (value)\n" + fn("result", "value()"));
   check("cached import validates selection", "import a (value)\nimport a (missing)\n", "导入的名字不存在");
   check("two aliases one module", "import a as x\nimport a as y\n" + fn("result", "x.value() + y.value()"));
-  check("unqualified conflict", "import a\nimport b\n", "重复定义");
-  check("alias conflict", "import a as m\nimport b as m\n", "重复定义");
-  check("alias own declaration conflict", "import a as result\n" + fn("result", "1"), "重复定义");
+  check("unqualified conflict", "import a\nimport b\n", "导入的名字");
+  check("alias conflict", "import a as m\nimport b as m\n", "导入的别名");
+  check("alias own declaration conflict", "import a as result\n" + fn("result", "1"), "导入的别名");
   check("parameter shadow", "import a as m\nfn result(m: Int) -> Int\n  intent \"shadow\"\n  example result(7) => 7\n  otherwise → m\n", "", "test", "result(7) => 7");
   check("local const shadows imported name", "import a (VALUE)\nfn result() -> Int\n  intent \"shadow\"\n  example result() => 5\n  const VALUE = 5\n  otherwise → VALUE\n", "", "test", "result() => 5");
   check("closure shadows imported function", "import a (value)\nfn result() -> Int\n  intent \"shadow\"\n  example result() => 8\n  let value = |x: Int| → x + 1\n  otherwise → value(7)\n", "", "test", "result() => 8");

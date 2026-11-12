@@ -1,0 +1,7 @@
+# error T0449: for 的范围两端不是 Int
+
+fn f() -> Int
+  intent "for 的范围两端不是 Int。"
+  for i in 0.."a"
+    break
+  otherwise → 1

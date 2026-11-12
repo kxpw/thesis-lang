@@ -1,0 +1,5 @@
+# error T0437: 插值里这个值不能变成文本
+
+fn f() -> Text
+  intent "插值里这个值不能变成文本。"
+  otherwise → "{1}"

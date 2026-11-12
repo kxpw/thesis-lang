@@ -41,7 +41,7 @@ llvm::Type *Emitter::slotType(const std::string &enumName) {
   const auto en = enums_.find(enumName);
   if (en == enums_.end()) bug("没有布局的枚举 " + enumName);
   if (en->second.building) throw ThesisError("枚举 " + enumName + " 按值包含了自己，大小算不出来")
-      .withCode(DiagCode::RecursiveType).withFile(program_.file).at(currentLine_, 1)
+      .withFile(program_.file).at(currentLine_, 1)
       .withHint("递归字段应已由类型检查标记为自动装盒；请保留此程序并报告未切断的布局依赖");
   // 「正在构建」这个标记必须随作用域复位。循环体里的 llvmType() 会递归回到
   // 这里,任何一处抛异常(递归枚举、bug()、未知类型)若把 building 留在 true,

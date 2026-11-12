@@ -1,0 +1,5 @@
+# error T0423: Fn 类型至少要一个参数一个返回
+
+fn f(g: Fn<> -> Int) -> Int
+  intent "Fn 类型至少要一个参数一个返回。"
+  otherwise → g(1)

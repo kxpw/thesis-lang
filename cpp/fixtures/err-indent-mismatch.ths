@@ -1,5 +1,7 @@
-# error: 缩进对不上——这一行比上一层浅，又和任何一层都不等宽
+# error T0102: 缩进对不上——这一行比上一层浅，又和任何一层都不等宽
 
-fn f() -> Int
-  intent "缩进。"
-    otherwise → 1
+fn f(n: Int) -> Int
+  intent "缩进对不上。"
+  when n > 0 → 1
+    otherwise → 2
+   otherwise → 3

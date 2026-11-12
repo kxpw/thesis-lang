@@ -1,0 +1,6 @@
+enum R
+  Mk(v: Map<Text, R>)
+  End
+fn f(x: R) -> Int
+  intent "x"
+  otherwise → 1

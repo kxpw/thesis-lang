@@ -1,0 +1,5 @@
+# error: 这里应该是一个表达式
+
+fn f() -> Int
+  intent "这里应该是一个表达式。"
+  otherwise → 1 +

@@ -1,0 +1,9 @@
+# error: 这个变体没有字段，不能加括号
+
+enum S
+  A
+  B
+
+fn f() -> Int
+  intent "这个变体没有字段，不能加括号。"
+  otherwise → S.A(1)

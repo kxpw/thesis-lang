@@ -11,6 +11,14 @@
     {
       "code": 1,
       "command": "check",
+      "diag_code": "T0426",
+      "name": "err-assign-type-mismatch.ths",
+      "stderr": "fixtures/err-assign-type-mismatch.ths:6:1: a 的类型是 Int，赋给它的是 Text\n  hint: 赋一个同类型的值；要换类型就用一个新的 let\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
       "diag_code": "T0307",
       "name": "err-bad-arity.ths",
       "stderr": "fixtures/err-bad-arity.ths:5:1: add 需要 2–2 个参数，例子给了 1 个\n    example add(1) => 1\n  ^\n  hint: 检查一下参数个数\n",
@@ -19,10 +27,34 @@
     {
       "code": 1,
       "command": "check",
+      "diag_code": "T0445",
+      "name": "err-branch-type-mismatch.ths",
+      "stderr": "fixtures/err-branch-type-mismatch.ths:5:1: when 的分支类型不一致：Int 和 Text\n  hint: 所有分支要产出同一种类型的值\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
       "diag_code": "T0447",
       "name": "err-break-outside.ths",
       "stderr": "fixtures/err-break-outside.ths:4:1: break 不在循环里\n  hint: 把它挪进 while / for 的循环体；break 只跳出最近的一层\n",
       "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0412",
+      "name": "err-call-must-be-named.ths",
+      "stderr": "fixtures/err-call-must-be-named.ths:8:1: 只能直接调用函数名，或者作用域里的一个闭包值\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0422",
+      "name": "err-closure-param-default.ths",
+      "stderr": "fixtures/err-closure-param-default.ths:5:19: 闭包的参数不能有默认值：a 后面直接写了「=」\n    let g = |a: Int = 1| → a\n                    ^\n  hint: 默认值写在函数参数上；闭包的参数调用时全部都要给\n",
+      "stdout": ""
     },
     {
       "code": 1,
@@ -43,6 +75,22 @@
     {
       "code": 1,
       "command": "check",
+      "diag_code": "T0430",
+      "name": "err-const-misplaced.ths",
+      "stderr": "fixtures/err-const-misplaced.ths:6:3: const 只能写在分支之前\n    const C = 1\n    ^\n  hint: 分支是一张表，每条分支要看到同样的名字；写在分支后面的常量，后面的分支看不见它\n",
+      "stdout": ""
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0201",
+      "name": "err-decl-expected.ths",
+      "stderr": "fixtures/err-decl-expected.ths:3:1: 文件里只能有 import、fn、enum 或 const，但读到了数字 1\n  1 + 1\n  ^\n",
+      "stdout": ""
+    },
+    {
+      "code": 1,
+      "command": "check",
       "diag_code": "T0301",
       "name": "err-duplicate-name.ths",
       "stderr": "fixtures/err-duplicate-name.ths:7:1: 名字 f 重复定义\n  fn f() -> Int\n  ^\n  hint: 一个文件里只能声明一次\n",
@@ -55,6 +103,46 @@
       "name": "err-enum-dup.ths",
       "stderr": "fixtures/err-enum-dup.ths:5:1: 枚举 E 里的 A 重复了\n    A\n  ^\n  hint: 同一个枚举里变体名必须唯一\n",
       "stdout": ""
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0305",
+      "name": "err-example-not-call.ths",
+      "stderr": "fixtures/err-example-not-call.ths:5:1: example 左边必须是一次函数调用\n    example 1 => 1\n  ^\n  hint: 例如 f(…)\n",
+      "stdout": ""
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0306",
+      "name": "err-example-wrong-callee.ths",
+      "stderr": "fixtures/err-example-wrong-callee.ths:9:1: example 必须调用 f\n    example g() => 1\n  ^\n  hint: 例子的作用就是固定这个函数的输入输出\n",
+      "stdout": ""
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0428",
+      "name": "err-expr-not-statement.ths",
+      "stderr": "fixtures/err-expr-not-statement.ths:5:1: 这一行算出来的值没人用，只有赋值能单独成行\n  hint: 要保存这个值就用 let 起个名字\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0203",
+      "name": "err-expression-expected.ths",
+      "stderr": "fixtures/err-expression-expected.ths:6: 这里应该是一个表达式，但读到了换行\n  hint: 表达式的位置要写一个值：数字、文本、名字、调用，或者 when / match\n",
+      "stdout": ""
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0423",
+      "name": "err-fn-type-arity.ths",
+      "stderr": "fixtures/err-fn-type-arity.ths:3:1: Fn 类型要写全：Fn<参数类型…> -> 返回类型\n  hint: 至少一个参数类型，并且 -> 后面写上返回类型\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
     },
     {
       "code": 1,
@@ -115,6 +203,30 @@
     {
       "code": 1,
       "command": "check",
+      "diag_code": "T0404",
+      "name": "err-guard-not-bool.ths",
+      "stderr": "fixtures/err-guard-not-bool.ths:5:1: when 的条件必须是 Bool，这里是 Int\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0407",
+      "name": "err-ident-is-function.ths",
+      "stderr": "fixtures/err-ident-is-function.ths:9:1: g 是一个函数（返回 Int），v0 不支持把函数当值用\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0439",
+      "name": "err-if-without-else.ths",
+      "stderr": "fixtures/err-if-without-else.ths:5:1: when 表达式没有 otherwise，可能一个分支都匹配不上\n  hint: 补一条 otherwise → 值；或者改用函数体的 when/otherwise 分支表\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
       "diag_code": "T0202",
       "name": "err-import-name.ths",
       "stderr": "fixtures/err-import-name.ths:1:8: 这里应该是 IDENT，但读到了关键字 import\n  import import-lib (nope)\n         ^\n  hint: 每个结构的位置是固定的；看看上一行是不是少了或者多了东西\n",
@@ -123,10 +235,34 @@
     {
       "code": 1,
       "command": "check",
-      "diag_code": "T0202",
-      "name": "err-indent-mismatch.ths",
-      "stderr": "fixtures/err-indent-mismatch.ths:5:5: 这里应该取消缩进，但读到了缩进\n      otherwise → 1\n      ^\n  hint: 缩进决定块：这一层写完了就该退回上一层，不能比上一层更深\n",
+      "diag_code": "T0440",
+      "name": "err-import-not-found.ths",
+      "stderr": "fixtures/err-import-not-found.ths:3:1: 导入的模块不存在:nope\n  hint: `import build` 读的是同目录的 build.ths\n",
       "stdout": ""
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0102",
+      "name": "err-indent-mismatch.ths",
+      "stderr": "fixtures/err-indent-mismatch.ths:7:4: 缩进对不上\n     otherwise → 3\n     ^\n  hint: 这一行比上一层浅，但又和任何一层都不等宽\n",
+      "stdout": ""
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0106",
+      "name": "err-int-out-of-range.ths",
+      "stderr": "fixtures/err-int-out-of-range.ths:5:15: 整数 99999999999999999999 超出范围（Int 是 64 位有符号整数）\n    otherwise → 99999999999999999999\n                ^\n  hint: thesis 的 Int 范围是 -9223372036854775808 到 9223372036854775807\n",
+      "stdout": ""
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0437",
+      "name": "err-interp-not-text.ths",
+      "stderr": "fixtures/err-interp-not-text.ths:5:1: 插值里这个值是 Int，拼不进文本\n  hint: 插值里只放 Text；数字要先用 let 转成文本，或者整段都写成字符串\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
     },
     {
       "code": 1,
@@ -135,6 +271,86 @@
       "name": "err-let-duplicate.ths",
       "stderr": "fixtures/err-let-duplicate.ths:3:1: 局部名字 n 和同作用域里已有的名字重复\n  hint: 改一个名字:形参、let 和 const 在同一个作用域里共用一张名字表\n",
       "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0421",
+      "name": "err-let-unit.ths",
+      "stderr": "fixtures/err-let-unit.ths:9:1: let x 的初值没有类型（Unit），绑不住\n  hint: 绑一个有值的表达式，比如一个数字、一段文本或者一次调用\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0444",
+      "name": "err-list-arity.ths",
+      "stderr": "fixtures/err-list-arity.ths:3:1: List 需要一个元素类型：List<Int>\n  hint: 写成 List<元素类型>；`List` 只收一个类型参数\n",
+      "stdout": ""
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0436",
+      "name": "err-list-element-mismatch.ths",
+      "stderr": "fixtures/err-list-element-mismatch.ths:5:1: 列表的第 1 个元素是 Int，第 2 个是 Text\n  hint: 列表里所有元素要同一个类型；混合的东西请收进一个带字段的枚举\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0448",
+      "name": "err-loop-cond-not-bool.ths",
+      "stderr": "fixtures/err-loop-cond-not-bool.ths:5:1: while 的条件是 Int，不是 Bool\n  hint: 写成比较，例如 while n > 0；数字不做真值\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0449",
+      "name": "err-loop-range-not-int.ths",
+      "stderr": "fixtures/err-loop-range-not-int.ths:5:1: for 的终点是 Text，不是 Int\n  hint: 两端都写成 Int，例如 for i in 0..n\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0433",
+      "name": "err-match-binder-arity.ths",
+      "stderr": "fixtures/err-match-binder-arity.ths:10:1: S.A 有 1 个字段，这里绑定了 0 个\n  hint: 按变体声明里的字段个数写绑定；不想用的那一位写 _\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0434",
+      "name": "err-match-not-enum.ths",
+      "stderr": "fixtures/err-match-not-enum.ths:8:1: match 的值是 Int，不是枚举\n  hint: match 用来拆开枚举变体；比较标量请用 when x == 1 → …\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0432",
+      "name": "err-match-repeated.ths",
+      "stderr": "fixtures/err-match-repeated.ths:11:1: S.A 在 match 里出现了两次\n  hint: 第二条永远走不到；删掉它，或者把两条的意图合并\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0435",
+      "name": "err-match-variant-mismatch.ths",
+      "stderr": "fixtures/err-match-variant-mismatch.ths:11:1: 分支写的是 T.B，而被匹配的值是 S\n  hint: 分支左边的枚举名要和被匹配的值的类型一致\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0303",
+      "name": "err-missing-clause.ths",
+      "stderr": "fixtures/err-missing-clause.ths:4:1: 函数 f 没有分支\n    intent \"函数没有分支。\"\n  ^\n  hint: 至少要有一个 otherwise\n",
+      "stdout": ""
     },
     {
       "code": 1,
@@ -195,6 +411,46 @@
     {
       "code": 1,
       "command": "check",
+      "diag_code": "T0452",
+      "name": "err-resource-limit.ths",
+      "stderr": "fixtures/err-resource-limit.ths:3:1: 泛型类型的嵌套超过 32 层\n  hint: 把中间类型抽成一个具名的 enum，别让类型写成一座塔\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0401",
+      "name": "err-result-arity.ths",
+      "stderr": "fixtures/err-result-arity.ths:3:1: Result 需要两个类型参数\n",
+      "stdout": ""
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0405",
+      "name": "err-return-type-mismatch.ths",
+      "stderr": "fixtures/err-return-type-mismatch.ths:5:1: f 声明返回 Int，但这里给出 Text\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0446",
+      "name": "err-statement-not-value.ths",
+      "stderr": "fixtures/err-statement-not-value.ths:5:11: 关键字 while 是语句，不能放在这里\n    let x = while true\n            ^\n  hint: 循环不产生值：它只把名字往前推。把循环写在分支之前，让它在 `let` 建立的名字上做功，再在分支里读结果\n",
+      "stdout": ""
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0105",
+      "name": "err-string-newline.ths",
+      "stderr": "fixtures/err-string-newline.ths:5:21: 字符串没有结束\n    otherwise → \"abc\\\n                      ^\n  hint: 缺少收尾的 \"\n",
+      "stdout": ""
+    },
+    {
+      "code": 1,
+      "command": "check",
       "diag_code": "T0101",
       "name": "err-tab-indent.ths",
       "stderr": "fixtures/err-tab-indent.ths:4:1: 不能用制表符缩进\n    intent \"tab。\"\n  ^\n  hint: 把 tab 换成两个空格\n",
@@ -203,9 +459,41 @@
     {
       "code": 1,
       "command": "check",
+      "diag_code": "T0410",
+      "name": "err-unary-not-applicable.ths",
+      "stderr": "fixtures/err-unary-not-applicable.ths:5:1: - 不能用在 Text 上\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0109",
+      "name": "err-unclosed-paren.ths",
+      "stderr": "fixtures/err-unclosed-paren.ths:6:1: 括号没有关上\n  hint: 一行里开了几个括号就要关几个\n",
+      "stdout": ""
+    },
+    {
+      "code": 1,
+      "command": "check",
       "diag_code": "T0107",
       "name": "err-unknown-char.ths",
       "stderr": "fixtures/err-unknown-char.ths:4:13: 看不懂的字符 \"。\"\n    intent \"￥\"。\n              ^\n",
+      "stdout": ""
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0416",
+      "name": "err-unknown-type-name.ths",
+      "stderr": "fixtures/err-unknown-type-name.ths:5:1: 没有定义的类型名 Foo\n",
+      "stdout": ""
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0108",
+      "name": "err-unterminated-interp.ths",
+      "stderr": "fixtures/err-unterminated-interp.ths:5:17: 插值没有结束\n    otherwise → \"a{1\"\n                  ^\n  hint: `{` 开了头就要有一个 `}`\n",
       "stdout": ""
     },
     {
@@ -223,6 +511,38 @@
       "name": "err-unterminated-triple.ths",
       "stderr": "fixtures/err-unterminated-triple.ths:6:1: 三引号字符串没有结束\n  hint: 缺少收尾的 \"\"\"\n",
       "stdout": ""
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0418",
+      "name": "err-variant-needs-args.ths",
+      "stderr": "fixtures/err-variant-needs-args.ths:9:1: Res.Ok 有 1 个字段，得写成调用\n  hint: 写成 Res.Ok(字段…)\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0415",
+      "name": "err-variant-path-expected.ths",
+      "stderr": "fixtures/err-variant-path-expected.ths:10:5: match 分支左边要写成「枚举.变体」，这里是 A\n      A → 1\n      ^\n  hint: 例如 Request.Get(path)\n",
+      "stdout": ""
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0420",
+      "name": "err-variant-takes-no-args.ths",
+      "stderr": "fixtures/err-variant-takes-no-args.ths:9:1: S.A 没有字段，不能加括号\n  hint: 不带字段的变体直接写 S.A\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0406",
+      "name": "err-when-not-bool.ths",
+      "stderr": "fixtures/err-when-not-bool.ths:5:1: when 的条件是 Int，不是 Bool\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
     },
     {
       "code": 1,

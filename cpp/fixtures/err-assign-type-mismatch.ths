@@ -1,0 +1,7 @@
+# error T0426: 赋的值和变量的类型不一致
+
+fn f() -> Int
+  intent "赋的值和变量的类型不一致。"
+  let a = 1
+  a = "s"
+  otherwise → a

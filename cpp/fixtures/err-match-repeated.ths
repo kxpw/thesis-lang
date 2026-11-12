@@ -1,0 +1,12 @@
+# error T0432: match 里同一个变体出现两次
+
+enum S
+  A
+  B
+
+fn f(s: S) -> Int
+  intent "match 里同一个变体出现两次。"
+  otherwise → match s
+    S.A → 1
+    S.A → 2
+    S.B → 3

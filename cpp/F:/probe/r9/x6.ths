@@ -1,0 +1,11 @@
+enum G<T>
+  V(v: T)
+  E
+enum R
+  Mk(v: G<R>)
+  End
+fn f(x: R) -> Int
+  intent "x"
+  otherwise → match x
+    R.Mk(g) → 1
+    R.End → 0

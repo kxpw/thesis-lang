@@ -1,0 +1,9 @@
+# error T0452: 超出编译器的资源上限
+
+fn grow<T>(x: T) -> Int
+  intent "超出编译器的资源上限。"
+  otherwise → grow([x])
+
+fn value() -> Int
+  intent "start growth"
+  otherwise → grow(1)

@@ -1,0 +1,11 @@
+# error T0418: 带字段的变体要写成调用
+
+enum Res
+  Ok(code: Int)
+  Bad
+
+fn f() -> Int
+  intent "带字段的变体要写成调用。"
+  otherwise → match Res.Ok
+    Res.Bad → 1
+    Res.Ok → 2

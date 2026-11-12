@@ -1,0 +1,8 @@
+enum G<T>
+  V(v: T)
+  E
+const C = G.V(G.E)
+fn f() -> Int
+  intent "x"
+  example f() => 1
+  otherwise → 1

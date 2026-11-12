@@ -1,0 +1,11 @@
+enum Pair<A, B>
+  P(a: A, b: B)
+enum G<T>
+  V(v: T)
+  E
+enum R
+  Mk(v: G<Pair<Int, R>>)
+  End
+fn f(x: R) -> Int
+  intent "x"
+  otherwise → 1

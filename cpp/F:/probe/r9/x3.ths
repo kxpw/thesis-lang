@@ -1,0 +1,6 @@
+enum G<T>
+  V(v: T, w: G<T>)
+  E
+fn f(x: G<Int>) -> Int
+  intent "x"
+  otherwise → 1

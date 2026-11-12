@@ -1,0 +1,7 @@
+# error T0440: 导入的模块不存在
+
+import nope
+
+fn f() -> Int
+  intent "导入的模块不存在。"
+  otherwise → 1
