@@ -119,8 +119,12 @@ Ty inferCollectionCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expect
     validateCollectionType(impl, result, e.line, true);
     return result;
   }
-  if (e.argCount() != static_cast<size_t>(builtin->argc))
-    throw impl.err(DiagCode::WrongArgCount, builtin->name + " 参数数量错误", e.line);
+  if (e.argCount() != static_cast<size_t>(builtin->argc)) {
+    ThesisError error = impl.err(DiagCode::WrongArgCount, builtin->name + " 参数数量错误", e.line);
+    if (builtin->name == "map_get" && e.argCount() == 3)
+      error.withHint("新写法：map_get(m, k) 返回 Option<V>，键不存在是 None，用 match 处理");
+    throw error;
+  }
   Ty collection = implInfer(impl, e.argAt(0), scope, context);
   if (collection.kind != Ty::Collection || collection.enumName != builtin->type)
     throw impl.err(DiagCode::ArgTypeMismatch, builtin->name + " 需要 " + builtin->type, e.line);
@@ -129,7 +133,16 @@ Ty inferCollectionCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expect
   Ty key = implInfer(impl, e.argAt(1), scope, keyHint);
   if (keyHint) key = join(impl, *keyHint, key, e);
   if (fields.empty()) fields.push_back(containerType(key)); else fields[0] = containerType(key);
-  if (builtin->kind == 0 && (builtin->action == 'r' || (builtin->action == 'w' && builtin->op == 0))) {
+  if (builtin->action == 'r') {
+    // 去掉哨兵参数之后,值类型只能来自 Map 本身或上下文的 Option<V>。
+    if (fields.size() < 2) {
+      if (expected && expected->kind == Ty::Option && expected->element && !expected->elementUnknown)
+        fields.push_back(containerType(*expected->element));
+      else
+        throw impl.err(DiagCode::UnknownType, "无法推断 Map 的值类型", e.line)
+            .withHint("给 Map 一个完整的类型注解，例如 let m: Map<Int, Text> = map_new()");
+    }
+  } else if (builtin->kind == 0 && builtin->action == 'w' && builtin->op == 0) {
     const Ty *valueHint = fields.size() == 2 ? &fields[1] : nullptr;
     Ty value = implInfer(impl, e.argAt(2), scope, valueHint);
     if (valueHint) value = join(impl, *valueHint, value, e);
@@ -146,7 +159,7 @@ Ty inferCollectionCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expect
   contextualize(impl, e.argAt(1), collection.fields[0]);
   if (e.argCount() == 3) contextualize(impl, e.argAt(2), collection.fields[1]);
   validateCollectionType(impl, collection, e.line, true);
-  if (builtin->action == 'r') return collection.fields[1];
+  if (builtin->action == 'r') return Ty::option(collection.fields[1]);
   if (builtin->action == 'q') return Ty(Ty::Bool);
   return collection;
 }

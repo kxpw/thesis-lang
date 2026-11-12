@@ -1,6 +1,7 @@
 #include "thesis/types_internal.h"
 #include "thesis/collections.h"
 #include "thesis/float.h"
+#include "../../runtime/int_parse.h"
 
 #include <cstdint>
 #include <cstring>
@@ -89,7 +90,7 @@ class Constants {
 
   [[noreturn]] void fail(const Expr &e, const std::string &reason) {
     throw impl_.err(DiagCode::ExampleNotConstant, "example 的期望值不能在编译期求值：" + reason, e.line)
-        .withHint("直接写出有限的期望值；把函数调用、IO、集合读写或迭代计算放到左边");
+        .withHint("直接写出有限的期望值；把函数调用、IO 或集合读写放到左边");
   }
 
   bool constructor(const Expr &e) const {
@@ -109,11 +110,11 @@ class Constants {
     return builtin && (builtin->action == 'n' || builtin->action == 'e') ? builtin : nullptr;
   }
 
-  bool floatConversion(const Expr &e) const {
+  bool conversion(const Expr &e) const {
     if (e.kind != ExprKind::Call || e.callee().kind != ExprKind::Ident || e.argCount() != 1) return false;
     const auto &name = e.callee().text;
     return name == "float_from_int" || name == "int_from_float" ||
-        name == "text_from_float" || name == "text_to_float";
+        name == "text_from_float" || name == "text_to_float" || name == "text_to_int";
   }
 
   void form(const Expr &e, size_t depth) {
@@ -138,7 +139,7 @@ class Constants {
              impl_.variants.contains(e.childAt(0).text, e.text))) return;
         fail(e, "这个字段路径不是枚举常量");
       case ExprKind::Call:
-        if (!constructor(e) && !collection(e) && !floatConversion(e))
+        if (!constructor(e) && !collection(e) && !conversion(e))
           fail(e, "不执行函数调用 " + (e.callee().sourceText.empty() ? e.callee().text : e.callee().sourceText));
         for (size_t i = 0; i < e.argCount(); ++i) form(e.argAt(i), depth + 1);
         return;
@@ -187,7 +188,7 @@ class Constants {
         for (const auto &child : e.children) out.parts.push_back(evaluate(child, depth + 1));
         return out;
       case ExprKind::Call: {
-        if (floatConversion(e)) {
+        if (conversion(e)) {
           const Value input = evaluate(e.argAt(0), depth + 1);
           const auto &name = e.callee().text;
           if (name == "float_from_int") { out.floating = static_cast<double>(signedNumber(input.number)); return out; }
@@ -198,6 +199,11 @@ class Constants {
             out.present = std::isfinite(input.floating) && input.floating >= -9223372036854775808.0 &&
                 input.floating < 9223372036854775808.0;
             if (out.present) payload.number = static_cast<uint64_t>(static_cast<int64_t>(input.floating));
+          } else if (name == "text_to_int") {
+            payload.type = Ty(Ty::Int);
+            int64_t parsed = 0;
+            out.present = thesis_runtime::parseInt(input.text.data(), input.text.data() + input.text.size(), parsed);
+            if (out.present) payload.number = static_cast<uint64_t>(parsed);
           } else {
             payload.type = Ty(Ty::Float);
             out.present = parseFloatText(input.text, payload.floating);

@@ -1,4 +1,0 @@
-fn invalid() -> Bool
-  intent "迭代器不属于结构相等支持的类型。"
-  let a = iter([1])
-  otherwise → a == a

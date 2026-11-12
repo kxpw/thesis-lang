@@ -1,0 +1,3 @@
+fn bad(word: Text) -> Int
+  intent "旧的两参数写法已删除。"
+  otherwise → text_to_int(word, 0)

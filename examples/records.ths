@@ -50,7 +50,9 @@ fn temporary_tags() -> Text
   intent "临时记录的列表字段拥有独立引用。"
   example temporary_tags() => "3"
   let tags = make_buyer(3).tags
-  otherwise → list_get(tags, 0, "missing")
+  otherwise → match list_get(tags, 0)
+    Option.Some(value) → value
+    Option.None → "missing"
 
 fn temporary_callback() -> Int
   intent "临时记录的闭包字段保留捕获的文本。"
@@ -61,13 +63,18 @@ fn temporary_callback() -> Int
 fn list_record_name() -> Text
   intent "从列表取出的记录可以继续读取字段。"
   example list_record_name() => "8"
-  otherwise → list_get([make_buyer(8)], 0, make_buyer(-1)).name
+  let buyer = match list_get([make_buyer(8)], 0)
+    Option.Some(value) → value
+    Option.None → make_buyer(-1)
+  otherwise → buyer.name
 
 fn map_record_name() -> Text
   intent "删除映射中的原记录不使已取出的字段悬垂。"
   example map_record_name() => "7"
   let records = map_new("key", make_buyer(7))
-  let selected = map_get(records, "key", make_buyer(-1))
+  let selected = match map_get(records, "key")
+    Option.Some(value) → value
+    Option.None → make_buyer(-1)
   records = map_remove(records, "key")
   otherwise → selected.name
 

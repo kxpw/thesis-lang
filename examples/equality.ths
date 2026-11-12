@@ -47,7 +47,7 @@ fn equality_context() -> Bool
   otherwise → ([None] != [Some("hello")] and [] != [1]
     and [[], [1]] != [[1], []]
     and [Ok([])] == [r] and Ok(3) != Err(EqError.Missing)
-    and list_get([None], 0, None) != Some("hello")
+    and list_get([None], 0) != Some(Some("hello"))
     and appended != [Some("hello")])
 
 fn scalar_and_nested_symmetry(a: List<Option<Text>>, b: List<Option<Text>>) -> Bool
@@ -73,8 +73,8 @@ fn nested_maps() -> Bool
   b = map_put(b, "removed", [9])
   b = map_remove(b, "removed")
   otherwise → (equal and different and a == b
-    and map_get(a, "first", []) == [1, 2]
-    and map_get(a, "missing", []) != [1])
+    and map_get(a, "first") == Some([1, 2])
+    and map_get(a, "missing") == None)
 
 fn composite_keys() -> Bool
   intent "Map 用结构相等查找复合键，读写时补全 Result 和空列表上下文。"
@@ -84,11 +84,11 @@ fn composite_keys() -> Bool
   a = map_put(a, [None, Some("x")], Ok([1, 2]))
   b = map_put(b, [None, Some("x")], Ok([1, 2]))
   let found = map_has(a, [None, Some("x")])
-  let payload = map_get(a, [None, Some("x")], Err(EqError.Missing))
+  let payload = map_get(a, [None, Some("x")])
   let equal = a == b
   a = map_remove(a, [None, Some("x")])
-  otherwise → (found and equal and payload == Ok([1, 2])
-    and len(a) == 0 and map_get(a, [], Ok([])) == Ok([]))
+  otherwise → (found and equal and payload == Some(Ok([1, 2]))
+    and len(a) == 0 and map_get(a, []) == None)
 
 fn composite_sets() -> Bool
   intent "Set 对复合元素去重，顺序与不同缓冲区地址不影响相等。"
@@ -119,20 +119,27 @@ fn maps_keep_closure_values() -> Int
   example maps_keep_closure_values() => 7
   let m = map_new("f", |x: Int| → x + 2)
   m = map_put(m, "f", |x: Int| → x + 3)
-  let f = map_get(m, "f", |x: Int| → x)
+  let f = match map_get(m, "f")
+    Option.Some(value) → value
+    Option.None → |x: Int| → x
   otherwise → f(4)
 
 fn composite_set_snapshot() -> Bool
-  intent "复合 Set 的迭代器保留创建时的快照，后续增删不改变快照。"
+  intent "复合 Set 的遍历保留进入时的快照，循环里的增删不改变快照。"
   example composite_set_snapshot() => true
   let values = set_new([1])
   values = set_add(values, [2])
-  let snapshot = iter(values)
-  values = set_add(values, [3])
-  values = set_remove(values, [1])
-  let items = collect(snapshot)
-  let first = list_get(items, 0, [])
-  let second = list_get(items, 1, [])
+  let items: List<List<Int>> = []
+  for item in values
+    items = list_append(items, item)
+    values = set_add(values, [3])
+    values = set_remove(values, [1])
+  let first = match list_get(items, 0)
+    Option.Some(value) → value
+    Option.None → []
+  let second = match list_get(items, 1)
+    Option.Some(value) → value
+    Option.None → []
   otherwise → (len(items) == 2 and first != second
     and (first == [1] or first == [2]) and (second == [1] or second == [2])
     and not set_has(values, [1]) and set_has(values, [3]))
@@ -150,25 +157,45 @@ fn enum_collection_keys() -> Bool
   let s = set_new([Shape.Circle(1)])
   s = set_add(s, [Shape.Rect(2, 3)])
   let mixed = [Shape.Circle(1), Shape.Rect(2, 3)]
-  otherwise → (map_get(m, Shape.Rect(2, 3), "missing") == "rectangle"
+  let counted = 0
+  for item in s
+    counted = counted + 1
+  otherwise → (map_get(m, Shape.Rect(2, 3)) == Some("rectangle")
     and map_has(m, Shape.Circle(1)) and len(m) == 2
     and set_has(s, [Shape.Rect(2, 3)]) and len(s) == 2
     and mixed == [Shape.Circle(1), Shape.Rect(2, 3)]
-    and len(collect(iter(s))) == 2)
+    and counted == 2)
 
-fn equality_mark_int(counter: Iterator<Int>, digit: Int) -> Int
-  intent "Observe one fallback evaluation in strict left-to-right order."
-  otherwise → match next(counter)
-    Option.Some(expected) → when expected == digit → digit otherwise → digit / 0
-    Option.None → digit / 0
+fn mark_int(found: Option<Int>, digit: Int) -> Int
+  intent "Select one arm: Some keeps the stored value, None uses the caller's digit."
+  example mark_int(Some(10), 2) => 10
+  example mark_int(None, 2) => 2
+  otherwise → match found
+    Option.Some(value) → value
+    Option.None → digit
 
-fn equality_mark_text(counter: Iterator<Int>, digit: Int) -> Text
-  intent "Observe a Text fallback evaluation without mutating a borrowed collection."
-  otherwise → text_from_int(equality_mark_int(counter, digit))
+fn mark_text(found: Option<Text>, digit: Int) -> Text
+  intent "Text payloads select the same way as scalar ones."
+  example mark_text(Some("ten"), 6) => "ten"
+  example mark_text(None, 6) => "6"
+  otherwise → match found
+    Option.Some(value) → value
+    Option.None → text_from_int(digit)
 
-fn equality_mark_list(counter: Iterator<Int>, digit: Int) -> List<Int>
-  intent "Observe a boxed fallback evaluation without shared-mutable collection state."
-  otherwise → [equality_mark_int(counter, digit)]
+fn mark_list(found: Option<List<Int>>, digit: Int) -> List<Int>
+  intent "Boxed payloads select the same way; the unselected arm never builds a list."
+  example mark_list(Some([10]), 4) => [10]
+  example mark_list(None, 4) => [4]
+  otherwise → match found
+    Option.Some(value) → value
+    Option.None → [digit]
+
+fn selected_arm_only(m: Map<Text, Int>, key: Text) -> Int
+  intent "The unselected arm divides by zero; evaluating it would abort the test."
+  example selected_arm_only(map_new("key", 10), "key") => 10
+  otherwise → match map_get(m, key)
+    Option.Some(value) → value
+    Option.None → 10 / 0
 
 fn empty_samples_once() -> Bool
   intent "No-argument empty constructors use explicit types and do not insert samples."
@@ -180,20 +207,16 @@ fn empty_samples_once() -> Bool
   otherwise → (len(scalar_map) == 0 and len(scalar_set) == 0
     and len(boxed_map) == 0 and len(boxed_set) == 0)
 
-fn fallback_samples_once() -> Bool
-  intent "Scalar numeric, scalar Text and boxed fallbacks evaluate once on hit and miss."
-  example fallback_samples_once() => true
-  let counter = iter([1, 2, 3, 4, 5, 6])
+fn branch_selection() -> Bool
+  intent "map_get hits take the Some arm and misses take the None arm, for scalar, Text and boxed values."
+  example branch_selection() => true
   let scalar_map = map_new("key", 10)
-  let scalar_hit = map_get(scalar_map, "key", equality_mark_int(counter, 1))
-  let scalar_miss = map_get(scalar_map, "missing", equality_mark_int(counter, 2))
   let boxed_map = map_new("key", [10])
-  let boxed_hit = map_get(boxed_map, "key", equality_mark_list(counter, 3))
-  let boxed_miss = map_get(boxed_map, "missing", equality_mark_list(counter, 4))
   let text_map = map_new("key", "ten")
-  let text_hit = map_get(text_map, "key", equality_mark_text(counter, 5))
-  let text_miss = map_get(text_map, "missing", equality_mark_text(counter, 6))
-  otherwise → (len(collect(counter)) == 0
-    and scalar_hit == 10 and scalar_miss == 2
-    and boxed_hit == [10] and boxed_miss == [4]
-    and text_hit == "ten" and text_miss == "6")
+  otherwise → (mark_int(map_get(scalar_map, "key"), 1) == 10
+    and mark_int(map_get(scalar_map, "missing"), 2) == 2
+    and mark_list(map_get(boxed_map, "key"), 3) == [10]
+    and mark_list(map_get(boxed_map, "missing"), 4) == [4]
+    and mark_text(map_get(text_map, "key"), 5) == "ten"
+    and mark_text(map_get(text_map, "missing"), 6) == "6"
+    and selected_arm_only(scalar_map, "key") == 10)

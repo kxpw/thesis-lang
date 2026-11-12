@@ -39,13 +39,14 @@ are checked when the body is instantiated, as in the generic core.
 
 Dependent trait calls must be justified by the generic declaration, including
 calls in closures, loop and match scopes, defaults, and intermediate generic
-return values. Every dependent alternative in a conditional, list, appended
-value or fallback must carry the declared bound, regardless of branch order.
+return values. Every dependent alternative in a conditional, match arm, list or
+appended value must carry the declared bound, regardless of branch order.
 Constrained generic enum construction and nested type annotations must also
 justify their dependent type arguments. A concrete implementation at one call
-site does not supply an undeclared bound. Self substitution also supports Iterator<Self>; the concrete
-substitution still passes the normal payload and ABI checks. Implementation
-examples use the same Iterator output restriction as ordinary functions.
+site does not supply an undeclared bound. Self substitution also supports
+List<Self> and Option<Self>; the concrete substitution still passes the normal
+payload and ABI checks. Implementation examples follow the same output rules as
+ordinary functions.
 
 ## Concrete implementations
 
@@ -107,14 +108,12 @@ build/bin/thesis.exe test ../examples/traits.ths
 ctest --test-dir build --output-on-failure
 ```
 
-Constrained generic functions also work inside typed iterator callbacks, for
-example `map(iter([41]), |x: Int| → measured(x))`. Concrete generic enum
-implementations retain their nominal identity and exact nested Option/List
-storage through these pipelines. Callbacks run eagerly; returned snapshots
-retain values rather than a producer stack environment. Module aliases,
-private helpers and default arguments use the same generic/trait checks.
-See [iterators](iterators.md), `examples/phase3.ths` and the `phase3` CTest
-target for the integrated contract.
+Constrained generic functions also work inside typed closures, for example
+`let f = |x: Int| → measured(x)`. Concrete generic enum implementations retain
+their nominal identity and exact nested Option/List storage through these
+callbacks. Module aliases, private helpers and default arguments use the same
+generic/trait checks. See `examples/phase3.ths` and the `phase3` CTest target
+for the integrated contract.
 
 See `cpp/tests/generics.cpp`, `cpp/tests/modules.cpp`, and
 `examples/traits.ths` for executable positive and negative cases.

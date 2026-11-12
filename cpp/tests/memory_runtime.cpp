@@ -94,18 +94,6 @@ void testMemoryRuntime(const char *executable) {
     thesis_release(child);
   }
   {
-    void *list = thesis_list_alloc(LIST_INT, 2, sizeof(int64_t));
-    data<int64_t>(list)[0] = 1; data<int64_t>(list)[1] = 2;
-    static_cast<ThesisListPayload *>(list)->count = 2;
-    void *state = thesis_alloc(THESIS_HEAP_ITERATOR, sizeof(ThesisIteratorPayload));
-    *static_cast<ThesisIteratorPayload *>(state) = {list, 0};
-    void *alias = thesis_retain(state);
-    static_cast<ThesisIteratorPayload *>(state)->cursor = 1;
-    thesis_release(state);
-    assert(static_cast<ThesisIteratorPayload *>(alias)->cursor == 1 && header(alias).refs == 1);
-    thesis_release(alias);  // releases the snapshot too
-  }
-  {
     auto *p = static_cast<Variable *>(thesis_alloc(VARIABLE, 40));
     p->bytes = 40;
     assert(thesis_live_bytes() == bytes + 48);

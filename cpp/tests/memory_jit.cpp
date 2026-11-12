@@ -225,13 +225,18 @@ const char *integerSource = R"ths(fn integer_values(n: Int) -> List<Int>
   let apply = |value: Int| → value + bias
   otherwise → [apply(0), apply(1)]
 )ths";
-const char *textSource = R"ths(fn text_values(word: Text) -> List<Option<Text>>
+const char *textSource = R"ths(fn pick(words: List<Text>, index: Int, word: Text) -> Text
+  intent "Read a captured word; a missing index uses the caller's word."
+  otherwise → match list_get(words, index)
+    Option.Some(value) → value
+    Option.None → word
+fn text_values(word: Text) -> List<Option<Text>>
   intent "A second Session reuses dynamic IDs with reference-bearing layouts."
   example text_values("x") => [Some("x!"), None]
   example text_values("你好") => [Some("你好!"), None]
   let words = [word, word + "!"]
   let saved: Option<List<Text>> = Some(words)
-  let choose = |index: Int| → list_get(words, index, word)
+  let choose = |index: Int| → pick(words, index, word)
   otherwise → [Some(choose(1)), None]
 )ths";
 

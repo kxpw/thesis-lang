@@ -3,9 +3,14 @@
 #endif
 #include <cassert>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <utility>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 #include "../runtime/collections.h"
 #include "../runtime/memory.h"
@@ -13,7 +18,6 @@
 #include "runtime_test_types.h"
 
 using runtime_test::Owner;
-extern "C" int64_t thesis_scalar_collection_size(void *handle) noexcept;
 
 void test_value_collections_runtime();
 void test_collection_cow_contract();
@@ -118,43 +122,6 @@ void valueSemantics() {
   }
 }
 
-void legacyCollections() {
-  {
-    const auto before = thesis_live_objects();
-    {
-    Owner map(thesis_collection_new(0, 2, 2));
-    Text key("key"), oldText("old"), newText("new"), missing("missing"), fallback("fallback");
-    thesis_collection_write(map, 0, 0, key.get(), 0, oldText.get());
-    thesis_collection_write(map, 0, 0, key.get(), 0, newText.get());
-    assert(thesis_scalar_collection_size(map) == 1);
-    assert(thesis_collection_query(map, 0, 0, key.get(), 0, nullptr));
-    Owner readNew(thesis_collection_read_text(map, 0, 0, key.get(), fallback.get()));
-    assert(std::strcmp(thesis_text_data(readNew), "new") == 0);
-    Owner readFallback(thesis_collection_read_text(map, 0, 0, missing.get(), fallback.get()));
-    assert(std::strcmp(thesis_text_data(readFallback), "fallback") == 0);
-    thesis_collection_write(map, 2, 0, key.get(), 0, nullptr);
-    assert(!thesis_collection_query(map, 0, 0, key.get(), 0, nullptr));
-    thesis_release(map.take());
-    }
-    thesis_drain();
-    assert(thesis_live_objects() == before);
-  }
-  {
-    const auto before = thesis_live_objects();
-    {
-    Owner set(thesis_collection_new(1, 2, 2));
-    Text a("a"), b("b"), ignored("ignored");
-    thesis_collection_write(set, 0, 0, a.get(), 0, ignored.get());
-    thesis_collection_write(set, 0, 0, a.get(), 0, ignored.get());
-    thesis_collection_write(set, 0, 0, b.get(), 0, ignored.get());
-    assert(thesis_scalar_collection_size(set) == 2);
-    thesis_release(set.take());
-    }
-    thesis_drain();
-    assert(thesis_live_objects() == before);
-  }
-}
-
 void textOperations() {
   Text joined(thesis_concat(Text("ab"), Text("cd")));
   assert(std::strcmp(joined.data(), "abcd") == 0 && thesis_text_byte_length(joined) == 4);
@@ -178,10 +145,29 @@ void textOperations() {
   assert(thesis_text_contains(Text("hello world"), Text("world")));
   assert(!thesis_text_contains(Text("hello"), Text("xyz")));
   assert(thesis_text_contains(Text("hello"), Text("")));
-  for (int64_t value : {-9223372036854775807LL, 0LL, 42LL})
-    assert(thesis_text_int(Text(thesis_text_from_int(value)), -9) == value);
+  for (int64_t value : {-9223372036854775807LL, 0LL, 42LL}) {
+    int64_t parsed = 0;
+    assert(thesis_text_parse_int(Text(thesis_text_from_int(value)), &parsed) == 1 && parsed == value);
+  }
+  int64_t parsed = -1;
   for (const char *invalid : {"12 ", " 12", "0x10", "", "+", "-", "9223372036854775808"})
-    assert(thesis_text_int(Text(invalid), -1) == -1);
+    assert(thesis_text_parse_int(Text(invalid), &parsed) == 0 && parsed == -1);
+  assert(thesis_text_parse_int(Text("-9223372036854775808"), &parsed) == 1 && parsed == INT64_MIN);
+  assert(thesis_text_parse_int(Text("+7"), &parsed) == 1 && parsed == 7);
+  assert(thesis_text_parse_int(Text("1"), nullptr) == 0);
+  // env_get: missing is null; present (even empty) is an owned Text.
+  assert(thesis_env_get(Text("THESIS_MISSING_STAGE2_VARIABLE")) == nullptr);
+#ifdef _WIN32
+  SetEnvironmentVariableA("THESIS_ENV_STAGE2_TEST", "value");
+  SetEnvironmentVariableA("THESIS_ENV_STAGE2_EMPTY", "");
+#else
+  setenv("THESIS_ENV_STAGE2_TEST", "value", 1);
+  setenv("THESIS_ENV_STAGE2_EMPTY", "", 1);
+#endif
+  Text env(thesis_env_get(Text("THESIS_ENV_STAGE2_TEST")));
+  assert(std::strcmp(env.data(), "value") == 0);
+  Text emptyEnv(thesis_env_get(Text("THESIS_ENV_STAGE2_EMPTY")));
+  assert(thesis_text_byte_length(emptyEnv) == 0);
   Text binary(std::string("a\0b", 3));
   assert(thesis_text_byte_length(binary) == 3 && thesis_text_len(binary) == 1);
   assert(thesis_text_equal(binary, Text("a")));
@@ -204,7 +190,6 @@ int main(int argc, char **argv) {
   test_float_runtime();
   runtime_test::testMemoryRuntime(argv[0]);
   valueSemantics();
-  legacyCollections();
   textOperations();
   for (const char *mode : {"invalid-allocation"}) {
     std::string command = std::string("\"") + argv[0] + "\" " + mode;

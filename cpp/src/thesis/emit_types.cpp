@@ -91,7 +91,7 @@ Ty Emitter::resolveTypeRef(const TypeRef &t) {
   if (t.name == "Result" && t.args.size() >= 2)
     return Ty::result(resolveTypeRef(t.args[0]), resolveTypeRef(t.args[1]));
   if (t.name == "List" && !t.args.empty()) return Ty::list(resolveTypeRef(t.args[0]));
-  const char *collectionNames[] = {"Iterator", "Map", "Set"};
+  const char *collectionNames[] = {"Map", "Set"};
   for (const char *name : collectionNames) {
     if (t.name == name) {
       std::vector<Ty> args;

@@ -33,8 +33,7 @@ bool builtin(const std::string &name) {
   static const std::set<std::string> names = {"println", "Ok", "Err", "Some", "None", "none", "len",
       "list_get", "list_append", "list_set", "path_join", "path_name", "env_get",
       "text_len", "text_slice", "text_contains", "text_from_int", "text_to_int",
-      "float_from_int", "int_from_float", "text_from_float", "text_to_float",
-      "iter", "next", "map", "filter", "fold", "collect", "_iterator_next", "_iterator_collect"};
+      "float_from_int", "int_from_float", "text_from_float", "text_to_float"};
   return names.count(name) || collectionBuiltin(name);
 }
 
@@ -72,13 +71,16 @@ struct Resolver {
     if (removedCollectionType(t.name) && !names.count(t.name))
       throw error(DiagCode::UnknownType, "集合类型已删除：" + t.name, t.line, file)
           .withHint("1.8只留下List、Map、Set");
+    if (t.name == "Iterator" && !names.count(t.name))
+      throw error(DiagCode::UnknownType, "Iterator 已删除", t.line, file)
+          .withHint("1.9 删除了迭代器和组合子；遍历用 for");
     static const std::set<std::string> builtins = {"Unit", "Int", "Float", "Bool", "Text",
-        "Path", "Result", "Option", "List", "Iterator", "Fn"};
-    if ((t.name == "List" || t.name == "Option" || t.name == "Iterator") && t.args.size() != 1)
+        "Path", "Result", "Option", "List", "Fn"};
+    if ((t.name == "List" || t.name == "Option") && t.args.size() != 1)
       throw error(DiagCode::ArgTypeMismatch, t.name + " 需要一个类型参数", t.line, file);
     if (t.name == "Result" && t.args.size() != 2) throw error(DiagCode::ResultArity, "Result 需要两个类型参数", t.line, file);
     if (t.name == "Fn" && t.ret.size() != 1) throw error(DiagCode::FnTypeArity, "Fn 需要返回类型", t.line, file);
-    if (builtins.count(t.name) && t.name != "List" && t.name != "Option" && t.name != "Iterator" &&
+    if (builtins.count(t.name) && t.name != "List" && t.name != "Option" &&
         t.name != "Result" && t.name != "Fn" && !t.args.empty())
       throw error(DiagCode::ArgTypeMismatch, "primitive type has type arguments", t.line, file);
     if (names.count(t.name) || (!builtins.count(t.name) && !Ty::isCollectionName(t.name))) {
@@ -128,12 +130,8 @@ struct Resolver {
         !locals.count(e.text) && !names.count(e.text)) return;
     if (e.kind == ExprKind::Ident || e.kind == ExprKind::Assign) {
       const bool globalConstant = expected && names.count(e.text) && names.at(e.text).kind == Decl::Const;
-      if (callee && !locals.count(e.text) && !names.count(e.text) &&
-          (e.text == "next" || e.text == "collect" || e.text == "map" || e.text == "filter" || e.text == "fold")) {
-        e.sourceText = e.text;
-        e.text = "$iterator$" + e.text;
-      } else if ((globalConstant || !locals.count(e.text)) &&
-                 !(callee && builtin(e.text) && !names.count(e.text))) {
+      if ((globalConstant || !locals.count(e.text)) &&
+          !(callee && builtin(e.text) && !names.count(e.text))) {
         Symbol s = lookup(e.text, e.line, callee ? DiagCode::UnknownFunction : DiagCode::UnknownName);
         e.sourceText = e.text;
         e.text = s.name;

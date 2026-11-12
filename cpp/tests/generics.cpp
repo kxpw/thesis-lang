@@ -116,8 +116,12 @@ fn value() -> Text
   intent "keep nested types"
   example value() => 7
   let xs = identity([Some([7])])
-  otherwise → match list_get(xs, 0, Some([0]))
-    Option.Some(items) → list_get(items, 0, 0)
+  otherwise → match list_get(xs, 0)
+    Option.Some(items) → match items
+      Option.Some(values) → match list_get(values, 0)
+        Option.Some(value) → value
+        Option.None → 0
+      Option.None → 0
     Option.None → 0
 )THS", "value() => 7");
   test("recursive specialization", R"THS(fn repeat<T>(x: T, n: Int) -> T
@@ -268,7 +272,7 @@ fn value() -> Text
 )THS", "empty");
   test("unused type constructor arity", R"THS(fn unused<T>(x: List<T, T>) -> T
   intent "reject invalid unused signatures"
-  otherwise → list_get(x, 0, x)
+  otherwise → list_get(x, 0)
 )THS", "类型参数", false);
   { std::ofstream out(dir / "kinds.ths"); out << "pub enum Kind\n  First\n  Second\n"; }
   test("explicit imported type arguments", R"THS(import helpers as h

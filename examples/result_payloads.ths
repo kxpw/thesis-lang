@@ -51,10 +51,12 @@ fn first_session(user: Text) -> Result<Text, QueryError>
     Result.Ok(names) → greeting_of(names)
 
 fn greeting_of(names: List<Text>) -> Result<Text, QueryError>
-  intent "取列表的第一条；空列表是失败。"
+  intent "取列表的第一条；空列表是 None，归到失败那一支。"
   example greeting_of(["a"]) => Ok("a")
-  when len(names) == 0 → Err(QueryError.Empty)
-  otherwise → Ok(list_get(names, 0, ""))
+  example greeting_of([]) => Err(QueryError.Empty)
+  otherwise → match list_get(names, 0)
+    Option.Some(name) → Ok(name)
+    Option.None → Err(QueryError.Empty)
 
 fn first_or(user: Text, fallback: Text) -> Text
   intent "失败时用调用方给的文本兜底。"

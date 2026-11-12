@@ -1181,13 +1181,13 @@ void heterogeneous_list_is_rejected() {
 
 void collection_builtins_check_types_and_arity() {
   g_case = "types: collection_builtins_check_types_and_arity";
-  Program valid = p("fn f(m: Map<Text, Int>) -> Int\n  intent \"x\"\n  otherwise → map_get(m, \"key\", 0)\n");
+  Program valid = p("fn f(m: Map<Text, Int>) -> Int\n  intent \"x\"\n  otherwise → match map_get(m, \"key\")\n    Option.Some(value) → value\n    Option.None → 0\n");
   inferTypes(valid);
   REQUIRE_EQ(valid.decls[0].fn.clauses[0].body.ty.kind, Ty::Int);
   const std::vector<std::string> invalid = {
       "fn f() -> Unit\n  intent \"x\"\n  otherwise → map_put(map_new(1, 2), \"bad\", 3)\n",
-      "fn f() -> Int\n  intent \"x\"\n  otherwise → map_get(map_new(1, 2), 1)\n",
-      "fn f() -> Int\n  intent \"x\"\n  otherwise → list_get([1], false, 0)\n",
+      "fn f() -> Int\n  intent \"x\"\n  otherwise → map_get(map_new(1, 2), \"bad\")\n",
+      "fn f() -> Int\n  intent \"x\"\n  otherwise → list_get([1], false)\n",
       "fn f(m: Map<Int>) -> Int\n  intent \"x\"\n  otherwise → 0\n",
       "fn f() -> Int\n  intent \"x\"\n  let s = set_new([|x: Int| → x])\n  otherwise → len(s)\n",
       "fn f() -> List<Unit>\n  intent \"x\"\n  otherwise → list_append([], println())\n"
@@ -1336,10 +1336,16 @@ fn nested(order: Order) -> Text
   otherwise → order.buyer.name
 fn list_name(users: List<User>) -> Text
   intent "List reads preserve the named record type."
-  otherwise → list_get(users, 0, User.User("fallback")).name
+  let selected = match list_get(users, 0)
+    Option.Some(value) → value
+    Option.None → User.User("fallback")
+  otherwise → selected.name
 fn map_name(users: Map<Text, User>) -> Text
   intent "Map reads preserve the named record type."
-  otherwise → map_get(users, "me", User.User("fallback")).name
+  let selected = match map_get(users, "me")
+    Option.Some(value) → value
+    Option.None → User.User("fallback")
+  otherwise → selected.name
 fn result_name(value: Result<User, LookupError>) -> Text
   intent "Result success payloads preserve the named record type."
   otherwise → match value
@@ -1709,8 +1715,8 @@ void float_collection_keys_reject_hidden_recursive_components() {
   }
 }
 
-void float_generics_iterators_and_recursive_fields_keep_their_types() {
-  g_case = "float: generics_iterators_and_recursive_fields_keep_their_types";
+void float_generics_loops_and_recursive_fields_keep_their_types() {
+  g_case = "float: generics_loops_and_recursive_fields_keep_their_types";
   auto program = p(R"ths(enum Tree
   Number(value: Float)
   Pair(left: Tree, right: Tree)
@@ -1726,11 +1732,16 @@ fn values() -> Result<List<Option<Float>>, Failure>
   otherwise → Ok([Some(identity(1.5)), None])
 fn mapping(m: Map<Text, Float>) -> Float
   intent "Map values permit Float."
-  otherwise → map_get(m, "v", 0.0)
+  otherwise → match map_get(m, "v")
+    Option.Some(value) → value
+    Option.None → 0.0
 fn sum() -> Float
-  intent "Iterator and closure types permit scalar Float."
+  intent "Loop accumulators permit scalar Float."
   example sum() => 3.0
-  otherwise → fold(iter([1.0, 2.0]), 0.0, |acc: Float, item: Float| → acc + item)
+  let acc = 0.0
+  for item in [1.0, 2.0]
+    acc = acc + item
+  otherwise → acc
 )ths");
   const auto typed = inferTypes(program, true);
   REQUIRE(typed.recursiveEnums.count("Tree"));
@@ -1778,13 +1789,15 @@ void collection_empty_constructors_resolve_explicit_and_update_contexts() {
   inferTypes(program, true);
 }
 
-void collection_contexts_merge_branches_nested_literals_and_fallbacks() {
-  g_case = "collections: contexts_merge_branches_nested_literals_and_fallbacks";
+void collection_contexts_merge_branches_nested_literals_and_misses() {
+  g_case = "collections: contexts_merge_branches_nested_literals_and_misses";
   auto program = p(R"ths(fn value(flag: Bool) -> Int
   intent "Empty Map/Set arguments merge before concrete type checking."
   let mapping = when flag → map_remove(map_new(), "k") otherwise → map_new("v", 1)
   let nested = [map_new(), map_new("v", 1)]
-  let selected = map_get(map_new(), "missing", 7)
+  let selected = match map_get(map_new("v", 1), "missing")
+    Option.Some(value) → value
+    Option.None → 7
   let present = set_has(set_new(), 2)
   otherwise → len(mapping) + len(nested) + selected
 fn equality() -> Bool
@@ -1890,7 +1903,7 @@ void collection_unknown_arguments_and_deleted_builtins_fail_explicitly() {
   });
   REQUIRE(comparison.threw);
   REQUIRE_EQ(comparison.code, DiagCode::UnknownType);
-  for (const auto &type : {"Stack", "Queue", "Deque", "LinkedList", "Tree", "Graph"}) {
+  for (const auto &type : {"Stack", "Queue", "Deque", "LinkedList", "Tree", "Graph", "Iterator"}) {
     REQUIRE(!Ty::isCollectionName(type));
     const auto error = captureError([&] {
       auto program = p("fn value(x: " + std::string(type) + "<Int>) -> Int\n  intent \"Only the remaining collection types are standard.\"\n  otherwise → 0\n");
@@ -1899,7 +1912,8 @@ void collection_unknown_arguments_and_deleted_builtins_fail_explicitly() {
     REQUIRE(error.threw);
     REQUIRE_EQ(error.code, DiagCode::UnknownType);
   }
-  for (const auto &name : {"stack_new", "queue_new", "deque_new", "linked_list_new", "tree_new", "graph_new"}) {
+  for (const auto &name : {"stack_new", "queue_new", "deque_new", "linked_list_new", "tree_new", "graph_new",
+                           "iter", "next", "map", "filter", "fold", "collect"}) {
     const auto error = captureError([&] {
       auto program = p("fn value() -> Int\n  intent \"Removed standard constructors have no compatibility implementation.\"\n  otherwise → " + std::string(name) + "(1)\n");
       inferTypes(program);
@@ -1915,7 +1929,9 @@ void collection_closure_values_and_borrowed_assignability_remain_distinct() {
   intent "Map values may be closures and a closure can compute a new captured Map value."
   let mapping = map_new("f", |argument: Int| → argument)
   mapping = map_put(mapping, "f", |argument: Int| → argument + 1)
-  let callback = map_get(mapping, "f", |argument: Int| → argument)
+  let callback = match map_get(mapping, "f")
+    Option.Some(value) → value
+    Option.None → |argument: Int| → argument
   otherwise → callback(2)
 fn captured() -> Map<Text, Int>
   intent "Captures retain their semantic snapshot while pure updates compute new values."
@@ -2418,7 +2434,7 @@ void text_builtins_check_argument_count() {
       {"  otherwise → text_len(\"a\", \"b\")\n", DiagCode::WrongArgCount},
       {"  otherwise → text_slice(\"a\", 0)\n", DiagCode::WrongArgCount},
       {"  otherwise → text_from_int()\n", DiagCode::WrongArgCount},
-      {"  otherwise → text_to_int(\"1\")\n", DiagCode::WrongArgCount},
+      {"  otherwise → text_to_int(\"1\", 0)\n", DiagCode::WrongArgCount},
   };
   for (const auto &c : cases) {
     Caught caught = captureError([&] {
@@ -2439,8 +2455,8 @@ void text_builtins_reject_wrong_argument_types() {
       "  otherwise → text_slice(\"a\", \"b\", 1)\n",
       "  otherwise → text_contains(\"a\", 1)\n",
       "  otherwise → text_from_int(\"a\")\n",
-      "  otherwise → text_to_int(1, 0)\n",
-      "  otherwise → text_to_int(\"a\", \"b\")\n",
+      "  otherwise → text_to_int(1)\n",
+      "  otherwise → text_to_int(true)\n",
   };
   for (const char *src : bad) {
     Caught caught = captureError([&] {
@@ -2460,7 +2476,7 @@ void text_builtins_return_the_declared_types() {
       {"Int", "  otherwise → text_len(\"abc\")\n"},
       {"Text", "  otherwise → text_slice(\"abc\", 0, 1)\n"},
       {"Bool", "  otherwise → text_contains(\"abc\", \"b\")\n"},
-      {"Int", "  otherwise → text_to_int(\"12\", 0)\n"},
+      {"Option<Int>", "  otherwise → text_to_int(\"12\")\n"},
   };
   for (const auto &[ret, body] : good) {
     Caught caught = captureError([&] {
@@ -2478,12 +2494,12 @@ void text_builtins_return_the_declared_types() {
     inferTypes(prog);
   });
   if (caught.threw) report(__FILE__, __LINE__, "text_from_int 应当可用于插值，却报: " + caught.message);
-  // 反过来：text_to_int 返回 Int，插值会拒（T0437）—— 没有隐式 toString。
+  // 反过来：text_to_int 返回 Option<Int>，插值会拒（T0437）—— 没有隐式 toString。
   Caught rejected = captureError([&] {
     Program prog = p(
         "fn f(t: Text) -> Text\n"
         "  intent \"x\"\n"
-        "  otherwise → \"n={text_to_int(t, 0)}\"\n");
+        "  otherwise → \"n={text_to_int(t)}\"\n");
     inferTypes(prog);
   });
   REQUIRE(rejected.threw);
@@ -2598,9 +2614,9 @@ const Case kCases[] = {
     {"float_arithmetic_never_promotes_int_or_accepts_remainder", float_arithmetic_never_promotes_int_or_accepts_remainder},
     {"float_constant_evaluation_uses_ieee_and_checked_conversions", float_constant_evaluation_uses_ieee_and_checked_conversions},
     {"float_collection_keys_reject_hidden_recursive_components", float_collection_keys_reject_hidden_recursive_components},
-    {"float_generics_iterators_and_recursive_fields_keep_their_types", float_generics_iterators_and_recursive_fields_keep_their_types},
+    {"float_generics_loops_and_recursive_fields_keep_their_types", float_generics_loops_and_recursive_fields_keep_their_types},
     {"collection_empty_constructors_resolve_explicit_and_update_contexts", collection_empty_constructors_resolve_explicit_and_update_contexts},
-    {"collection_contexts_merge_branches_nested_literals_and_fallbacks", collection_contexts_merge_branches_nested_literals_and_fallbacks},
+    {"collection_contexts_merge_branches_nested_literals_and_misses", collection_contexts_merge_branches_nested_literals_and_misses},
     {"collection_for_binders_are_typed_captured_and_scoped", collection_for_binders_are_typed_captured_and_scoped},
     {"collection_generics_infer_empty_arguments_and_mutable_loop_locals", collection_generics_infer_empty_arguments_and_mutable_loop_locals},
     {"collection_updates_are_restricted_to_value_roots", collection_updates_are_restricted_to_value_roots},

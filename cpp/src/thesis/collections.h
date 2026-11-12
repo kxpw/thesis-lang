@@ -19,7 +19,7 @@ inline const CollectionBuiltin *collectionBuiltin(const std::string &name) {
       {"map_put", "Map", 0, 'w', 0, 3},
       {"map_remove", "Map", 0, 'w', 2, 2},
       {"map_has", "Map", 0, 'q', 0, 2},
-      {"map_get", "Map", 0, 'r', 0, 3},
+      {"map_get", "Map", 0, 'r', 0, 2},
       {"set_new", "Set", 1, 'n', 0, 0},
       {"set_add", "Set", 1, 'w', 0, 2},
       {"set_remove", "Set", 1, 'w', 2, 2},

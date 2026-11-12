@@ -188,7 +188,6 @@ class Emitter {
   llvm::Value *emitWhen(const Expr &e);
   llvm::Value *emitMatch(const Expr &e);
   llvm::Value *emitClosure(const Expr &e);
-  llvm::Value *emitIterator(const Expr &e, const std::string &name);
   void emitAssign(const Expr &e);
   void emitBind(const Expr &e);
 

@@ -51,11 +51,21 @@ fn tally() -> Int
 
 | 类型 | 读 | 返回新值 |
 |---|---|---|
-| `List<T>` | `len(xs)`、`list_get(xs, i, fallback)` | `list_append(xs, v)`、`list_set(xs, i, v)` |
-| `Map<K, V>` | `len(m)`、`map_get(m, k, fallback)`、`map_has(m, k)` | `map_put(m, k, v)`、`map_remove(m, k)` |
+| `List<T>` | `len(xs)`、`list_get(xs, i) -> Option<T>` | `list_append(xs, v)`、`list_set(xs, i, v)` |
+| `Map<K, V>` | `len(m)`、`map_get(m, k) -> Option<V>`、`map_has(m, k)` | `map_put(m, k, v)`、`map_remove(m, k)` |
 | `Set<T>` | `len(s)`、`set_has(s, v)` | `set_add(s, v)`、`set_remove(s, v)` |
 
-`fallback` 参数是 1.9 之前的写法；去哨兵、改 `Option` 归工作包 1.9。
+读取一律返回 `Option`：越界、键不存在都是 `None`，不是陷阱，也没有 fallback 参数（1.9）。用 `match` 拆开：
+
+```thesis
+fn first_or_zero(xs: List<Int>) -> Int
+  intent "列表的第一个数；空列表是 0。"
+  example first_or_zero([7, 8]) => 7
+  example first_or_zero([]) => 0
+  otherwise → match list_get(xs, 0)
+    Option.Some(value) → value
+    Option.None → 0
+```
 
 ## 遍历
 

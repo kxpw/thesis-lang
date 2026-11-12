@@ -19,15 +19,15 @@ llvm::Module
 cd F:\thesis-lang\cpp
 
 build.cmd                              # 库 + thesis + 全部测试
-ctest --test-dir build                 # 12 个 CTest 测试目标
-./build/bin/thesis.exe test ../examples/   # 126 个例子通过
+ctest --test-dir build                 # 11 个 CTest 测试目标
+./build/bin/thesis.exe test ../examples/   # 277 个例子通过
 ./build/bin/thesis.exe run  ../examples/main.ths
 ./build/bin/thesis.exe emit ../examples/greet.ths   # 打印 IR（不需要 LLVM）
 ./build/bin/thesis.exe codes                        # 诊断码表；explain T0101 看某一条
 ```
 
-第三阶段能力与限制见[泛型](docs/generics.md)、[静态 trait 与约束](docs/traits.md)和[迭代器](docs/iterators.md)。
-泛型使用静态单态化，trait 使用静态分派；迭代器采用立即求值的浅快照，副本共享游标，仅 `next` 推进游标。
+第三阶段能力与限制见[泛型](docs/generics.md)和[静态 trait 与约束](docs/traits.md)。
+泛型使用静态单态化，trait 使用静态分派；遍历用 `for`，1.9 删除了迭代器与组合子。
 
 ---
 
@@ -68,7 +68,7 @@ $env:THESIS_LLVM_BIN = "$env\LLVM_ROOT\bin"
 
 ```
 cpp/
-├── CMakeLists.txt     thesis_lib + thesis + 12 个测试目标；LLVM 组件清单；占位 target
+├── CMakeLists.txt     thesis_lib + thesis + 11 个测试目标；LLVM 组件清单；占位 target
 ├── build.cmd          vcvars64 → cmake -G Ninja → ninja
 ├── fixtures/          28 个样本：合法的、编译错的
 ├── src/
@@ -106,14 +106,13 @@ cpp/
 │   │   └── ast_json.h/.cpp   AST → JSON.stringify(ast, null, 2) 的等价物
 │   └── compat/compression_stubs.cpp   官方包缺的 zlib/zstd 符号（见 §4）
 └── tests/
-    ├── unit.cpp       125 条：每个模块的内部契约
-    ├── cli.cpp         14 条：跑真可执行文件，断言退出码和输出
+    ├── unit.cpp       132 条：每个模块的内部契约
+    ├── cli.cpp         30 条：跑真可执行文件，断言退出码和输出
     ├── golden.cpp     28 条诊断快照（文本 + 诊断码）+ 夹具清单一致性 + 刷新工具
-    ├── phase3.cpp    131 条 phase3 回归
+    ├── phase3.cpp    112 条 phase3 回归
     ├── generics.cpp   65 条 泛型
-    ├── iterators.cpp  45 条 迭代器
     ├── modules.cpp    69 条 模块回归
-    ├── formatter.cpp  7300 项 formatter 检查（26 个文件语料）
+    ├── formatter.cpp  13935 项 formatter 检查（33 个文件语料）
     ├── collections_runtime.cpp / value_collections_runtime.cpp / collection_semantics.cpp   集合、COW 契约、计数与结构显示
     ├── typed_examples.cpp    期望类型/常量、具名显示、输出隔离、长度协议及错误路径
     ├── memory.cpp / memory_jit.cpp    逐例leak、百万轮RSS、ABI与执行域17例
@@ -140,7 +139,7 @@ v0 的类型集合很小，所以 IR 里全是标量。v0.1 破了这条：`Resu
 | `Bool` | `i1` | |
 | `Text` | `ptr` | canonical payload为长度+bytes，前8字节统一头；C串边界显式text_data |
 | `List<T>` | `ptr` | payload为初始化count、capacity、连续T，按只读heap表visit释放 |
-| 集合 / `Iterator<T>` | `ptr` | 集合为native payload；Iterator持有snapshot List与cursor，均使用统一RC |
+| 集合 | `ptr` | 集合为native payload，使用统一RC |
 | 枚举（含不带字段的变体） | `{ i64 编号, 负载 }` | 负载是「该枚举最宽那一支」的字段类型，没字段时填零 |
 | 带字段的变体 `E.V(f…)` | 同一个 `{ i64, 负载 }` | 编号 + 字段 |
 | `Result<A, B>` | `{ i8 tag, 成功值, 失败值 }`：两支各有自己带类型的位置 | `tag` 1 = Ok，0 = Err；`B` 必须是 enum |
@@ -565,7 +564,7 @@ thesis explain T0101    # 某一条的说明和改法
   所以现在直接报一条明确的错误，而不是打出一个地址。要值请先 `match`。
 - **带字段的变体只能造、只能在 `match` 里拆**。`s.radius` 读不出字段：看签名只知道它是
   `Shape`，不知道是哪一支。同理，`when r == Request.Stop` 比的是**编号**，字段不参与比较。
-- **列表可以造、传、返回、索引、取长度和遍历**。`list_get` 越界、负索引和空列表通过 fallback 安全返回；`for item in items` 已经编译成列表遍历。缓冲区已带 `refs|count|elemKind` 头并走引用计数（`thesis_list_new` / `thesis_list_retain` / `thesis_list_release`，见 [../memory-design.md](../memory-design.md) §3.6 第 3 步），`let` 重赋值、作用域和循环体退出都会减一；`Text` 元素在最后一份释放时递归释放。仍有未覆盖的路径（临时 `Text`、返回聚合里的 `Text`、闭包环境本身、迭代器状态），这些照旧只涨不还。`test` 驱动能打印列表，但元素是 `Result` / 带字段的变体 / 闭包 / 列表时会明确报「打不出来」，而不是打一个地址。
+- **列表可以造、传、返回、索引、取长度和遍历**。`list_get` 返回 `Option<T>`，越界、负索引和空列表给 `None`（1.9 去哨兵）；`for item in items` 已经编译成列表遍历。缓冲区已带 `refs|count|elemKind` 头并走引用计数（`thesis_list_new` / `thesis_list_retain` / `thesis_list_release`，见 [../memory-design.md](../memory-design.md) §3.6 第 3 步），`let` 重赋值、作用域和循环体退出都会减一；`Text` 元素在最后一份释放时递归释放。`test` 驱动能打印列表，但元素是 `Result` / 带字段的变体 / 闭包 / 列表时会明确报「打不出来」，而不是打一个地址。
 - **导入支持文件可见性与 alias 命名空间；包依赖支持本地 manifest。** `pub fn` / `pub enum` / `pub const` 开启显式导出；没有 `pub` 的旧模块保留全导出。`import lib (name) as m` 限制可见名字，支持 `m.name()`、常量、类型与枚举路径。私有 helper 保留且按模块隔离；局部绑定按作用域解析。未加 alias 的可见名冲突报 `T0301`。import 限制为当前目录及子目录，规范路径不能经链接越界，深度最多 64、模块数最多 256。`thesis.toml` 的本地依赖按拓扑顺序隐式导入导出名字；工作区边界是顶层包的父目录，入口不能离开各自包根。manifest 上限 64 KiB，包深度 64、包数 256；拒绝绝对路径、重复键、未知段。目录扫描拒绝链接，深度最多 64、文件数最多 4096。远程 registry、版本约束、独立 `namespace` 声明和向上引用仍未实现。
 - **`let` 的作用域是整个函数体**，没有嵌套块，也不能遮蔽（重名直接报 `T0301`）。
   这是因为函数体是一张「条件 → 结果」的表：分支里再开作用域，就让「这个名字在这里有没有定义」
@@ -580,7 +579,7 @@ thesis explain T0101    # 某一条的说明和改法
   签名位置上同宽」付出的代价，等有了泛型或按值传递的内存模型再收。
 - **Text 的长度和下标按码点算。** `text_len` / `text_slice` / `text_contains` /
   `text_from_int` / `text_to_int` 五个内建的名牌在 `imports.cpp`、签名在 `types.cpp`、
-  发射在 `emit.cpp`、符号在 `jit.cpp`、实现在 `runtime/collections.cpp` —— 和 `path_join`
+  发射在 `emit.cpp`、符号在 `jit.cpp`、实现在 `runtime/text.cpp` —— 和 `path_join`
   同一条路，漏一处只在链接期或 `run` 时才炸。运行期用和 `utf8.cpp` 相同的宽度判定，
   所以 `text_len("你好") == 2`；`text_contains` 返回 `bool` 而不是 `int64_t`，
   因为 `Bool` 在 IR 里是 `i1`，返 `i64` 会在 bitcast 上被校验器拦下。
@@ -593,9 +592,7 @@ thesis explain T0101    # 某一条的说明和改法
   （这条不是 GC 的问题：`Ty::Text` 仍然是一个裸 `ptr`，头在 payload 前面，`printf` / `strcmp` 那侧一个字节都没改。）
 - **集合是普通计数对象，赋值走写时复制**。`emitBind` 把构造给出的计数 1 交给槽，
   `x = map_put(x, …)` 这类更新把本地槽的所有权转移进运行时更新入口，结果再存回槽；
-  唯一持有时原地修改，共享时分离一次。形参、捕获与 `const` 是只读。`Iter` 不在这套计数里——
-  它的运行期表示是 `emitIterator` 自己 `malloc` 的 `{count, buffer, cursor}`，按 `enumName == "Iterator"`
-  显式跳过。运行时的全局 `registry` 已在 1.8 删除。
+  唯一持有时原地修改，共享时分离一次。形参、捕获与 `const` 是只读。运行时的全局 `registry` 已在 1.8 删除。
 - **源码 formatter 已实现。** `source_format.cpp` 提供 `format` 与 `format --check`，规范缩进和字符串/注释外空白，保留 intent 原文且不写源文件；详见 [FORMATTER.md](FORMATTER.md)。`format.cpp` 继续负责诊断、example 比对和 JSON 转义。Option 与 `?` 的类型和打印限制见 [Option 文档](docs/option.md)。
 - **模块级 O2，别的一律不做。** 常量折叠、寄存器分配、内联都来自
   `buildPerModuleDefaultPipeline(OptimizationLevel::O2)`，发射器自己不做任何优化。

@@ -1,0 +1,3 @@
+fn bad(m: Map<Text, Int>) -> Int
+  intent "旧的三参数写法已删除。"
+  otherwise → map_get(m, "k", 0)

@@ -39,7 +39,7 @@ void Impl::prepareTraits() {
           return false;
         };
         if (!containsSelf(t)) { resolve(t); return; }
-        if (t.name == "List" || t.name == "Option" || t.name == "Iterator") {
+        if (t.name == "List" || t.name == "Option") {
           if (t.args.size() != 1 || !t.ret.empty()) throw err(DiagCode::ArgTypeMismatch, "trait signature type arity mismatch", t.line);
         } else if (t.name == "Result") {
           if (t.args.size() != 2 || !t.ret.empty()) throw err(DiagCode::ArgTypeMismatch, "trait signature type arity mismatch", t.line);
@@ -343,16 +343,18 @@ void Impl::validateTraitCalls(FnDecl &function) {
     }
     if (e.argCount() && children[1]) {
       if (callee.text == "Some") return TypeRef{"Option", {*children[1]}};
-      if (callee.text == "iter" && children[1]->args.size() == 1) return TypeRef{"Iterator", {children[1]->args[0]}};
+    }
+    if (callee.text == "list_get" && e.argCount() == 2) {
+      if (children[1] && children[1]->name == "List" && children[1]->args.size() == 1)
+        return TypeRef{"Option", {children[1]->args[0]}};
+      return std::nullopt;
     }
     if ((callee.text == "list_set" && e.argCount() == 3) ||
-        (callee.text == "list_append" && e.argCount() == 2) ||
-        (callee.text == "list_get" && e.argCount() == 3)) {
+        (callee.text == "list_append" && e.argCount() == 2)) {
       MaybeType element;
       if (children[1] && children[1]->name == "List" && children[1]->args.size() == 1)
         element = children[1]->args[0];
       mergeResult(element, children.back());
-      if (callee.text == "list_get") return element;
       if (element) return TypeRef{"List", {*element}};
     }
     if (e.argCount() == 1) {
@@ -366,7 +368,8 @@ void Impl::validateTraitCalls(FnDecl &function) {
     if (callee.text == "text_slice" && e.argCount() == 3) return TypeRef{"Text"};
     if (callee.text == "text_contains" && e.argCount() == 2) return TypeRef{"Bool"};
     if (callee.text == "text_from_int" && e.argCount() == 1) return TypeRef{"Text"};
-    if (callee.text == "text_to_int" && e.argCount() == 2) return TypeRef{"Int"};
+    if (callee.text == "text_to_int" && e.argCount() == 1) return TypeRef{"Option", {TypeRef{"Int"}}};
+    if (callee.text == "env_get" && e.argCount() == 1) return TypeRef{"Option", {TypeRef{"Text"}}};
     if (const auto *builtin = collectionBuiltin(callee.text)) {
       if (builtin->action == 'n') {
         const size_t samples = builtin->kind == 0 ? 2 : 1;
@@ -381,11 +384,9 @@ void Impl::validateTraitCalls(FnDecl &function) {
         return collection;
       }
       if (builtin->action == 'r') {
-        MaybeType value;
-        if (children[1] && children[1]->name == builtin->type && !children[1]->args.empty())
-          value = children[1]->args.back();
-        mergeResult(value, children.back());
-        return value;
+        if (children[1] && children[1]->name == builtin->type && children[1]->args.size() == 2)
+          return TypeRef{"Option", {children[1]->args[1]}};
+        return std::nullopt;
       }
       if (builtin->action == 'w') return children.size() > 1 ? children[1] : MaybeType{};
       return TypeRef{"Bool"};

@@ -1,5 +1,4 @@
 #include "thesis/types_internal.h"
-#include "thesis/iterators.h"
 #include "thesis/parser.h"
 
 namespace thesis {
@@ -78,70 +77,6 @@ bool thesis::resultTagOf(const Expr &e, bool &isOk) {
 /// 推断入口。顺序有讲究:枚举编号 → 变体形状 → 函数签名 → 函数体,
 /// 因为后面的每一步都会引用前面那一步建好的表。
 Typed thesis::inferTypes(Program &program, bool requireExhaustive, const ConstraintCheck &constraints) {
-  bool installed = false;
-  for (const auto &d : program.decls)
-    if (d.kind == Decl::Fn && d.fn.canonicalIdentity == "thesis.iterator.next") installed = true;
-  bool needed = false;
-  std::function<void(const Expr &)> usesIterator = [&](const Expr &e) {
-    if (e.kind == ExprKind::Call && e.callee().kind == ExprKind::Ident) {
-      const auto &name = e.callee().text;
-      if (name == "next" || name == "collect" || name == "map" || name == "filter" || name == "fold" ||
-          name.rfind("$iterator$", 0) == 0) needed = true;
-    }
-    for (const auto &c : e.children) usesIterator(c);
-  };
-  const auto usesFunction = [&](const FnDecl &f) {
-    for (const auto &p : f.params) if (p.hasDefault) usesIterator(p.defaultExpr);
-    for (const auto &ex : f.examples) { usesIterator(ex.call); usesIterator(ex.expected); }
-    for (const auto &s : f.prelude) usesIterator(s.expr);
-    for (const auto &c : f.clauses) { usesIterator(c.cond); usesIterator(c.body); }
-  };
-  for (const auto &d : program.decls) {
-    if (d.kind == Decl::Const) usesIterator(d.co.value);
-    if (d.kind == Decl::Fn) usesFunction(d.fn);
-    if (d.kind == Decl::Implementation)
-      for (const auto &method : d.implementation.methods) usesFunction(method);
-  }
-  if (needed && !installed) {
-    auto library = parse(iteratorLibrary(), "<iterator>");
-    std::map<std::string, std::string> names;
-    for (const auto &d : library.decls) {
-      names[d.fn.name] = d.fn.name;
-      for (const auto &existing : program.decls)
-        if (existing.name() == d.fn.name) names[d.fn.name] = "$iterator$" + d.fn.name;
-    }
-    std::function<void(Expr &)> rename = [&](Expr &e) {
-      if (e.kind == ExprKind::Call && e.callee().kind == ExprKind::Ident) {
-        auto it = names.find(e.callee().text);
-        if (it != names.end()) e.callee().text = it->second;
-      }
-      for (auto &child : e.children) rename(child);
-    };
-    std::function<void(Expr &)> bindLibrary = [&](Expr &e) {
-      if (e.kind == ExprKind::Ident && e.text.rfind("$iterator$", 0) == 0)
-        e.text = names.at(e.text.substr(10));
-      for (auto &child : e.children) bindLibrary(child);
-    };
-    const auto bindFunction = [&](FnDecl &f) {
-      for (auto &p : f.params) if (p.hasDefault) bindLibrary(p.defaultExpr);
-      for (auto &ex : f.examples) { bindLibrary(ex.call); bindLibrary(ex.expected); }
-      for (auto &s : f.prelude) bindLibrary(s.expr);
-      for (auto &c : f.clauses) { bindLibrary(c.cond); bindLibrary(c.body); }
-    };
-    for (auto &d : program.decls) {
-      if (d.kind == Decl::Const) bindLibrary(d.co.value);
-      if (d.kind == Decl::Fn) bindFunction(d.fn);
-      if (d.kind == Decl::Implementation)
-        for (auto &f : d.implementation.methods) bindFunction(f);
-    }
-    for (auto &d : library.decls) {
-      d.fn.canonicalIdentity = "thesis.iterator." + d.fn.name;
-      d.fn.name = names.at(d.fn.name);
-      for (auto &s : d.fn.prelude) rename(s.expr);
-      for (auto &c : d.fn.clauses) { rename(c.cond); rename(c.body); }
-      program.decls.push_back(std::move(d));
-    }
-  }
   Impl impl(program, requireExhaustive);
   impl.constraints = [&](const TypeParameter &p, const TypeRef &a) {
     // Existing hook-only constraints remain supported; declared traits are always enforced.
@@ -307,11 +242,6 @@ Typed thesis::inferTypes(Program &program, bool requireExhaustive, const Constra
 
   // Recheck after forward enum fields and all specializations are registered.
   validateCollectionInputs(impl);
-  for (const auto &input : impl.iteratorInputs) {
-    std::set<std::string> seen;
-    if (!impl.iteratorElementSafe(input.first, seen))
-      throw impl.err(DiagCode::ArgTypeMismatch, "Iterator cannot retain Unit or closure values", input.second);
-  }
   analyzeRecursiveEnums(impl);
   typed.recursiveEnums = impl.recursiveEnums;
   typed.boxedFields = impl.boxedFields;

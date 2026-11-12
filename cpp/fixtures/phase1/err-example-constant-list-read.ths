@@ -1,0 +1,4 @@
+fn invalid() -> Option<Int>
+  intent "期望值不能执行列表读取。"
+  example invalid() => list_get([1], 0)
+  otherwise → None

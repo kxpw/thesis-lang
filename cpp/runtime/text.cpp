@@ -1,12 +1,19 @@
 #include "memory.h"
+#include "int_parse.h"
 
-#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <limits>
 #include <string>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace {
 [[noreturn]] void fail(const char *message) noexcept {
@@ -58,10 +65,26 @@ extern "C" void *thesis_text_from_utf8(const char *bytes, int64_t length) noexce
 extern "C" void *thesis_concat(const void *a, const void *b) noexcept {
   return boundary([&] { return makeText(std::string(thesis_text_data(a)) + thesis_text_data(b)); });
 }
-extern "C" void *thesis_env_get(const void *name, const void *fallback) noexcept {
-  return boundary([&] {
-    const char *value = std::getenv(thesis_text_data(name));
-    return makeText(value ? value : thesis_text_data(fallback));
+// A missing variable is null, not a sentinel string: the caller wraps the
+// result in Option<Text>. An empty value is present (Some("")).
+extern "C" void *thesis_env_get(const void *name) noexcept {
+  return boundary([&]() -> void * {
+    const char *key = thesis_text_data(name);
+#ifdef _WIN32
+    // getenv 看不见空字符串值;用 GetLastError 区分「未设置」和「设为空」。
+    SetLastError(ERROR_SUCCESS);
+    char stack[256];
+    const DWORD n = GetEnvironmentVariableA(key, stack, sizeof(stack));
+    if (n == 0 && GetLastError() == ERROR_ENVVAR_NOT_FOUND) return nullptr;
+    if (n < sizeof(stack)) return makeText(std::string(stack, n));
+    std::string value(n, '\0');
+    const DWORD m = GetEnvironmentVariableA(key, value.data(), n);
+    value.resize(m);
+    return makeText(value);
+#else
+    const char *value = std::getenv(key);
+    return value ? makeText(value) : nullptr;
+#endif
   });
 }
 extern "C" void *thesis_path_join(const void *base, const void *child) noexcept {
@@ -111,13 +134,12 @@ extern "C" bool thesis_text_contains(const void *text, const void *needle) noexc
 extern "C" void *thesis_text_from_int(int64_t value) noexcept {
   return boundary([&] { return makeText(std::to_string(value)); });
 }
-extern "C" int64_t thesis_text_int(const void *text, int64_t fallback) noexcept {
-  const char *data = thesis_text_data(text);
-  const char *p = data;
-  if (*p == '+' || *p == '-') ++p;
-  if (!*p) return fallback;
-  for (const char *q = p; *q; ++q) if (*q < '0' || *q > '9') return fallback;
-  errno = 0;
-  const long long value = std::strtoll(data, nullptr, 10);
-  return errno == ERANGE ? fallback : static_cast<int64_t>(value);
+extern "C" int64_t thesis_text_parse_int(const void *text, int64_t *out) noexcept {
+  if (!out) return 0;
+  const char *begin = thesis_text_data(text);
+  const char *end = begin + thesis_text_byte_length(text);
+  int64_t value = 0;
+  if (!thesis_runtime::parseInt(begin, end, value)) return 0;
+  *out = value;
+  return 1;
 }

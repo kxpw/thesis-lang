@@ -161,14 +161,19 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
     return Ty::option(Ty(Ty::Float));
   }
   if (name == "path_join" || name == "path_name" || name == "env_get") {
-    const size_t expected = name == "path_join" ? 2 : 1 + (name == "env_get");
-    if (argc != expected)
-      throw impl.err(DiagCode::WrongArgCount, name + " 参数数量错误", e.line);
+    const size_t expected = name == "path_join" ? 2 : 1;
+    if (argc != expected) {
+      ThesisError error = impl.err(DiagCode::WrongArgCount, name + " 参数数量错误", e.line);
+      if (name == "env_get" && argc == 2)
+        error.withHint("新写法：env_get(name) 返回 Option<Text>，变量未设置是 None");
+      throw error;
+    }
     for (size_t i = 0; i < argc; ++i) {
       Ty arg = implInfer(impl, e.argAt(i), scope);
       if (arg.kind != Ty::Text && arg.kind != Ty::Path)
         throw impl.err(DiagCode::ArgTypeMismatch, name + " 参数需要 Text 或 Path", e.line);
     }
+    if (name == "env_get") return Ty::option(Ty(Ty::Text));
     result = name == "path_join" ? Ty(Ty::Path) : Ty(Ty::Text);
     return result;
   }
@@ -176,10 +181,13 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
   // `text_len` 前面可以避免以后加 `text_` 前缀时自己踩到自己的分支。
   if (name == "text_len" || name == "text_slice" || name == "text_contains" ||
       name == "text_from_int" || name == "text_to_int") {
-    const size_t expected = name == "text_slice" ? 3
-        : (name == "text_contains" || name == "text_to_int") ? 2 : 1;
-    if (argc != expected)
-      throw impl.err(DiagCode::WrongArgCount, name + " 参数数量错误", e.line);
+    const size_t expected = name == "text_slice" ? 3 : name == "text_contains" ? 2 : 1;
+    if (argc != expected) {
+      ThesisError error = impl.err(DiagCode::WrongArgCount, name + " 参数数量错误", e.line);
+      if (name == "text_to_int" && argc == 2)
+        error.withHint("新写法：text_to_int(s) 返回 Option<Int>，解析失败是 None");
+      throw error;
+    }
     const auto textAt = [&](size_t i, const char *what) {
       const Ty arg = implInfer(impl, e.argAt(i), scope);
       if (arg.kind != Ty::Text && arg.kind != Ty::Path)
@@ -195,46 +203,22 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
     else if (name == "text_slice") { textAt(0, "参数"); intAt(1, "起点"); intAt(2, "终点"); result = Ty(Ty::Text); }
     else if (name == "text_contains") { textAt(0, "参数"); textAt(1, "查找值"); result = Ty(Ty::Bool); }
     else if (name == "text_from_int") { intAt(0, "参数"); result = Ty(Ty::Text); }
-    else { textAt(0, "参数"); intAt(1, "fallback"); result = Ty(Ty::Int); }
-    return result;
-  }
-  if (name == "iter" || name == "_iterator_next" || name == "_iterator_collect") {
-    if (argc != 1 || !callee.typeArgs.empty())
-      throw impl.err(DiagCode::WrongArgCount, name + " requires one typed argument", e.line);
-    const Ty input = implInfer(impl, e.argAt(0), scope);
-    if (name == "iter" && pendingCollectionType(input))
-      throw impl.err(DiagCode::UnknownType, "无法推断空集合的迭代元素类型", e.line);
-    if (name != "iter") {
-      if (input.kind != Ty::Collection || input.enumName != "Iterator" || input.fields.size() != 1)
-        throw impl.err(DiagCode::ArgTypeMismatch, name + " requires Iterator<T>", e.line);
-      result = name == "_iterator_next" ? Ty::option(input.fields[0]) : Ty::list(input.fields[0]);
-    } else {
-      Ty element;
-      if (input.kind == Ty::List && !input.elementUnknown && input.element) element = *input.element;
-      else if (input.kind == Ty::Collection && input.enumName != "Iterator" && input.enumName != "Map" && input.enumName != "Graph" && input.fields.size() == 1) element = input.fields[0];
-      else throw impl.err(DiagCode::ArgTypeMismatch, "iter requires a typed List/Set/Stack/Queue/Deque/LinkedList/Tree; Map/Graph iteration is unsupported", e.line);
-      if (input.kind == Ty::Collection && input.enumName == "Set") {
-        requireCollectionKey(impl, element, e.line, "Set.element");
-      } else if (input.kind == Ty::Collection && element.kind != Ty::Int &&
-                 element.kind != Ty::Bool && element.kind != Ty::Text) {
-        throw impl.err(DiagCode::ArgTypeMismatch, "iter collection ABI supports only Int/Bool/Text", e.line);
-      }
-      TypeRef iterator; iterator.name = "Iterator"; iterator.args.push_back(impl.typeRef(element));
-      result = impl.resolve(iterator);
-    }
+    else { textAt(0, "参数"); result = Ty::option(Ty(Ty::Int)); }
     return result;
   }
   if (name == "len" || name == "list_get" || name == "list_append" || name == "list_set") {
     if (isCollectionUpdate(name) && !impl.collectionUpdateRoots.count(&e))
       throw impl.err(DiagCode::CollectionUpdatePosition, "集合更新只能作为赋值右侧、绑定初值或分支值", e.line)
           .withHint("单独写成 xs = " + name + "(xs, …)");
-    const size_t expected = name == "len" ? 1 : name == "list_append" ? 2 : 3;
-    if (argc != expected)
-      throw impl.err(DiagCode::WrongArgCount, name + " 参数数量错误", e.line);
+    const size_t arity = name == "len" ? 1 : name == "list_get" ? 2 : name == "list_append" ? 2 : 3;
+    if (argc != arity) {
+      ThesisError error = impl.err(DiagCode::WrongArgCount, name + " 参数数量错误", e.line);
+      if (name == "list_get" && argc == 3)
+        error.withHint("新写法：list_get(xs, i) 返回 Option<T>，越界是 None，用 match 处理");
+      throw error;
+    }
     Ty list = implInfer(impl, e.argAt(0), scope);
     if (name == "len" && list.kind == Ty::Collection) {
-      if (list.enumName == "Iterator")
-        throw impl.err(DiagCode::ArgTypeMismatch, "use len(collect(iterator)) for remaining length", e.line);
       result = Ty(Ty::Int);
       return result;
     }
@@ -243,16 +227,29 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
     if (name == "len") { result = Ty(Ty::Int); return result; }
     if ((name == "list_get" || name == "list_set") && implInfer(impl, e.argAt(1), scope).kind != Ty::Int)
       throw impl.err(DiagCode::ArgTypeMismatch, "列表下标需要 Int", e.line);
+    if (name == "list_get") {
+      // 去掉哨兵参数之后,空列表的元素类型只能来自注解或上下文。
+      if (list.elementUnknown) {
+        if (expected && expected->kind == Ty::Option && expected->element && !expected->elementUnknown) {
+          list = Ty::list(*expected->element);
+          e.argAt(0).ty = list;
+        } else {
+          throw impl.err(DiagCode::UnknownType, "无法推断空列表的元素类型", e.line)
+              .withHint("给列表一个元素类型注解，例如 let xs: List<Int> = []");
+        }
+      }
+      return Ty::option(*list.element);
+    }
     const Ty *element = !list.elementUnknown && list.element ? list.element.get() : nullptr;
-    Ty value = implInfer(impl, e.argAt(expected - 1), scope, element);
+    Ty value = implInfer(impl, e.argAt(arity - 1), scope, element);
     if (value.isUnit())
       throw impl.err(DiagCode::ArgTypeMismatch, "列表操作需要有值的元素", e.line);
     if (!list.elementUnknown && list.element && !resultCompatible(value, *list.element))
       throw impl.err(DiagCode::ArgTypeMismatch, "列表元素类型不匹配", e.line);
-    // Resolve [] from its fallback/appended value for safe element loads.
+    // Resolve [] from its appended value for safe element loads.
     if (list.elementUnknown) e.argAt(0).ty = Ty::list(value);
     if (element) value = *element;
-    result = name == "list_get" ? value : Ty::list(value);
+    result = Ty::list(value);
     return result;
   }
   if (collectionBuiltin(name)) return inferCollectionCall(impl, e, scope, expected);
@@ -261,8 +258,7 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
         .withHint("1.8只留下List、Map、Set；空集合使用 map_new()/set_new()，查询使用 map_has/set_has");
 
   if (name == "println") {
-    for (size_t i = 0; i < argc; ++i)
-      impl.requireIteratorOutput(implInfer(impl, e.argAt(i), scope), e.line);
+    for (size_t i = 0; i < argc; ++i) implInfer(impl, e.argAt(i), scope);
     result = Ty(Ty::Unit);
     return result;
   }

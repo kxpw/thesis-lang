@@ -1,4 +1,0 @@
-fn invalid() -> List<Int>
-  intent "期望值不能执行迭代器计算。"
-  example invalid() => collect(iter([1]))
-  otherwise → [1]

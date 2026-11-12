@@ -1,0 +1,11 @@
+fn missing() -> Text
+  intent "未设置的环境变量是 None，用 match 给默认值。"
+  example missing() => "fallback"
+  otherwise → match env_get("THESIS_19_MISSING")
+    Option.Some(value) → value
+    Option.None → "fallback"
+
+fn present() -> Bool
+  intent "设置过的环境变量是 Some。"
+  example present() => true
+  otherwise → env_get("PATH") != None

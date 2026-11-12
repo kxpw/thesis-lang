@@ -1,0 +1,3 @@
+fn bad(xs: Iterator<Int>) -> Int
+  intent "Iterator 类型已删除，遍历用 for。"
+  otherwise → 0

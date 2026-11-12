@@ -14,17 +14,16 @@ Unbound type parameters, conflicting inference, incorrect type-argument counts, 
 
 A substituted `Result<T, E>` follows the ordinary rule: `E` must resolve to an enum, `T` may be anything, and each branch keeps its own typed lane. Enum storage retains the exact LLVM field types and variant field indices rather than byte-punning disparate payloads.
 
-## Traits and iterators together
+## Traits and closures together
 
-Typed iterator combinators use this same specialization kernel. Constrained
-generic functions can run inside an explicitly typed closure, such as
-`map(iter([41]), |x: Int| → measured(x))`. Inferred and explicit calls share
-the same cached instance, including calls from imported generic helpers.
-The compiler checks user trait obligations before emitting the callback.
-Generic enum, Option and List payloads keep their actual LLVM field types;
-diagnostic `Ty::llvmName()` strings are not semantic or layout cache keys.
-See [traits](traits.md), [iterators](iterators.md), `examples/phase3.ths` and
-the `phase3` native CTest target.
+Closures use this same specialization kernel. Constrained generic functions can
+run inside an explicitly typed closure, such as `let f = |x: Int| → measured(x)`.
+Inferred and explicit calls share the same cached instance, including calls from
+imported generic helpers. The compiler checks user trait obligations before
+emitting the callback. Generic enum, Option and List payloads keep their actual
+LLVM field types; diagnostic `Ty::llvmName()` strings are not semantic or layout
+cache keys. See [traits](traits.md), `examples/phase3.ths` and the `phase3` native
+CTest target.
 
 Repeated inferTypes calls on the same Program reuse concrete enum specializations
 in parameter signatures and implementation targets. The cache is rebuilt from

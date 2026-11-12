@@ -1,0 +1,17 @@
+fn first_or_zero(xs: List<Int>) -> Int
+  intent "列表的第一个数；空列表是 0。"
+  example first_or_zero([7, 8]) => 7
+  example first_or_zero([]) => 0
+  otherwise → match list_get(xs, 0)
+    Option.Some(value) → value
+    Option.None → 0
+
+fn negative_index(xs: List<Int>) -> Option<Int>
+  intent "负数下标越界，是 None。"
+  example negative_index([7]) => None
+  otherwise → list_get(xs, -1)
+
+fn hit(xs: List<Text>) -> Option<Text>
+  intent "命中返回 Some，元素有独立拥有引用。"
+  example hit(["kept"]) => Some("kept")
+  otherwise → list_get(xs, 0)

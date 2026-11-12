@@ -1,4 +1,4 @@
-// Constructors, function calls, iterators and builtins.
+// Constructors, function calls and builtins.
 #include "thesis/emit_internal.h"
 #include "thesis/generics.h"
 
@@ -94,8 +94,16 @@ llvm::Value *Emitter::emitCallRaw(const Expr &e) {
     if (name == "path_join" || name == "path_name" || name == "env_get") {
       llvm::Value *a = emitArgument(e.argAt(0)).ir;
       if (name == "path_name") return builder_.CreateCall(mod_.getFunction("thesis_path_name"), {a}, "path.name");
+      if (name == "env_get") {
+        // 运行时用 null 表示「未设置」;这里包成 Option<Text>,空串仍是 Some。
+        auto *value = builder_.CreateCall(mod_.getFunction("thesis_env_get"), {a}, "env.value");
+        auto *present = builder_.CreateICmpNE(value, llvm::Constant::getNullValue(ptr_));
+        llvm::Value *result = llvm::Constant::getNullValue(llvmType(e.ty));
+        result = builder_.CreateInsertValue(result, builder_.CreateZExt(present, i8_), 0);
+        return builder_.CreateInsertValue(result, value, 1);
+      }
       llvm::Value *b = emitArgument(e.argAt(1)).ir;
-      return builder_.CreateCall(mod_.getFunction(name == "path_join" ? "thesis_path_join" : "thesis_env_get"), {a, b}, "stdlib.text");
+      return builder_.CreateCall(mod_.getFunction("thesis_path_join"), {a, b}, "stdlib.text");
     }
     // These language runtime operations declare owned Text returns; scalar results are trivial.
     if (name == "text_len" || name == "text_slice" || name == "text_contains" ||
@@ -105,13 +113,18 @@ llvm::Value *Emitter::emitCallRaw(const Expr &e) {
         return builder_.CreateCall(mod_.getFunction("thesis_text_len"), {a}, "text.len");
       if (name == "text_from_int")
         return builder_.CreateCall(mod_.getFunction("thesis_text_from_int"), {a}, "text.of.int");
-      if (name == "text_contains") {
-        llvm::Value *b = emitArgument(e.argAt(1)).ir;
-        return builder_.CreateCall(mod_.getFunction("thesis_text_contains"), {a, b}, "text.has");
+      if (name == "text_to_int") {
+        auto *out = createEntryAlloca(i64_, "parse.int");
+        builder_.CreateStore(llvm::ConstantInt::get(i64_, 0), out);
+        auto *success = builder_.CreateCall(mod_.getFunction("thesis_text_parse_int"), {a, out});
+        auto *present = builder_.CreateICmpNE(success, llvm::ConstantInt::get(i64_, 0));
+        llvm::Value *result = llvm::Constant::getNullValue(llvmType(e.ty));
+        result = builder_.CreateInsertValue(result, builder_.CreateZExt(present, i8_), 0);
+        return builder_.CreateInsertValue(result, builder_.CreateLoad(i64_, out), 1);
       }
       llvm::Value *b = emitArgument(e.argAt(1)).ir;
-      if (name == "text_to_int")
-        return builder_.CreateCall(mod_.getFunction("thesis_text_int"), {a, b}, "text.to.int");
+      if (name == "text_contains")
+        return builder_.CreateCall(mod_.getFunction("thesis_text_contains"), {a, b}, "text.has");
       llvm::Value *c = emitArgument(e.argAt(2)).ir;
       return builder_.CreateCall(mod_.getFunction("thesis_text_slice"), {a, b, c}, "text.slice");
     }
@@ -146,7 +159,6 @@ llvm::Value *Emitter::emitCallRaw(const Expr &e) {
     if (name == "len" || name == "list_get" || name == "list_append" || name == "list_set" || name == "text") {
       return emitBuiltin(e, name);
     }
-    if (name == "iter" || name == "_iterator_next" || name == "_iterator_collect") return emitIterator(e, name);
     if (collectionBuiltin(name) != nullptr) return emitBuiltin(e, name);
 
     // 调用作用域里的闭包值:`extractvalue; extractvalue; call` 三条,
@@ -236,23 +248,31 @@ llvm::Value *Emitter::emitBuiltin(const Expr &e, const std::string &name) {
     return listCount(value.ir);
   }
   if (name == "list_get") {
-    const Ty &element = e.ty; auto list = emitValue(e.argAt(0));
-    auto index = emitArgument(e.argAt(1)); auto fallback = emitArgument(e.argAt(2));
+    const Ty &element = *e.ty.element;
+    auto list = emitValue(e.argAt(0));
+    auto index = emitArgument(e.argAt(1));
     auto *fn = builder_.GetInsertBlock()->getParent();
-    const bool managed = needsRc(element); const TempId result = managed ? createJoinRoot(element) : 0;
+    const bool managed = needsRc(element);
     auto *hit = llvm::BasicBlock::Create(ctx_, "get.hit", fn);
     auto *miss = llvm::BasicBlock::Create(ctx_, "get.miss", fn);
     auto *done = llvm::BasicBlock::Create(ctx_, "get.done", fn);
+    // 负下标按无符号比较落在界外:越界(含负数)是 None,不是陷阱。
     builder_.CreateCondBr(builder_.CreateICmpULT(index.ir, listCount(list.ir)), hit, miss);
     builder_.SetInsertPoint(hit);
-    auto *loaded = builder_.CreateLoad(llvmType(element), listAt(list.ir, llvmType(element), index.ir));
-    if (managed) storeRoot(result, {loaded, element, Ownership::Borrowed, 0, true});
+    llvm::Value *loaded = builder_.CreateLoad(llvmType(element), listAt(list.ir, llvmType(element), index.ir));
+    // 列表元素是借来的;Some 负载自己占一份引用,列表之后被释放也不影响它。
+    if (managed) loaded = copyValue(loaded, element);
+    llvm::Value *some = llvm::Constant::getNullValue(llvmType(e.ty));
+    some = builder_.CreateInsertValue(some, llvm::ConstantInt::get(i8_, 1), 0);
+    some = builder_.CreateInsertValue(some, loaded, 1);
     auto *hitEnd = builder_.GetInsertBlock(); builder_.CreateBr(done);
     builder_.SetInsertPoint(miss);
-    if (managed) storeRoot(result, {fallback.ir, element, Ownership::Borrowed, 0, true});
-    auto *missEnd = builder_.GetInsertBlock(); builder_.CreateBr(done); builder_.SetInsertPoint(done);
-    if (managed) return publish(loadRoot(result));
-    auto *phi = builder_.CreatePHI(llvmType(element), 2); phi->addIncoming(loaded, hitEnd); phi->addIncoming(fallback.ir, missEnd); return phi;
+    auto *none = llvm::Constant::getNullValue(llvmType(e.ty));
+    auto *missEnd = builder_.GetInsertBlock(); builder_.CreateBr(done);
+    builder_.SetInsertPoint(done);
+    auto *phi = builder_.CreatePHI(llvmType(e.ty), 2);
+    phi->addIncoming(some, hitEnd); phi->addIncoming(none, missEnd);
+    return phi;
   }
   if (name == "list_append" || name == "list_set") {
     const Ty &element = *e.ty.element;

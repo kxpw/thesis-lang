@@ -102,7 +102,9 @@ void leak_checks() {
   let mapping = map_new("self", |n: Int| → n)
   let callback = |n: Int| → len(mapping) + n
   mapping = map_put(mapping, "self", callback)
-  let selected = map_get(mapping, "self", |n: Int| → 0)
+  let selected = match map_get(mapping, "self")
+    Option.Some(value) → value
+    Option.None → |n: Int| → 0
   otherwise → selected(0)
 )ths");
   const auto normal = run({"test", snapshot.string()});

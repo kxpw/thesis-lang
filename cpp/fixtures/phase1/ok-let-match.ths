@@ -1,0 +1,18 @@
+fn first_or_zero(xs: List<Int>) -> Int
+  intent "let 绑定多行 match：先取值，再交给分支。"
+  example first_or_zero([7, 8]) => 7
+  example first_or_zero([]) => 0
+  let picked = match list_get(xs, 0)
+    Option.Some(value) → value
+    Option.None → 0
+  otherwise → picked
+
+fn chained(xs: List<Int>) -> Int
+  intent "let 绑定的 match 之后还能继续写语句。"
+  example chained([7]) => 8
+  example chained([]) => 1
+  let picked = match list_get(xs, 0)
+    Option.Some(value) → value
+    Option.None → 0
+  let next = picked + 1
+  otherwise → next

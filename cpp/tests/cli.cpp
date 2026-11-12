@@ -386,6 +386,50 @@ void float_acceptance() {
     report("Float formatting lost decimal literals or integer ranges\n" + formatted.stderrText);
 }
 
+void option_api_acceptance() {
+  g_case = "option_api_acceptance";
+  // 1.9：哨兵 API 返回 Option；每个改签名的函数都有「有值 / 没有值」两条 example。
+  for (const std::string &file : {"fixtures/phase1/ok-list-get-option.ths",
+       "fixtures/phase1/ok-map-get-option.ths", "fixtures/phase1/ok-text-to-int-option.ths",
+       "fixtures/phase1/ok-env-get-option.ths", "fixtures/phase1/ok-let-match.ths"}) {
+    const Run checked = run({"check", file});
+    if (checked.code != 0) report(file + ": check failed\n" + checked.stderrText);
+    const Run tested = run({"test", "--leak-check", file});
+    if (tested.code != 0 || !contains(tested.stdoutText, "个例子通过") ||
+        !contains(tested.stdoutText, "0 个不平衡"))
+      report(file + ": Option API examples failed\n" + tested.stderrText + tested.stdoutText);
+  }
+  // 旧写法报参数个数错误，提示里写明新写法；human/json 带提示，short 带码。
+  const std::vector<std::pair<std::string, std::string>> removed = {
+      {"list-get", "list_get(xs, i) 返回 Option<T>"},
+      {"map-get", "map_get(m, k) 返回 Option<V>"},
+      {"text-to-int", "text_to_int(s) 返回 Option<Int>"},
+      {"env-get", "env_get(name) 返回 Option<Text>"}};
+  for (const auto &entry : removed) {
+    const std::string file = "fixtures/phase1/err-" + entry.first + "-fallback.ths";
+    for (const std::string &command : {"check", "test"}) {
+      for (const std::string &format : {"human", "json", "short"}) {
+        const Run result = run({command, "--error-format=" + format, file});
+        if (result.code == 0 || contains(result.stderrText, "后端 bug"))
+          report(file + ": old fallback form was not rejected\n" + result.stderrText);
+        if (!contains(result.stderrText, "参数数量错误"))
+          report(file + ": missing arity message in " + format + "\n" + result.stderrText);
+        if (format != "human" && !contains(result.stderrText, "T0413"))
+          report(file + ": missing T0413 in " + format + "\n" + result.stderrText);
+        if (format != "short" && !contains(result.stderrText, entry.second))
+          report(file + ": hint does not spell out the new form in " + format + "\n" + result.stderrText);
+      }
+    }
+  }
+  // Iterator 类型已删除；注解报「Iterator 已删除」并指向 for。
+  for (const std::string &command : {"check", "test"}) {
+    const Run result = run({command, "--error-format=json", "fixtures/phase1/err-iterator-removed.ths"});
+    if (result.code == 0 || !contains(result.stderrText, "\"code\":\"T0403\"") ||
+        !contains(result.stderrText, "Iterator 已删除") || !contains(result.stderrText, "遍历用 for"))
+      report("Iterator removal diagnostic missing\n" + result.stderrText);
+  }
+}
+
 void large_list_equality_is_stack_safe() {
   g_case = "large_list_equality_is_stack_safe";
   const fs::path dir = fs::temp_directory_path() /
@@ -825,6 +869,7 @@ int main(int argc, char **argv) {
   record_projection_acceptance();
   recursive_type_acceptance();
   float_acceptance();
+  option_api_acceptance();
   large_list_equality_is_stack_safe();
   results_carry_any_payload();
   local_bindings_run_end_to_end();

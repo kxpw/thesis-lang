@@ -3,37 +3,6 @@
 
 namespace thesis::types_detail {
 
-bool Impl::iteratorElementSafe(const Ty &t, std::set<std::string> &seen) {
-  if (t.isUnit() || t.kind == Ty::Closure) return false;
-  if (t.kind == Ty::List || t.kind == Ty::Option)
-    return !t.elementUnknown && t.element && iteratorElementSafe(*t.element, seen);
-  if (t.kind == Ty::Result)
-    return t.ok && t.err && iteratorElementSafe(*t.ok, seen) && iteratorElementSafe(*t.err, seen);
-  if (t.kind == Ty::Variant || t.kind == Ty::Payload) {
-    if (!seen.insert(t.enumName).second) return true;
-    for (const auto &v : variantInfo) if (v.first.first == t.enumName)
-      for (const auto &f : v.second.fields) if (!iteratorElementSafe(f, seen)) return false;
-  }
-  for (const auto &f : t.fields) if (!iteratorElementSafe(f, seen)) return false;
-  return true;
-}
-
-bool Impl::containsIterator(const Ty &t, std::set<std::string> &seen) {
-  if (t.kind == Ty::Collection && t.enumName == "Iterator") return true;
-  if ((t.kind == Ty::List || t.kind == Ty::Option) && t.element && containsIterator(*t.element, seen)) return true;
-  if (t.kind == Ty::Result && ((t.ok && containsIterator(*t.ok, seen)) || (t.err && containsIterator(*t.err, seen)))) return true;
-  if ((t.kind == Ty::Variant || t.kind == Ty::Payload) && seen.insert(t.enumName).second)
-    for (const auto &v : variantInfo) if (v.first.first == t.enumName)
-      for (const auto &f : v.second.fields) if (containsIterator(f, seen)) return true;
-  return false;
-}
-
-void Impl::requireIteratorOutput(const Ty &t, size_t line) {
-  std::set<std::string> seen;
-  if (containsIterator(t, seen))
-    throw err(DiagCode::ArgTypeMismatch, "Iterator output is unsupported; use collect/next/match", line);
-}
-
 std::string Impl::quotedIntent(size_t errorLine) const {
   if (currentFn == nullptr || !currentFn->hasIntent) return std::string();
   if (currentFn->intent.text.empty()) return std::string();
@@ -110,15 +79,8 @@ Ty Impl::resolve(const TypeRef &t) {
     validateCollectionType(*this, value, t.line, true);
     return value;
   }
-  if (t.name == "Iterator") {
-    if (t.args.size() != 1) throw err(DiagCode::ArgTypeMismatch, "Iterator requires one type argument", t.line);
-    Ty value = resolve(t.args[0]);
-    iteratorInputs.emplace_back(value, t.line);
-    std::set<std::string> seen;
-    if (!iteratorElementSafe(value, seen))
-      throw err(DiagCode::ArgTypeMismatch, "Iterator cannot retain Unit or closure values", t.line);
-    return Ty::collection("Iterator", {value});
-  }
+  if (t.name == "Iterator")
+    throw err(DiagCode::UnknownType, "Iterator 已删除", t.line).withHint("1.9 删除了迭代器和组合子；遍历用 for");
   if (Ty::isCollectionName(t.name)) {
     const size_t count = t.name == "Map" ? 2 : 1;
     if (t.args.size() != count)

@@ -50,7 +50,7 @@ bool resultCompatible(const Ty &a, const Ty &b) {
     return resultCompatible(*a.ret, *b.ret);
   }
   if (a.kind == Ty::Collection && b.kind == Ty::Collection && a.enumName == b.enumName &&
-      (a.enumName == "Iterator" || a.enumName == "Map" || a.enumName == "Set")) {
+      (a.enumName == "Map" || a.enumName == "Set")) {
     if (!a.pendingArgs && !b.pendingArgs && a.fields.size() != b.fields.size()) return false;
     for (size_t i = 0; i < a.fields.size() && i < b.fields.size(); ++i)
       if (!resultCompatible(a.fields[i], b.fields[i])) return false;
@@ -184,19 +184,19 @@ void contextualize(Impl &impl, Expr &e, const Ty &target) {
   if (e.kind == ExprKind::Call && e.callee().kind == ExprKind::Ident &&
       resultCompatible(e.ty, target)) {
     const auto &name = e.callee().text;
-    if (name == "list_get" && e.argCount() == 3) {
-      contextualize(impl, e.argAt(0), Ty::list(target));
-      contextualize(impl, e.argAt(2), target);
+    if (name == "list_get" && e.argCount() == 2 && target.kind == Ty::Option && target.element) {
+      contextualize(impl, e.argAt(0), Ty::list(*target.element));
       e.ty = target;
     } else if ((name == "list_append" || name == "list_set") && target.kind == Ty::List && target.element) {
       contextualize(impl, e.argAt(0), target);
       contextualize(impl, e.argAt(e.argCount() - 1), *target.element);
       e.ty = target;
-    } else if (name == "map_get" && e.argCount() == 3 && e.argAt(0).ty.kind == Ty::Collection) {
+    } else if (name == "map_get" && e.argCount() == 2 && target.kind == Ty::Option && target.element &&
+               e.argAt(0).ty.kind == Ty::Collection) {
       Ty collection = e.argAt(0).ty;
-      collection.fields.back() = target;
+      if (collection.fields.size() == 2) collection.fields[1] = *target.element;
+      else if (collection.fields.size() == 1) collection.fields.push_back(*target.element);
       contextualize(impl, e.argAt(0), collection);
-      contextualize(impl, e.argAt(2), target);
       e.ty = target;
     }
   }

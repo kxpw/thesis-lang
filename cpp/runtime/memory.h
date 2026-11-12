@@ -31,10 +31,7 @@ struct ThesisModuleTypes {
 constexpr uint32_t THESIS_MEMORY_ABI_VERSION = 1;
 constexpr uint32_t THESIS_HEAP_TEXT = 1;
 constexpr uint32_t THESIS_HEAP_COLLECTION = 2;
-constexpr uint32_t THESIS_HEAP_ITERATOR = 3;
 constexpr uint32_t THESIS_HEAP_EMPTY_LIST = 4;
-// Native-only scalar collection payload used by the transitional ABI.
-constexpr uint32_t THESIS_HEAP_SCALAR_COLLECTION = 5;
 constexpr uint32_t THESIS_FIRST_DYNAMIC_HEAP = 256;
 
 struct ThesisListPayload {
@@ -43,12 +40,6 @@ struct ThesisListPayload {
   // Elements follow this structure. Only count initialized elements own values.
 };
 static_assert(sizeof(ThesisListPayload) == 16, "list payload prefix must be 16 bytes");
-
-struct ThesisIteratorPayload {
-  void *snapshot;
-  int64_t cursor;
-};
-static_assert(sizeof(ThesisIteratorPayload) == 16, "iterator payload must be 16 bytes");
 
 extern "C" {
 void *thesis_alloc(uint32_t heap_type, uint64_t payload_bytes) noexcept;
@@ -73,7 +64,7 @@ int64_t thesis_text_byte_length(const void *text) noexcept;
 void *thesis_text_from_utf8(const char *bytes, int64_t length) noexcept;
 
 void *thesis_concat(const void *a, const void *b) noexcept;
-void *thesis_env_get(const void *name, const void *fallback) noexcept;
+void *thesis_env_get(const void *name) noexcept;
 void *thesis_path_join(const void *base, const void *child) noexcept;
 void *thesis_path_name(const void *path) noexcept;
 int64_t thesis_text_equal(const void *a, const void *b) noexcept;
@@ -82,5 +73,5 @@ int64_t thesis_text_len(const void *text) noexcept;
 void *thesis_text_slice(const void *text, int64_t begin, int64_t end) noexcept;
 bool thesis_text_contains(const void *text, const void *needle) noexcept;
 void *thesis_text_from_int(int64_t value) noexcept;
-int64_t thesis_text_int(const void *text, int64_t fallback) noexcept;
+int64_t thesis_text_parse_int(const void *text, int64_t *out) noexcept;
 }

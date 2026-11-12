@@ -22,7 +22,6 @@
 
 extern const ThesisHeapTypeInfo thesis_text_heap_type;
 extern const ThesisHeapTypeInfo thesis_collection_heap_type;
-extern "C" const ThesisHeapTypeInfo *thesis_scalar_collection_type_info() noexcept;
 
 namespace {
 [[noreturn]] void fail(const char *message) noexcept {
@@ -113,10 +112,6 @@ void sampleProfile() noexcept {
 }
 
 void releaseChild(void *child, void *) { thesis_release(child); }
-void visitIterator(const void *payload, ThesisVisitFn visitor, void *context) {
-  visitor(static_cast<const ThesisIteratorPayload *>(payload)->snapshot, context);
-}
-const ThesisHeapTypeInfo iteratorType{sizeof(ThesisIteratorPayload), nullptr, visitIterator, nullptr};
 const ThesisHeapTypeInfo emptyListType{sizeof(ThesisListPayload), nullptr, nullptr, nullptr};
 struct EmptyList {
   ThesisHeader header;
@@ -130,9 +125,7 @@ extern "C" const ThesisHeapTypeInfo *thesis_builtin_type_info(uint32_t id) noexc
   switch (id) {
     case THESIS_HEAP_TEXT: return &thesis_text_heap_type;
     case THESIS_HEAP_COLLECTION: return &thesis_collection_heap_type;
-    case THESIS_HEAP_ITERATOR: return &iteratorType;
     case THESIS_HEAP_EMPTY_LIST: return &emptyListType;
-    case THESIS_HEAP_SCALAR_COLLECTION: return thesis_scalar_collection_type_info();
     default: return nullptr;
   }
 }

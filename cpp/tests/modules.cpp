@@ -199,18 +199,22 @@ fn read() -> Int
     Option.Some(n) → n
     Option.None → 0
 )", "", "test", "read() => 3");
-  check("Option fallback and append inference", R"(fn read() -> Option<Int>
-  intent "Infer absent values from known list element types."
+  check("Option read and append inference", R"(fn read() -> Option<Int>
+  intent "Unwrap the nested Option from a list read."
   example read() => Some(2)
   let xs = list_append([Some(2)], None)
-  otherwise → list_get(xs, 0, None)
+  otherwise → match list_get(xs, 0)
+    Option.Some(value) → value
+    Option.None → None
 fn absent() -> Option<Int>
-  intent "Use the inferred absent fallback."
+  intent "An out-of-range read is None."
   example absent() => None
-  otherwise → list_get([Some(2)], 9, None)
+  otherwise → match list_get([Some(2)], 9)
+    Option.Some(value) → value
+    Option.None → None
 )", "", "test", "2 个例子通过");
   check("list context does not hide mismatched values",
-      fn("bad", "list_get([1], 0, true)"), "列表元素类型不匹配");
+      fn("bad", "list_append([1], true)"), "列表元素类型不匹配");
   check("private executable entry", R"(pub const VALUE = 3
 fn main() -> Unit
   intent "Run a private entry despite other public declarations."

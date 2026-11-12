@@ -486,12 +486,12 @@ Rust 那边得靠 `llvm-sys` / `inkwell` 这类绑定贴着一份特定版本走
 | 6 | ~~模块与导入~~ | 已完成（v0.4）：`import lib/math` 读同目录的 `lib/math.ths`，`(a, b)` 挑可见名字，`as m` 支持函数、常量、类型与枚举路径；有 `pub` 时显式导出，否则兼容旧全导出；可见名冲突报 `T0301`，私有 helper 按模块隔离；环报 `T0443`、名字不存在报 `T0441`、文件不存在报 `T0440` |
 | 6.5 | 模块的下一步 | 独立 `namespace` 声明、向上引用（`../`）；可见性（`pub`）与 alias 命名空间已完成——见 LANGUAGE.md §9 |
 | 6.5 | ~~循环~~ | 已完成（v0.6）：函数体变成「先语句、后分支表」；`while` 条件必须是 `Bool`（`T0448`），`for i in a..b` 两端必须是 `Int`（`T0449`）且**起点含、终点不含**；`break` / `continue` 只管最近一层，`break` 不带值，写在循环外报 `T0447`；循环当值用报 `T0446`。体是新作用域，体里的 `let` 发成 `Bind` 而不是 `Assign`。做法见 §2.4，取舍见 [loop-design.md](loop-design.md) |
-| 7 | ~~列表基础操作与遍历~~ | 已完成：`len`、安全索引 `list_get`、不可变追加 `list_append`，以及 `for item in items`；越界、负索引和空列表通过 fallback 安全返回。列表缓冲区已进入引用计数（`refs\|count\|elemKind` 头 + 递归释放，见 [memory-design.md](memory-design.md) §3.6 第 3 步，未提交）；入口从 `thesis_list_allocate(count, size)` 改名为 `thesis_list_new(count, size, elemKind)`，另加 `thesis_list_retain` / `thesis_list_release` |
+| 7 | ~~列表基础操作与遍历~~ | 已完成：`len`、安全索引 `list_get`、不可变追加 `list_append`，以及 `for item in items`；越界、负索引和空列表返回 `None`（1.9 去哨兵，`list_get` 给 `Option<T>`）。列表缓冲区已进入引用计数（`refs\|count\|elemKind` 头 + 递归释放，见 [memory-design.md](memory-design.md) §3.6 第 3 步，未提交）；入口从 `thesis_list_allocate(count, size)` 改名为 `thesis_list_new(count, size, elemKind)`，另加 `thesis_list_retain` / `thesis_list_release` |
 | 8 | 优化 | 链接性已经改对了（用户函数发成 `internal`，模块里只有 C 的 `main` 是外部符号），40 函数的样本从优化后 83 条指令降到 2 条；剩下的两处不在管线里：集合句柄 / `Text` / 列表缓冲的引用计数正在落地（第 1 步已提交，第 2–3 步未提交），仍有闭包体 `Text`、返回聚合里的 `Text`、临时 `Text`、闭包环境、迭代器状态等泄漏，且 `Text` 拼接仍是 O(n²)——见 [memory-design.md](memory-design.md) §3.6。`run` / `test` / `build` 均需 `clang` 链接；常驻 ORC JIT 暂时禁用，须先完成 IPC 身份校验、运行时符号注册和 stdout/stderr 契约验证 |
 | 8.5 | 编译时间预算 | **待落地**：把「`test` 一个 40 函数的样本 < 0.5 s（含 `clang`）」写进 CI 并在超预算时报错。理由：Rust 2024 调查把编译慢列为限制生产力的首要因素，而这一类问题只会以渗漏的方式恶化，必须钉成数字。取舍与证据见 [design-rulings.md](design-rulings.md) §3 |
 | 8.6 | ~~诊断引用 `intent`~~ | 已完成（新加）：新增 `T0450 IntentContradiction`——`intent` 点名了某个 `Enum.Variant`，而 `match` 没写这一支（`otherwise` 不豁免：它能把穷尽性填平，填不平意图的窟窿）；并把 `intent:` 一段渲染进人读诊断与 JSON。白名单目前是 `T0431`（match 漏支）与 `T0450` 两条，JSON 新增 `intent` / `intent_line` 字段。只认 `Shape.Rect` 这种完整分支名，不做分词——宁可漏报不误报。见 [design-rulings.md](design-rulings.md) §5 |
 | 8.7 | 引用计数落地 | **进行中**：§3.6 第 1 步已提交（`4487a17`），第 2–3 步（`Text`、列表缓冲与集合句柄计数）在工作区、未提交；第 4–6 步（闭包 env、唯一所有者免计、压力样例）未做。剩余泄漏见 [memory-design.md](memory-design.md) §3.6 |
-| 9 | ~~Text 操作~~ | 已完成：`text_len` / `text_slice` / `text_contains` / `text_from_int` / `text_to_int` 五个内建，按码点算下标，越界夹紧、解析失败给 fallback。这是**标准库的第一层**：在此之前 `Text` 只能 `+` 和 `==`，`Int → Text` 根本不存在，所以插值里放不了数字，任何「解析」「切分」「查找」的库都写不出来。样例见 `examples/text.ths`（34 条 example） |
+| 9 | ~~Text 操作~~ | 已完成：`text_len` / `text_slice` / `text_contains` / `text_from_int` / `text_to_int` 五个内建，按码点算下标，越界夹紧、解析失败给 `None`（1.9，`text_to_int` 返回 `Option<Int>`）。这是**标准库的第一层**：在此之前 `Text` 只能 `+` 和 `==`，`Int → Text` 根本不存在，所以插值里放不了数字，任何「解析」「切分」「查找」的库都写不出来。样例见 `examples/text.ths`（34 条 example） |
 | 9.5 | 聚合里的 `Text` | **待落地**：`ownValue` 不处理「装在 `Result` / `Option` / 枚举里的 `Text`」，所以返回值里的字符串只涨不还。任何 I/O、任何把响应体装进枚举的库都会踩这条，它是标准库第二层的门槛 |
 | 9.6 | 标准库 IO | **未设计**：没有读文件、没有 stdin、没有命令行参数（`mainTy` 是 `i32()` 无参）。`Result` 也不接受「`Text` + 具名枚举」的组合，所以最自然的 `Result<Text, IoError>` 现在写不出来。这两条要先裁决，才谈得上 HTTP |
 | 9.9 | 自举 | 用 thesis 写 thesis 的编译器——远期，但值得写在墙上 |
@@ -527,7 +527,7 @@ cd cpp
 
 ```
 cpp/
-├── CMakeLists.txt   thesis_lib + thesis + 9 个测试目标；LLVM 组件清单
+├── CMakeLists.txt   thesis_lib + thesis + 11 个测试目标；LLVM 组件清单
 ├── build.cmd        vcvars64 → cmake -G Ninja → ninja
 ├── fixtures/        28 个样本（ok- / okmis- / err-）
 ├── src/
@@ -550,16 +550,15 @@ cpp/
 │       ├── cli.h/.cpp        check / test / run / emit / tokens / ast / codes / explain
 │       └── ast_json.h/.cpp   AST → JSON.stringify(ast, null, 2) 的等价物
 └── tests/
-    ├── unit.cpp              104 条 前端各段的内部契约 + 码表契约
-    ├── cli.cpp               14 条 命令行集成（需要 LLVM 的会跳过）
+    ├── unit.cpp              132 条 前端各段的内部契约 + 码表契约
+    ├── cli.cpp               30 条 命令行集成（需要 LLVM 的会跳过）
     ├── golden.cpp            28 条 诊断快照（文本 + 诊断码）+ 夹具清单 + 快照刷新
-    ├── phase3.cpp            131 条 phase3 回归
+    ├── phase3.cpp            112 条 phase3 回归
     ├── generics.cpp          65 条 泛型
-    ├── iterators.cpp         45 条 迭代器
     ├── modules.cpp           69 条 模块回归
-    ├── formatter.cpp         6595 项 formatter 检查（26 个文件语料）
+    ├── formatter.cpp         13935 项 formatter 检查（33 个文件语料）
     ├── collections_runtime.cpp   集合运行时（句柄 / 列表 / Text 引用计数）
     └── diagnostics.golden.json
 
-examples/        25 个能跑的文件（共 126 条 example 断言：greet / sign / half / main / …）
+examples/        33 个能跑的文件（共 277 条 example 断言：greet / sign / half / main / …）
 ```

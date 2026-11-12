@@ -62,10 +62,10 @@ fn recursive_containers() -> Bool
   let values = [tree]
   let optional = Some(tree)
   let mapping = map_new("tree", tree)
-  let selected = map_get(mapping, "tree", Expr.Num(0))
+  let selected = map_get(mapping, "tree")
   let result: Result<Expr, RecursiveError> = Ok(tree)
   mapping = map_remove(mapping, "tree")
-  otherwise → values == [tree] and optional == Some(tree) and selected == tree and result == Ok(tree)
+  otherwise → values == [tree] and optional == Some(tree) and selected == Some(tree) and result == Ok(tree)
 
 enum GenericLink<T>
   Empty

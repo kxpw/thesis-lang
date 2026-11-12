@@ -47,24 +47,12 @@ void thesis_collection_reset_copy_stats() noexcept;
 int64_t thesis_collection_copy_count() noexcept;
 int64_t thesis_collection_copy_bytes() noexcept;
 
-// Legacy scalar ABI retained for existing native tests and text helpers.
-void *thesis_collection_new(int64_t kind, int64_t key_type, int64_t value_type) noexcept;
-void thesis_collection_write(void *handle, int64_t op, int64_t a, const void *a_text,
-                             int64_t b, const void *b_text) noexcept;
-int64_t thesis_collection_read_int(void *handle, int64_t op, int64_t a,
-                                   const void *a_text, int64_t fallback) noexcept;
-void *thesis_collection_read_text(void *handle, int64_t op, int64_t a,
-                                  const void *a_text, const void *fallback) noexcept;
-int64_t thesis_collection_query(void *handle, int64_t op, int64_t a, const void *a_text,
-                                int64_t b, const void *b_text) noexcept;
+// Transitional typed API retained for existing native tests.
 int64_t thesis_value_collection_read_owned(void *handle, const void *key, void *out) noexcept;
 // Consumes the caller's reference and returns the single owning reference to
 // the updated value (same payload when unique, a private copy when shared).
 void *thesis_value_collection_write(void *handle, int64_t op, const void *key,
                                     const void *value) noexcept;
-void *thesis_collection_retain(void *handle) noexcept;
-void thesis_collection_release(void *handle) noexcept;
-int64_t thesis_collection_live() noexcept;
 
 // List updates with write-on-copy growth. Both consume one owner and return
 // one. `element_size` is the element stride; `item` is borrowed and arrives

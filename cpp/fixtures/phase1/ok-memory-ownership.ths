@@ -44,7 +44,7 @@ fn memory_record_use(value: OwnerRecord) -> Int
 
 fn memory_self_assignment() -> Int
   intent "各类拥有值自赋值时先保留新值再释放旧值。"
-  example memory_self_assignment() => 9
+  example memory_self_assignment() => 10
   let word = text_from_int(7)
   word = word
   let items = [word]
@@ -60,32 +60,33 @@ fn memory_self_assignment() -> Int
   selected = second
   let record = OwnerRecord.Data(word, items, optional, status, selected)
   record = record
-  let cursor = iter(items)
-  cursor = cursor
-  let item = next(cursor)
-  item = item
-  let remaining = collect(cursor)
-  otherwise → first(1) + second(1) + memory_record_use(record) + len(remaining)
+  let snapshot = items
+  snapshot = snapshot
+  otherwise → first(1) + second(1) + memory_record_use(record) + len(snapshot)
 
 fn memory_get_temporary() -> Text
-  intent "列表临时源释放后，get返回的文本仍有独立拥有引用；未选中的fallback也释放。"
+  intent "列表临时源释放后，match 取出的文本仍有独立拥有引用。"
   example memory_get_temporary() => "7"
-  otherwise → list_get([text_from_int(7)], 0, text_from_int(-1))
+  otherwise → match list_get([text_from_int(7)], 0)
+    Option.Some(word) → word
+    Option.None → text_from_int(-1)
 
-fn memory_next_temporary() -> Option<Text>
-  intent "next从临时状态和缓冲中复制拥有值，销毁源后Some仍有效。"
-  example memory_next_temporary() => Some("8")
-  otherwise → next(iter([text_from_int(8)]))
+fn memory_get_option() -> Option<Text>
+  intent "list_get从临时列表复制拥有值，销毁源后Some仍有效。"
+  example memory_get_option() => Some("8")
+  otherwise → list_get([text_from_int(8)], 0)
 
 fn memory_box_copy() -> Text
   intent "boxed map读出后移除原项，聚合副本里的文本仍存活。"
   example memory_box_copy() => "5"
   let values = map_new("key", Some(text_from_int(5)))
-  let selected = map_get(values, "key", None)
+  let selected = map_get(values, "key")
   values = map_remove(values, "key")
   otherwise → match selected
     Option.None → "missing"
-    Option.Some(word) → word
+    Option.Some(word) → match word
+      Option.Some(text) → text
+      Option.None → "missing"
 
 fn memory_for_source() -> Int
   intent "临时for源存活到循环结束，每一轮局部闭包和文本单独清理。"
@@ -127,7 +128,9 @@ fn memory_unused_map_capture() -> Int
   example memory_unused_map_capture() => 7
   let mapping = map_new("f", |n: Int| → n)
   mapping = map_put(mapping, "f", |n: Int| → n + 3)
-  let selected = map_get(mapping, "f", |n: Int| → n)
+  let selected = match map_get(mapping, "f")
+    Option.Some(value) → value
+    Option.None → |n: Int| → n
   otherwise → selected(4)
 
 fn memory_argument_temporaries() -> Int

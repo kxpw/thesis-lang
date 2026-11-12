@@ -4,7 +4,7 @@ fn copy_on_write_alias() -> Bool
   let a: Map<Text, Int> = map_new("x", 1)
   let b = a
   a = map_put(a, "y", 2)
-  otherwise → len(a) == 2 and len(b) == 1 and map_get(a, "y", 0) == 2 and map_get(b, "y", 0) == 0
+  otherwise → len(a) == 2 and len(b) == 1 and map_get(a, "y") == Some(2) and map_get(b, "y") == None
 
 fn insertion_order() -> Bool
   intent "Map和Set按插入顺序遍历，替换保持位置，删除后重新插入排到末尾。"

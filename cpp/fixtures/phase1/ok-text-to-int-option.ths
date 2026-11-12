@@ -1,0 +1,15 @@
+fn parse(word: Text) -> Option<Int>
+  intent "严格解析十进制整数；解析失败是 None。"
+  example parse("42") => Some(42)
+  example parse("-7") => Some(-7)
+  example parse("abc") => None
+  example parse("") => None
+  otherwise → text_to_int(word)
+
+fn parse_or(word: Text, fallback: Int) -> Int
+  intent "解析失败用调用方给的默认值。"
+  example parse_or("42", -1) => 42
+  example parse_or("abc", -1) => -1
+  otherwise → match text_to_int(word)
+    Option.Some(value) → value
+    Option.None → fallback

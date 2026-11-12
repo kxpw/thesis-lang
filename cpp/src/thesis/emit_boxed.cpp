@@ -34,25 +34,27 @@ llvm::Value *Emitter::emitBoxedBuiltin(const Expr &e, const std::string &name) {
     return builder_.CreateICmpNE(present, number(0));
   }
   if (builtin->action == 'r') {
-    auto fallback = emitArgument(e.argAt(2));
     auto *storage = valueType.isUnit() ? i8_ : llvmType(valueType);
     auto *out = createEntryAlloca(storage, "collection.read");
     auto *present = builder_.CreateCall(mod_.getFunction("thesis_collection_read_copy"), {source.ir, keyAt, out});
-    if (valueType.isUnit()) return nullptr;
-    const bool managed = needsRc(valueType); const TempId result = managed ? createJoinRoot(valueType) : 0;
+    const bool managed = needsRc(valueType);
     auto *fn = builder_.GetInsertBlock()->getParent();
     auto *hit = llvm::BasicBlock::Create(ctx_, "read.hit", fn);
     auto *miss = llvm::BasicBlock::Create(ctx_, "read.miss", fn);
     auto *done = llvm::BasicBlock::Create(ctx_, "read.done", fn);
     builder_.CreateCondBr(builder_.CreateICmpNE(present, number(0)), hit, miss); builder_.SetInsertPoint(hit);
-    auto *value = builder_.CreateLoad(storage, out);
+    llvm::Value *value = builder_.CreateLoad(storage, out);
     // read_copy deliberately returns borrowed bytes; acquire before source drops.
-    if (managed) storeRoot(result, {value, valueType, Ownership::Borrowed, 0, true});
+    if (managed) value = copyValue(value, valueType);
+    llvm::Value *some = llvm::Constant::getNullValue(llvmType(e.ty));
+    some = builder_.CreateInsertValue(some, llvm::ConstantInt::get(i8_, 1), 0);
+    some = builder_.CreateInsertValue(some, value, 1);
     auto *hitEnd = builder_.GetInsertBlock(); builder_.CreateBr(done); builder_.SetInsertPoint(miss);
-    if (managed) storeRoot(result, {fallback.ir, valueType, Ownership::Borrowed, 0, true});
+    auto *none = llvm::Constant::getNullValue(llvmType(e.ty));
     auto *missEnd = builder_.GetInsertBlock(); builder_.CreateBr(done); builder_.SetInsertPoint(done);
-    if (managed) return publish(loadRoot(result));
-    auto *phi = builder_.CreatePHI(storage, 2); phi->addIncoming(value, hitEnd); phi->addIncoming(fallback.ir, missEnd); return phi;
+    auto *phi = builder_.CreatePHI(llvmType(e.ty), 2);
+    phi->addIncoming(some, hitEnd); phi->addIncoming(none, missEnd);
+    return phi;
   }
   llvm::Value *value = null;
   if (map && builtin->op != 2) value = valueAddress(emitArgument(e.argAt(2)), "collection.value");

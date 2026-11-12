@@ -371,6 +371,7 @@ fn first_or_zero(xs: List<Int>) -> Int
 |---|---|
 | 规则 | 标准库里没有任何带 fallback 参数的函数。越界、键不存在、解析失败都是 `None`，不是陷阱 |
 | 测试标准 | ① 源码里搜不到 `fallback` 形参；② 每个改了签名的函数：有值、没有值各一条 example；③ 旧的三参数写法报参数个数错误，提示里写明新写法；④ `iterator` 测试目标（1.8 后 42 条）和 `examples/iterators.ths` 删除，`phase3` 里用到组合子的用例改写或删除，提交说明写明数量；⑤ 词法里 `map`、`filter` 等不再是特殊名字，用户可以自己定义同名函数 |
+| 已落实 | `list_get`/`map_get`/`text_to_int`/`env_get` 去 fallback、统一返回 `Option`（旧三参数报 `T0413` 并提示新写法）；六个组合子与 `Iterator<T>` 删除，词法释放这些名字、用户可定义同名函数，遍历用 `for`。`iterator` 目标（42 例）与 `examples/iterators.ths` 删除，phase3 117→112。`env_get` 现返回 `Option<Text>`（空串是 `Some("")`），`Env` 能力收口归 2.1。11 项 CTest、132 条单测、277 个官方例子逐例 leak 通过，20 条去哨兵正夹具与 5 个反夹具三渲染断言全过。[验收记录](specs/verifications/PHASE-1.9.md) |
 
 ### 1.10 一种写法
 

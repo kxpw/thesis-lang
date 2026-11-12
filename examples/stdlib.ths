@@ -1,8 +1,11 @@
 fn stdlib() -> Text
-  intent "Path 操作和环境变量读取使用显式 Text fallback。"
+  intent "Path 操作返回 Text；环境变量未设置是 None，用 match 给默认值。"
   example stdlib() => "app.txt|fallback"
   let path = path_join("build", "app.txt")
-  otherwise → path_name(path) + "|" + env_get("THESIS_MISSING_STAGE2", "fallback")
+  let env = match env_get("THESIS_MISSING_STAGE2")
+    Option.Some(value) → value
+    Option.None → "fallback"
+  otherwise → path_name(path) + "|" + env
 
 fn main()
   intent "演示第二阶段最小标准库。"

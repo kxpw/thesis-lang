@@ -123,7 +123,7 @@ llvm::orc::SymbolMap runtimeSymbols(llvm::orc::ExecutionSession &es,
   add("thesis_text_from_float", reinterpret_cast<void *>(&thesis_text_from_float));
   add("thesis_text_parse_float", reinterpret_cast<void *>(&thesis_text_parse_float));
   add("thesis_format_float", reinterpret_cast<void *>(&thesis_format_float));
-  add("thesis_text_int", reinterpret_cast<void *>(&thesis_text_int));
+  add("thesis_text_parse_int", reinterpret_cast<void *>(&thesis_text_parse_int));
   add("thesis_alloc", reinterpret_cast<void *>(&thesis_alloc));
   add("thesis_is_unique", reinterpret_cast<void *>(&thesis_is_unique));
   add("thesis_drain", reinterpret_cast<void *>(&thesis_drain));
@@ -150,14 +150,7 @@ llvm::orc::SymbolMap runtimeSymbols(llvm::orc::ExecutionSession &es,
   add("thesis_collection_copy_bytes", reinterpret_cast<void *>(&thesis_collection_copy_bytes));
   add("thesis_list_append_take", reinterpret_cast<void *>(&thesis_list_append_take));
   add("thesis_list_set_take", reinterpret_cast<void *>(&thesis_list_set_take));
-  add("thesis_collection_new", reinterpret_cast<void *>(&thesis_collection_new));
   add("thesis_collection_size", reinterpret_cast<void *>(&thesis_collection_size));
-  add("thesis_collection_write", reinterpret_cast<void *>(&thesis_collection_write));
-  add("thesis_collection_read_int", reinterpret_cast<void *>(&thesis_collection_read_int));
-  add("thesis_collection_read_text", reinterpret_cast<void *>(&thesis_collection_read_text));
-  add("thesis_collection_query", reinterpret_cast<void *>(&thesis_collection_query));
-  add("thesis_collection_retain", reinterpret_cast<void *>(&thesis_collection_retain));
-  add("thesis_collection_release", reinterpret_cast<void *>(&thesis_collection_release));
   add("thesis_collection_equal", reinterpret_cast<void *>(&thesis_collection_equal));
   add("thesis_collection_new_typed", reinterpret_cast<void *>(&thesis_collection_new_typed));
   add("thesis_collection_update_take", reinterpret_cast<void *>(&thesis_collection_update_take));

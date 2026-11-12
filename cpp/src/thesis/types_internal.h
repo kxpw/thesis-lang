@@ -55,13 +55,9 @@ struct Impl {
   void checkConstraint(const TypeParameter &parameter, const TypeRef &argument);
   std::map<std::string, Ty> enumTypes;
   size_t typeDepth = 0;
-  std::vector<std::pair<Ty, size_t>> iteratorInputs;
   // Enum fields may be registered after a Map/Set annotation is resolved.
   std::vector<std::pair<Ty, size_t>> collectionInputs;
 
-  bool iteratorElementSafe(const Ty &t, std::set<std::string> &seen);
-  bool containsIterator(const Ty &t, std::set<std::string> &seen);
-  void requireIteratorOutput(const Ty &t, size_t line);
   TypeRef typeRef(const Ty &t);
   size_t instantiate(const std::string &name, const std::vector<TypeRef> &args, bool isEnum);
   void bind(const TypeRef &pattern, const Ty &actual, TypeBindings &bindings,

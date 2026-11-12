@@ -51,12 +51,14 @@ fn show_number(n: Int) -> Text
   otherwise → text_from_int(n)
 
 fn parse(word: Text, fallback: Int) -> Int
-  intent "严格解析十进制整数；解析不了给 fallback，不用 0 冒充失败。"
+  intent "严格解析十进制整数；解析不了是 None，用 match 给 fallback。"
   example parse("42", -1) => 42
   example parse("-7", 0) => -7
   example parse("0", -1) => 0
   example parse("abc", -1) => -1
-  otherwise → text_to_int(word, fallback)
+  otherwise → match text_to_int(word)
+    Option.Some(value) → value
+    Option.None → fallback
 
 fn parse_rejects(word: Text) -> Int
   intent "尾随空格、十六进制、空串都不算整数。"
@@ -64,13 +66,15 @@ fn parse_rejects(word: Text) -> Int
   example parse_rejects("0x10") => -1
   example parse_rejects("") => -1
   example parse_rejects("+") => -1
-  otherwise → text_to_int(word, -1)
+  otherwise → match text_to_int(word)
+    Option.Some(value) → value
+    Option.None → -1
 
 fn round_trip(n: Int) -> Bool
   intent "整数转文本再解析回来，必须还是原来的数。"
   example round_trip(12345) => true
   example round_trip(-999) => true
-  otherwise → text_to_int(text_from_int(n), 0) == n
+  otherwise → text_to_int(text_from_int(n)) == Some(n)
 
 fn greeting(name: Text, age: Int) -> Text
   intent "插值里放数字，以前不行；现在先用 text_from_int 转一道。"

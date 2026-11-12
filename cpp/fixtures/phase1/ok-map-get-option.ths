@@ -1,0 +1,13 @@
+fn answer(m: Map<Text, Int>) -> Int
+  intent "键存在取 Some 的值；不存在是 None，归到 0。"
+  example answer(map_new("answer", 42)) => 42
+  example answer(map_new()) => 0
+  otherwise → match map_get(m, "answer")
+    Option.Some(value) → value
+    Option.None → 0
+
+fn lookup(m: Map<Text, Int>, key: Text) -> Option<Int>
+  intent "按键读取返回 Option。"
+  example lookup(map_new("k", 1), "k") => Some(1)
+  example lookup(map_new("k", 1), "missing") => None
+  otherwise → map_get(m, key)

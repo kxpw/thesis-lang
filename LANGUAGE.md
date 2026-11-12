@@ -336,7 +336,7 @@ fn total(a: Int, b: Int) -> Int
 括号不配对（`(` 没关）报 `T0109` `UnclosedParen`，而不是在文件末尾给一句看不懂的
 「应该是 NEWLINE」。
 
-**列表：`[1, 2, 3]`。** 元素必须同构；`len` 读取长度，`list_get(xs, index, fallback)` 对负数或越界索引返回 fallback，`list_append(xs, value)` 返回新列表且不改变原列表。列表也可以用 `for item in items` 按顺序遍历：
+**列表：`[1, 2, 3]`。** 元素必须同构；`len` 读取长度，`list_get(xs, index)` 返回 `Option<T>`，负数或越界索引给 `None`（1.9 去哨兵，用 `match` 拆开），`list_append(xs, value)` 返回新列表且不改变原列表。列表也可以用 `for item in items` 按顺序遍历：
 
 ```thesis
 fn sum_items(xs: List<Int>) -> Int

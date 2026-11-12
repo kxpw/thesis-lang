@@ -45,70 +45,78 @@ fn measured<T: Measure>(x: T) -> Int
   test("constrained generic callback pipeline", trait + R"THS(fn value() -> Int
   intent "Invoke constrained generics inside typed callbacks"
   example value() => 42
-  let xs = map(iter([20, 20]), |x: Int| → measured(x))
-  otherwise → fold(filter(xs, |x: Int| → measured::<Int>(x) == 22), 0, |a: Int, x: Int| → a + x)
+  let f = |x: Int| → measured(x)
+  let total = 0
+  for x in [20, 20]
+    let m = f(x)
+    let keep = when measured::<Int>(m) == 22 → m otherwise → 0
+    total = total + keep
+  otherwise → total
 )THS", "value() => 42");
-  test("user next and iterator library coexist", trait + R"THS(fn next<T: Measure>(x: T) -> Option<Int>
-  intent "Keep an existing user function named next"
+  test("user next is an ordinary generic function", trait + R"THS(fn next<T: Measure>(x: T) -> Option<Int>
+  intent "Keep a user function named next"
   otherwise → Some(measured(x))
 fn value() -> Option<Int>
-  intent "Use a user next alongside map and collect"
+  intent "Call the user next directly"
   example value() => Some(42)
-  let xs = collect(map(iter([40]), |x: Int| → measured(x)))
-  otherwise → next(list_get(xs, 0, 0))
+  otherwise → next(41)
 )THS", "Some(42)");
   for (const std::string name : {"next", "collect", "map", "filter", "fold"}) {
-    test(("user generic collision " + name).c_str(),
+    test(("user generic named " + name).c_str(),
         "fn " + name + R"THS(<T>(x: T) -> T
-  intent "Keep the user declaration and isolate library dependencies"
+  intent "Keep the user declaration"
   otherwise → x
 fn value() -> Int
-  intent "Invoke the user generic while using iterator helpers"
+  intent "Invoke the user generic"
   example value() => 42
-)THS" + (name == "collect" ?
-        "  let it = map(iter([41]), |x: Int| → x + 1)\n  otherwise → " + name + "(42)\n" :
-        "  let xs = collect(iter([41]))\n  otherwise → " + name + "(list_get(xs, 0, 0) + 1)\n"), "value() => 42");
+  otherwise → )THS" + name + "(42)\n", "value() => 42");
   }
-  test("iterator use only inside impl", R"THS(trait Total
+  test("loop inside impl", R"THS(trait Total
   fn total(self: Self) -> Int
 impl Total for Int
   fn total(self: Int) -> Int
-    intent "Load combinators from an implementation body"
+    intent "Accumulate inside an implementation body"
     example total(20) => 42
-    otherwise → fold(map(iter([self, self]), |x: Int| → x + 1), 0, |a: Int, x: Int| → a + x)
+    let total = 0
+    for x in [self, self]
+      total = total + x + 1
+    otherwise → total
 fn value() -> Int
-  intent "Call a static implementation containing iterators"
+  intent "Call a static implementation containing a loop"
   example value() => 42
   otherwise → Total.total(20)
 )THS", "value() => 42");
   put("builtin_scope.ths", R"THS(pub fn count() -> Int
-  intent "Keep module iterator library bindings"
-  otherwise → fold(filter(map(iter([20, 20]), |n: Int| → n + 1), |n: Int| → n > 0), 0, |a: Int, n: Int| → a + n) + len(collect(iter([1]))) - 1
+  intent "Accumulate in a module function"
+  let total = 0
+  for n in [20, 20]
+    total = total + n + 1
+  otherwise → total + 1 - 1
 pub fn first() -> Option<Int>
-  intent "Keep module next binding"
-  otherwise → next(iter([42]))
+  intent "Read the first element in a module"
+  otherwise → list_get([42], 0)
 )THS");
   for (const std::string name : {"next", "collect", "map", "filter", "fold"}) {
-    test(("module library binding against root " + name).c_str(),
+    test(("module functions against root " + name).c_str(),
         "import builtin_scope as h\nfn " + name + R"THS(<T>(x: T) -> T
   intent "Keep root user function"
   otherwise → x
 fn value() -> Int
-  intent "Isolate module library calls"
+  intent "Isolate module calls from the root name"
   example value() => 42
   otherwise → h.count()
 fn first() -> Option<Int>
-  intent "Isolate module next"
+  intent "Isolate the module first"
   example first() => Some(42)
   otherwise → h.first()
 )THS", "value() => 42");
   }
-  test("root collect cannot silently replace module collect", R"THS(import builtin_scope as h
-fn collect<T>(it: Iterator<T>) -> List<T>
+  test("root collect does not shadow module functions", R"THS(import builtin_scope as h
+fn collect<T>(xs: List<T>) -> List<T>
   intent "Keep root custom collect"
-  otherwise → []
+  otherwise → xs
 fn value() -> Int
-  intent "Keep the imported standard operation"
+  intent "Keep the imported module operation"
   example value() => 42
   otherwise → h.count()
 )THS", "value() => 42");
@@ -126,27 +134,27 @@ fn bounded<U: M>(x: U) -> Int
   otherwise → M.measure(x)
 )THS";
   for (const std::string body : {
-      "otherwise → fold(map(iter([x]), |item: T| → M.measure(item)), 0, |a: Int, n: Int| → a + n)",
+      "let measure = |item: T| → M.measure(item)\n  otherwise → measure(x)",
       "otherwise → M.measure(id(x))",
       "otherwise → M.measure(when false → 0 otherwise → x)",
       "otherwise → M.measure(when true → x otherwise → 0)",
       "otherwise → bounded(when false → 0 otherwise → x)",
-      "otherwise → M.measure(list_get([0, x], 1, x))",
-      "otherwise → M.measure(list_get(when false → [0] otherwise → [x], 0, x))",
-      "otherwise → M.measure(list_get([x], 0, x))",
-      "otherwise → M.measure(list_get([x], 0, x))",
-      "otherwise → M.measure(list_get([], 0, x))",
-      "otherwise → M.measure(list_get([0, x], 1, 0))",
-      "otherwise → M.measure(list_get([0], 1, x))",
+      "let picked = match list_get([x], 1)\n    Option.Some(value) → value\n    Option.None → x\n  otherwise → M.measure(picked)",
+      "let picked = match list_get(when false → [x] otherwise → [x], 0)\n    Option.Some(value) → value\n    Option.None → x\n  otherwise → M.measure(picked)",
+      "let picked = match list_get([x], 0)\n    Option.Some(value) → value\n    Option.None → x\n  otherwise → M.measure(picked)",
+      "let picked = match list_get([x], 0)\n    Option.Some(value) → value\n    Option.None → x\n  otherwise → M.measure(picked)",
+      "let xs: List<T> = []\n  let picked = match list_get(xs, 0)\n    Option.Some(value) → value\n    Option.None → x\n  otherwise → M.measure(picked)",
+      "otherwise → match list_get([42], 0)\n    Option.Some(item) → M.measure(x)\n    Option.None → 0",
+      "otherwise → match list_get([x], 1)\n    Option.Some(item) → M.measure(item)\n    Option.None → M.measure(x)",
       "let total = 0\n  for items in [[], [x]]\n    for item in items\n      total = total + M.measure(item)\n  otherwise → total",
-      "otherwise → M.measure(list_get([x, x], 0, x))",
-      "otherwise → bounded(list_get([x], 0, x))",
-      "otherwise → M.measure(map_get(map_new(), \"key\", x))",
-      "otherwise → M.measure(map_get(map_new(\"key\", x), \"key\", x))",
-      "otherwise → match next(iter(set_new(x)))\n    Option.Some(item) → M.measure(item)\n    Option.None → 0",
-      "let measure = |item: T| → M.measure(list_get([item], 0, item))\n  otherwise → measure(x)",
+      "let picked = match list_get([x, x], 0)\n    Option.Some(value) → value\n    Option.None → x\n  otherwise → M.measure(picked)",
+      "let picked = match list_get([x], 0)\n    Option.Some(value) → value\n    Option.None → x\n  otherwise → bounded(picked)",
+      "let m: Map<Text, T> = map_new()\n  let picked = match map_get(m, \"key\")\n    Option.Some(value) → value\n    Option.None → x\n  otherwise → M.measure(picked)",
+      "let picked = match map_get(map_new(\"key\", x), \"key\")\n    Option.Some(value) → value\n    Option.None → x\n  otherwise → M.measure(picked)",
+      "otherwise → match list_get([x], 0)\n    Option.Some(item) → M.measure(item)\n    Option.None → 0",
+      "let picked = match list_get([x], 0)\n    Option.Some(value) → value\n    Option.None → x\n  let measure = |item: T| → M.measure(item)\n  otherwise → measure(picked)",
       "let total = 0\n  for item in [x]\n    total = total + M.measure(item)\n  otherwise → total",
-      "otherwise → match Some(list_get([x], 0, x))\n    Option.Some(item) → M.measure(item)\n    Option.None → 0",
+      "otherwise → match Some(x)\n    Option.Some(item) → match list_get([item], 0)\n      Option.Some(value) → M.measure(value)\n      Option.None → M.measure(item)\n    Option.None → 0",
       "otherwise → M.measure((|item: T| → item)(x))",
       "otherwise → bounded(x)",
       "let total = 0\n  for item in [x]\n    total = total + M.measure(item)\n  otherwise → total",
@@ -207,13 +215,16 @@ fn value() -> Int
   intent "Validate default obligations"
   otherwise → y
 )THS", "requires trait bound", false);
-  test("unused append still requires a bound", obligation + R"THS(fn missing<T>(x: T) -> Int
+  test("unused read still requires a bound", obligation + R"THS(fn missing<T>(x: T) -> Int
   intent "Validate an unused generic declaration"
-  otherwise → M.measure(list_get([x], 0, x))
+  let picked = match list_get([x], 0)
+    Option.Some(value) → value
+    Option.None → x
+  otherwise → M.measure(picked)
 )THS", "requires trait bound", false);
   for (const std::string expression : {
-      "M.measure(list_get([x], 0, x))",
-      "(|item: T| → M.measure(list_get([item], 0, item)))(x)"}) {
+      "M.measure(x)",
+      "(|item: T| → M.measure(item))(x)"}) {
     for (const bool bounded : {false, true}) {
       test("append default preserves trait obligations", obligation +
           "fn scoped<T" + (bounded ? ": M" : "") +
@@ -224,8 +235,11 @@ fn value() -> Int
   }
   test("concrete closure does not invent a bound", obligation + R"THS(fn scoped<T>(x: T) -> Int
   intent "Use the concrete closure parameter type"
-  let measure = |item: Int| → M.measure(list_get([item], 0, item))
-  otherwise → measure(42)
+  let measure = |item: Int| → M.measure(item)
+  let picked = match list_get([42], 0)
+    Option.Some(value) → value
+    Option.None → 0
+  otherwise → measure(picked)
 fn value() -> Int
   intent "Keep outer type parameter unrelated"
   example value() => 42
@@ -234,10 +248,10 @@ fn value() -> Int
   test("enum constructor callback", R"THS(enum Box<T>
   Value(item: T)
 fn value() -> Int
-  intent "Retain a constructor result in map"
+  intent "Retain a constructor result from a callback"
   example value() => 42
-  let xs = collect(map(iter([42]), |n: Int| → Box::<Int>.Value(n)))
-  otherwise → match list_get(xs, 0, Box::<Int>.Value(0))
+  let make = |n: Int| → Box::<Int>.Value(n)
+  otherwise → match make(42)
     Box.Value(n) → n
 )THS", "value() => 42");
   test("plain enum constructor callback", R"THS(enum Box
@@ -245,18 +259,20 @@ fn value() -> Int
 fn value() -> Int
   intent "Keep a nominal constructor return"
   example value() => 42
-  let xs = collect(map(iter([42]), |n: Int| → Box.Value(n)))
-  otherwise → match list_get(xs, 0, Box.Value(0))
+  let make = |n: Int| → Box.Value(n)
+  otherwise → match make(42)
     Box.Value(n) → n
 )THS", "value() => 42");
   test("callback keeps distinct enum identity", R"THS(enum Box<T>
   Value(item: T)
 enum Other<T>
   Value(item: T)
+fn accept(f: Fn<Int> -> Box<Int>) -> Int
+  intent "Keep the callback output nominal"
+  otherwise → 0
 fn value() -> Int
   intent "Reject different nominal callback output"
-  let xs = map::<Int, Box<Int>>(iter([42]), |n: Int| → Other::<Int>.Value(n))
-  otherwise → 0
+  otherwise → accept(|n: Int| → Other::<Int>.Value(n))
 )THS", "Fn<Int>", false);
   test("callback keeps nested signature boundary", R"THS(fn accept(f: Fn<Int> -> Fn<Int> -> Int) -> Int
   intent "Keep nested closure signatures exact"
@@ -265,37 +281,20 @@ fn value() -> Int
   intent "Reject a different nested callback input"
   otherwise → accept(|n: Int| → |word: Text| → n)
 )THS", "Fn<Text>", false);
-  test("Iterator Self signature", R"THS(trait Drain
-  fn drain(self: Self, it: Iterator<Self>) -> Int
+  test("List Self signature", R"THS(trait Drain
+  fn drain(self: Self, xs: List<Self>) -> Int
 impl Drain for Int
-  fn drain(self: Int, it: Iterator<Int>) -> Int
-    intent "Fold Iterator Self"
-    otherwise → fold(it, self, |a: Int, n: Int| → a + n)
+  fn drain(self: Int, xs: List<Int>) -> Int
+    intent "Fold a list of Self"
+    let total = self
+    for n in xs
+      total = total + n
+    otherwise → total
 fn value() -> Int
-  intent "Substitute Self inside Iterator"
+  intent "Substitute Self inside List"
   example value() => 42
-  otherwise → Drain.drain(40, iter([2]))
+  otherwise → Drain.drain(40, [2])
 )THS", "value() => 42");
-  for (const bool nested : {false, true}) {
-    const std::string type = nested ? "Option<Iterator<Int>>" : "Iterator<Int>";
-    const std::string value = nested ? "Some(iter([self]))" : "iter([self])";
-    test("impl iterator example output boundary",
-        "trait Snapshot\n  fn snapshot(self: Self) -> " + type +
-        "\nimpl Snapshot for Int\n  fn snapshot(self: Int) -> " + type +
-        "\n    intent \"Reject unsupported output\"\n    example snapshot(1) => " +
-        (nested ? "Some(iter([1]))" : "iter([1])") +
-        "\n    otherwise → " + value + "\n", "不能作结构比较", false);
-  }
-  test("forward closure enum iterator boundary", R"THS(enum Holder
-  Hold(xs: Iterator<Wrap>)
-enum Wrap
-  Value(callback: Fn<Int> -> Int)
-)THS", "Iterator cannot retain Unit or closure values", false);
-  test("trait-only closure enum iterator boundary", R"THS(enum Wrap
-  Value(callback: Fn<Int> -> Int)
-trait Read
-  fn read(self: Self, xs: Iterator<Wrap>) -> Int
-)THS", "Iterator cannot retain Unit or closure values", false);
   ++cases;
   try {
     auto compiled = thesis::compileFrontend(R"THS(enum Box<T>
@@ -341,8 +340,10 @@ pub trait Read
   fn read(self: Self) -> Text
 fn word(xs: List<Option<Text>>) -> Text
   intent "Read an optional word"
-  otherwise → match list_get(xs, 0, None)
-    Option.Some(value) → value
+  otherwise → match list_get(xs, 0)
+    Option.Some(value) → match value
+      Option.Some(text) → text
+      Option.None → "none"
     Option.None → "none"
 impl Read for Packet<List<Option<Text>>>
   fn read(self: Packet<List<Option<Text>>>) -> Text
@@ -354,18 +355,16 @@ pub fn read<T: Read>(x: T) -> Text
   intent "Use a concrete generic enum implementation"
   otherwise → Read.read(x)
 )THS";
-  test("trait nested generic enum iterator payload", packet + R"THS(fn value() -> Text
-  intent "Preserve nested storage through every combinator"
+  test("trait nested generic enum payload", packet + R"THS(fn value() -> Text
+  intent "Preserve nested storage through every read"
   example value() => "safe"
-  let packets = iter([Packet::<List<Option<Text>>>.Data([Some("safe")])])
-  let kept = filter(packets, |p: Packet<List<Option<Text>>>| → read(p) == "safe")
-  let words = collect(map(kept, |p: Packet<List<Option<Text>>>| → Some([read(p)])))
-  otherwise → match list_get(words, 0, None)
-    Option.Some(xs) → list_get(xs, 0, "bad")
-    Option.None → "bad"
+  let words = ""
+  for p in [Packet::<List<Option<Text>>>.Data([Some("safe")])]
+    words = when read(p) == "safe" → read(p) otherwise → "bad"
+  otherwise → words
 )THS", "value() => \"safe\"");
   put("packets.ths", packet);
-  test("alias generic enum trait iterator nominal identity", R"THS(import packets as a
+  test("alias generic enum trait nominal identity", R"THS(import packets as a
 import packets as b
 fn local<T: b.Read>(x: T) -> Text
   intent "Share trait identity across aliases"
@@ -373,14 +372,16 @@ fn local<T: b.Read>(x: T) -> Text
 fn value() -> Text
   intent "Import generic enum payloads and trait callbacks together"
   example value() => "safe"
-  let xs = iter([a.Packet::<List<Option<Text>>>.Data([Some("safe")])])
-  let words = map(xs, |x: a.Packet<List<Option<Text>>>| → local(x))
-  otherwise → b.read(a.Packet::<List<Option<Text>>>.Data([Some(list_get(collect(words), 0, "bad"))]))
+  let word = local(a.Packet::<List<Option<Text>>>.Data([Some("safe")]))
+  otherwise → b.read(a.Packet::<List<Option<Text>>>.Data([Some(word)]))
 )THS", "value() => \"safe\"");
-  test("forward trait implementation iterator callback", R"THS(impl Later for Int
+  test("forward trait implementation callback", R"THS(impl Later for Int
   fn measure(self: Int) -> Int
     intent "Resolve the trait declared after its implementation"
-    otherwise → fold(iter([self]), 1, |a: Int, x: Int| → a + x)
+    let total = 1
+    for x in [self]
+      total = total + x
+    otherwise → total
 fn measured<T: Later>(x: T) -> Int
   intent "Resolve the forward bound in an eager callback"
   otherwise → Later.measure(x)
@@ -389,7 +390,7 @@ trait Later
 fn value() -> Int
   intent "Keep trait declaration order independent"
   example value() => 42
-  otherwise → list_get(collect(map(iter([41]), |x: Int| → measured(x))), 0, 0)
+  otherwise → measured(41)
 )THS", "value() => 42");
   test("mixed aggregate storage across specializations", R"THS(enum Box<T>
   Value(value: T)
@@ -414,23 +415,31 @@ fn intValue(x: Option<Int>) -> Int
   otherwise → match x
     Option.Some(value) → value
     Option.None → 0
+fn pick(xs: List<Text>) -> Text
+  intent "Read the first text"
+  otherwise → match list_get(xs, 0)
+    Option.Some(text) → text
+    Option.None → "bad"
 fn value() -> Text
   intent "Keep distinct storage layouts within one emitted module"
   example value() => "safe"
-  let ints = map(iter([Box::<Option<Int>>.Value(Some(42))]), |x: Box<Option<Int>>| → readInt(x))
-  let texts = map(iter([Box::<Option<Text>>.Value(Some("safe"))]), |x: Box<Option<Text>>| → readText(x))
-  otherwise → when list_get(collect(ints), 0, 0) == 42 → list_get(collect(texts), 0, "bad") otherwise → "bad"
+  let ints = [readInt(Box::<Option<Int>>.Value(Some(42)))]
+  let texts = [readText(Box::<Option<Text>>.Value(Some("safe")))]
+  otherwise → when list_get(ints, 0) == Some(42) → pick(texts) otherwise → "bad"
 )THS", "value() => \"safe\"");
-  test("returned snapshot captures constrained input safely", trait + R"THS(fn pipeline<T: Measure>(x: T) -> Iterator<Text>
-  intent "Finish captures before returning the snapshot"
+  test("returned list captures constrained input safely", trait + R"THS(fn pipeline<T: Measure>(x: T) -> List<Text>
+  intent "Finish captures before returning the list"
   let suffix = "!"
-  otherwise → map(iter([x]), |item: T| → when measured(item) == 42 → "safe" + suffix otherwise → "bad")
+  let f = |item: T| → when measured(item) == 42 → "safe" + suffix otherwise → "bad"
+  otherwise → [f(x)]
 fn value() -> Text
   intent "Consume the result after the producer frame is gone"
   example value() => "safe!"
-  otherwise → list_get(collect(pipeline(41)), 0, "bad")
+  otherwise → match list_get(pipeline(41), 0)
+    Option.Some(text) → text
+    Option.None → "bad"
 )THS", "value() => \"safe!\"");
-  test("trait Option in iterator callback", R"THS(trait Successor
+  test("trait Option in callback", R"THS(trait Successor
   fn successor(self: Self) -> Option<Int>
 impl Successor for Int
   fn successor(self: Int) -> Option<Int>
@@ -440,29 +449,16 @@ fn optional<T: Successor>(x: T) -> Option<Int>
   intent "Hand back the Option of a constrained generic"
   otherwise → Successor.successor(x)
 fn value() -> Option<Int>
-  intent "Read nested Option from next after a callback"
+  intent "Read the Option produced by a callback"
   example value() => Some(42)
-  let it = map(iter([41]), |x: Int| → optional(x))
-  otherwise → match next(it)
-    Option.Some(item) → item
-    Option.None → None
+  let f = |x: Int| → optional(x)
+  otherwise → f(41)
 )THS", "Some(42)");
   test("missing bound rejected inside callback", trait + R"THS(fn value() -> Int
   intent "Never bypass trait bounds through a closure"
-  let xs = map(iter([true]), |x: Bool| → measured(x))
-  otherwise → len(collect(xs))
+  let f = |x: Bool| → measured(x)
+  otherwise → f(true)
 )THS", "unsatisfied trait constraint", false);
-  test("trait cannot store callback environment in iterator", R"THS(trait Capture
-  fn capture(self: Self) -> Fn<Int> -> Int
-impl Capture for Int
-  fn capture(self: Int) -> Fn<Int> -> Int
-    intent "Create a captured callback"
-    otherwise → |x: Int| → x + self
-fn value() -> Int
-  intent "Reject a callback as a snapshot payload"
-  let xs = map(iter([1]), |x: Int| → Capture.capture(x))
-  otherwise → len(collect(xs))
-)THS", "cannot retain", false);
   test("unnamed Result error inside trait callback rejected", R"THS(trait Wrap
   fn wrap(self: Self) -> Result<List<Int>, Bool>
 impl Wrap for Int
@@ -471,8 +467,8 @@ impl Wrap for Int
     otherwise → Ok([self])
 fn value() -> Int
   intent "Reject the unnamed error type before lowering"
-  let xs = map(iter([1]), |x: Int| → Wrap.wrap(x))
-  otherwise → len(collect(xs))
+  let f = |x: Int| → Wrap.wrap(x)
+  otherwise → 0
 )THS", "错误类型必须是 enum", false);
   put("helpers.ths", R"THS(pub trait Measure
   fn measure(self: Self) -> Int
@@ -489,14 +485,20 @@ fn hidden<T: Measure>(x: T) -> Int
 pub fn measured<T: Measure>(x: T) -> Int
   intent "Export a constrained generic"
   otherwise → hidden(x)
-pub fn snapshot<T: Measure>(xs: List<T>) -> Iterator<Int>
+pub fn snapshot<T: Measure>(xs: List<T>) -> List<Int>
   intent "Export eager results without escaping a closure environment"
-  otherwise → map(iter(xs), |x: T| → hidden(x))
-pub fn defaulted(xs: List<Int> = collect(map(iter([40]), |x: Int| → hidden(x)))) -> Int
-  intent "Use private constrained helpers inside a default callback"
-  otherwise → list_get(xs, 0, 0)
+  let f = |x: T| → hidden(x)
+  let out: List<Int> = []
+  for x in xs
+    out = list_append(out, f(x))
+  otherwise → out
+pub fn defaulted(xs: List<Int> = [hidden(40)]) -> Int
+  intent "Use private constrained helpers inside a default"
+  otherwise → match list_get(xs, 0)
+    Option.Some(x) → x
+    Option.None → 0
 )THS");
-  test("alias generic trait iterator private default", R"THS(import helpers as a
+  test("alias generic trait private default", R"THS(import helpers as a
 import helpers as b
 fn local<T: a.Measure>(x: T) -> Int
   intent "Use the alias bound from a callback"
@@ -504,27 +506,32 @@ fn local<T: a.Measure>(x: T) -> Int
 fn value() -> Int
   intent "Share nominal identity across aliases and defaults"
   example value() => 124
-  let xs = a.snapshot([40])
-  otherwise → fold(xs, 0, |sum: Int, x: Int| → sum + local(x)) + b.defaulted() + a.measured::<Int>(40)
+  let total = 0
+  for x in a.snapshot([40])
+    total = total + local(x)
+  otherwise → total + b.defaulted() + a.measured::<Int>(40)
 )THS", "value() => 124");
   test("selective generic retains hidden trait and helpers", R"THS(import helpers (snapshot, defaulted) as h
 fn value() -> Int
   intent "Keep hidden dependencies reachable in selected exports"
   example value() => 82
-  otherwise → fold(h.snapshot([40]), 0, |a: Int, x: Int| → a + x) + h.defaulted()
+  let total = 0
+  for x in h.snapshot([40])
+    total = total + x
+  otherwise → total + h.defaulted()
 )THS", "value() => 82");
   test("private helper remains inaccessible", R"THS(import helpers as h
 fn value() -> Int
   intent "Do not export dependencies of a generic"
   otherwise → h.hidden(1)
 )THS", "没有导出的名字", false);
-  test("constrained callback growing specialization bounded", trait + R"THS(fn grow<T: Measure, U>(x: T, it: Iterator<U>) -> Int
-  intent "Keep a valid trait bound while growing iterator types"
-  let measuredValues = map(iter([x]), |item: T| → measured(item))
-  otherwise → grow(x, iter([collect(it)]))
+  test("constrained generic growing specialization bounded", trait + R"THS(fn grow<T: Measure, U>(x: T, xs: List<U>) -> Int
+  intent "Keep a valid trait bound while growing list types"
+  let m = measured(x)
+  otherwise → grow(x, [xs])
 fn value() -> Int
   intent "Reject recursive type growth with the shared guard"
-  otherwise → grow(1, iter([1]))
+  otherwise → grow(1, [1])
 )THS", "limit", false);
   ++cases;
   try {
@@ -549,22 +556,21 @@ fn value() -> Int
   ++cases;
   try {
     const auto source = trait + R"THS(fn value() -> Int
-  intent "Reuse constrained specializations in iterator callbacks"
-  let a = map(iter([20]), |x: Int| → measured(x))
-  let b = map::<Int, Int>(iter([21]), |x: Int| → measured::<Int>(x))
-  otherwise → len(collect(a)) + len(collect(b))
+  intent "Reuse constrained specializations in callbacks"
+  let f = |x: Int| → measured(x)
+  let g = |x: Int| → measured::<Int>(x)
+  otherwise → f(20) + g(21)
 )THS";
     auto compiled = thesis::compileFrontend(source, "phase3-cache.ths");
     int checks = 0;
     thesis::inferTypes(compiled.program, false, [&](const thesis::TypeParameter &p, const thesis::TypeRef &) {
       if (p.name == "T" && !p.constraints.empty()) ++checks;
     });
-    size_t measured = 0, maps = 0;
+    size_t measured = 0;
     for (const auto &d : compiled.program.decls) if (d.kind == thesis::Decl::Fn) {
       if (d.fn.genericOrigin == "measured") ++measured;
-      if (d.fn.genericOrigin == "map") ++maps;
     }
-    if (measured != 1 || maps != 1 || checks != 1) throw std::runtime_error("shared specialization cache or constraint hook");
+    if (measured != 1 || checks != 1) throw std::runtime_error("shared specialization cache or constraint hook");
     const auto count = compiled.program.decls.size();
     thesis::inferTypes(compiled.program);
     if (compiled.program.decls.size() != count) throw std::runtime_error("reinference duplicated specializations");

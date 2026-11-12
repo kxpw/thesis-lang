@@ -45,7 +45,6 @@ set(THESIS_FRONTEND_SOURCES
   src/thesis/emit_ownership.cpp
   src/thesis/emit_heap.cpp
   src/thesis/emit_closure.cpp
-  src/thesis/emit_iterator.cpp
   src/thesis/emit_recursive.cpp
   src/thesis/emit_collections.cpp
   src/thesis/emit_float.cpp
@@ -103,7 +102,7 @@ if(MSVC)
 endif()
 
 # AOT runtime deliberately excludes compiler TLS providers and native test resolvers.
-add_library(thesis_collections STATIC runtime/memory.cpp runtime/text.cpp runtime/float.cpp runtime/collections.cpp runtime/collections_legacy.cpp runtime/test_report.cpp)
+add_library(thesis_collections STATIC runtime/memory.cpp runtime/text.cpp runtime/float.cpp runtime/collections.cpp runtime/test_report.cpp)
 add_executable(collections_runtime_tests tests/collections_runtime.cpp tests/value_collections_runtime.cpp
   tests/collection_semantics.cpp tests/runtime_type_resolver.cpp tests/memory_runtime.cpp tests/float_runtime.cpp)
 target_link_libraries(collections_runtime_tests PRIVATE thesis_collections)
@@ -155,9 +154,6 @@ target_link_libraries(unit_tests PRIVATE thesis_lib)
 add_executable(phase3_tests tests/phase3.cpp)
 target_link_libraries(phase3_tests PRIVATE thesis_lib)
 
-add_executable(iterator_tests tests/iterators.cpp)
-target_link_libraries(iterator_tests PRIVATE thesis_lib)
-
 add_executable(generic_tests tests/generics.cpp)
 target_link_libraries(generic_tests PRIVATE thesis_lib)
 
@@ -184,7 +180,6 @@ target_link_libraries(memory_jit_tests PRIVATE thesis_lib)
 
 enable_testing()
 add_test(NAME phase3 COMMAND phase3_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-add_test(NAME iterators COMMAND iterator_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME generics COMMAND generic_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME formatter COMMAND formatter_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME modules COMMAND module_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})

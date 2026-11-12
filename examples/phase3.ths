@@ -10,14 +10,20 @@ fn measured<T: Measure>(x: T) -> Int
   intent "Dispatch a statically constrained implementation"
   otherwise → Measure.measure(x)
 
-fn pipeline<T: Measure>(xs: List<T>) -> Iterator<Int>
-  intent "Evaluate constrained callbacks before returning a snapshot"
-  otherwise → map(iter(xs), |x: T| → measured(x))
+fn pipeline<T: Measure>(xs: List<T>) -> List<Int>
+  intent "Apply the constrained implementation to each element"
+  let out: List<Int> = []
+  for x in xs
+    out = list_append(out, measured(x))
+  otherwise → out
 
 fn total() -> Int
-  intent "Combine generic constraints and typed iterator operations"
+  intent "Combine generic constraints and typed collection operations"
   example total() => 42
-  otherwise → fold(pipeline([20, 20]), 0, |acc: Int, x: Int| → acc + x)
+  let acc = 0
+  for value in pipeline([20, 20])
+    acc = acc + value
+  otherwise → acc
 
 fn main() -> Int
   intent "Run the integrated Phase 3 example"

@@ -337,7 +337,8 @@ Stmt Parser::parseStmt() {
     }
     expect(TokenKind::Op, "=");
     s.expr = parseExpr(1);
-    expect(TokenKind::Newline, nullptr);
+    // 右值是 `match` 时,它的缩进块已经把行尾和 DEDENT 都吃掉了 —— 和分支体同例。
+    if (s.expr.kind != ExprKind::Match) expect(TokenKind::Newline, nullptr);
     return s;
   }
 
