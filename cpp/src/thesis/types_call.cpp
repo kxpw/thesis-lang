@@ -205,7 +205,9 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
                        e.line);
     };
     const auto intAt = [&](size_t i, const char *what) {
-      if (implInfer(impl, e.argAt(i), scope, &Ty(Ty::Int)).kind != Ty::Int)
+      // 期望类型要有个名字：clang 不接受对临时量取地址（`&Ty(Ty::Int)`）。
+      const Ty expected(Ty::Int);
+      if (implInfer(impl, e.argAt(i), scope, &expected).kind != Ty::Int)
         throw impl.err(DiagCode::ArgTypeMismatch, name + " 的" + what + "需要 Int", e.line);
     };
     if (name == "text_len") { textAt(0, "参数"); result = Ty(Ty::Int); }
