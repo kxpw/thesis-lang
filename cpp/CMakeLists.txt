@@ -179,6 +179,15 @@ target_link_libraries(memory_tests PRIVATE thesis_lib)
 add_executable(memory_jit_tests tests/memory_jit.cpp)
 target_link_libraries(memory_jit_tests PRIVATE thesis_lib)
 
+# 模糊测试：随机字节/改写现有 .ths，进程内跑 check 与 format（1.11 标准⑥）。
+# 默认迭代数很小，100 万次由 `--iters` 手动指定。
+add_executable(fuzz_tests tests/fuzz.cpp)
+target_link_libraries(fuzz_tests PRIVATE thesis_lib)
+
+# 标准③：把 explain 正文里的写法拿去做一遍，确认「说的」和「做的」一致。
+add_executable(explain_tests tests/explain.cpp)
+target_link_libraries(explain_tests PRIVATE thesis_lib)
+
 enable_testing()
 add_test(NAME phase3 COMMAND phase3_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME generics COMMAND generic_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
@@ -195,3 +204,6 @@ add_test(NAME memory COMMAND memory_tests $<TARGET_FILE:thesis> WORKING_DIRECTOR
 set_tests_properties(memory PROPERTIES TIMEOUT 600)
 add_test(NAME memory_jit COMMAND memory_jit_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 set_tests_properties(memory_jit PROPERTIES TIMEOUT 120)
+add_test(NAME fuzz COMMAND fuzz_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(fuzz PROPERTIES TIMEOUT 300)
+add_test(NAME explain COMMAND explain_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})

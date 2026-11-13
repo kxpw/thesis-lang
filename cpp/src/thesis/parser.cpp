@@ -370,6 +370,9 @@ FnDecl Parser::parseFn() {
 /// 结束条件只有两个:`Dedent`(块写完了),或者别的不是语句的东西 ——
 /// 后者留给调用方去报(比如函数体里的 `when`)。
 std::vector<Stmt> Parser::parseStmts() {
+  // 循环体是同一套 `stmt`，嵌套深度由缩进决定 —— 没有这一道闸，
+  // 一段很深的缩进就能把解析和后续的 AST 析构推到栈溢出（1.11 标准⑥）。
+  const Nesting guard(*this, peek(0));
   std::vector<Stmt> out;
   while (!at(TokenKind::Dedent, nullptr) && !at(TokenKind::Eof, nullptr)) {
     if (atKw("when") || atKw("otherwise")) break;
@@ -558,6 +561,9 @@ std::vector<TypeParameter> Parser::parseTypeParameters() {
 }
 
 TypeRef Parser::parseType() {
+  // `A<A<A<…>>>` 是直接递归：泛型实参没有别的层数保护，
+  // 一段构造出来的类型就能在默认栈上溢出（1.11 标准⑥）。
+  const Nesting guard(*this, peek(0));
   const Token name = expect(TokenKind::Ident, nullptr);
   if (name.text() == "dyn")
     throw failAt(DiagCode::UnknownType, "不支持动态 trait 对象",
