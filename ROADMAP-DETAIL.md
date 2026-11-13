@@ -408,6 +408,7 @@ fn first_or_zero(xs: List<Int>) -> Int
 | 语法 | 无 |
 | 规则 | `T0450`（intent 点名的变体没有处理）从错误降为警告；泛型和 trait 的报错改成中文、带行号和提示；`codes.h` 里描述早期语言的说明重写 |
 | 测试标准 | ① ROADMAP §6 里那个被误拒的程序（intent 写「不处理 Shape.Rect」）通过 `check`，只有警告；② **每一条**诊断码至少有一个能触发它的夹具——码表与夹具清单由测试对照，漏一条就红；③ `thesis explain` 的每一段正文里提到的写法，抽出来确实触发或确实通过；④ 源码里没有英文的用户可见报错；⑤ 没有行号的语言诊断数量为 0；⑥ **模糊测试**：随机字节、随机删改现有 `.ths` 文件，各跑一百万个输入，`check` 和 `format` 不崩溃、不挂起，每个输入要么通过要么给出带码的诊断 |
+| 已落实 | ①`T0450` 降为警告并带 `intent`（`ok-intent-warning.ths`）；②新增 43 个夹具（含 `T0444`/`T0442` 改为报专码），`golden.cpp` 的 `checkCodeCoverage` 对照码表与夹具清单（80/80，含警告）；③新增 `tests/explain.cpp`：18 条写法声明 + 每条说明必须有「改法：」；④泛型/trait/imports/call/emitter/parser 的英文报错转中文并补行号+hint；⑤曾抛在 line 0 的 21 处全部带上行号，单测 `language_diagnostics_always_carry_a_line` 守卫；⑥新增 `tests/fuzz.cpp`（`--iters 1000000 --mode check|format`），并给 `parseType`/`parseStmts` 补深度保护；实测 check/format 各 100 万输入零崩溃零挂起零无码异常。删除了两条无法触发的码（`T0453`/`T0454`）。[验收记录](specs/verifications/PHASE-1.11.md) |
 
 ### 1.12 陷阱
 
