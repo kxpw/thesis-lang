@@ -5,7 +5,7 @@
 **状态**：草案 0.1 · 立场先行，实现是它的子集。这份文档不是语法手册，是**依据**——每一条语法存在的理由，以及我们刻意不做的事。
 
 已经落地的：`fn` / `intent` / `example` / `when` / `otherwise` / `enum`（含带字段的变体）/ `Result`（`Ok`、`Err`，独立类型）/ 默认参数 / 三引号 `intent`。
-本文的示例仍包含尚未落地的业务模型能力：字段访问（如 `user.suspended`）、链式组合子（如 `.collect().map_err(…)`）、命名实参（如 `where(user: user)`）。`Option<T>` 的 `Some`、`None`/`none` 及源码 formatter 已实现（语言没有 `?`，`Option` 和 `Result` 都只在 `match` 里拆，见 §4.4），见 [Option](cpp/docs/option.md) 和 [formatter](cpp/FORMATTER.md)。基础语言已支持 `match`（见第 4 节）、模块导入、字符串插值、括号内跨行表达式、列表 `for ... in`、`Path` 和本地包。逐条差距和补齐顺序见 [INTERPRETER.md](INTERPRETER.md) §5。
+本文的示例都按**当前实现**写：每段 ```thesis 代码块都由 `check` 验证（1.13 起进 CI）。§3.5 列出实现现状；还没做的能力（`namespace` 声明、向上 `../` 导入、`match` 分支条件、命名实参、远程 registry 与版本求解、JIT 的 IPC 边界）集中列在那里，正文不再混入「尚未落地」的写法。
 
 ---
 
@@ -111,26 +111,19 @@ thesis 的做法是：**把 `intent` 放在编译器读取的位置**。它不�
 文件后缀 `.ths`。一个完整的函数：
 
 ```thesis
-fn active_sessions(user: User, limit: Int = 20)
-    -> Result<List<Session>, DbError>
+enum SessionError
+  InvalidLimit(value: Int)
+  UserSuspended(user: Text)
 
+fn active_sessions(user: Text, limit: Int = 20) -> Result<List<Text>, SessionError>
   intent """
-    返回该用户当前有效的会话，按最近活动时间倒序，
-    最多 limit 条。过期会话视为无效，不返回。
+    返回该用户当前有效的会话，按最近活动时间倒序，最多 limit 条。
+    过期会话视为无效，不返回。
   """
-
-  example active_sessions(alice, 2) => Ok([s1, s2])
-  example active_sessions(bob, 2)   => Ok([])
-  example active_sessions(alice, 0) => Err(InvalidLimit(0))
-
-  when user.suspended → Err(UserSuspended(user.id))
-  when limit < 1      → Err(InvalidLimit(limit))
-  otherwise           → db.sessions
-                          .where(user: user, ended_at: none)
-                          .sort(by: last_seen, desc)
-                          .take(limit)
-                          .collect()
-                          .map_err(DbError.from)
+  example active_sessions("alice", 2) => Ok(["s1", "s2"])
+  example active_sessions("alice", 0) => Err(SessionError.InvalidLimit(0))
+  when limit < 1 → Err(SessionError.InvalidLimit(limit))
+  otherwise → Ok(["s1", "s2"])
 ```
 
 拆开看：
@@ -145,7 +138,7 @@ fn active_sessions(user: User, limit: Int = 20)
 **`let` 为什么只能在分支之前。** 函数体是一张「条件 → 结果」的表，每一条分支读到的名字必须一样。
 如果把绑定放进某一条分支里，「这个名字在这里有没有定义」就变成了一件要看控制流才知道的事——
 而这正是这张表想消除的东西。`let` 的名字从声明处活到函数体结束，和形参共用一个命名空间，
-所以重名是编译错误（`T0301`），没有遮蔽。
+所以同一作用域里重名是编译错误（`T0301`）。跨作用域同名是**遮蔽**：内层优先；局部名字遮蔽顶层 `const` 时给一条警告（写明顶层那个在第几行），不拒绝编译。
 
 **`let` 绑定的值可以改。** 分支之前除了 `let`，还可以直接给已有的名字赋新值：
 
@@ -192,7 +185,7 @@ fn total(n: Int) -> Int
 
 三个决定：
 
-- **注解可选。** 推断才是权威，注解只是写给读者看的那一行。写了就得对（`T0425`）。
+- **注解可选。** 推断才是权威，注解只是写给读者看的那一行。写了就得对（`T0426`）。
 - **声明顺序就是求值顺序。** `const a = b` 写在 `const b = 1` 前面会报「没有定义的名字」，
   和 `let` 一致——不让读者去追「这个常量什么时候才算得出来」。
 - **初值必须是编译期常量。** 初值在程序跑起来之前就确定，否则它就是一个只赋值一次的 `let`。
@@ -245,7 +238,7 @@ fn two_adders() -> Int
 闭包是一个普通的值，所以它当然也能出现在形参位置上，这时类型写成
 `Fn<参数类型…> -> 返回类型`（`T0423`：至少要一个参数和一个返回类型）。
 
-```thesis
+```text
 fn apply(f: Fn<Int> -> Int, n: Int) -> Int
 ```
 
@@ -381,13 +374,122 @@ fn scaled(n: Int) -> Int
 
 ---
 
+## 3.5 实现现状（1.13）
+
+这一节是「现在到底能写什么」的唯一清单。每条都用一段能被 `check` 验证的代码给出。
+
+### 3.5.1 泛型函数与泛型枚举
+
+类型参数由实参推出来，也可以写成 `::<类型…>` 显式给出。
+
+```thesis
+fn identity<T>(x: T) -> T
+  intent "泛型函数：类型参数由实参推出来。"
+  example identity(1) => 1
+  example identity::<Text>("a") => "a"
+  otherwise → x
+
+enum Box<T>
+  Value(value: T)
+  Empty
+```
+
+### 3.5.2 记录、递归类型、Float
+
+单变体枚举就是记录，可以直接取字段；递归字段自动装箱；`Float` 是 IEEE binary64，和 `Int` 之间只有显式转换。
+
+```thesis
+enum Point
+  Make(x: Int, y: Int)
+
+enum Tree
+  Leaf(value: Int)
+  Branch(left: Tree, right: Tree)
+
+fn sum(t: Tree) -> Int
+  intent "递归枚举：递归字段自动装箱，释放沿拥有边迭代进行。"
+  example sum(Tree.Leaf(2)) => 2
+  otherwise → match t
+    Tree.Leaf(value) → value
+    Tree.Branch(left, right) → sum(left) + sum(right)
+
+fn origin() -> Int
+  intent "单变体枚举可以像记录一样取字段。"
+  example origin() => 0
+  let p = Point.Make(0, 0)
+  otherwise → p.x
+
+fn half(x: Float) -> Float
+  intent "Float 与 Int 之间不做隐式转换。"
+  example half(3.0) => 1.5
+  otherwise → x / 2.0
+```
+
+### 3.5.3 集合是值
+
+`List` / `Map` / `Set` 每次更新都返回新的值；只有声明它的 `let` 能改它；`Map` 按插入顺序遍历。
+
+```thesis
+fn add(xs: List<Int>, n: Int) -> List<Int>
+  intent "集合是值：更新返回新值。"
+  example add([1], 2) => [1, 2]
+  otherwise → list_append(xs, n)
+
+fn total(m: Map<Text, Int>) -> Int
+  intent "Map 按插入顺序遍历，循环里改的是本轮的名字。"
+  let s = 0
+  for k, v in m
+    s = s + v
+  otherwise → s
+```
+
+### 3.5.4 trait 与 impl（冻结到阶段 4）
+
+语法可用、语义已实现；但按 [ROADMAP.md](ROADMAP.md) §2，**冻结到 4.3**——期间不进规格、不再扩范围。
+
+```thesis
+trait Size
+  fn size(self: Self) -> Int
+
+impl Size for Int
+  fn size(self: Int) -> Int
+    intent "trait 冻结到阶段 4：语法可用，范围不再扩大。"
+    otherwise → 1
+
+fn measure<T: Size>(x: T) -> Int
+  intent "约束要求实参类型实现 trait。"
+  otherwise → Size.size(x)
+```
+
+### 3.5.5 一种写法（1.10）
+
+空值只写 `None`；分支箭头 `→` 与 `->` 都接受，格式化器统一成 `→`；返回类型必填，没有返回值就写 `-> Unit`。
+
+```thesis
+fn pick(x: Int) -> Option<Int>
+  intent "空值只有 None 一种写法；分支箭头 -> 也接受。"
+  example pick(0) => None
+  otherwise -> when x > 0 -> Some(x) otherwise -> None
+```
+
+### 3.5.6 诊断与陷阱（1.11、1.12）
+
+- `intent` 点名的变体没在 `match` 里单独写，是**警告** `T0450`，不拒绝编译。
+- 所有语言诊断都带行号；源码里没有英文的用户可见报错。
+- 陷阱是程序缺陷，不是失败：整数除以零、内存耗尽、栈溢出、运行时内部错误，进程以 **70** 退出，stderr 前两行为 `thesis: <原因>` 与 `位置 <file>:<line>，函数 <name>`。
+- 越界和键不存在**不是**陷阱（它们是 `None`）；整数溢出回绕，不是陷阱。
+
+### 3.5.7 还没做
+
+独立 `namespace` 声明、向上引用 `../` 的导入、`match` 分支条件、命名实参、远程 registry 与版本求解、JIT 的 IPC 边界。这些不在当前语法里，写出来会有带码的诊断。
+
 ## 4. 类型与错误
 
 ### 4.1 签名是全的
 
 参数、返回值、错误类型一个都不能省。默认值写在参数上，推断只发生在函数体内。
 
-```thesis
+```text
 fn parse_age(input: Text) -> Result<Int, ParseError>
 ```
 
@@ -395,7 +497,7 @@ fn parse_age(input: Text) -> Result<Int, ParseError>
 
 错误不能是字符串，不能是整数，必须是一个有名字的类型——通常是枚举：
 
-```thesis
+```text
 enum QueryError
   InvalidLimit(value: Int)
   UserSuspended(user: UserId)
@@ -415,7 +517,7 @@ enum Request
 
 不带字段的变体在机器码里就是一个编号；带字段的是「编号 + 字段」。这也是语言里第一个需要内存布局的类型——`Request.Get("/")` 和 `Request.Stop` 在同一个形参位置上是同宽的值。
 
-文档历史状态说明：早期 v0.1 没有 `match`；当前草案已包含 `match`，带字段的变体可以在匹配分支中解构。**当前未完成项（实现状态）**：独立 `namespace` 声明、向上引用 `../`、`match` 分支条件、命名实参、字段访问、链式组合子、远程 registry 与版本约束。`Path`、列表 `for ... in`、本地 `thesis.toml` 包依赖已经实现；`run` / `test` / `build` 均走目标文件和 `clang` 链接；常驻 ORC JIT 的 IPC 身份校验、运行时符号和输出契约尚未完成，CLI 已禁用宿主入口。
+文档历史状态说明：早期 v0.1 没有 `match`；现在带字段的变体可以在匹配分支中解构。**仍未实现（集中在 §3.5）**：独立 `namespace` 声明、向上引用 `../`、`match` 分支条件、命名实参、远程 registry 与版本求解；常驻 ORC JIT 的 IPC 身份校验与输出契约未完成，CLI 已禁用宿主入口。
 
 ### 4.3 没有异常
 
@@ -462,19 +564,17 @@ fn sum(a: Int, b: Int) -> Result<Int, Failure>
 为什么不要 `?`：它从表达式中间返回，把一条失败出口藏在一个字符里；而且它是「同一件事的第二种写法」。
 取舍与代价见 [ROADMAP.md](ROADMAP.md) §2.2。
 
-下面这个例子里的组合子写法仍属于尚未落地的部分：
+读取的写法与上面一致，失败同样是值：
 
 ```thesis
-fn load(user: User, limit: Int) -> Result<List<Session>, QueryError>
+enum LoadError
+  InvalidLimit(value: Int)
 
-  intent "读会话；底层错误统一折叠成 QueryError.Db。"
-  example load(alice, 0) => Err(QueryError.InvalidLimit(0))
-
-  otherwise → db.sessions
-                .where(user: user, ended_at: none)
-                .take(limit)
-                .collect()
-                .map_err(QueryError.Db)
+fn load(user: Text, limit: Int) -> Result<List<Text>, LoadError>
+  intent "读会话；底层错误统一折叠成 LoadError。"
+  example load("alice", 0) => Err(LoadError.InvalidLimit(0))
+  when limit < 1 → Err(LoadError.InvalidLimit(limit))
+  otherwise → Ok(["s1"])
 ```
 
 ---
@@ -483,7 +583,7 @@ fn load(user: User, limit: Int) -> Result<List<Session>, QueryError>
 
 ### 5.1 一张表
 
-```thesis
+```text
 when 条件₁ → 结果₁
 when 条件₂ → 结果₂
 otherwise  → 兜底
@@ -542,7 +642,7 @@ fn sum_range(n: Int) -> Int
 
 `let x = while … …` 是语法错（`T0446`）。循环只把名字往前推，不给一个结果：
 
-```thesis
+```text
 let total = 0
 for i in 0..n
   total = total + i
@@ -569,7 +669,7 @@ otherwise → total
 | 诊断信息引用 `intent` | 报错时把当前函数的那句话带出来，帮助定位语境 |
 | 每条报错有稳定 ID | `error[T0101]`。文案可以重写，ID 不改——`thesis codes` 是清单，`thesis explain T0101` 就是那条规则的正文 |
 | 错误分支检查 | `when` 未覆盖的 `Result` 分支 → 编译错误（`thesis check` 打开；`test`/`run` 为了兼容旧样例默认不查） |
-| `const` 也能写在分支之前 | `const` 一次绑定、不能赋值（`T0429`）；写在分支之后报 `T0430`；初值必须是编译期常量，注解写了就得对（`T0425`）。顶层 `const` 整份文件可见，内层同名遮蔽 |
+| `const` 也能写在分支之前 | `const` 一次绑定、不能赋值（`T0429`）；写在分支之后报 `T0430`；初值必须是编译期常量，注解写了就得对（`T0426`）。顶层 `const` 整份文件可见，内层同名遮蔽 |
 | `let` 只在分支之前 | 写在分支里 → 语法错误。名字整条函数体可见，不与形参重名（`T0301`），初值不能是 `Unit`（`T0421`） |
 | 赋值只改已有名字 | 只能改 `let` 建立的名字（`T0425`），类型不能变（`T0426`），形参、捕获值和 `const` 不可赋值（`T0427` / `T0429`）。裸表达式不能独占一行（`T0428`） |
 | 闭包按值捕获 | `\|a: Int\| → …` 捡起身外名字的当时的值，不是指针。参数不许和外层重名（`T0301`），不许写默认值（`T0422`），类型 `Fn<…> -> R` 必须写全（`T0423`） |
@@ -629,7 +729,7 @@ otherwise → total
    真正会咬人的两个触发点是**自举**（在一个进程里反复编译）和**集合嵌套**（§0.5.4 / §3.5.1）。
 6. 列表支持 `len`、安全下标 `list_get`、不可变追加 `list_append`，以及 `for item in items` 遍历；新增 Map、Set、栈、队列、双端队列、链表、有序搜索树和有向图。API、类型限制与内存生命周期见 [集合 API](cpp/docs/collections.md)。
    加下标就要回答越界怎么表示（`Result`？陷阱？），那是签名层的决定。
-   `for i in 0..length(x)` 现在还不能写，因为 `length` 还没有 —— 循环已经能用了，
+   `for i in 0..len(xs)` 现在能写 —— 循环和 `len` 都已经能用；
    缺的是「一个列表有多长」这个值。
 7. **循环还缺什么**：`for` 只能数整数区间，不能直接遍历列表（`for x in xs`）；
    `break` 不带值，所以「找到就返回」要绕一下，先 `let` 存住再在 `otherwise` 里读；
