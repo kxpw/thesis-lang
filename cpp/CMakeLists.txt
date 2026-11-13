@@ -103,7 +103,7 @@ if(MSVC)
 endif()
 
 # AOT runtime deliberately excludes compiler TLS providers and native test resolvers.
-add_library(thesis_collections STATIC runtime/memory.cpp runtime/text.cpp runtime/float.cpp runtime/collections.cpp runtime/test_report.cpp)
+add_library(thesis_collections STATIC runtime/memory.cpp runtime/text.cpp runtime/float.cpp runtime/collections.cpp runtime/test_report.cpp runtime/trap.cpp)
 add_executable(collections_runtime_tests tests/collections_runtime.cpp tests/value_collections_runtime.cpp
   tests/collection_semantics.cpp tests/runtime_type_resolver.cpp tests/memory_runtime.cpp tests/float_runtime.cpp)
 target_link_libraries(collections_runtime_tests PRIVATE thesis_collections)
@@ -188,6 +188,10 @@ target_link_libraries(fuzz_tests PRIVATE thesis_lib)
 add_executable(explain_tests tests/explain.cpp)
 target_link_libraries(explain_tests PRIVATE thesis_lib)
 
+# 1.12: four trap classes end to end (exit code 70 + first two stderr lines + location).
+add_executable(trap_tests tests/trap.cpp)
+target_link_libraries(trap_tests PRIVATE thesis_lib)
+
 enable_testing()
 add_test(NAME phase3 COMMAND phase3_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME generics COMMAND generic_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
@@ -207,3 +211,4 @@ set_tests_properties(memory_jit PROPERTIES TIMEOUT 120)
 add_test(NAME fuzz COMMAND fuzz_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 set_tests_properties(fuzz PROPERTIES TIMEOUT 300)
 add_test(NAME explain COMMAND explain_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+add_test(NAME traps COMMAND trap_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})

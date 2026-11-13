@@ -1,4 +1,5 @@
 #include "test_report.h"
+#include "trap.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -8,10 +9,19 @@
 #include <memory>
 #include <string>
 
+extern "C" int64_t thesis_test_only(void) noexcept {
+  static const int64_t only = [] {
+    const char *text = std::getenv("THESIS_EXAMPLE_INDEX");
+    if (text == nullptr || *text == '\0') return int64_t{-1};
+    return static_cast<int64_t>(std::strtoll(text, nullptr, 10));
+  }();
+  return only;
+}
+
 namespace {
 [[noreturn]] void reportFailure(const char *message) noexcept {
-  std::fprintf(stderr, "thesis example error: %s\n", message);
-  std::abort();
+  (void)message;
+  thesis_trap("运行时内部错误", nullptr, 0, nullptr);
 }
 template<class F> auto boundary(F body) noexcept -> decltype(body()) {
   try { return body(); }
@@ -77,6 +87,7 @@ void *openReport(const char *utf8Path, int64_t count, bool leaks) noexcept {
     if (!utf8Path || !*utf8Path || count < 0) reportFailure("invalid example result destination");
     auto writer = std::make_unique<TestWriter>(utf8Path, count, leaks);
     if (!writer->stream) reportFailure("cannot open example result file");
+    if (thesis_test_only() >= 0) { count = 1; writer->count = 1; }
     writer->stream << "THESIS-EXAMPLES " << (leaks ? 2 : 1) << ' ' << count << '\n';
     writer->stream.flush();
     checked(*writer);
@@ -97,6 +108,7 @@ extern "C" void thesis_test_record(void *opaque, int64_t index, int64_t passed,
     if (!opaque || !type || !type->print || !actual || !expected)
       reportFailure("invalid typed example result");
     auto &writer = *static_cast<TestWriter *>(opaque);
+    if (thesis_test_only() >= 0) index = 0;
     if (writer.pendingLeak || index != writer.next || index >= writer.count || (passed != 0 && passed != 1))
       reportFailure("invalid example result order or status");
     std::string expectedText, actualText;
@@ -119,6 +131,7 @@ extern "C" void thesis_test_leaks(void *opaque, int64_t index,
   boundary([&] {
     if (!opaque) reportFailure("null example result writer");
     auto &writer = *static_cast<TestWriter *>(opaque);
+    if (thesis_test_only() >= 0) index = 0;
     if (!writer.leakMode || !writer.pendingLeak || index != writer.next - 1 ||
         beforeObjects < 0 || afterObjects < 0)
       reportFailure("invalid example leak statistics order");

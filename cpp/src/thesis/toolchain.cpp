@@ -166,6 +166,10 @@ Toolchain Toolchain::find() {
 
 void Toolchain::link(const std::string &objPath, const std::string &exePath) const {
   std::vector<std::string> args = {"-o", exePath, objPath};
+#ifdef _WIN32
+  // 陷阱需要栈预算；默认 1 MiB 的栈太紧，先把可执行文件的栈固定下来。
+  args.push_back("-Wl,/STACK:16777216");
+#endif
 #ifdef THESIS_COLLECTIONS_RUNTIME
   args.push_back(THESIS_COLLECTIONS_RUNTIME);
 #if defined(__APPLE__)

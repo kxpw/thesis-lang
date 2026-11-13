@@ -6,6 +6,12 @@
 #include <memory>
 #include <mutex>
 #include <random>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 #include <set>
 #include <string>
 #include <utility>
@@ -213,6 +219,21 @@ std::string buildExecutable(Compiled &compiled) {
   return exe.string();
 }
 
+namespace {
+
+/// 逐例重跑时用环境变量选中一个 example（陷阱后仍然让其余 example 报告）。
+void selectExample(long long index) {
+#ifdef _WIN32
+  // _putenv_s 只改 CRT 的副本；子进程继承的是 OS 的环境块。
+  SetEnvironmentVariableA("THESIS_EXAMPLE_INDEX", index < 0 ? nullptr : std::to_string(index).c_str());
+#else
+  if (index < 0) unsetenv("THESIS_EXAMPLE_INDEX");
+  else setenv("THESIS_EXAMPLE_INDEX", std::to_string(index).c_str(), 1);
+#endif
+}
+
+}  // namespace
+
 ExampleRun runExamples(Compiled &compiled, const std::vector<ExampleSpec> &examples,
                        bool leakCheck) {
   if (examples.empty()) {
@@ -231,27 +252,56 @@ ExampleRun runExamples(Compiled &compiled, const std::vector<ExampleSpec> &examp
     throw;
   }
 
+  const auto readRows = [&](size_t count) {
+    std::ifstream report(reportPath, std::ios::binary);
+    if (!report) {
+      cleanup.keep();
+      throw ThesisError("读不了独立的 example 结果文件").withHint(reportPath.u8string());
+    }
+    try {
+      return readExampleReport(report, count, leakCheck);
+    } catch (ThesisError &error) {
+      cleanup.keep();
+      error.hint += "；结果文件: " + reportPath.u8string();
+      throw;
+    }
+  };
+
   ProcResult process = captureProcess(exe.string(), {});
-  if (process.code != 0) {
+  ExampleRun result;
+  if (process.code == 0) {
+    result.results = readRows(examples.size());
+    result.stdoutText = std::move(process.stdoutText);
+    result.stderrText = std::move(process.stderrText);
+    return result;
+  }
+  if (process.code != 70) {
     cleanup.keep();
     throw ThesisError("程序运行时异常退出（退出码 " + describeExitCode(process.code) + "）")
         .withHint("stderr: " + trimmed(process.stderrText) + "；现场: " + dir.u8string());
   }
-  std::ifstream report(reportPath, std::ios::binary);
-  if (!report) {
-    cleanup.keep();
-    throw ThesisError("读不了独立的 example 结果文件").withHint(reportPath.u8string());
+
+  // 陷阱会让整个进程退出（退出码 70）。逐例重跑：撞上的那一例显示为失败并
+  // 带上陷阱消息，其余 example 照常报告（ROADMAP 1.12 测试标准②）。
+  result.results.reserve(examples.size());
+  for (size_t i = 0; i < examples.size(); ++i) {
+    selectExample(static_cast<long long>(i));
+    ProcResult one = captureProcess(exe.string(), {});
+    if (one.code == 0) {
+      auto rows = readRows(1);
+      result.results.push_back(rows.empty() ? ExampleResult{} : rows[0]);
+    } else {
+      ExampleResult trapped;
+      trapped.passed = false;
+      trapped.expected = "<未求值>";
+      trapped.actual = trimmed(one.stderrText);
+      result.results.push_back(trapped);
+    }
+    result.stdoutText += one.stdoutText;
+    result.stderrText += one.stderrText;
   }
-  ExampleRun result;
-  try {
-    result.results = readExampleReport(report, examples.size(), leakCheck);
-  } catch (ThesisError &error) {
-    cleanup.keep();
-    error.hint += "；结果文件: " + reportPath.u8string();
-    throw;
-  }
-  result.stdoutText = std::move(process.stdoutText);
-  result.stderrText = std::move(process.stderrText);
+  selectExample(-1);
+  cleanup.keep();
   return result;
 }
 

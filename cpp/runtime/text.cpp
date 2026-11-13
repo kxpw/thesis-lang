@@ -1,4 +1,5 @@
 #include "memory.h"
+#include "trap.h"
 #include "int_parse.h"
 
 #include <cstdio>
@@ -17,8 +18,8 @@
 
 namespace {
 [[noreturn]] void fail(const char *message) noexcept {
-  std::fprintf(stderr, "thesis text error: %s\n", message);
-  std::abort();
+  (void)message;
+  thesis_trap("运行时内部错误", nullptr, 0, nullptr);
 }
 template<class F> auto boundary(F f) noexcept -> decltype(f()) {
   try { return f(); }

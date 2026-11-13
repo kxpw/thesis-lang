@@ -1,0 +1,67 @@
+// 运行时陷阱的实现。见 trap.h。
+#include "trap.h"
+
+#include <csetjmp>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+namespace {
+
+char *g_stack_base = nullptr;
+bool g_can_recover = false;
+std::jmp_buf g_recover;
+char g_last_message[512] = {0};
+
+// 已用栈超过这么多就报栈溢出。可执行文件链接时给 16 MiB 栈（见 toolchain.cpp），
+// 留 12 MiB 给陷阱路径和「比预算更深但还没真溢出」的调用。
+constexpr int64_t kStackBudget = 4 * 1024 * 1024;
+
+void write_location(char *out, size_t cap, const char *file, int64_t line, const char *fn) {
+  if (file != nullptr && line > 0) {
+    std::snprintf(out, cap, "  位置 %s:%lld，函数 %s\n", file, static_cast<long long>(line),
+                  fn != nullptr ? fn : "?");
+  } else {
+    std::snprintf(out, cap, "  位置 运行时内部\n");
+  }
+}
+
+}  // namespace
+
+extern "C" void thesis_trap(const char *reason, const char *file, int64_t line, const char *fn) {
+  // 先把标准输出推出去，陷阱消息才不会被程序自己的缓冲吞在后面。
+  std::fflush(stdout);
+  char location[512];
+  write_location(location, sizeof location, file, line, fn);
+  std::fprintf(stderr, "thesis: %s\n%s", reason != nullptr ? reason : "运行时内部错误", location);
+  std::fflush(stderr);
+
+  if (g_can_recover) {
+    std::snprintf(g_last_message, sizeof g_last_message, "%s（%s:%lld）",
+                  reason != nullptr ? reason : "运行时内部错误",
+                  file != nullptr ? file : "运行时", static_cast<long long>(line));
+    std::longjmp(g_recover, 1);
+  }
+  std::_Exit(70);
+}
+
+extern "C" void thesis_stack_init(void *base) { g_stack_base = static_cast<char *>(base); }
+
+extern "C" void thesis_stack_check(const char *file, int64_t line, const char *fn) {
+  if (g_stack_base == nullptr) return;
+  char probe = 0;
+  if (g_stack_base - &probe > kStackBudget) thesis_trap("栈溢出", file, line, fn);
+}
+
+extern "C" int thesis_test_protect(void (*body)(void *), void *ctx) {
+  if (std::setjmp(g_recover) == 0) {
+    g_can_recover = true;
+    body(ctx);
+    g_can_recover = false;
+    return 0;
+  }
+  g_can_recover = false;
+  return 1;
+}
+
+extern "C" const char *thesis_trap_last_message(void) { return g_last_message; }

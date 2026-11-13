@@ -200,7 +200,13 @@ llvm::Value *Emitter::emitBinary(const Expr &e) {
     auto *ok = llvm::BasicBlock::Create(ctx_, "div.ok", fn);
     builder_.CreateCondBr(builder_.CreateICmpEQ(r, llvm::ConstantInt::get(i64_, 0)), failed, ok);
     builder_.SetInsertPoint(failed);
-    builder_.CreateCall(llvm::Intrinsic::getOrInsertDeclaration(&mod_, llvm::Intrinsic::trap));
+    if (llvm::Function *trap = mod_.getFunction("thesis_trap")) {
+      builder_.CreateCall(trap, {rawStringConstant("除以零"), rawStringConstant(program_.file),
+          llvm::ConstantInt::get(i64_, static_cast<long long>(e.line)),
+          rawStringConstant(currentFunction_.empty() ? std::string("main") : currentFunction_)});
+    } else {
+      builder_.CreateCall(llvm::Intrinsic::getOrInsertDeclaration(&mod_, llvm::Intrinsic::trap));
+    }
     builder_.CreateUnreachable();
     builder_.SetInsertPoint(ok);
     // LLVM sdiv AND srem are undefined for MIN / -1. Use MIN / 1 instead:

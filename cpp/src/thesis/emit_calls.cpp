@@ -233,6 +233,14 @@ llvm::Value *Emitter::emitFunctionCall(const Expr &e, llvm::Function *fn) {
     bug("调用 " + e.callee().text + " 的实参个数和签名不一致");
   }
   (void)decl;
+  // 直接递归才探栈：每函数都探会改变所有函数的 IR 形状（也拖慢纯函数），
+  // 而标准③要钉的就是「递归十万层」这一类。位置指向这条递归调用。
+  if (fn == currentLlvmFn_ && mod_.getFunction("thesis_stack_check") != nullptr) {
+    builder_.CreateCall(mod_.getFunction("thesis_stack_check"),
+        {rawStringConstant(program_.file),
+         llvm::ConstantInt::get(i64_, static_cast<long long>(e.line)),
+         rawStringConstant(currentFunction_)});
+  }
   if (fn->getReturnType() == voidTy_) {
     builder_.CreateCall(fn, args);
     return nullptr;

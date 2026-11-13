@@ -1,4 +1,5 @@
 #include "memory.h"
+#include "trap.h"
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -25,8 +26,8 @@ extern const ThesisHeapTypeInfo thesis_collection_heap_type;
 
 namespace {
 [[noreturn]] void fail(const char *message) noexcept {
-  std::fprintf(stderr, "thesis memory error: %s\n", message);
-  std::abort();
+  const bool exhausted = message != nullptr && std::strcmp(message, "out of memory") == 0;
+  thesis_trap(exhausted ? "内存耗尽" : "运行时内部错误", nullptr, 0, nullptr);
 }
 
 struct MemoryState {
@@ -130,6 +131,17 @@ extern "C" const ThesisHeapTypeInfo *thesis_builtin_type_info(uint32_t id) noexc
   }
 }
 
+// 内存上限（THESIS_MEMORY_LIMIT，字节）：未设置＝不限制。
+// 测试用它确定性地触发 OOM，生产也可以拿它给进程设预算。
+uint64_t memoryLimit() noexcept {
+  static const uint64_t limit = [] {
+    const char *text = std::getenv("THESIS_MEMORY_LIMIT");
+    if (text == nullptr) return uint64_t{0};
+    return static_cast<uint64_t>(std::strtoull(text, nullptr, 10));
+  }();
+  return limit;
+}
+
 extern "C" void *thesis_alloc(uint32_t heap_type, uint64_t payload_bytes) noexcept {
   initializeProfile();
   if (heap_type == THESIS_HEAP_EMPTY_LIST) fail("permanent empty List cannot be allocated");
@@ -140,6 +152,8 @@ extern "C" void *thesis_alloc(uint32_t heap_type, uint64_t payload_bytes) noexce
   if (state.live_objects == std::numeric_limits<int64_t>::max() ||
       state.live_bytes > std::numeric_limits<uint64_t>::max() - bytes ||
       state.total_allocations == std::numeric_limits<uint64_t>::max()) fail("memory statistics overflow");
+  if (const uint64_t limit = memoryLimit(); limit != 0 && state.live_bytes + bytes > limit)
+    thesis_trap("内存耗尽", nullptr, 0, nullptr);
   auto *storage = static_cast<ThesisHeader *>(std::malloc(static_cast<size_t>(bytes)));
   if (!storage) fail("out of memory");
   storage->refs = 1;
