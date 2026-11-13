@@ -1,9 +1,0 @@
-enum R
-  Mk(v: List<R>)
-  End
-fn f(x: R) -> Int
-  intent "x"
-  example f(R.End) => 0
-  otherwise → match x
-    R.Mk(v) → 1
-    R.End → 0

@@ -1,8 +1,0 @@
-# error: 只能直接调用函数名
-
-enum B
-  I(v: Int)
-
-fn f(b: B) -> Int
-  intent "只能直接调用函数名。"
-  otherwise → b.I(1)

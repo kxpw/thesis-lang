@@ -1,5 +1,0 @@
-# error: when 表达式必须有 otherwise
-
-fn f(n: Int) -> Int
-  intent "when 表达式必须有 otherwise。"
-  otherwise → when n > 0 → 1

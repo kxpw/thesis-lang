@@ -1,6 +1,0 @@
-enum G<T>
-  V(v: G<T>, w: T)
-  E
-fn f(x: G<Int>) -> Int
-  intent "x"
-  otherwise → 1

@@ -1,5 +1,0 @@
-# error: Result 需要两个类型参数
-
-fn f() -> Result<Int>
-  intent "Result 需要两个类型参数。"
-  otherwise → Ok(1)

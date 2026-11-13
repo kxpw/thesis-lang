@@ -1,5 +1,0 @@
-# error: 字符串没有结束
-
-fn f() -> Text
-  intent "字符串没有结束。"
-  otherwise → "abc\

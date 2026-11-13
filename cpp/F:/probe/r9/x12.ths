@@ -1,8 +1,0 @@
-enum E
-  Bad
-enum R
-  Mk(v: Result<R, E>)
-  End
-fn f(x: R) -> Int
-  intent "x"
-  otherwise → 1

@@ -1,5 +1,0 @@
-# error: 整数超出 Int 范围
-
-fn f() -> Int
-  intent "整数超出 Int 范围。"
-  otherwise → 99999999999999999999

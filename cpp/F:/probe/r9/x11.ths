@@ -1,6 +1,0 @@
-enum R
-  Mk(v: Option<R>)
-  End
-fn f(x: R) -> Int
-  intent "x"
-  otherwise → 1

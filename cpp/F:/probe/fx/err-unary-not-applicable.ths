@@ -1,5 +1,0 @@
-# error: 一元运算符不能用在这个类型上
-
-fn f(s: Text) -> Text
-  intent "一元运算符不能用在这个类型上。"
-  otherwise → -s

@@ -1,7 +1,0 @@
-# error: 导入的名字和本文件里的名字冲突
-
-import import-lib as value
-
-fn value() -> Int
-  intent "导入的名字和本文件里的名字冲突。"
-  otherwise → 1

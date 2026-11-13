@@ -1,4 +1,0 @@
-# error: 函数没有分支
-
-fn f() -> Int
-  intent "函数没有分支。"
