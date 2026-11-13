@@ -1,5 +1,9 @@
 # `while` / `for`：设计决定（v0.6 草稿）
 
+> **状态（2026-11-13，1.13）**：这份设计稿里的部分结论已被 [ROADMAP.md](ROADMAP.md) §2/§2.1 取代
+> （集合值语义、删除 `?`、trait 冻结到 4.3、不做包注册表等）。**现行规则以
+> [LANGUAGE.md](LANGUAGE.md) 与 ROADMAP 为准**；这里保留的是当时的论证与证据，未逐句重写。
+
 这份文件记录**动手之前**的决定，格式照着 [const-design.md](const-design.md)：
 理由写在这里，代码里只留结论。
 
@@ -9,7 +13,7 @@
 
 到目前为止，函数体只有一种形状：**一张「条件 → 结果」的表**。
 
-```thesis
+```text
 fn sign(n: Int) -> Sign
   intent "整数的符号。"
   when n < 0 → Sign.Negative
@@ -33,7 +37,7 @@ fn sign(n: Int) -> Sign
 
 这一条是全篇最要紧的决定。看两个写法：
 
-```thesis
+```text
 # 写法 A：循环是表达式
 let total = for i in 0..n → total + i
 

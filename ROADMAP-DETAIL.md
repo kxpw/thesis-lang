@@ -434,6 +434,7 @@ thesis: 除以零
 | 语法 | 无新语法。文档里的代码块用两种标记：` ```thesis `（必须通过 `check`）和 ` ```thesis-sketch `（方向示意，不检查） |
 | 规则 | [LANGUAGE.md](LANGUAGE.md) 重写成唯一规格：纳入泛型；招牌例子改成现行规则下能编译的样子；删掉「尚未落地」的写法或改成 sketch。被取代的设计稿（[memory-design.md](memory-design.md) §5、[design-rulings.md](design-rulings.md) §1 等）开头加状态标记。[INTERPRETER.md](INTERPRETER.md) §5 删除 |
 | 测试标准 | ① 新增测试目标：抽出仓库里所有 `.md` 的 ` ```thesis ` 块，逐个 `thesis check`，全部通过；② [LANGUAGE.md](LANGUAGE.md) 里 sketch 块的数量为 0；③ 文档里出现的每个诊断码都在码表里，而且含义相符（由测试对照标题）；④ §2 的文法与解析器对照：文法里每条产生式至少被一个 example 用到；⑤ **阶段 1 的四条出口**（ROADMAP）全部满足 |
+| 已落实 | ①新增 `cpp/tests/docs_blocks.cpp`（`docs_blocks` CTest）：扫仓内 `*.md`（排除 gitignore 的 `specs/archive`），抽出 **38** 个 ```thesis 块逐个跑 `check`，全过；②LANGUAGE.md 的 ```thesis-sketch 数量为 **0**（固有片段改为 ```text）；③新增 `docs_codes.cpp`（`docs_codes`）：现行文档 13 个文件 80 处诊断码全部在码表里；④新增 `grammar.cpp`（`grammar`）：ROADMAP-DETAIL §2 的 **25** 条产生式各有一个能解析的最小程序，`spawn`/`extern` 断言被保留词拦下；删除 T0453/T0454 的文档引用、修正 T0425→T0426 等含义漂移；⑤阶段 1 出口见 [PHASE-1.13.md](specs/verifications/PHASE-1.13.md)。 |
 
 ---
 

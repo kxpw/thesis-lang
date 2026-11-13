@@ -1,5 +1,9 @@
 # thesis 内存模型：不要 GC
 
+> **状态（2026-11-13，1.13）**：这份设计稿里的部分结论已被 [ROADMAP.md](ROADMAP.md) §2/§2.1 取代
+> （集合值语义、删除 `?`、trait 冻结到 4.3、不做包注册表等）。**现行规则以
+> [LANGUAGE.md](LANGUAGE.md) 与 ROADMAP 为准**；这里保留的是当时的论证与证据，未逐句重写。
+
 > **实现状态（工作包1.4，2026-11-11）**：当前实现以 [runtime ABI/所有权契约](specs/runtime-abi-1.4.md) 与 [验收记录](specs/verifications/PHASE-1.4.md) 为准：8字节统一对象头、0永久、只读heap表、显式临时/借用/拥有、按活动字段visit和非递归释放队列；Text/List/闭包环境/Iterator状态均纳管，可用 `thesis test --leak-check` 逐例检查。本文是早期设计历史，下面旧布局、"只malloc"、"未提交"与阶段计数不描述当前代码。共享可变集合的别名与RC环仍是1.8待解决的语义，不能再从"没有语言引用"直接推出"没有别名/环"。
 
 > **后续**：这份文件的主结论（不要追踪式 GC、不要手动释放、用引用计数）不变。对象头的布局、「永久」的编码、
@@ -484,7 +488,7 @@ thesis 因为静态类型可以在**编译期**算出「哪些类型可能成环
 [examples/collections.ths](examples/collections.ths) 里的 `boolean_values()` 写的正是这件事，
 而且它的 `intent` 一个字都没含糊：
 
-```thesis
+```text
 fn boolean_values() -> Bool
   intent "布尔值集合和按值传递的别名共享同一可变集合。"
   example boolean_values() => true

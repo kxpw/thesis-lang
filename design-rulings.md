@@ -1,5 +1,9 @@
 # 三语言痛点 → thesis 的设计裁决
 
+> **状态（2026-11-13，1.13）**：这份设计稿里的部分结论已被 [ROADMAP.md](ROADMAP.md) §2/§2.1 取代
+> （集合值语义、删除 `?`、trait 冻结到 4.3、不做包注册表等）。**现行规则以
+> [LANGUAGE.md](LANGUAGE.md) 与 ROADMAP 为准**；这里保留的是当时的论证与证据，未逐句重写。
+
 > 上一份 [memory-design.md](memory-design.md) 回答了「不要 GC」。这一份回答更大的问题：
 > **Rust / Go / Python 各自的用户在抱怨什么，这些抱怨里哪些能变成 thesis 的约束条件，哪些应该被明确拒绝。**
 >

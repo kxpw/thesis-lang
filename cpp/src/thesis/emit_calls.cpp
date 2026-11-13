@@ -128,7 +128,7 @@ llvm::Value *Emitter::emitCallRaw(const Expr &e) {
       llvm::Value *c = emitArgument(e.argAt(2)).ir;
       return builder_.CreateCall(mod_.getFunction("thesis_text_slice"), {a, b, c}, "text.slice");
     }
-    if (name == "println") {
+    if (!fns_.count(name) && name == "println") {
       for (size_t i = 0; i < e.argCount(); ++i) {
         llvm::Value *v = emitArgument(e.argAt(i)).ir;
         const Ty t = e.argAt(i).ty;
@@ -156,10 +156,12 @@ llvm::Value *Emitter::emitCallRaw(const Expr &e) {
       }
       return nullptr;
     }
-    if (name == "len" || name == "list_get" || name == "list_append" || name == "list_set" || name == "text") {
+    if (!fns_.count(name) &&
+        (name == "len" || name == "list_get" || name == "list_append" || name == "list_set" ||
+         name == "text")) {
       return emitBuiltin(e, name);
     }
-    if (collectionBuiltin(name) != nullptr) return emitBuiltin(e, name);
+    if (!fns_.count(name) && collectionBuiltin(name) != nullptr) return emitBuiltin(e, name);
 
     // 调用作用域里的闭包值:`extractvalue; extractvalue; call` 三条,
     // 不需要知道这个闭包捕获了什么。

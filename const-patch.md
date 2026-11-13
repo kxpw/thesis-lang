@@ -1,5 +1,9 @@
 # `const` 落地代码补丁（v0.3）
 
+> **状态（2026-11-13，1.13）**：这份设计稿里的部分结论已被 [ROADMAP.md](ROADMAP.md) §2/§2.1 取代
+> （集合值语义、删除 `?`、trait 冻结到 4.3、不做包注册表等）。**现行规则以
+> [LANGUAGE.md](LANGUAGE.md) 与 ROADMAP 为准**；这里保留的是当时的论证与证据，未逐句重写。
+
 `const` 的设计见 [const-design.md](const-design.md)。这份文件是**逐文件的修改清单**：
 每一段都是可以直接落盘的完整替换文本。
 
@@ -532,7 +536,7 @@ void a_local_const_shadowing_a_top_level_one_is_reported_by_check() {
 
 ### 10.1 `examples/const.ths`
 
-```thesis
+```text
 const MAX: Int = 10
 
 fn clamp(n: Int) -> Int
