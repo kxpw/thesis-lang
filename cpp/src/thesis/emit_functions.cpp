@@ -143,6 +143,8 @@ void Emitter::emitFunction(const FnDecl &fn) {
   loopOwned_.clear(); breakOwned_.clear();
   auto *function = found->second;
   builder_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", function)); beginLifetime();
+  currentFunction_ = fn.sourceName.empty() ? fn.name : fn.sourceName;
+  currentLlvmFn_ = function;
   const size_t declaration = functionIndex(fn.name);
   const Ty result = typed_.fnRet.count(declaration) ? typed_.fnRet.at(declaration) : Ty(Ty::Unit);
   returnType_ = result; auto argument = function->arg_begin();

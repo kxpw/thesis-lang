@@ -10,6 +10,7 @@
 #include "../../runtime/float.h"
 #include "../../runtime/collections.h"
 #include "../../runtime/test_report.h"
+#include "../../runtime/trap.h"
 #include "thesis/runtime_types_host.h"
 
 #include "llvm/ADT/StringMap.h"
@@ -124,6 +125,10 @@ llvm::orc::SymbolMap runtimeSymbols(llvm::orc::ExecutionSession &es,
   add("thesis_text_parse_float", reinterpret_cast<void *>(&thesis_text_parse_float));
   add("thesis_format_float", reinterpret_cast<void *>(&thesis_format_float));
   add("thesis_text_parse_int", reinterpret_cast<void *>(&thesis_text_parse_int));
+  add("thesis_trap", reinterpret_cast<void *>(&thesis_trap));
+  add("thesis_stack_init", reinterpret_cast<void *>(&thesis_stack_init));
+  add("thesis_stack_check", reinterpret_cast<void *>(&thesis_stack_check));
+  add("thesis_test_only", reinterpret_cast<void *>(&thesis_test_only));
   add("thesis_alloc", reinterpret_cast<void *>(&thesis_alloc));
   add("thesis_is_unique", reinterpret_cast<void *>(&thesis_is_unique));
   add("thesis_drain", reinterpret_cast<void *>(&thesis_drain));

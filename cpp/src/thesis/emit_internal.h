@@ -92,6 +92,10 @@ class Emitter {
   /// 当前正在发射的表达式所在行（标准 ⑤：后端诊断也要有源码行）。
   /// 1 起，永远 > 0；`emitValue` 进来一个表达式就更新它。
   size_t currentLine_ = 1;
+  /// 正在发射的函数名（陷阱消息用）；用户可见名与 cli 同一规则。
+  std::string currentFunction_;
+  /// 正在发射的 LLVM 函数；直接递归的调用点靠它识别（栈探针）。
+  llvm::Function *currentLlvmFn_ = nullptr;
   /// `TypeRef` → `Ty`。发射层只认内建类型和本文件声明的枚举;
   /// 其余组合(Result / Fn / List)按名字和类型参数展开。
   Ty resolveTypeRef(const TypeRef &t);

@@ -12,6 +12,8 @@ void thesis_format_collection(void *sink, void *handle) noexcept;
 // Native collection storage contains std::string bytes, not Thesis Text headers.
 void thesis_format_quoted_bytes(void *sink, const char *bytes, int64_t length) noexcept;
 
+/// 只跑某个 example 的模式（THESIS_EXAMPLE_INDEX>=0）；否则返回 -1。
+int64_t thesis_test_only(void) noexcept;
 void *thesis_test_open(const char *utf8Path, int64_t count) noexcept;
 void *thesis_test_open_leak(const char *utf8Path, int64_t count) noexcept;
 void thesis_test_leaks(void *writer, int64_t index,

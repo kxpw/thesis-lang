@@ -174,16 +174,17 @@ void protocol_checks() {
   thesis_format_quoted_bytes(&text, bytes.data(), static_cast<int64_t>(bytes.size()));
   require(text == "\"a\\u0000b\\n\\t\\\"\\\\\\u0000\"", "quoted byte formatter escapes all controls");
   const auto badOpen = thesis::captureProcess(self, {"--invalid-open", (temp.path / "missing" / "out.bin").string()});
-  require(badOpen.code != 0 && contains(badOpen.stderrText, "cannot open example result file"),
-          "result file open failure is explicit");
+  require(badOpen.code == 70 && contains(badOpen.stderrText, "thesis: 运行时内部错误"),
+          "result file open failure is a trap");
   const auto incomplete = thesis::captureProcess(self, {"--incomplete-report", (temp.path / "incomplete.bin").string()});
-  require(incomplete.code != 0 && contains(incomplete.stderrText, "incomplete example result stream"),
+  require(incomplete.code == 70 && contains(incomplete.stderrText, "thesis: 运行时内部错误"),
           "writer cannot silently close an incomplete report");
   for (const auto &mode : {"close", "next", "duplicate", "wrong-id", "v1", "no-record", "negative"}) {
     const auto bad = thesis::captureProcess(self,
         {std::string("--bad-leak-") + mode, (temp.path / (std::string(mode) + ".bin")).string()});
-    require(bad.code != 0 && contains(bad.stderrText, "thesis example error:"),
-            std::string("native leak writer rejects ") + mode);
+    require(bad.code == 70 && contains(bad.stderrText, "thesis: 运行时内部错误"),
+            std::string("native leak writer rejects ") + mode + " code=" +
+                std::to_string(bad.code) + " self=" + self + " stderr=" + bad.stderrText);
   }
 }
 

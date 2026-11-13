@@ -56,6 +56,10 @@ void Emitter::emitRuntime() {
   auto declare = [&](const char *name, llvm::Type *ret, std::initializer_list<llvm::Type *> args) {
     runtimeFn(name, llvm::FunctionType::get(ret, llvm::ArrayRef<llvm::Type *>(args), false));
   };
+  declare("thesis_trap", voidTy_, {ptr_, ptr_, i64_, ptr_});
+  declare("thesis_stack_init", voidTy_, {ptr_});
+  declare("thesis_stack_check", voidTy_, {ptr_, i64_, ptr_});
+  declare("thesis_test_only", i64_, {});
   declare("thesis_alloc", ptr_, {i32_, i64_});
   declare("thesis_retain", ptr_, {ptr_}); declare("thesis_release", voidTy_, {ptr_});
   declare("thesis_drain", voidTy_, {}); declare("thesis_live_objects", i64_, {}); declare("thesis_live_bytes", i64_, {});

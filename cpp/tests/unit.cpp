@@ -2268,7 +2268,8 @@ void division_and_remainder_emit_defined_runtime_guards() {
                                      "  intent \"Divide.\"\n  otherwise → a " + op + " b\n",
                                  "division.ths");
     const std::string ir = compileIR(c);
-    REQUIRE(ir.find("@llvm.trap") != std::string::npos);
+    REQUIRE(ir.find("call void @thesis_trap") != std::string::npos);
+    REQUIRE(ir.find("@llvm.trap") == std::string::npos);
     REQUIRE(ir.find("div.safe") != std::string::npos);
     REQUIRE(ir.find("div.overflow") != std::string::npos);
     REQUIRE(ir.find(op[0] == '/' ? "sdiv i64" : "srem i64") != std::string::npos);

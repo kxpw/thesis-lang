@@ -425,6 +425,7 @@ thesis: 除以零
 | 规则 | 1.9 之后会触发陷阱的只有四种：整数除以零（含 `%`）、内存耗尽、栈溢出（递归太深）、运行时内部错误。越界和键不存在不是陷阱（它们是 `None`）。整数溢出回绕，不是陷阱，文档写明。陷阱的退出码固定为 70，消息写到 stderr，格式如上 |
 | 测试标准 | ① 四种陷阱各一个夹具：退出码是 70，stderr 第一行是固定的前缀加原因，「位置」一行的文件名和行号正确；② 触发陷阱的 example 在测试报告里显示为失败并带上陷阱消息，同一个文件里其余 example 的结果照常报告（今天一个陷阱会让整个文件的结果全丢）；③ 递归十万层：报栈溢出而不是无声崩溃 |
 | 待定 | 「调用」那一行需要调试信息，可以推迟到 4.6；1.12 先保证前两行 |
+| 已落实 | `thesis_trap(reason,file,line,fn)`（`runtime/trap.cpp`，静态库 `thesis_collections`，JIT 符号表同步注册）统一四类陷阱：退出码 70、stderr 固定前两行。除法：`emit_expr.cpp` 的 `div.zero` 冷分支带 `e.line` 与当前函数；栈溢出：直接递归的调用点发 `thesis_stack_check`；OOM：`THESIS_MEMORY_LIMIT` 预算触发；内部错误：运行时 `fail`/`reportFailure` 全部改走陷阱。example：runExamples 在退出码 70 时逐例重跑，撞上的那例带陷阱消息失败，其余照常报告。待定项仍待：栈溢出内部错误无源码位置，打印「位置 运行时内部」。14 项 CTest（含新增 `traps`）、MSVC+clang 双通过。[验收记录](specs/verifications/PHASE-1.12.md) |
 
 ### 1.13 规格
 

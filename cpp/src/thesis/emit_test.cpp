@@ -151,7 +151,15 @@ void Emitter::emitTestDriver(const std::vector<ExampleSpec> &examples, const std
   beginLifetime();
   auto *writer = builder_.CreateCall(mod_.getFunction(leakCheck_ ? "thesis_test_open_leak" : "thesis_test_open"),
       {rawStringConstant(path), llvm::ConstantInt::get(i64_, examples.size())});
+  auto *only = builder_.CreateCall(mod_.getFunction("thesis_test_only"), {});
   for (size_t i = 0; i < examples.size(); ++i) {
+    // 只跑某个 example 时（陷阱后逐例重跑），其余 example 整段跳过。
+    auto *run = llvm::BasicBlock::Create(ctx_, "example.run", driver);
+    auto *next = llvm::BasicBlock::Create(ctx_, "example.next", driver);
+    auto *anyAll = builder_.CreateICmpSLT(only, llvm::ConstantInt::get(i64_, 0));
+    auto *match = builder_.CreateICmpEQ(only, llvm::ConstantInt::get(i64_, static_cast<long long>(i)));
+    builder_.CreateCondBr(builder_.CreateOr(anyAll, match), run, next);
+    builder_.SetInsertPoint(run);
     llvm::Value *beforeObjects = nullptr, *beforeBytes = nullptr;
     if (leakCheck_) { builder_.CreateCall(mod_.getFunction("thesis_drain"), {});
       beforeObjects = builder_.CreateCall(mod_.getFunction("thesis_live_objects"), {});
@@ -186,6 +194,8 @@ void Emitter::emitTestDriver(const std::vector<ExampleSpec> &examples, const std
       builder_.CreateCall(mod_.getFunction("thesis_test_leaks"), {writer, llvm::ConstantInt::get(i64_, i),
           beforeObjects, afterObjects, beforeBytes, afterBytes});
     }
+    builder_.CreateBr(next);
+    builder_.SetInsertPoint(next);
   }
   builder_.CreateCall(mod_.getFunction("thesis_test_close"), {writer});
   endLifetime(); builder_.CreateRetVoid();
@@ -197,6 +207,10 @@ void Emitter::emitCFunctions() {
       llvm::GlobalValue::ExternalLinkage, "main", mod_);
   llvm::IRBuilderBase::InsertPointGuard insertion(builder_);
   builder_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", main));
+  if (llvm::Function *stackInit = mod_.getFunction("thesis_stack_init")) {
+    auto *marker = builder_.CreateAlloca(i8_, nullptr, "stack.marker");
+    builder_.CreateCall(stackInit, {marker});
+  }
   auto *target = mod_.getFunction("__thesis_test");
   std::string entry = program_.entryFunction.empty() ? "main" : program_.entryFunction;
   if (!target) { auto found = fns_.find(entry); if (found != fns_.end()) target = found->second; }

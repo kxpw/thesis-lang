@@ -1,4 +1,5 @@
 #include "float.h"
+#include "trap.h"
 #include "float_format.h"
 #include "memory.h"
 #include "test_report.h"
@@ -10,8 +11,7 @@
 
 namespace {
 [[noreturn]] void failed() noexcept {
-  std::fputs("thesis Float error: formatting failed\n", stderr);
-  std::abort();
+  thesis_trap("运行时内部错误", nullptr, 0, nullptr);
 }
 }
 

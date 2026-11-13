@@ -1,4 +1,5 @@
 #include "collections.h"
+#include "trap.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -17,8 +18,8 @@
 
 namespace {
 [[noreturn]] void fail(const char *message) {
-  std::fprintf(stderr, "thesis collection error: %s\n", message);
-  std::abort();
+  (void)message;
+  thesis_trap("运行时内部错误", nullptr, 0, nullptr);
 }
 template<class F> auto boundary(F f) noexcept -> decltype(f()) {
   try { return f(); }
@@ -33,9 +34,9 @@ struct OwnedValue {
   void *bytes = nullptr;
   OwnedValue() = default;
   OwnedValue(const ThesisValueType *t, const void *source) : type(t) {
-    if (!t || t->size < 0 || !source) std::abort();
+    if (!t || t->size < 0 || !source) thesis_trap("运行时内部错误", nullptr, 0, nullptr);
     bytes = std::malloc(t->size == 0 ? 1 : static_cast<size_t>(t->size));
-    if (!bytes) std::abort();
+    if (!bytes) thesis_trap("内存耗尽", nullptr, 0, nullptr);
     std::memcpy(bytes, source, static_cast<size_t>(t->size));
     if (type->retain) type->retain(bytes);
   }
