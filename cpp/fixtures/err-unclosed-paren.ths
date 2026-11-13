@@ -1,0 +1,5 @@
+# error T0109: 括号没有关上
+
+fn f() -> Int
+  intent "括号没有关上。"
+  otherwise → (1

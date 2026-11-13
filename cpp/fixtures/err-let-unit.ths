@@ -1,0 +1,10 @@
+# error T0421: let 的初值没有类型
+
+fn g() -> Unit
+  intent "空。"
+  otherwise → ()
+
+fn f() -> Int
+  intent "let 的初值没有类型。"
+  let x = g()
+  otherwise → 1

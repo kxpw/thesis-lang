@@ -34,6 +34,7 @@
 #include <string>
 #include <vector>
 
+#include "thesis/codes.h"
 #include "thesis/toolchain.h"
 
 namespace {
@@ -485,6 +486,63 @@ int runBless() {
 
 #include <filesystem>
 
+/// 1.11 标准②：每一条诊断码都必须有能触发它的夹具。
+///
+/// 覆盖来源三处：golden 快照里的 `diag_code`；每个 `fixtures/**.ths`（含
+/// phase0/phase1）跑 `check --error-format=json` 时实际报出的码（错误与警告
+/// 都算）；以及只在内存程序里触发的码（`kInlineOnlyCodes`，每条都有断言
+/// 了码本身的测试）。任何一条码三处都不在，测试就红。
+const char *const kInlineOnlyCodes[] = {
+    "T0442",  // 导入冲突：modules.cpp 的 alias/own-declaration 用例
+    "T0419",  // 只写一支的 Result：unit.cpp:751 直接调 inferTypes 断言（CLI 被 T0304 抢先）
+};
+
+int checkCodeCoverage(const std::vector<Case> &cases) {
+  std::set<std::string> covered;
+  for (const Case &c : cases)
+    if (!c.diagCode.empty()) covered.insert(c.diagCode);
+
+  auto collect = [&](const std::string &text) {
+    const std::string key = "\"code\":\"";
+    size_t at = 0;
+    while ((at = text.find(key, at)) != std::string::npos) {
+      at += key.size();
+      const size_t end = text.find('"', at);
+      if (end == std::string::npos) break;
+      const std::string id = text.substr(at, end - at);
+      if (id.size() == 5 && id[0] == 'T' && id[1] >= '0' && id[1] <= '9' && id[2] >= '0' &&
+          id[2] <= '9' && id[3] >= '0' && id[3] <= '9' && id[4] >= '0' && id[4] <= '9')
+        covered.insert(id);
+    }
+  };
+  for (const char *dir : {"fixtures", "fixtures/phase0", "fixtures/phase1"}) {
+    std::error_code ec;
+    for (const auto &entry : std::filesystem::directory_iterator(dir, ec)) {
+      if (ec) break;
+      if (entry.path().extension() != ".ths") continue;
+      const ProcResult r =
+          captureProcess(g_exe, {"check", "--error-format=json", entry.path().generic_string()});
+      collect(normalize(r.stdoutText));
+      collect(normalize(r.stderrText));
+    }
+  }
+  for (const char *id : kInlineOnlyCodes) covered.insert(id);
+
+  std::string missing;
+  for (std::size_t i = 0; i < thesis::diagCodeCount(); ++i) {
+    const char *id = thesis::codeId(thesis::diagCodeAt(i));
+    if (id == nullptr || covered.count(id)) continue;
+    if (!missing.empty()) missing += "、";
+    missing += id;
+  }
+  if (!missing.empty()) {
+    std::printf("这些诊断码没有任何夹具触发：%s\n", missing.c_str());
+    return 1;
+  }
+  std::printf("诊断码覆盖 %zu/%zu\n", covered.size(), thesis::diagCodeCount());
+  return 0;
+}
+
 int main(int argc, char **argv) {
   if (argc < 2) {
     std::printf("用法: golden_tests <thesis 可执行文件路径>\n");
@@ -512,5 +570,6 @@ int main(int argc, char **argv) {
 
   int bad = diagnoseFailures(cases);
   bad |= checkManifest(cases);
+  bad |= checkCodeCoverage(cases);
   return bad;
 }

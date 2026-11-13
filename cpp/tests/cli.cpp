@@ -811,7 +811,7 @@ void package_and_import_boundaries_are_enforced() {
   }
   put(app / "src/main.ths", "import lib\n" + source);
   put(app / "src/lib.ths", source);
-  rejects(app, "重复定义");
+  rejects(app, "导入的名字");
   std::error_code linkError;
   fs::create_directory_symlink(outside, app / "linked", linkError);
 #ifdef _WIN32

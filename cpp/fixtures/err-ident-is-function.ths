@@ -1,0 +1,9 @@
+# error T0407: 这个名字是函数，不是值
+
+fn g() -> Int
+  intent "被当成值用。"
+  otherwise → 1
+
+fn f() -> Int
+  intent "这个名字是函数，不是值。"
+  otherwise → g

@@ -1,0 +1,11 @@
+enum Shape
+  Circle(radius: Int)
+  Rect(w: Int, h: Int)
+
+fn area(s: Shape) -> Int
+  intent "不处理 Shape.Rect，一律返回 0。"
+  example area(Shape.Circle(2)) => 12
+  example area(Shape.Rect(2, 3)) => 0
+  otherwise → match s
+    Shape.Circle(r) → r * r * 3
+    otherwise → 0

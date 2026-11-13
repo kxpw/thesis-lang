@@ -89,6 +89,9 @@ class Emitter {
   /* ---------- 类型 ---------- */
 
   llvm::Type *llvmType(const Ty &t);
+  /// 当前正在发射的表达式所在行（标准 ⑤：后端诊断也要有源码行）。
+  /// 1 起，永远 > 0；`emitValue` 进来一个表达式就更新它。
+  size_t currentLine_ = 1;
   /// `TypeRef` → `Ty`。发射层只认内建类型和本文件声明的枚举;
   /// 其余组合(Result / Fn / List)按名字和类型参数展开。
   Ty resolveTypeRef(const TypeRef &t);

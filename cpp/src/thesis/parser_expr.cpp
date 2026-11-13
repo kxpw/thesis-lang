@@ -53,7 +53,8 @@ Expr Parser::parseTemplate() {
       continue;
     }
     throw failAt(DiagCode::TokenExpected,
-                 "插值这里应该收尾了，但读到了" + describe(peek(0)), "", peek(0));
+                 "插值这里应该收尾了，但读到了" + describe(peek(0)),
+                 "模板插值要成对：`{` 后面是表达式，写完后接 `}` 或文本", peek(0));
   }
   return e;
 }
@@ -229,13 +230,14 @@ Expr Parser::parseClosure() {
       if (!atOp(":")) {
         throw failAt(DiagCode::TokenExpected,
                      "闭包的参数要写类型：这里应该是「:」，但读到了" + describe(peek(0)),
-                     "", peek(0));
+                     "闭包的参数没有上下文可推，所以类型必须写出来", peek(0));
       }
       nextTok();
       p.ty = parseType();
       if (atOp("=")) {
         throw failAt(DiagCode::ClosureParamDefault,
-                     "闭包的参数不能有默认值：" + p.name + " 后面直接写了「=」", "", peek(0));
+                     "闭包的参数不能有默认值：" + p.name + " 后面直接写了「=」",
+                     "默认值写在函数参数上；闭包的参数调用时全部都要给", peek(0));
       }
       e.closureParams.push_back(std::move(p));
       if (atOp(",")) {

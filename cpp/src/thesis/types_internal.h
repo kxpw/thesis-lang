@@ -58,10 +58,11 @@ struct Impl {
   // Enum fields may be registered after a Map/Set annotation is resolved.
   std::vector<std::pair<Ty, size_t>> collectionInputs;
 
-  TypeRef typeRef(const Ty &t);
-  size_t instantiate(const std::string &name, const std::vector<TypeRef> &args, bool isEnum);
+  TypeRef typeRef(const Ty &t, size_t line);
+  size_t instantiate(const std::string &name, const std::vector<TypeRef> &args, bool isEnum,
+                     size_t line);
   void bind(const TypeRef &pattern, const Ty &actual, TypeBindings &bindings,
-            const std::vector<TypeParameter> &params);
+            const std::vector<TypeParameter> &params, size_t line);
   void registerFn(size_t index);
   void registerEnum(size_t index);
   Variants variants;
@@ -107,6 +108,9 @@ struct Impl {
   void warnShadow(const std::string &name, size_t line);
   /// 多余的类型标注提示：注解和推断出来的类型相同，删掉不影响编译。
   void warnRedundantAnnotation(const std::string &name, size_t line);
+  /// intent 点名了某个变体、`match` 却没单独写它。1.11 起这是**提示**不是错误；
+  /// 带上去重（同一个 match 可能被推断两次）并把 intent 原文一并带上。
+  void warnIntentContradiction(const std::string &unhandled, size_t line);
   /// 现在正处在第几层循环里。`break` / `continue` 要靠它判断位置(T0447)。
   /// 循环体在 `checkLoopBody` 里进出时加减,所以它是「当前」而不是「曾经」。
   LoopEnv loopEnv;
@@ -127,6 +131,18 @@ struct Impl {
   ThesisError withIntent(ThesisError e, size_t errorLine) const;
 
   ThesisError err(DiagCode code, const std::string &msg, size_t line) const;
+
+  /// 带 hint 的 `err`:提示是诊断的一部分,不是可选项。
+  ThesisError err(DiagCode code, const std::string &msg, size_t line,
+                  const std::string &hint) const;
+
+  /// 泛型 / trait / 约束检查的统一出口。
+  ///
+  /// 为什么单独一个名字:这一片的诊断过去是裸 `ThesisError`,既没有文件也没有行号 ——
+  /// 标准 ⑤ 要求每条语言诊断都带源码行,而这个文件是所有那类抛点的必经之路。
+  /// `hint` 是必填:泛型错误光说「对不上」没用,得说清该怎么改。
+  ThesisError genericErr(DiagCode code, const std::string &msg, size_t line,
+                         const std::string &hint) const;
 
   /// 一个枚举声明了哪些变体,按声明顺序。`match` 的穷尽性判断要用它 ——
   /// 「漏了哪几支」这句诊断必须能点名,所以不能只返回个数。

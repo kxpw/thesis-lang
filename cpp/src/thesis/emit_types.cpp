@@ -41,7 +41,7 @@ llvm::Type *Emitter::slotType(const std::string &enumName) {
   const auto en = enums_.find(enumName);
   if (en == enums_.end()) bug("没有布局的枚举 " + enumName);
   if (en->second.building) throw ThesisError("枚举 " + enumName + " 按值包含了自己，大小算不出来")
-      .withCode(DiagCode::RecursiveType).withFile(program_.file)
+      .withFile(program_.file).at(currentLine_, 1)
       .withHint("递归字段应已由类型检查标记为自动装盒；请保留此程序并报告未切断的布局依赖");
   // 「正在构建」这个标记必须随作用域复位。循环体里的 llvmType() 会递归回到
   // 这里,任何一处抛异常(递归枚举、bug()、未知类型)若把 building 留在 true,
@@ -134,7 +134,8 @@ llvm::Type *Emitter::llvmType(const Ty &t) {
       return resultStruct(t);
     case Ty::Option:
       if (t.elementUnknown || !t.element) throw ThesisError("无法推导 None 的 Option 元素类型")
-          .withCode(DiagCode::UnknownType).withFile(program_.file);
+          .withCode(DiagCode::UnknownType).withFile(program_.file).at(currentLine_, 1)
+          .withHint("给 Option 一个类型标注，或者在匹配/返回的位置写清楚它装的是什么");
       return llvm::StructType::get(ctx_, {i8_, t.element->isUnit() ? i8_ : llvmType(*t.element)});
     case Ty::Closure:
       return closureTy_;
@@ -180,7 +181,8 @@ llvm::StructType *Emitter::resultStruct(const Ty &t) {
   // 这种签名第一次写得出来(ROADMAP.md 阶段 1 第 1 项)。
   if (t.resultPartial || t.ok == nullptr || t.err == nullptr)
     throw ThesisError("只写了 Result 的一支，另一支的类型推不出来")
-        .withCode(DiagCode::UnknownType).withFile(program_.file);
+        .withCode(DiagCode::UnknownType).withFile(program_.file).at(currentLine_, 1)
+        .withHint("两支都要有类型：给函数写清返回类型，或者让 Ok(…) / Err(…) 的类型都出现在上下文里");
   return llvm::StructType::get(ctx_, {i8_, resultSlotType(*t.ok), resultSlotType(*t.err)});
 }
 

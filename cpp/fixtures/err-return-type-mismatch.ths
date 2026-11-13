@@ -1,0 +1,5 @@
+# error T0405: 返回值类型和签名不符
+
+fn f() -> Int
+  intent "返回值类型和签名不符。"
+  otherwise → "a"

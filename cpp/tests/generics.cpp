@@ -48,17 +48,17 @@ fn value() -> Int
   test("enum payload user trait", trait +
       "enum Number\n  Value(value: Int)\nimpl Measure for Number\n  fn measure(self: Number) -> Int\n    intent \"measure enum\"\n    otherwise → match self\n      Number.Value(value) → value\n" + constrained +
       "fn value() -> Int\n  intent \"enum dispatch\"\n  example value() => 42\n  otherwise → measured(Number.Value(42))\n", "value() => 42");
-  test("missing trait method", trait + "impl Measure for Int\n  fn other(self: Int) -> Int\n    intent \"extra\"\n    otherwise → self\n", "unknown impl method", false);
-  test("missing one of several methods", trait + "  fn second(self: Self) -> Int\n" + intImpl, "missing trait method", false);
-  test("wrong impl receiver", trait + "impl Measure for Int\n  fn measure(self: Bool) -> Int\n    intent \"wrong\"\n    otherwise → 1\n", "parameter type mismatch", false);
-  test("wrong impl argument count", trait + "impl Measure for Int\n  fn measure(self: Int, extra: Int) -> Int\n    intent \"wrong\"\n    otherwise → self\n", "signature mismatch", false);
-  test("wrong impl return", trait + "impl Measure for Int\n  fn measure(self: Int) -> Bool\n    intent \"wrong\"\n    otherwise → true\n", "return type mismatch", false);
-  test("duplicate impl", trait + intImpl + intImpl, "duplicate or overlapping", false);
-  test("unsatisfied generic constraint", trait + intImpl + constrained + "fn value() -> Int\n  intent \"unsatisfied\"\n  otherwise → measured(true)\n", "unsatisfied trait constraint", false);
+  test("missing trait method", trait + "impl Measure for Int\n  fn other(self: Int) -> Int\n    intent \"extra\"\n    otherwise → self\n", "trait 里没有这个方法", false);
+  test("missing one of several methods", trait + "  fn second(self: Self) -> Int\n" + intImpl, "实现里缺了 trait 方法", false);
+  test("wrong impl receiver", trait + "impl Measure for Int\n  fn measure(self: Bool) -> Int\n    intent \"wrong\"\n    otherwise → 1\n", "方法的参数类型和 trait 对不上", false);
+  test("wrong impl argument count", trait + "impl Measure for Int\n  fn measure(self: Int, extra: Int) -> Int\n    intent \"wrong\"\n    otherwise → self\n", "方法签名和 trait 对不上", false);
+  test("wrong impl return", trait + "impl Measure for Int\n  fn measure(self: Int) -> Bool\n    intent \"wrong\"\n    otherwise → true\n", "方法的返回类型和 trait 对不上", false);
+  test("duplicate impl", trait + intImpl + intImpl, "同一个 trait 对同一个类型实现了两次", false);
+  test("unsatisfied generic constraint", trait + intImpl + constrained + "fn value() -> Int\n  intent \"unsatisfied\"\n  otherwise → measured(true)\n", "没有实现 Measure", false);
   test("unknown unused constraint", "fn unused<T: Missing>(x: T) -> T\n  intent \"unused\"\n  otherwise → x\n", "Missing", false);
-  test("trait value rejected", trait + "fn value(x: Measure) -> Int\n  intent \"dynamic forbidden\"\n  otherwise → 1\n", "dynamic trait objects", false);
-  test("associated type rejected", "trait Measure\n  type Item\n", "associated types", false);
-  test("generic trait rejected", "trait Measure<T>\n  fn measure(self: Self) -> Int\n", "generic traits", false);
+  test("trait value rejected", trait + "fn value(x: Measure) -> Int\n  intent \"dynamic forbidden\"\n  otherwise → 1\n", "不支持动态 trait 对象", false);
+  test("associated type rejected", "trait Measure\n  type Item\n", "trait 不支持关联类型", false);
+  test("generic trait rejected", "trait Measure<T>\n  fn measure(self: Self) -> Int\n", "trait 不支持类型参数", false);
   test("impl method intent checked", trait + "impl Measure for Int\n  fn measure(self: Int) -> Int\n    otherwise → self\n", "intent", false);
   test("impl method final clause checked", trait + "impl Measure for Int\n  fn measure(self: Int) -> Int\n    intent \"incomplete\"\n    when true → self\n", "otherwise", false);
   test("trait signature unknown type", "trait Measure\n  fn measure(self: Self, x: Unknown) -> Int\n", "Unknown", false);
@@ -68,7 +68,7 @@ fn value() -> Int
   test("constrained enum declaration", trait + intImpl +
       "enum Box<T: Measure>\n  Value(value: T)\nfn value() -> Int\n  intent \"enum constraint\"\n  example value() => 42\n  otherwise → match Box::<Int>.Value(41)\n    Box.Value(x) → Measure.measure(x)\n", "value() => 42");
   test("constrained enum rejects missing impl", trait +
-      "enum Box<T: Measure>\n  Value(value: T)\nfn value(x: Box<Int>) -> Int\n  intent \"enum constraint\"\n  otherwise → 1\n", "unsatisfied trait constraint", false);
+      "enum Box<T: Measure>\n  Value(value: T)\nfn value(x: Box<Int>) -> Int\n  intent \"enum constraint\"\n  otherwise → 1\n", "没有实现 Measure", false);
   test("concrete generic enum impl", trait +
       "enum Box<T>\n  Value(value: T)\nimpl Measure for Box<Int>\n  fn measure(self: Box<Int>) -> Int\n    intent \"measure concrete box\"\n    otherwise → match self\n      Box.Value(value) → value\n" + constrained +
       "fn value() -> Int\n  intent \"concrete generic enum\"\n  example value() => 42\n  otherwise → measured(Box::<Int>.Value(42))\n", "value() => 42");
@@ -78,22 +78,22 @@ fn value() -> Int
   test("substituted unnamed Result error rejected", "trait Make\n  fn make(self: Self) -> Result<Self, Int>\nenum Payload\n  Value(value: Int)\nimpl Make for Payload\n  fn make(self: Payload) -> Result<Payload, Int>\n    intent \"unnamed error\"\n    otherwise → Ok(self)\n", "错误类型必须是 enum", false);
   test("impl Option through a bound", "trait Next\n  fn next(self: Self) -> Option<Int>\nimpl Next for Int\n  fn next(self: Int) -> Option<Int>\n    intent \"optional successor\"\n    otherwise → Some(self + 1)\nfn next<T: Next>(x: T) -> Option<Int>\n  intent \"hand the trait result back\"\n  otherwise → Next.next(x)\nfn value() -> Option<Int>\n  intent \"generic optional method\"\n  example value() => Some(42)\n  otherwise → next(41)\n", "Some(42)");
   test("impl Result through a bound", "enum Fault\n  Bad\ntrait Next\n  fn next(self: Self) -> Result<Int, Fault>\nimpl Next for Int\n  fn next(self: Int) -> Result<Int, Fault>\n    intent \"result successor\"\n    otherwise → Ok(self + 1)\nfn value<T: Next>(x: T) -> Result<Int, Fault>\n  intent \"hand the trait Result back\"\n  example value(41) => Ok(42)\n  otherwise → Next.next(x)\n", "Ok(42)");
-  test("trait duplicate methods", trait + "  fn measure(self: Self) -> Int\n", "duplicate trait method", false);
-  test("generic impl rejected", trait + "impl<T> Measure for T\n  fn measure(self: T) -> Int\n    intent \"blanket\"\n    otherwise → 0\n", "generic or blanket impls", false);
-  test("dynamic trait explicit rejected", trait + "fn value(x: dyn Measure) -> Int\n  intent \"dynamic\"\n  otherwise → 0\n", "dynamic trait objects", false);
+  test("trait duplicate methods", trait + "  fn measure(self: Self) -> Int\n", "trait 里有两个同名方法", false);
+  test("generic impl rejected", trait + "impl<T> Measure for T\n  fn measure(self: T) -> Int\n    intent \"blanket\"\n    otherwise → 0\n", "impl 不支持泛型", false);
+  test("dynamic trait explicit rejected", trait + "fn value(x: dyn Measure) -> Int\n  intent \"dynamic\"\n  otherwise → 0\n", "不支持动态 trait 对象", false);
   test("recursive trait static dispatch", "trait Count\n  fn count(self: Self) -> Int\nimpl Count for Int\n  fn count(self: Int) -> Int\n    intent \"recurse through the same static implementation\"\n    when self <= 0 → 0\n    otherwise → 1 + Count.count(self - 1)\nfn value<T: Count>(x: T) -> Int\n  intent \"constrained recursive dispatch\"\n  example value(5) => 5\n  otherwise → Count.count(x)\n", "value(5) => 5");
   test("same specialization constrained recursion", trait + intImpl + "fn recurse<T: Measure>(x: T, n: Int) -> Int\n  intent \"reuse a constrained specialization\"\n  when n <= 0 → Measure.measure(x)\n  otherwise → recurse(x, n - 1)\nfn value() -> Int\n  intent \"recursive generic traits\"\n  example value() => 42\n  otherwise → recurse(41, 5)\n", "value() => 42");
   test("duplicate impl methods", trait + "impl Measure for Int\n  fn measure(self: Int) -> Int\n    intent \"first\"\n    otherwise → self\n  fn measure(self: Int) -> Int\n    intent \"second\"\n    otherwise → self\n", "重复定义", false);
-  test("non-generic trait arguments rejected", trait + "fn value<T: Measure<Int>>(x: T) -> Int\n  intent \"invalid constraint\"\n  otherwise → 0\n", "non-generic trait", false);
+  test("non-generic trait arguments rejected", trait + "fn value<T: Measure<Int>>(x: T) -> Int\n  intent \"invalid constraint\"\n  otherwise → 0\n", "约束必须是本文件声明的非泛型 trait", false);
   test("trait first parameter required", "trait Measure\n  fn measure(x: Int) -> Int\n", "self: Self", false);
   test("trait signature nested arity", "trait Measure\n  fn measure(self: Self) -> Option<Int, Self>\n", "一个类型参数", false);
-  test("impl default forbidden", trait + "impl Measure for Int\n  fn measure(self: Int = 0) -> Int\n    intent \"default receiver\"\n    otherwise → self\n", "parameter type mismatch", false);
+  test("impl default forbidden", trait + "impl Measure for Int\n  fn measure(self: Int = 0) -> Int\n    intent \"default receiver\"\n    otherwise → self\n", "方法的参数类型和 trait 对不上", false);
   test("dependent method requires a bound", trait + intImpl +
-      "fn unbounded<T>(x: T) -> Int\n  intent \"must declare a bound\"\n  otherwise → Measure.measure(x)\nfn value() -> Int\n  intent \"reject unbounded dispatch\"\n  otherwise → unbounded(1)\n", "requires trait bound", false);
+      "fn unbounded<T>(x: T) -> Int\n  intent \"must declare a bound\"\n  otherwise → Measure.measure(x)\nfn value() -> Int\n  intent \"reject unbounded dispatch\"\n  otherwise → unbounded(1)\n", "依赖类型的方法要先声明 trait 约束", false);
   test("unused trait method name checked", trait +
-      "fn unused<T: Measure>(x: T) -> Int\n  intent \"unknown method in template\"\n  otherwise → Measure.absent(x)\n", "unknown trait method", false);
+      "fn unused<T: Measure>(x: T) -> Int\n  intent \"unknown method in template\"\n  otherwise → Measure.absent(x)\n", "trait 里没有这个方法", false);
   test("unused trait method arity checked", trait +
-      "fn unused<T: Measure>(x: T) -> Int\n  intent \"wrong arity in template\"\n  otherwise → Measure.measure(x, x)\n", "trait method argument count", false);
+      "fn unused<T: Measure>(x: T) -> Int\n  intent \"wrong arity in template\"\n  otherwise → Measure.measure(x, x)\n", "trait 方法 measure 的参数个数不对", false);
   test("impl method examples", trait + "impl Measure for Int\n  fn measure(self: Int) -> Int\n    intent \"method with example\"\n    example measure(41) => 42\n    otherwise → self + 1\n", "measure(41) => 42");
   const std::string identity = "fn identity<T>(x: T) -> T\n  intent \"return the input\"\n  otherwise → x\n";
   test("identity inference", identity +
@@ -139,7 +139,7 @@ fn value() -> Text
 fn value() -> Int
   intent "reject mixed types"
   otherwise → first(1, "bad")
-)THS", "inconsistent", false);
+)THS", "同一个类型参数被推成了两种类型", false);
   test("explicit mismatch", identity + R"THS(fn value() -> Int
   intent "reject a wrong explicit type"
   otherwise → identity::<Text>(1)
@@ -150,14 +150,14 @@ fn value() -> Int
 fn value() -> Int
   intent "reject an unbound variable"
   otherwise → make()
-)THS", "unbound", false);
+)THS", "推不出类型参数 T 的具体类型", false);
   test("infinite specialization", R"THS(fn grow<T>(x: T) -> Int
   intent "must stop type growth"
   otherwise → grow([x])
 fn value() -> Int
   intent "start growth"
   otherwise → grow(1)
-)THS", "limit", false);
+)THS", "泛型类型的嵌套超过 32 层", false);
   test("unused invalid name", R"THS(fn unused<T>(x: T) -> T
   intent "must validate free names"
   otherwise → absent
@@ -235,7 +235,7 @@ fn value() -> Box<Int>
   test("duplicate type parameters", R"THS(fn bad<T, T>(x: T) -> T
   intent "reject duplicate type variables"
   otherwise → x
-)THS", "duplicate", false);
+)THS", "类型参数 T 声明了两次", false);
   test("unknown template type", R"THS(fn bad<T>(x: U) -> T
   intent "reject unknown signature variables"
   otherwise → x
@@ -256,7 +256,7 @@ fn value() -> Box<Int>
 fn bad(x: Box<Int, Text>) -> Int
   intent "reject extra type arguments"
   otherwise → 1
-)THS", "count mismatch", false);
+)THS", "泛型实参个数不对", false);
   test("empty explicit constructor", R"THS(enum Box<T>
   Value(value: T)
   Empty

@@ -391,7 +391,7 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
           const auto &en = impl.program.decls.at(impl.enumNames.at(expected->enumName)).en;
           if (en.genericOrigin == target.text) args = en.typeArgs;
         }
-        const auto index = impl.instantiate(target.text, args, true);
+        const auto index = impl.instantiate(target.text, args, true, e.line);
         if (target.sourceText.empty()) target.sourceText = target.text;
         target.text = impl.program.decls[index].en.name;
         // Keep explicit arguments for source/example rendering.
@@ -542,8 +542,10 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
       // 不做中文分词、不做语义猜测 —— 自然语言那部分是设计里画的目标
       // (见 design-rulings.md §5),一条正则不该假装做到了;而「点名的分支
       // 漏了」这种话被驳回时,能指着那个词说清楚为什么。
-      // `otherwise` 不豁免这条检查:一只 `otherwise` 正好能把「intent 说有三种
-      // 形状、代码只写了两种」整个盖住 —— 穷尽性那张表被填平了,意图的窟窿还在。
+      //
+      // 1.11：这是一条**提示**,不是错误。intent 是自然语言，而机器只能做
+      // 「点名的变体没处理」这一种可判定推论；当成错误会让「intent 明确排除某支、
+      // 代码用 otherwise 接住」这种正当写法编译不过（ROADMAP §6）。
       if (!builtin && !impl.quotedIntent(e.line).empty()) {
         std::string unhandled;
         for (const VariantDecl &v : impl.enumVariants(enumName)) {
@@ -553,9 +555,7 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
           unhandled += enumName + "." + v.name;
         }
         if (!unhandled.empty()) {
-          throw impl.err(DiagCode::IntentContradiction,
-                         "intent 提到了 " + unhandled + "，但 match 里没有这一支", e.line)
-              .withHint("补上这些分支，或者把 intent 改写成代码真正覆盖的范围");
+          impl.warnIntentContradiction(unhandled, e.line);
         }
       }
 

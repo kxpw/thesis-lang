@@ -22,6 +22,19 @@ ThesisError Impl::err(DiagCode code, const std::string &msg, size_t line) const 
       ThesisError(msg).withCode(code).withFile(program.file).at(line, 1), line);
 }
 
+ThesisError Impl::err(DiagCode code, const std::string &msg, size_t line,
+                      const std::string &hint) const {
+  return err(code, msg, line).withHint(hint);
+}
+
+ThesisError Impl::genericErr(DiagCode code, const std::string &msg, size_t line,
+                             const std::string &hint) const {
+  // 行号是契约:调用方拿不到真实位置时,退回当前正在检查的函数那一行 ——
+  // 指到「这个函数里」也比指到空气强。
+  const size_t where = line != 0 ? line : (currentFn != nullptr ? currentFn->line : 1);
+  return err(code, msg, where, hint);
+}
+
 const std::vector<VariantDecl> &Impl::enumVariants(const std::string &enumName) const {
   static const std::vector<VariantDecl> kNone;
   const auto it = enumNames.find(enumName);
@@ -33,18 +46,22 @@ Ty Impl::resolve(const TypeRef &t) {
   typeKey(t);
   if (removedCollectionType(t.name) && !enumNames.count(t.name) && !genericEnums.count(t.name))
     throw err(DiagCode::UnknownType, "集合类型已删除：" + t.name, t.line).withHint("1.8只留下List、Map、Set");
-  if (traits.count(t.name)) throw err(DiagCode::UnknownType, "dynamic trait objects are not supported: " + t.name, t.line);
+  if (traits.count(t.name))
+    throw genericErr(DiagCode::UnknownType, "不支持动态 trait 对象：" + t.name, t.line,
+                     "trait 只做静态分发：写 fn f<T: " + t.name + ">(x: T)，或者直接用实现类型");
   if (genericEnums.count(t.name)) {
-    const size_t i = instantiate(t.name, t.args, true);
+    const size_t i = instantiate(t.name, t.args, true, t.line);
     return enumTypes.at(program.decls[i].en.name);
   }
   if (enumNames.count(t.name)) {
-    if (!t.args.empty()) throw err(DiagCode::ArgTypeMismatch, "non-generic enum has type arguments", t.line);
+    if (!t.args.empty()) throw genericErr(DiagCode::ArgTypeMismatch, "枚举 " + t.name + " 不是泛型的，不能带类型实参", t.line,
+                                          "去掉 <…>；要带参数就先把它声明成泛型");
     auto it = enumTypes.find(t.name);
     return it == enumTypes.end() ? Ty::variant(t.name, "") : it->second;
   }
   if (!t.args.empty() && (t.name == "Int" || t.name == "Float" || t.name == "Bool" || t.name == "Text" || t.name == "Unit" || t.name == "Path"))
-    throw err(DiagCode::ArgTypeMismatch, "primitive type has type arguments", t.line);
+    throw genericErr(DiagCode::ArgTypeMismatch, "基础类型 " + t.name + " 不能带类型实参", t.line,
+                     "Int / Bool / Text / Unit / Float / Path 都是单个类型，没有参数");
   if (t.name == "Unit") return Ty(Ty::Unit);
   if (t.name == "Int") return Ty(Ty::Int);
   if (t.name == "Float") return Ty(Ty::Float);

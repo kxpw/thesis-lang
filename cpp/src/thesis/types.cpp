@@ -123,10 +123,14 @@ Typed thesis::inferTypes(Program &program, bool requireExhaustive, const Constra
     const auto &args = isEnum ? d.en.typeArgs : d.fn.typeArgs;
     std::vector<TypeRef> identities;
     for (const auto &a : args) identities.push_back(typeIdentity(program, a));
-    const auto symbol = specializationName(identity.empty() ? origin : identity, identities);
-    if (impl.instances.size() >= 128) throw ThesisError("generic instantiation limit exceeded").withCode(DiagCode::ResourceLimit);
-    if (!impl.instances.emplace(symbol, i).second) throw ThesisError("duplicate generic specialization").withCode(DiagCode::TypeArgMismatch);
-    checkTypeConstraints(isEnum ? source.en.typeParams : source.fn.typeParams, args, impl.constraints);
+    const auto symbol = specializationName(identity.empty() ? origin : identity, identities, program.file, d.line());
+    if (impl.instances.size() >= 128)
+      throw impl.genericErr(DiagCode::ResourceLimit, "泛型实例化超过上限（128 个实例）", d.line(),
+                            "泛型组合太多；把重复的实例收敛成一个具名类型");
+    if (!impl.instances.emplace(symbol, i).second)
+      throw impl.genericErr(DiagCode::TypeArgMismatch, "同一个泛型实例出现了两次：" + origin, d.line(),
+                            "删掉重复的声明；同一个特化只该有一份");
+    checkTypeConstraints(isEnum ? source.en.typeParams : source.fn.typeParams, args, impl.constraints, program.file, d.line());
   }
   impl.prepareTraits();
 
@@ -231,7 +235,8 @@ Typed thesis::inferTypes(Program &program, bool requireExhaustive, const Constra
         if (c.kind == Clause::When) {
           validate(c.cond);
           if (c.cond.hasTy && c.cond.ty.kind != Ty::Bool)
-            throw impl.err(DiagCode::GuardNotBool, "generic condition must be Bool", c.line);
+            throw impl.err(DiagCode::GuardNotBool, "泛型函数的 when 条件必须是 Bool", c.line)
+                .withHint("写成比较表达式，或者调用一个返回 Bool 的函数");
         }
         validate(c.body);
       }

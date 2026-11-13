@@ -1,0 +1,6 @@
+# error T0422: 闭包的参数不能有默认值
+
+fn f() -> Int
+  intent "闭包的参数不能有默认值。"
+  let g = |a: Int = 1| → a
+  otherwise → g(1)

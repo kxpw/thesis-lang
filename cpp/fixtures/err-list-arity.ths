@@ -1,0 +1,5 @@
+# error T0444: List 的类型参数个数不对
+
+fn f(xs: List<Int, Int>) -> Int
+  intent "List 的类型参数个数不对。"
+  otherwise → 1

@@ -1,0 +1,5 @@
+# error T0445: 分支的类型不一致
+
+fn f(n: Int) -> Int
+  intent "分支的类型不一致。"
+  otherwise → when n > 0 → 1 otherwise → "a"

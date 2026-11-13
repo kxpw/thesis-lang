@@ -1,0 +1,12 @@
+# error T0435: match 分支的变体不属于被匹配的枚举
+
+enum S
+  A
+enum T
+  B
+
+fn f(s: S) -> Int
+  intent "match 分支的变体不属于被匹配的枚举。"
+  otherwise → match s
+    T.B → 1
+    S.A → 2

@@ -1,0 +1,11 @@
+# error T0433: 解构的字段个数不对
+
+enum S
+  A(v: Int)
+  B
+
+fn f(s: S) -> Int
+  intent "解构的字段个数不对。"
+  otherwise → match s
+    S.A → 1
+    S.B → 2

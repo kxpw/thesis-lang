@@ -1,0 +1,5 @@
+# error T0416: 没有定义的类型名
+
+fn f() -> Int
+  intent "没有定义的类型名。"
+  otherwise → Foo.Bar

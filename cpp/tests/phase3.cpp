@@ -167,13 +167,13 @@ fn bounded<U: M>(x: U) -> Int
           "enum Wrap<U>\n  Value(item: U)\nfn scoped<T" + (bounded ? ": M" : "") +
           ">(x: T) -> Int\n  intent \"Validate declared obligations in every scope\"\n  " + body +
           "\nfn value() -> Int\n  intent \"Call a valid concrete implementation\"\n  example value() => 42\n  otherwise → scoped(42)\n",
-          bounded ? "value() => 42" : "requires trait bound", bounded);
+          bounded ? "value() => 42" : "依赖类型的方法要先声明 trait 约束", bounded);
     }
   }
   test("unused conditional requires declared bound", obligation + R"THS(fn missing<T>(x: T) -> Int
   intent "Check both conditional alternatives without a caller"
   otherwise → M.measure(when false → 0 otherwise → x)
-)THS", "requires trait bound", false);
+)THS", "依赖类型的方法要先声明 trait 约束", false);
   test("concrete conditional does not invent a bound", obligation + R"THS(fn scoped<T>(x: T) -> Int
   intent "Keep concrete alternatives independent of T"
   otherwise → M.measure(when true → 42 otherwise → 0)
@@ -191,37 +191,37 @@ fn value() -> Int
       test("generic enum construction requires declared bound", constrainedBox +
           "fn scoped<T" + (bounded ? ": M" : "") + ">(x: T) -> Int\n  intent \"Check enum obligations\"\n  " + body + "\n" +
           (bounded ? "fn value() -> Int\n  intent \"Execute bounded enum construction\"\n  example value() => 42\n  otherwise → scoped(42)\n" : ""),
-          bounded ? "value() => 42" : "requires trait bound", bounded);
+          bounded ? "value() => 42" : "依赖类型的方法要先声明 trait 约束", bounded);
     }
   }
   for (const std::string signature : {
       "(box: Box<T>) -> Int", "(box: Option<Box<T>>) -> Int", "(box: Fn<Box<T>> -> Int) -> Int"}) {
     test("generic enum annotation requires declared bound", constrainedBox +
         "fn missing<T>" + signature + "\n  intent \"Check nested enum annotation\"\n  otherwise → 42\n",
-        "requires trait bound", false);
+        "依赖类型的方法要先声明 trait 约束", false);
   }
   test("generic enum return annotation requires declared bound", constrainedBox + R"THS(fn missing<T>(box: T) -> Option<Box<T>>
   intent "Check a dependent return annotation"
   otherwise → None
-)THS", "requires trait bound", false);
+)THS", "依赖类型的方法要先声明 trait 约束", false);
   for (const std::string parameters : {"T: M, U", "T, U: M", "T: M, U: M"}) {
     const bool bounded = parameters == "T: M, U: M";
     test("all conditional alternatives require declared bounds", obligation +
         "fn choose<" + parameters + ">(a: T, b: U) -> Int\n  intent \"Preserve both dependent alternatives\"\n  otherwise → M.measure(when false → a otherwise → b)\n" +
         (bounded ? "fn value() -> Int\n  intent \"Execute both bounded alternatives\"\n  example value() => 42\n  otherwise → choose(0, 42)\n" : ""),
-        bounded ? "value() => 42" : "requires trait bound", bounded);
+        bounded ? "value() => 42" : "依赖类型的方法要先声明 trait 约束", bounded);
   }
   test("default dependent trait obligation", obligation + R"THS(fn missing<T>(x: T, y: Int = M.measure(x)) -> Int
   intent "Validate default obligations"
   otherwise → y
-)THS", "requires trait bound", false);
+)THS", "依赖类型的方法要先声明 trait 约束", false);
   test("unused read still requires a bound", obligation + R"THS(fn missing<T>(x: T) -> Int
   intent "Validate an unused generic declaration"
   let picked = match list_get([x], 0)
     Option.Some(value) → value
     Option.None → x
   otherwise → M.measure(picked)
-)THS", "requires trait bound", false);
+)THS", "依赖类型的方法要先声明 trait 约束", false);
   for (const std::string expression : {
       "M.measure(x)",
       "(|item: T| → M.measure(item))(x)"}) {
@@ -230,7 +230,7 @@ fn value() -> Int
           "fn scoped<T" + (bounded ? ": M" : "") +
           ">(x: T, y: Int = " + expression + ") -> Int\n  intent \"Validate default obligations through append\"\n  otherwise → y\n" +
           (bounded ? "fn value() -> Int\n  intent \"Execute the bounded default\"\n  example value() => 42\n  otherwise → scoped(42)\n" : ""),
-          bounded ? "value() => 42" : "requires trait bound", bounded);
+          bounded ? "value() => 42" : "依赖类型的方法要先声明 trait 约束", bounded);
     }
   }
   test("concrete closure does not invent a bound", obligation + R"THS(fn scoped<T>(x: T) -> Int
@@ -458,7 +458,7 @@ fn value() -> Option<Int>
   intent "Never bypass trait bounds through a closure"
   let f = |x: Bool| → measured(x)
   otherwise → f(true)
-)THS", "unsatisfied trait constraint", false);
+)THS", "没有实现 Measure", false);
   test("unnamed Result error inside trait callback rejected", R"THS(trait Wrap
   fn wrap(self: Self) -> Result<List<Int>, Bool>
 impl Wrap for Int
@@ -532,7 +532,7 @@ fn value() -> Int
 fn value() -> Int
   intent "Reject recursive type growth with the shared guard"
   otherwise → grow(1, [1])
-)THS", "limit", false);
+)THS", "嵌套超过 32 层", false);
   ++cases;
   try {
     std::string source = trait + R"THS(fn keep<T: Measure, U>(x: T, unused: U) -> Int
@@ -549,7 +549,7 @@ fn value() -> Int
     bool rejected = false;
     try { thesis::inferTypes(compiled.program); }
     catch (const std::exception &e) {
-      rejected = std::string(e.what()).find("instantiation limit") != std::string::npos;
+      rejected = std::string(e.what()).find("泛型实例化超过上限") != std::string::npos;
     }
     if (!rejected) throw std::runtime_error("distinct specialization budget was not enforced");
   } catch (const std::exception &e) { ++failures; std::printf("FAIL instance budget: %s\n", e.what()); }

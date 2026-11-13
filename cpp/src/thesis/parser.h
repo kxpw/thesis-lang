@@ -142,9 +142,8 @@ struct Parser {
       if (++p_.nesting_ > kMaxNesting) {
         --p_.nesting_;
         throw p_.failAt(DiagCode::StatementNotValue,
-                        "表达式嵌套太深（超过 " + std::to_string(kMaxNesting) + " 层）",
-                        "写成一串前缀/括号的嵌套没有实际用处；把这个表达式拆成多个 `let`",
-                        tok);
+                        "嵌套太深（超过 " + std::to_string(kMaxNesting) + " 层）",
+                        "把这一层拆开：嵌套不是写作风格，而是阅读成本的直接来源", tok);
       }
     }
     ~Nesting() { --p_.nesting_; }

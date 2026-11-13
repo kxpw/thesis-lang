@@ -1,0 +1,6 @@
+# error T0404: when 的条件不是 Bool
+
+fn f(n: Int) -> Int
+  intent "when 的条件不是 Bool。"
+  when 1 → 2
+  otherwise → 1

@@ -10,14 +10,18 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
       impl.traits.count(callee.childAt(0).text)) {
     const std::string trait = callee.childAt(0).text;
     if (!callee.typeArgs.empty() || !callee.childAt(0).typeArgs.empty())
-      throw impl.err(DiagCode::ArgTypeMismatch, "trait methods do not take type arguments", e.line);
-    if (e.argCount() == 0) throw impl.err(DiagCode::WrongArgCount, "trait method requires a receiver", e.line);
-    const auto receiver = impl.typeRef(implInfer(impl, e.argAt(0), scope));
+      throw impl.genericErr(DiagCode::ArgTypeMismatch, "trait 方法不接受类型实参", e.line,
+                            "类型写在 impl 的目标类型上，不在调用处写 ::<…>");
+    if (e.argCount() == 0) throw impl.genericErr(DiagCode::WrongArgCount, "trait 方法需要一个接收者", e.line,
+                                                 "第一个实参就是 self；写成 Trait.method(值, …)");
+    const auto receiver = impl.typeRef(implInfer(impl, e.argAt(0), scope), e.line);
     const auto found = impl.traitMethods.find({trait, typeKey(receiver)});
     if (found == impl.traitMethods.end())
-      throw impl.err(DiagCode::ArgTypeMismatch, "unsatisfied trait constraint: " + trait + " for " + formatType(receiver), e.line);
+      throw impl.genericErr(DiagCode::ArgTypeMismatch, "类型 " + formatType(receiver) + " 没有实现 " + trait, e.line,
+                            "给 " + formatType(receiver) + " 写一份 impl " + trait + "；trait 只做静态分发");
     const auto method = found->second.find(callee.text);
-    if (method == found->second.end()) throw impl.err(DiagCode::UnknownFunction, "unknown trait method: " + callee.text, e.line);
+    if (method == found->second.end()) throw impl.genericErr(DiagCode::UnknownFunction, "trait " + trait + " 里没有方法 " + callee.text, e.line,
+                                                             "可用方法就是 trait 声明里的那些");
     const auto symbol = method->second;
     const auto &target = callee.childAt(0);
     const auto spelling = (target.sourceText.empty() ? trait : target.sourceText) + "." + callee.text;
@@ -32,7 +36,7 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
       const auto &en = impl.program.decls.at(impl.enumNames.at(expected->enumName)).en;
       if (en.genericOrigin == target.text) args = en.typeArgs;
     }
-    const auto index = impl.instantiate(target.text, args, true);
+    const auto index = impl.instantiate(target.text, args, true, e.line);
     if (target.sourceText.empty()) target.sourceText = target.text;
     target.text = impl.program.decls[index].en.name;
     // Keep explicit arguments for source/example rendering.
@@ -300,34 +304,39 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
     const auto &f = impl.program.decls[impl.genericFns.at(name)].fn;
     TypeBindings bindings;
     if (!callee.typeArgs.empty()) {
-  if (f.typeParams.size() != callee.typeArgs.size()) throw ThesisError("generic type argument count mismatch").withCode(DiagCode::TypeArgMismatch);
+  if (f.typeParams.size() != callee.typeArgs.size())
+    throw impl.genericErr(DiagCode::TypeArgMismatch, "泛型函数 " + name + " 的类型实参个数不对", e.line,
+                          "按声明写全类型实参；也可以一个都不写，让实参把类型推出来");
   for (size_t i = 0; i < f.typeParams.size(); ++i) {
     impl.resolve(callee.typeArgs[i]);
     bindings[f.typeParams[i].name] = callee.typeArgs[i];
   }
     }
-    if (argc > f.params.size()) throw impl.err(DiagCode::WrongArgCount, "generic function argument count mismatch", e.line);
+    if (argc > f.params.size()) throw impl.genericErr(DiagCode::WrongArgCount, "泛型函数 " + name + " 的参数个数不对", e.line,
+                                                      "按声明传参：" + std::to_string(f.params.size()) + " 个形参，给了 " + std::to_string(argc) + " 个");
     if (callee.typeArgs.empty()) for (size_t i = 0; i < argc; ++i) {
   const Ty actual = implInfer(impl, e.argAt(i), scope);
   const auto &pattern = f.params[i].ty;
   if (pattern.name == "Result" && actual.isPlaceholderResult() && e.argAt(i).resultTag != 0) {
     const bool ok = e.argAt(i).resultTag > 0;
-    impl.bind(pattern.args.at(ok ? 0 : 1), ok ? *actual.ok : *actual.err, bindings, f.typeParams);
-  } else impl.bind(pattern, actual, bindings, f.typeParams);
+    impl.bind(pattern.args.at(ok ? 0 : 1), ok ? *actual.ok : *actual.err, bindings, f.typeParams, e.line);
+  } else impl.bind(pattern, actual, bindings, f.typeParams, e.line);
     }
     std::vector<TypeRef> args;
     for (const auto &p : f.typeParams) {
-  if (!bindings.count(p.name)) throw impl.err(DiagCode::UnknownType, "unbound type parameter: " + p.name, e.line);
+  if (!bindings.count(p.name)) throw impl.genericErr(DiagCode::UnknownType, "推不出类型参数 " + p.name + " 的具体类型", e.line,
+                                                     "显式写 f::<Int>(…)；形参里出现两次的类型参数要靠调用处对上");
   args.push_back(bindings.at(p.name));
     }
-    const auto index = impl.instantiate(name, args, false);
+    const auto index = impl.instantiate(name, args, false, e.line);
     callee.text = impl.program.decls[index].fn.name;
     if (callee.sourceText.empty()) callee.sourceText = name;
   } else if (!callee.typeArgs.empty()) {
     bool specialized = false;
     for (const auto &d : impl.program.decls)
   if (d.kind == Decl::Fn && d.fn.name == name && !d.fn.genericOrigin.empty()) specialized = true;
-    if (!specialized) throw impl.err(DiagCode::ArgTypeMismatch, "non-generic function has type arguments", e.line);
+    if (!specialized) throw impl.genericErr(DiagCode::ArgTypeMismatch, "函数 " + name + " 不是泛型的，不能写类型实参", e.line,
+                                            "去掉 ::<…>；或者把这个函数声明成泛型函数");
   }
   auto fn = impl.fnSig.find(callee.text);
   if (fn == impl.fnSig.end()) {
