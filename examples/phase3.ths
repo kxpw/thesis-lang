@@ -25,7 +25,6 @@ fn total() -> Int
     acc = acc + value
   otherwise → acc
 
-fn main() -> Int
+fn main(out: Console) -> Unit
   intent "Run the integrated Phase 3 example"
-  println(total())
-  otherwise → 0
+  otherwise → println(out, total())

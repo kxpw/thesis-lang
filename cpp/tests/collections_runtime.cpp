@@ -169,8 +169,15 @@ void textOperations() {
   Text emptyEnv(thesis_env_get(Text("THESIS_ENV_STAGE2_EMPTY")));
   assert(thesis_text_byte_length(emptyEnv) == 0);
   Text binary(std::string("a\0b", 3));
-  assert(thesis_text_byte_length(binary) == 3 && thesis_text_len(binary) == 1);
-  assert(thesis_text_equal(binary, Text("a")));
+  // ROADMAP §10 第 1 条:`Text` 是**带长度**的合法 UTF-8,可以含 NUL。
+  // 所以长度按字节算(3),码点也是 3(NUL 是一个码点),并且 `"a\0b" != "a"`
+  // —— 比较不能截断在第一个 NUL 上。旧断言把 `strcmp`/`strlen` 的截断
+  // 错当成了契约,和 §10 第 1 条直接矛盾,2.3 标准③修掉。
+  assert(thesis_text_byte_length(binary) == 3 && thesis_text_len(binary) == 3);
+  assert(!thesis_text_equal(binary, Text("a")));
+  // NUL 不参与定序以外的事:`"a\0b"` 和 `"a\0c"` 必须不相等(前缀相同)。
+  assert(!thesis_text_equal(binary, Text(std::string("a\0c", 3))));
+  assert(thesis_text_compare(binary, Text(std::string("a\0c", 3))) < 0);
 }
 }
 

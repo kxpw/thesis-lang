@@ -103,10 +103,16 @@ if(MSVC)
 endif()
 
 # AOT runtime deliberately excludes compiler TLS providers and native test resolvers.
-add_library(thesis_collections STATIC runtime/memory.cpp runtime/text.cpp runtime/float.cpp runtime/collections.cpp runtime/test_report.cpp runtime/trap.cpp)
+add_library(thesis_collections STATIC runtime/memory.cpp runtime/text.cpp runtime/bytes.cpp runtime/float.cpp runtime/collections.cpp runtime/test_report.cpp runtime/trap.cpp runtime/capability.cpp)
 add_executable(collections_runtime_tests tests/collections_runtime.cpp tests/value_collections_runtime.cpp
   tests/collection_semantics.cpp tests/runtime_type_resolver.cpp tests/memory_runtime.cpp tests/float_runtime.cpp)
 target_link_libraries(collections_runtime_tests PRIVATE thesis_collections)
+
+# ROADMAP 2.3：文件与流的运行时契约（含 NUL / 非 UTF-8 / 原子写 / 行尾）。
+# 单开一个目标而不是塞进上面那个：这些用例只碰 `runtime/` 的几个新原语，
+# 跟集合/浮点的语义没有关系，失败时能一眼看出是哪一块坏了。
+add_executable(fs_stream_tests tests/fs_stream.cpp tests/runtime_type_resolver.cpp)
+target_link_libraries(fs_stream_tests PRIVATE thesis_collections)
 
 add_library(thesis_lib STATIC ${THESIS_FRONTEND_SOURCES} ${THESIS_COMPAT_SOURCES})
 add_dependencies(thesis_lib thesis_collections)
@@ -208,6 +214,7 @@ add_test(NAME generics COMMAND generic_tests $<TARGET_FILE:thesis> WORKING_DIREC
 add_test(NAME formatter COMMAND formatter_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME modules COMMAND module_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME collections_runtime COMMAND collections_runtime_tests)
+add_test(NAME fs_stream COMMAND fs_stream_tests)
 # 三个可执行文件都要在项目根目录跑:fixtures/ 和 tests/diagnostics.golden.json
 # 里的路径是相对的,诊断文本里的文件名也因此和快照一致。
 add_test(NAME unit COMMAND unit_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})

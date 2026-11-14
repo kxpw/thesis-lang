@@ -1,0 +1,3 @@
+fn main() -> Int
+  intent "入口的返回类型只能是 Unit，或者 Result<Unit, 错误枚举>。"
+  otherwise → 0

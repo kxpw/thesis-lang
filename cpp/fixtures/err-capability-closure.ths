@@ -1,0 +1,4 @@
+fn greet(out: Console) -> Unit
+  intent "能力不能被闭包捕获。"
+  let speaker = || → println(out, "hi")
+  otherwise → speaker()

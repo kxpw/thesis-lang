@@ -7,6 +7,6 @@ fn stdlib() -> Text
     Option.None → "fallback"
   otherwise → path_name(path) + "|" + env
 
-fn main() -> Unit
+fn main(out: Console) -> Unit
   intent "演示第二阶段最小标准库。"
-  otherwise → println(stdlib())
+  otherwise → println(out, stdlib())

@@ -13,7 +13,7 @@
 
 碰外部世界的函数在签名里带能力参数：
 
-```thesis
+```thesis-sketch
 fn count_lines(fs: Fs, path: Text) -> Result<Int, IoError>
   intent "返回文件的行数；文件不存在是错误。"
   example count_lines(fake_fs_file(fake_fs(), "a.txt", "x\ny"), "a.txt") => Ok(2)
@@ -73,13 +73,34 @@ fn count_lines(fs: Fs, path: Text) -> Result<Int, IoError>
 ## 4. 实现形状（给实现看的部分）
 
 - 类型模型加一个 `Ty::Kind::Capability`，记能力名（`Console`/`Fs`/`Env`/`Clock`/`Net`/`Process`）。
-- **运行期零尺寸**：能力在 ABI 上和 `Unit` 一样不占参数、不占返回值。它是编译期的标签，
-  不是运行期的值。这一点让整包不需要新的运行时数据结构。
-- 真假之分只在**发射**：`fake_fs()` 造出来的 `Fs` 和 `main` 拿到的真 `Fs` 同类型；
-  函数体里调用 `fs_read(fs, path)` 时，发射器按当前函数**是不是在 example 里求值**选择
-  走假的实现还是走真的 OS 调用。
-- 这带来一处必须写清楚的取舍：example 里只有「假」这一种。所以 example 里的 `fs_read`
-  一定读内存，`thesis run` 里的一定读磁盘，而两者行为必须一致（标准④）。
+- **运行期是一个机器字**（`ptr`，和 `Collection` 一样），不是零尺寸。
+- 真假编码在指针本身：`null` 是**真的** OS 能力（长生不死，引用计数为 0 时 retain/release 已经是空操作），
+  非 null 是**假的**能力，握着一份假的存储。
+- 假存储是**运行期宿主表**，不是 thesis 的集合（实现时按此落地）：2.1 只到「读」为止，
+  假能力只是输入、读不回来（§5），所以 `runtime/capability.cpp` 用一张宿主
+  `std::map<std::string, std::string>` 就够了，最省也最直白。（初稿写的是复用
+  `Map<Text, Text>` 载荷；等 2.6/6.7 需要「假 fs 里现在有什么」可观察时，再把这层换成集合 ABI。）
+- 新增运行期函数四个，都在 `runtime/capability.cpp`：`thesis_fake_fs_new`、
+  `thesis_fake_fs_put`（假的 `Fs`）、`thesis_fs_read_raw`（`fs == null` 走真文件系统，
+  否则查假表；只回报「一个 `Text` 或 `null`」加一个原因码）、`thesis_text_lines`
+  （按行切分，`List<Text>` 的堆类型由发射器作为参数传进来，运行期不猜）。
+  `Result` 与 `IoError` 的**布局仍然只由发射器构造**，运行期不依赖编译器内部表示。
+
+### 为什么不是零尺寸
+
+初稿写的是「能力在 ABI 上和 `Unit` 一样不占参数」。**这行不通**：同一个函数在 example 里
+拿到假的、在 `thesis run` 里拿到真的，真假是**动态**的，零尺寸没有地方携带这个区分，只能
+靠一个全局或线程局部的标志位。标志位一旦设错，`thesis run` 会静默地走假实现——标准④
+（真假行为一致）就变成一句空话。一个机器字的指针把「真/假」变成值的一部分，错不了。
+
+代价是能力成了一个普通的值，所以 §2 的「不能逃逸」必须由编译器真的执行，而不能靠
+「反正它没有表示」。这条约束没有变。
+
+### 谁分配
+
+不需要为参数分配任何东西：实参本身就是表达式，`fake_fs_file(fake_fs(), "a.txt", "x")`
+作为调用实参在**调用点**求值，句柄在那里创建，然后作为指针传进去。这一点是我核对过
+`emit_functions.cpp` 的参数绑定后才写下的——形参直接绑到 SSA 实参上，不分配。
 
 ## 5. 剩下的问题
 
@@ -91,7 +112,6 @@ fn count_lines(fs: Fs, path: Text) -> Result<Int, IoError>
 写在这里是为了不让它变成实现之后才发现的意外。
 
 ## 6. 过 ROADMAP §4 的两问
-
 **问一：它让六条原则里的哪一条变弱了？**
 
 原则 1.3「类型明确，但不啰嗦」变弱了一点：`fn main(out: Console)` 比 `fn main()` 多三个词，
@@ -103,3 +123,61 @@ fn count_lines(fs: Fs, path: Text) -> Result<Int, IoError>
 有，而且这是本包唯一的存在理由。今天 `println` 让例子不可信；能力参数之后，
 「这个函数会不会打印」由签名回答，「这个例子的输出是不是确定的」由编译器回答。
 `count_lines` 那两条 example 就是证据：它们不需要造一个真的临时文件，也不需要吞掉 stdout。
+
+## 7. 本包的范围裁定（实现时发现的两处 ROADMAP 内部矛盾）
+
+### 7.1 2.1 必须自带最小的 I/O 切片
+
+标准①要求 `count_lines` 的两条 example 通过，它们用到 `IoError`、`fs_read`、`text_lines`。
+但 `IoError` 的定义写在 ROADMAP-DETAIL §2.3，`text_lines` 在 §2.4。**按字面执行标准①是做不到的。**
+
+裁定：2.1 自带演示能力机制所需的最小切片——`IoError`（§2.3 的六个变体原样搬来）、
+`fs_read`、`text_lines`，以及 `fake_console` / `fake_fs` / `fake_fs_file`。
+2.3 / 2.4 到时补齐**其余**（写、追加、列目录、stdin、`fs_read_bytes`…），
+不是重新定义这几个——它们已经在这里了。
+
+### 7.2 2.1 必须自带真能力交付
+
+标准②要求 `println` 变成不纯的；标准④要求同一个函数在 `thesis run` 里拿到**真的**能力。
+但「运行时按类型把真能力交给 `main`」写在 §2.2。
+
+如果只做检查器：全仓 28 处 `println` 会一起报 `T0462`，而**没有任何合法写法**能修好它们
+（`main` 拿不到 `Console` 形参的实参，因为没人交付）。语言会当场不可用。
+
+裁定：2.1 带一个最小的真能力交付——`main` 的形参里写能力，运行时在入口处传 `null`
+（§4 的「null 就是真的」）。2.2 再补「形参还有什么允许、按类型顺序交付、`Err` 的退出码」。
+
+### 7.3 迁移是这一包的一部分
+
+`println(x)` → `println(out, x)` 是破坏性变更，28 处调用点分布在 `examples/`、`cpp/fixtures/`、
+`cpp/tests/` 的内联源码、以及文档代码块里。它们**必须**与本包一起改完，否则仓里没有
+一个能通过 `check` 的 `println`。这不是可选的收尾工作。
+
+### 7.4 `IoError` 按需注入，不是无条件注入
+
+`IoError` 的声明由解析层合成（用户自己声明了就不注入）。第一版是**无条件**注入，两个后果
+在回归里现形：
+
+1. 无 `pub` 的模块全导出，于是**每个**被导入的模块都带出一个 `IoError`，导入方报「导入的
+   名字 IoError 和已有的名字冲突」。
+2. `Program::decls` 是「源文件里写了什么」的忠实记录；凭空多一条声明，让按位置遍历 `decls`
+   的检查读到源码里没有的声明（`unit_tests` 直接段错误）。
+
+裁定：只有程序**真的会用到**时才注入 —— 扫 token，见到 `IoError` 或 `fs_read` 才注入。
+`fs_read` 的结果类型一定要写出来（`Result<Text, IoError>`），所以「用到」必留下这两个
+标识符之一。
+
+## 8. 落地证据（标准①–⑥）
+
+| 标准 | 证据 |
+|---|---|
+| ① 两条 example 通过 | `examples/capabilities.ths` 的 `count_lines` 两条 example，`thesis test examples` 报 `ok` |
+| ② 纯函数调 I/O 内建是编译错误 | `cpp/fixtures/err-impure-call.ths` → `T0462` |
+| ③ 三条逃逸反例夹具 | `err-capability-closure.ths` / `err-capability-container.ths` / `err-capability-return.ths` → `T0461` |
+| ④ 假/真行为一致 | `cpp/tests/cli.cpp` 的 `capability_fake_and_real_agree`：同一个 `count_lines`，example 里假文件 2 行、`run` 里真临时文件 3 行 |
+| ⑤ `println` 污染例子的夹具通过 | `cpp/tests/typed_examples.cpp` 的 `behavior_checks`：例子里的 `R 0 1 0 0` / `END 999` 不再进输出通道 |
+| ⑥ 设计稿先于实现、过 §4 两问 | 本文件 §6；实现按 §7 的裁定落地 |
+
+回归：`ctest` 17/17 通过；`thesis test examples` 279 条通过；golden 88 条快照重刷（新增 4 个夹具）。
+没用到能力的程序 `thesis emit` 逐字节不变：四个新运行期原语是**按需声明**的
+（调用点调 `runtimeFn`），不像旧内建那样无条件 `declare`。

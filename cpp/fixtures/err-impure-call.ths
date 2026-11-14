@@ -1,0 +1,3 @@
+fn shout(message: Text) -> Unit
+  intent "没有能力形参的函数是纯的。"
+  otherwise → println(message)

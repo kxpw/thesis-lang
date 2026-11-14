@@ -664,8 +664,8 @@ void option_and_result_match_diagnostics() {
 void unsupported_option_output_has_a_diagnostic() {
   g_case = "emit: unsupported_option_output_has_a_diagnostic";
   for (const std::string &source : {
-      "fn main() -> Unit\n  intent \"unsupported closure output\"\n  otherwise → println(Some(|x: Int| → x))\n",
-      "fn main() -> Unit\n  intent \"unsupported nested output\"\n  otherwise → println(Some([|x: Int| → x]))\n",
+      "fn main(out: Console) -> Unit\n  intent \"unsupported closure output\"\n  otherwise → println(out, Some(|x: Int| → x))\n",
+      "fn main(out: Console) -> Unit\n  intent \"unsupported nested output\"\n  otherwise → println(out, Some([|x: Int| → x]))\n",
       "const VALUES: Option<List<Int>> = Some([1, 2])\n"}) {
     Caught got = captureError([&] { auto c = compileFrontend(source, "unsupported.ths"); compileIR(c); });
     REQUIRE(got.threw);
@@ -877,10 +877,10 @@ void a_binding_cannot_hold_unit() {
   // 绑一个「没有值」的东西不会在后面自己冒出来,只会在用到时给一条看不懂的错。
   Caught c = captureError([&] {
     Program prog = p(
-        "fn g() -> Unit\n  intent \"x\"\n  otherwise → println(1)\n\n"
-        "fn f() -> Int\n"
+        "fn g(out: Console) -> Unit\n  intent \"x\"\n  otherwise → println(out, 1)\n\n"
+        "fn f(out: Console) -> Int\n"
         "  intent \"x\"\n"
-        "  let u = g()\n"
+        "  let u = g(out)\n"
         "  otherwise → 1\n");
     inferTypes(prog);
   });
@@ -1332,7 +1332,7 @@ void collection_builtins_check_types_and_arity() {
       "fn f() -> Int\n  intent \"x\"\n  otherwise → list_get([1], false)\n",
       "fn f(m: Map<Int>) -> Int\n  intent \"x\"\n  otherwise → 0\n",
       "fn f() -> Int\n  intent \"x\"\n  let s = set_new([|x: Int| → x])\n  otherwise → len(s)\n",
-      "fn f() -> List<Unit>\n  intent \"x\"\n  otherwise → list_append([], println())\n"
+      "fn f(out: Console) -> List<Unit>\n  intent \"x\"\n  otherwise → list_append([], println(out))\n"
   };
   for (const auto &source : invalid) {
     Program bad = p(source);
@@ -1958,7 +1958,7 @@ fn equality() -> Bool
 
 void collection_for_binders_are_typed_captured_and_scoped() {
   g_case = "collections: for_binders_are_typed_captured_and_scoped";
-  auto program = p(R"ths(fn callbacks() -> List<Fn<Int> -> Int>
+  auto program = p(R"ths(fn callbacks(out: Console) -> List<Fn<Int> -> Int>
   intent "Both Map binders can be captured independently by this iteration's closure."
   let mapping = map_new(1, 2)
   let result: List<Fn<Int> -> Int> = []
@@ -1967,7 +1967,7 @@ void collection_for_binders_are_typed_captured_and_scoped() {
     result = list_append(result, callback)
     mapping = map_put(mapping, key, value + 1)
   for _, _ in mapping
-    println("visited")
+    println(out, "visited")
   otherwise → result
 )ths");
   inferTypes(program, true);
@@ -1981,7 +1981,7 @@ void collection_for_binders_are_typed_captured_and_scoped() {
   REQUIRE(formatExpr(loop).find("for key, value in mapping") == 0);
   REQUIRE(programToJson(program).find("\"valueName\": \"value\"") != std::string::npos);
   const auto escaped = captureError([&] {
-    auto bad = p("fn value() -> Int\n  intent \"Loop binders end with their body.\"\n  let m = map_new(1, 2)\n  for k, v in m\n    println(k)\n  otherwise → v\n");
+    auto bad = p("fn value(out: Console) -> Int\n  intent \"Loop binders end with their body.\"\n  let m = map_new(1, 2)\n  for k, v in m\n    println(out, k)\n  otherwise → v\n");
     inferTypes(bad);
   });
   REQUIRE(escaped.threw);
@@ -2254,11 +2254,13 @@ void a_bare_import_has_no_names_and_no_alias() {
 
 void compiles_a_tiny_program_to_ir() {
   g_case = "run: compiles_a_tiny_program_to_ir";
-  Compiled c = compileFrontend("fn main() -> Unit\n  intent \"打印。\"\n  otherwise → println(\"ok\")\n",
+  Compiled c = compileFrontend("fn main(out: Console) -> Unit\n  intent \"打印。\"\n  otherwise → println(out, \"ok\")\n",
                                "t.ths");
   std::string ir = compileIR(c);
-  REQUIRE(ir.find("define i32 @main()") != std::string::npos);
-  REQUIRE(ir.find("define internal void @thesis_main()") != std::string::npos);
+  // 入口是 `i32 @main(i32 argc, ptr argv)`（ROADMAP 2.2）。形参名是
+  // `emitCFunctions` 自己 `setName` 的，所以这里可以钉全名。
+  REQUIRE(ir.find("define i32 @main(i32 %argc, ptr %argv)") != std::string::npos);
+  REQUIRE(ir.find("define internal void @thesis_main") != std::string::npos);
 }
 
 void division_and_remainder_emit_defined_runtime_guards() {

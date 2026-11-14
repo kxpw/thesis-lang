@@ -51,6 +51,30 @@
     {
       "code": 1,
       "command": "check",
+      "diag_code": "T0461",
+      "name": "err-capability-closure.ths",
+      "stderr": "fixtures/err-capability-closure.ths:3:1: 闭包不能捕获能力 Console\n  hint: 能力只能往下传：把 Console 作为形参直接传给需要的函数，不要拿进闭包；这样闭包保持纯\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0461",
+      "name": "err-capability-container.ths",
+      "stderr": "fixtures/err-capability-container.ths:1:1: 能力 Console 不能放进容器\n  hint: 能力只能作为形参往下传：不要把 Console 放进 List / Map / Set 或枚举字段\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0461",
+      "name": "err-capability-return.ths",
+      "stderr": "fixtures/err-capability-return.ths:1:1: 函数 keep 不能返回能力 Console\n  hint: 能力只能往下传：在拿到它的函数里用完，不要把能力交出去；若想交出「做了什么」的结果，就返回那个数据\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
       "diag_code": "T0422",
       "name": "err-closure-param-default.ths",
       "stderr": "fixtures/err-closure-param-default.ths:5:19: 闭包的参数不能有默认值：a 后面直接写了「=」\n    let g = |a: Int = 1| → a\n                    ^\n  hint: 默认值写在函数参数上；闭包的参数调用时全部都要给\n",
@@ -243,6 +267,30 @@
     {
       "code": 1,
       "command": "check",
+      "diag_code": "T0462",
+      "name": "err-impure-call.ths",
+      "stderr": "fixtures/err-impure-call.ths:3:1: 纯函数 shout 不能调用 println：它要 Console\n  hint: 给 shout 加一个 Console 形参（写 `shout(…, out: Console)`），再把它传进来；没有能力形参的函数保持纯\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0462",
+      "name": "err-impure-fs-write.ths",
+      "stderr": "fixtures/err-impure-fs-write.ths:3:1: 纯函数 save 不能调用 fs_write：它要 Fs\n  hint: 给 save 加一个 Fs 形参（写 `save(…, fs: Fs)`），再把它传进来；没有能力形参的函数保持纯\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0462",
+      "name": "err-impure-read-line.ths",
+      "stderr": "fixtures/err-impure-read-line.ths:3:1: 纯函数 ask 不能调用 read_line：它要 Console\n  hint: 给 ask 加一个 Console 形参（写 `ask(…, out: Console)`），再把它传进来；没有能力形参的函数保持纯\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
       "diag_code": "T0102",
       "name": "err-indent-mismatch.ths",
       "stderr": "fixtures/err-indent-mismatch.ths:7:4: 缩进对不上\n     otherwise → 3\n     ^\n  hint: 这一行比上一层浅，但又和任何一层都不等宽\n",
@@ -310,6 +358,22 @@
       "diag_code": "T0449",
       "name": "err-loop-range-not-int.ths",
       "stderr": "fixtures/err-loop-range-not-int.ths:5:1: for 的终点是 Text，不是 Int\n  hint: 两端都写成 Int，例如 for i in 0..n\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0463",
+      "name": "err-main-bad-return.ths",
+      "stderr": "fixtures/err-main-bad-return.ths:1:1: 入口函数 main 不能返回 Int，只能是 Unit 或者 Result<Unit, 错误枚举>\n  hint: 返回 Unit 表示总是成功；要能失败就写 Result<Unit, 你的错误枚举>，Err(e) 会渲染到 stderr 并让退出码变成 1\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0463",
+      "name": "err-main-non-capability.ths",
+      "stderr": "fixtures/err-main-non-capability.ths:1:1: 入口函数 main 的形参 n 是 Int，入口只接受能力或者一个 List<Text>\n  hint: 改成能力形参（Console / Fs / Env / Clock / Net / Process），或者 args: List<Text>；别的值在函数体里自己算出来，或者由调用方传给普通函数\n",
       "stdout": "\n1 个文件失败，0 个文件通过\n"
     },
     {

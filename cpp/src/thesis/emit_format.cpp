@@ -71,8 +71,21 @@ llvm::Function *Emitter::valuePrinterFor(const Ty &type) {
       out.CreateCall(mod_.getFunction("thesis_format_text"), {sink, out.CreateLoad(ptr_, address)});
       out.CreateBr(done);
       break;
+    case Ty::Bytes:
+      // `Bytes` 的打印必须是**逐字节稳定**的(标准②):用它自己的原语,
+      // 十六进制 + 长度,而不是当文本读。任意字节可能不是合法 UTF-8。
+      out.CreateCall(mod_.getFunction("thesis_format_bytes"), {sink, out.CreateLoad(ptr_, address)});
+      out.CreateBr(done);
+      break;
     case Ty::Collection:
       out.CreateCall(mod_.getFunction("thesis_format_collection"), {sink, out.CreateLoad(ptr_, address)});
+      out.CreateBr(done);
+      break;
+    case Ty::Capability:
+      // 打印能力不是这门语言的功能：它是授权，不是数据。能走到这里说明
+      // 源码里把一个能力当值用了（例如放进 example 的期望值），那条路已经
+      // 被 T0461 拦掉；这里只是让 switch 完整。
+      raw("<capability>");
       out.CreateBr(done);
       break;
     case Ty::Option: case Ty::Result: {

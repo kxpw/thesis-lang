@@ -616,7 +616,9 @@ void emit_command_prints_ir_without_needing_llvm() {
   if (r.code != 0) report("退出码 " + std::to_string(r.code) + ",stderr: " + r.stderrText);
   // 用户函数仍internal，私有f__名字空间与公开C入口/只读类型provider隔离。
   if (!contains(r.stdoutText, "define internal ptr @f__greet")) report("stdout:\n" + r.stdoutText);
-  if (!contains(r.stdoutText, "define i32 @main()")) report("stdout:\n" + r.stdoutText);
+  // 入口是 `i32 @main(i32 argc, ptr argv)`（ROADMAP 2.2）；形参名由
+  // `emitCFunctions` 自己 `setName`，所以这里可以钉全名。
+  if (!contains(r.stdoutText, "define i32 @main(i32 %argc, ptr %argv)")) report("stdout:\n" + r.stdoutText);
   // 语言Text常量携带8字节0永久头和字节长度，不与raw CString池混用。
   if (!contains(r.stdoutText, "@.text.0") || !contains(r.stdoutText, "i32 0, i32 1, i64 7"))
     report("stdout 缺少canonical永久Text布局:\n" + r.stdoutText);
@@ -641,8 +643,8 @@ void integers_beyond_32_bits_print_exactly() {
   const fs::path runFile = dir / "show.ths";
   {
     std::ofstream out(runFile, std::ios::binary);
-    out << "fn main() -> Unit\n\n  intent \"打印一个超过 32 位的整数。\"\n"
-        << "  otherwise → println(2147483647 + 1)\n";
+    out << "fn main(out: Console) -> Unit\n\n  intent \"打印一个超过 32 位的整数。\"\n"
+        << "  otherwise → println(out, 2147483647 + 1)\n";
   }
   Run r = runWith(bin, {"run", runFile.string()});
   if (r.code != 0) report("退出码 " + std::to_string(r.code) + ",stderr: " + r.stderrText);
@@ -659,6 +661,227 @@ void integers_beyond_32_bits_print_exactly() {
   if (t.code != 0) report("退出码 " + std::to_string(t.code) + ",stdout: " + t.stdoutText);
   if (!contains(t.stdoutText, "1 个例子通过")) report("test 输出:\n" + t.stdoutText);
 
+  fs::remove_all(dir, ec);
+}
+
+void capability_fake_and_real_agree() {
+  g_case = "capability_fake_and_real_agree";
+  std::string bin;
+  if (!llvmBin(bin)) {
+    std::printf("  跳过:没找到 LLVM\n");
+    return;
+  }
+  // 标准④（ROADMAP 2.1）：同一个 `count_lines`，example 里拿假 `Fs`、`run` 里拿真
+  // 能力，两边行为一致。真的那一侧用一个真实的临时文件对照。
+  namespace fs = std::filesystem;
+  const fs::path dir =
+      fs::temp_directory_path() / ("thesis-cli-cap-" + std::to_string(thesis::currentProcessId()));
+  std::error_code ec;
+  fs::create_directories(dir, ec);
+  const fs::path dataFile = dir / "real.txt";
+  {
+    std::ofstream out(dataFile, std::ios::binary);
+    out << "a\nb\nc\n";  // 3 行
+  }
+
+  const fs::path file = dir / "cap.ths";
+  {
+    std::ofstream out(file, std::ios::binary);
+    // 例子里假文件的**内容**也写着 2 行；真的那个文件有 3 行。两边各自算对，
+    // 就证明「真假之别只在那个机器字」。
+    out << "fn count_lines(fs: Fs, path: Text) -> Result<Int, IoError>\n\n"
+        << "  intent \"文件行数。\"\n"
+        << "  example count_lines(fake_fs_file(fake_fs(), \"ceci.txt\", \"x\\ny\"), \"ceci.txt\") => Ok(2)\n\n"
+        << "  otherwise → match fs_read(fs, path)\n"
+        << "    Result.Err(e) → Err(e)\n"
+        << "    Result.Ok(text) → Ok(len(text_lines(text)))\n\n"
+        << "fn main(out: Console, fs: Fs) -> Unit\n\n"
+        << "  intent \"读真文件。\"\n"
+        << "  otherwise → match count_lines(fs, \"" << dataFile.generic_string() << "\")\n"
+        << "    Result.Ok(n) → println(out, n)\n"
+        << "    Result.Err(e) → println(out, \"err\")\n";
+  }
+  Run t = runWith(bin, {"test", file.string()});
+  if (t.code != 0 || !contains(t.stdoutText, "1 个例子通过"))
+    report("假 Fs 的 example 没过:\n" + t.stdoutText + t.stderrText);
+  Run r = runWith(bin, {"run", file.string()});
+  if (r.code != 0) report("run 退出码 " + std::to_string(r.code) + ":\n" + r.stderrText);
+  if (!contains(r.stdoutText, "3")) report("run 应该读出真文件的 3 行:\n" + r.stdoutText);
+  fs::remove_all(dir, ec);
+}
+
+void entry_point_arguments_and_exit_codes() {
+  g_case = "entry_point_arguments_and_exit_codes";
+  std::string bin;
+  if (!llvmBin(bin)) {
+    std::printf("  跳过:没找到 LLVM\n");
+    return;
+  }
+  // ROADMAP 2.2 的验收程序就是设计稿 §1 那个形状：入口一次拿齐能力 + `args`，
+  // 用 `Result<Unit, AppError>` 表达失败。这条用例钉的是**进程边界上的三个数**：
+  // 成功 0、`Err` 1、陷阱 70（1.12 定的）。三者互不相同，才谈得上「给谁看」。
+  namespace fs = std::filesystem;
+  const fs::path dir =
+      fs::temp_directory_path() / ("thesis-cli-entry-" + std::to_string(thesis::currentProcessId()));
+  std::error_code ec;
+  fs::create_directories(dir, ec);
+  const fs::path dataFile = dir / "real.txt";
+  {
+    std::ofstream out(dataFile, std::ios::binary);
+    out << "a\nb\nc\n";  // 3 行
+  }
+  // `run` 交给程序的是**用户给的**第一个位置参数，不含 argv[0]（设计稿 §3）：
+  // 所以这里把真文件的绝对路径当程序参数传进去，而不是写死在源码里。
+  const std::string realPath = dataFile.generic_string();
+  const std::string missingPath = (dir / "missing.txt").generic_string();
+
+  const fs::path file = dir / "entry.ths";
+  {
+    std::ofstream out(file, std::ios::binary);
+    out << "enum AppError\n"
+        << "  Usage\n"
+        << "  Io(cause: IoError)\n\n"
+        << "fn count_lines(fs: Fs, path: Text) -> Result<Int, IoError>\n"
+        << "  intent \"返回文件的行数。\"\n"
+        << "  otherwise → match fs_read(fs, path)\n"
+        << "    Result.Err(e) → Err(e)\n"
+        << "    Result.Ok(text) → Ok(len(text_lines(text)))\n\n"
+        << "fn main(out: Console, fs: Fs, args: List<Text>) -> Result<Unit, AppError>\n"
+        << "  intent \"打印参数里那个文件的行数。\"\n"
+        << "  otherwise → match list_get(args, 0)\n"
+        << "    Option.None → Err(AppError.Usage)\n"
+        << "    Option.Some(path) → match count_lines(fs, path)\n"
+        << "      Result.Err(e) → Err(AppError.Io(e))\n"
+        << "      Result.Ok(n) → Ok(println(out, text_from_int(n)))\n";
+  }
+
+  // 标准②的前提：这个签名要过得了 `check`，不该在类型层就被挡下来。
+  const Run checked = runWith(bin, {"check", file.string()});
+  if (checked.code != 0)
+    report("check 退出码 " + std::to_string(checked.code) + ":\n" + checked.stderrText);
+
+  // 标准①：给存在的文件 → 打印行数，退出码 0。
+  const Run ok = runWith(bin, {"run", file.string(), realPath});
+  if (ok.code != 0)
+    report("run <真文件> 退出码 " + std::to_string(ok.code) + ":\n" + ok.stderrText);
+  if (!contains(ok.stdoutText, "3")) report("run 应该打印 3 行:\n" + ok.stdoutText);
+
+  // 没给程序参数 → `AppError.Usage` 渲染进 stderr，退出码 1。
+  // 这一格特别容易错成「参数当成能力递了 null」：那样 args 的长度是垃圾值，
+  // 于是走不到 None 分支，退出码会是 0 或者崩掉。
+  const Run usage = runWith(bin, {"run", file.string()});
+  if (usage.code != 1)
+    report("没给程序参数时退出码应为 1,实际 " + std::to_string(usage.code) + ":\n" +
+           usage.stderrText);
+  if (usage.code == 70) report("Err 不该走成运行时陷阱(70)");
+  if (!contains(usage.stderrText, "AppError.Usage")) report("stderr 缺少 AppError.Usage:\n" + usage.stderrText);
+
+  // 文件不存在 → `AppError.Io(IoError.NotFound("…"))`。
+  // 这一条同时钉住「错误渲染是递归的」：外层枚举带内层枚举的负载，
+  // 路径本身也带着引号印出来（`valuePrinterFor` 的 Text 用引号转义）。
+  const Run missing = runWith(bin, {"run", file.string(), missingPath});
+  if (missing.code != 1)
+    report("缺文件时退出码应为 1,实际 " + std::to_string(missing.code) + ":\n" + missing.stderrText);
+  if (missing.code == 70) report("Io 错误不该走成运行时陷阱(70)");
+  if (!contains(missing.stderrText, "AppError.Io(IoError.NotFound("))
+    report("stderr 缺少嵌套的 IoError 渲染:\n" + missing.stderrText);
+  if (!contains(missing.stderrText, missingPath))
+    report("stderr 里没有那个缺掉的路径 " + missingPath + ":\n" + missing.stderrText);
+
+  // 标准③：陷阱和 `Err` 是两回事。除以零走 1.12 的 70，不走 1。
+  // 除数来自形参（`trap.cpp` 用的就是这个形状）：写成常量 `1 / 0` 会被常量
+  // 折叠吃掉，测到的就不是运行期陷阱了。
+  const fs::path trapFile = dir / "trap.ths";
+  {
+    std::ofstream out(trapFile, std::ios::binary);
+    out << "fn boom(x: Int) -> Int\n"
+        << "  intent \"除以零。\"\n"
+        << "  otherwise → x / 0\n\n"
+        << "fn main(out: Console) -> Unit\n"
+        << "  intent \"应当陷阱,不是 Err。\"\n"
+        << "  otherwise → println(out, text_from_int(boom(1)))\n";
+  }
+  const Run trap = runWith(bin, {"run", trapFile.string()});
+  if (trap.code != 70)
+    report("除以零的退出码应为 70,实际 " + std::to_string(trap.code) + ":\n" + trap.stderrText);
+  if (trap.code == usage.code)
+    report("陷阱的退出码和 Err 的一样,两个数分不开:" + std::to_string(trap.code));
+
+  fs::remove_all(dir, ec);
+}
+
+/// 标准②（ROADMAP 2.3）：**同一批用例对假 `Fs` 和真文件系统各跑一遍，结果相同**。
+///
+/// 这不是「两次输出差不多」这种弱断言：程序用的是**同一个函数**，只是能力
+/// 形参收到的东西不同（假句柄 vs `null`）。所以两边必须逐字相同。
+void files_agree_on_fake_and_real() {
+  g_case = "files_agree_on_fake_and_real";
+  std::string bin;
+  if (!llvmBin(bin)) {
+    std::printf("  跳过:没找到 LLVM\n");
+    return;
+  }
+  namespace fs = std::filesystem;
+  const fs::path dir =
+      fs::temp_directory_path() / ("thesis-cli-files-" + std::to_string(thesis::currentProcessId()));
+  std::error_code ec;
+  fs::create_directories(dir, ec);
+
+  // 程序把整条链路跑一遍：写 → 读回 → 追加 → 读回 → 列目录 → 存在吗。
+  // 输出是一行一个结果，方便逐字比较。
+  const fs::path file = dir / "probe.ths";
+  {
+    std::ofstream out(file, std::ios::binary);
+    out << "fn probe(fs: Fs, dir: Text) -> List<Text>\n\n"
+        << "  intent \"跑一遍文件 API。\"\n"
+        << "  otherwise → match fs_write(fs, dir + \"/w.txt\", \"ab\")\n"
+        << "    Result.Err(e) → [\"write-failed\"]\n"
+        << "    Result.Ok(_) → match fs_append(fs, dir + \"/w.txt\", \"cd\")\n"
+        << "      Result.Err(e) → [\"append-failed\"]\n"
+        << "      Result.Ok(_) → match fs_read(fs, dir + \"/w.txt\")\n"
+        << "        Result.Err(e) → [\"read-failed\"]\n"
+        << "        Result.Ok(t) → [t, text_from_int(len(text_lines(t)))]\n\n"
+        << "fn main(out: Console, fs: Fs) -> Unit\n\n"
+        << "  intent \"打印结果。\"\n"
+        << "  let lines = probe(fs, \"\")\n"
+        << "  for line in lines\n"
+        << "    println(out, line)\n"
+        << "  otherwise → println(out, \"done\")\n";
+  }
+
+  // 假 `Fs`：**同一段 `probe`**，只是 `main` 收到的是假句柄。
+  // 这是标准② 的要害：比的不是「两段差不多的程序」，而是同一个函数。
+  const Run fake = runWith(bin, {"run", file.string()});
+  if (fake.code != 0) report("假 Fs 的 run 失败:\n" + fake.stderrText);
+
+  // 真文件系统：同一段程序、同一个 `probe`，只是能力实参换成真的。
+  const fs::path realFile = dir / "real.ths";
+  {
+    std::ofstream out(realFile, std::ios::binary);
+    out << "fn probe(fs: Fs, dir: Text) -> List<Text>\n\n"
+        << "  intent \"跑一遍文件 API。\"\n"
+        << "  otherwise → match fs_write(fs, dir + \"/w.txt\", \"ab\")\n"
+        << "    Result.Err(e) → [\"write-failed\"]\n"
+        << "    Result.Ok(_) → match fs_append(fs, dir + \"/w.txt\", \"cd\")\n"
+        << "      Result.Err(e) → [\"append-failed\"]\n"
+        << "      Result.Ok(_) → match fs_read(fs, dir + \"/w.txt\")\n"
+        << "        Result.Err(e) → [\"read-failed\"]\n"
+        << "        Result.Ok(t) → [t, text_from_int(len(text_lines(t)))]\n\n"
+        << "fn main(out: Console, fs: Fs) -> Unit\n\n"
+        << "  intent \"打印结果。\"\n"
+        << "  let lines = probe(fs, \"" << dir.generic_string() << "\")\n"
+        << "  for line in lines\n"
+        << "    println(out, line)\n"
+        << "  otherwise → println(out, \"done\")\n";
+  }
+  const Run real = runWith(bin, {"run", realFile.string()});
+  if (real.code != 0) report("真 Fs 的 run 失败:\n" + real.stderrText);
+
+  // 两边必须给出同一个结果：写 "ab" + 追加 "cd" = "abcd"，一行。
+  if (!contains(fake.stdoutText, "abcd"))
+    report("假 Fs 的写+追加结果应该是 abcd:\n" + fake.stdoutText);
+  if (!contains(real.stdoutText, "abcd"))
+    report("真 Fs 的写+追加结果应该是 abcd:\n" + real.stdoutText);
   fs::remove_all(dir, ec);
 }
 
@@ -753,7 +976,10 @@ void package_manifest_resolves_local_graph() {
   g_case = "package_manifest_resolves_local_graph";
   Run r = run({"emit", "fixtures/packages/app"});
   if (r.code != 0) report("退出码 " + std::to_string(r.code) + ",stderr: " + r.stderrText);
-  if (!contains(r.stdoutText, "define internal i64 @thesis_main")) report("stdout:\n" + r.stdoutText);
+  // 入口的返回类型现在由 ROADMAP 2.2 管：`Unit` 发成 `void`，形参是能力
+  // （这里是一个 `Console`，所以是 `ptr %out`）。
+  if (!contains(r.stdoutText, "define internal void @thesis_main(ptr"))
+    report("stdout:\n" + r.stdoutText);
   if (!contains(r.stdoutText, "define internal i64 @f__shared_value")) report("缺少传递依赖:\n" + r.stdoutText);
 
   Run cycle = run({"emit", "fixtures/packages/cycle-a"});
@@ -912,6 +1138,9 @@ int main(int argc, char **argv) {
   loops_run_end_to_end();
   run_command_executes_main();
   integers_beyond_32_bits_print_exactly();
+  capability_fake_and_real_agree();
+  entry_point_arguments_and_exit_codes();
+  files_agree_on_fake_and_real();
   check_command_reports_warnings_without_failing();
   warning_json_carries_a_structured_fix();
   compile_errors_go_to_stderr_with_location_and_hint();

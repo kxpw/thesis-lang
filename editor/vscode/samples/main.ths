@@ -1,4 +1,4 @@
-fn main() -> Unit
+fn main(out: Console) -> Unit
 
   intent "打印一行问候。"
-  otherwise → println("hello, from thesis")
+  otherwise → println(out, "hello, from thesis")

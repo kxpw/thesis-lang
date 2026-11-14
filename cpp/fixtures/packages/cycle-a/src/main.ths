@@ -1,3 +1,3 @@
-fn main() -> Int
+fn main() -> Unit
   intent "环测试。"
-  otherwise → 0
+  otherwise → ()

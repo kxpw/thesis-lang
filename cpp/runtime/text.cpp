@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <limits>
 #include <string>
+#include <string_view>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -98,14 +99,27 @@ extern "C" void *thesis_path_name(const void *path) noexcept {
   return boundary([&] { return makeText(std::filesystem::path(thesis_text_data(path)).filename().generic_string()); });
 }
 extern "C" int64_t thesis_text_equal(const void *a, const void *b) noexcept {
-  return std::strcmp(thesis_text_data(a), thesis_text_data(b)) == 0;
+  // 按**字节长度**比,不用 `strcmp`:`Text` 可以含 NUL(ROADMAP §10 第 1 条),
+  // `strcmp` 会在第一个 NUL 处截断,把 `"a\0b"` 和 `"a\0c"` 判成相等。
+  const int64_t na = thesis_text_byte_length(a);
+  const int64_t nb = thesis_text_byte_length(b);
+  if (na != nb) return 0;
+  return std::memcmp(thesis_text_data(a), thesis_text_data(b), static_cast<size_t>(na)) == 0;
 }
 extern "C" int64_t thesis_text_compare(const void *a, const void *b) noexcept {
-  return std::strcmp(thesis_text_data(a), thesis_text_data(b));
+  // 定序按 `memcmp`(无符号字节序),不是 `strcmp` 的语言环境序:
+  // 标准②要求三平台结果逐字节相同,语言环境排序做不到。
+  const int64_t na = thesis_text_byte_length(a);
+  const int64_t nb = thesis_text_byte_length(b);
+  const int64_t n = na < nb ? na : nb;
+  const int order = std::memcmp(thesis_text_data(a), thesis_text_data(b), static_cast<size_t>(n));
+  if (order != 0) return order < 0 ? -1 : 1;
+  if (na == nb) return 0;
+  return na < nb ? -1 : 1;
 }
 extern "C" int64_t thesis_text_len(const void *text) noexcept {
   const char *data = thesis_text_data(text);
-  const auto n = static_cast<int64_t>(std::strlen(data));
+  const auto n = thesis_text_byte_length(text);
   int64_t count = 0;
   for (int64_t i = 0; i < n; i += cpWidth(data, i, n)) ++count;
   return count;
@@ -115,7 +129,7 @@ extern "C" void *thesis_text_slice(const void *text, int64_t begin, int64_t end)
     const char *data = thesis_text_data(text);
     if (begin < 0) begin = 0;
     if (end < 0) end = 0;
-    const auto n = static_cast<int64_t>(std::strlen(data));
+    const auto n = thesis_text_byte_length(text);
     int64_t i = 0, cp = 0, from = n, to = n;
     while (i < n) {
       if (cp == begin) from = i;
@@ -125,12 +139,18 @@ extern "C" void *thesis_text_slice(const void *text, int64_t begin, int64_t end)
     }
     if (cp == begin) from = i;
     if (cp == end) to = i;
-    return makeText(from > to ? std::string() : std::string(data).substr(
+    return makeText(from > to ? std::string() : std::string(data, static_cast<size_t>(n)).substr(
         static_cast<size_t>(from), static_cast<size_t>(to - from)));
   });
 }
 extern "C" bool thesis_text_contains(const void *text, const void *needle) noexcept {
-  return std::strstr(thesis_text_data(text), thesis_text_data(needle)) != nullptr;
+  // 同样不能用 `strstr`(NUL 截断)。用 `std::string_view` 的 `find`,
+  // 它按长度处理,和 `Text` 的语义一致。
+  const auto haystack = std::string_view(thesis_text_data(text),
+                                         static_cast<size_t>(thesis_text_byte_length(text)));
+  const auto pin = std::string_view(thesis_text_data(needle),
+                                    static_cast<size_t>(thesis_text_byte_length(needle)));
+  return haystack.find(pin) != std::string_view::npos;
 }
 extern "C" void *thesis_text_from_int(int64_t value) noexcept {
   return boundary([&] { return makeText(std::to_string(value)); });

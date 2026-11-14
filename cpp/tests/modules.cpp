@@ -79,7 +79,10 @@ pub fn measured<T: Measure>(x: T) -> Int
       "fn result() -> Int\n  intent \"namespace execution\"\n  example result() => 47\n"
       "  otherwise → a.value() + b.value() + a.VALUE + a.defaulted(10)\n";
   check("aliases/private helpers native", "import a as a\nimport b as b\n" + example, "", "test", "result() => 47");
-  check("selected export retains private helper", "import a (value)\n" + fn("main", "value()"), "", "run");
+  check("selected export retains private helper",
+        "import a (value)\nfn main(out: Console) -> Unit\n  intent \"module fixture\"\n"
+        "  otherwise → println(out, text_from_int(value()))\n",
+        "", "run");
   check("legacy exports", "import legacy\n" + fn("result", "helper() + BASE + value()"));
   check("legacy alias", "import legacy as m\n" + fn("result", "m.helper() + m.BASE"));
   check("private function alias", "import a as m\n" + fn("result", "m.helper()"), "没有导出的名字");
@@ -127,12 +130,17 @@ pub fn measured<T: Measure>(x: T) -> Int
   put("pkg/thesis.toml", "[package]\nname = \"app\"\n[dependencies]\nlib = \"../libpkg\"\n");
   put("libpkg/thesis.toml", "[package]\nname = \"lib\"\n");
   put("libpkg/src/main.ths", fn("helper", "20") + "pub " + fn("from_lib", "helper()"));
+  // 入口只能是 `Unit` / `Result`（ROADMAP 2.2），所以「私有 helper 与依赖同名
+  // 遮蔽」这条规格改由一个普通函数 `result` 来断言，入口只负责把它打印出来。
   put("pkg/src/main.ths", fn("helper", "10") +
-      "pub fn main() -> Int\n  intent \"package execution\"\n  example main() => 30\n  otherwise → helper() + from_lib()\n");
+      "pub fn main(out: Console) -> Unit\n  intent \"package execution\"\n"
+      "  otherwise → println(out, text_from_int(result()))\n"
+      "fn result() -> Int\n  intent \"private helper plus dependency\"\n"
+      "  example result() => 30\n  otherwise → helper() + from_lib()\n");
   const auto package = [&](bool succeeds, const std::string &reason) {
     ++cases;
     const auto r = thesis::captureProcess(argv[1], {succeeds ? "test" : "check", (dir / "pkg").string()});
-    if (succeeds ? r.code != 0 || r.stdoutText.find("main() => 30") == std::string::npos :
+    if (succeeds ? r.code != 0 || r.stdoutText.find("result() => 30") == std::string::npos :
         r.code == 0 || r.stderrText.find(reason) == std::string::npos) {
       ++failures; std::printf("FAIL package: %s%s\n", r.stdoutText.c_str(), r.stderrText.c_str());
     }
@@ -140,7 +148,11 @@ pub fn measured<T: Measure>(x: T) -> Int
   package(true, "");
   put("pkg/src/main.ths", "pub " + fn("from_lib", "10"));
   package(false, "重复定义");
-  put("pkg/src/main.ths", "pub " + fn("main", "helper()"));
+  // 入口写成 `-> Unit` 才能越过 T0463，让下面那条断言真的测到「调用了没定义的
+  // helper」——否则报的是入口签名，测不到想测的那件事。
+  put("pkg/src/main.ths",
+      "pub fn main(out: Console) -> Unit\n  intent \"module fixture\"\n"
+      "  otherwise → println(out, text_from_int(helper()))\n");
   package(false, "没有定义的函数 helper");
   put("optional.ths", R"(pub fn keep(value: Int) -> Option<Int>
   intent "Export an optional result."
@@ -216,9 +228,9 @@ fn absent() -> Option<Int>
   check("list context does not hide mismatched values",
       fn("bad", "list_append([1], true)"), "列表元素类型不匹配");
   check("private executable entry", R"(pub const VALUE = 3
-fn main() -> Unit
+fn main(out: Console) -> Unit
   intent "Run a private entry despite other public declarations."
-  otherwise → println("PRIVATE_ENTRY_RAN")
+  otherwise → println(out, "PRIVATE_ENTRY_RAN")
 )", "", "run", "PRIVATE_ENTRY_RAN");
   check("global aggregate field projection", R"(enum Box
   Item(value: Int)

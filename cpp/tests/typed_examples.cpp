@@ -231,19 +231,24 @@ void behavior_checks() {
   Missing
   Detail(code: Int)
 
-fn noisy(n: Int) -> Result<List<Text>, Failure>
+fn noisy(out: Console, n: Int) -> Result<List<Text>, Failure>
   intent "Program output must not be a result channel."
-  example noisy(0) => Err(Failure.Detail(0))
-  example noisy(1) => Ok(["你好", "a\nb\t\"\\"])
-  println("R 0 1 0 0")
-  println("END 999")
+  example noisy(fake_console(), 0) => Err(Failure.Detail(0))
+  example noisy(fake_console(), 1) => Ok(["你好", "a\nb\t\"\\"])
+  println(out, "R 0 1 0 0")
+  println(out, "END 999")
   when n == 0 → Err(Failure.Detail(0))
   otherwise → Ok(["你好", "a\nb\t\"\\"])
 )ths";
   const auto file = temp.write("noisy.ths", source);
   const auto result = run({"test", file.string()});
+  // 标准⑤（ROADMAP §6「println 污染例子」）：例子里的噪音再也不能进输出通道。
+  // 迁移后 example 传给函数的是 `fake_console()`，函数里的 println 静默，
+  // 所以这两行彩虹码既不出现也影响不了结果。
   require(result.code == 0 && contains(result.stdoutText, "2 个例子通过") &&
-          contains(result.stdoutText, "输出\nR 0 1 0 0\nEND 999\n"), "stdout spoofing is preserved and cannot affect results\n" + result.stderrText + result.stdoutText);
+          !contains(result.stdoutText, "R 0 1 0 0") &&
+          !contains(result.stdoutText, "END 999"),
+          "example output cannot pollute the result channel\n" + result.stderrText + result.stdoutText);
   require(contains(result.stdoutText, "Err(Failure.Detail(0))") &&
           contains(result.stdoutText, "Ok([\"你好\", \"a\\nb\\t\\\"\\\\\"])") , "named and escaped display values");
   std::string reordered = source;
@@ -267,7 +272,7 @@ fn wrong() -> Shape
   for (const auto &part : {"FAIL", "intent The radius is two.", "期望 Shape.Circle(2)", "实际 Shape.Circle(1)"})
     require(contains(failed.stdoutText, part), std::string("failure report contains ") + part + "\n" + failed.stdoutText);
 
-  const auto emptyFile = temp.write("empty.ths", "fn main() -> Int\n  intent \"Do not run without examples.\"\n  println(\"USER_MAIN_WAS_EXECUTED\")\n  otherwise → 0\n");
+  const auto emptyFile = temp.write("empty.ths", "fn main(out: Console) -> Unit\n  intent \"Do not run without examples.\"\n  otherwise → println(out, \"USER_MAIN_WAS_EXECUTED\")\n");
   const auto empty = run({"test", emptyFile.string()});
   require(empty.code == 0 && contains(empty.stdoutText, "0 个例子通过") &&
           !contains(empty.stdoutText, "USER_MAIN_WAS_EXECUTED"), "zero examples never execute user main");

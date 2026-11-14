@@ -32,6 +32,8 @@ constexpr uint32_t THESIS_MEMORY_ABI_VERSION = 1;
 constexpr uint32_t THESIS_HEAP_TEXT = 1;
 constexpr uint32_t THESIS_HEAP_COLLECTION = 2;
 constexpr uint32_t THESIS_HEAP_EMPTY_LIST = 4;
+// `Bytes`（ROADMAP 2.3）：任意字节序，表示和 `Text` 一样（8 字节长度 + 字节）。
+constexpr uint32_t THESIS_HEAP_BYTES = 5;
 constexpr uint32_t THESIS_FIRST_DYNAMIC_HEAP = 256;
 
 struct ThesisListPayload {

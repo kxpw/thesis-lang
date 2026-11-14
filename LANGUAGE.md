@@ -4,8 +4,8 @@
 
 **状态**：草案 0.1 · 立场先行，实现是它的子集。这份文档不是语法手册，是**依据**——每一条语法存在的理由，以及我们刻意不做的事。
 
-已经落地的：`fn` / `intent` / `example` / `when` / `otherwise` / `enum`（含带字段的变体）/ `Result`（`Ok`、`Err`，独立类型）/ 默认参数 / 三引号 `intent`。
-本文的示例都按**当前实现**写：每段 ```thesis 代码块都由 `check` 验证（1.13 起进 CI）。§3.5 列出实现现状；还没做的能力（`namespace` 声明、向上 `../` 导入、`match` 分支条件、命名实参、远程 registry 与版本求解、JIT 的 IPC 边界）集中列在那里，正文不再混入「尚未落地」的写法。
+已经落地的：`fn` / `intent` / `example` / `when` / `otherwise` / `enum`（含带字段的变体）/ `Result`（`Ok`、`Err`，独立类型）/ 默认参数 / 三引号 `intent` / 能力参数（`Console`、`Fs` 等，2.1）/ `main` 入口与退出码（2.2）。
+本文的示例都按**当前实现**写：每段 ```thesis 代码块都由 `check` 验证（1.13 起进 CI）。§3.5 列出实现现状；还没做的特性（`namespace` 声明、向上 `../` 导入、`match` 分支条件、命名实参、远程 registry 与版本求解、JIT 的 IPC 边界）集中列在那里，正文不再混入「尚未落地」的写法。
 
 ---
 
@@ -372,9 +372,35 @@ fn scaled(n: Int) -> Int
 - **环是错误**（`T0443` `ImportCycle`）。菱形导入（A 导入 B 和 C，B、C 都导入 D）
   是合法的：D 只展开一次。
 
+**程序入口：`main`。** 一个程序从 `main` 开始。它的形参只有两类：**能力**（`Console`、`Fs`、`Env`、`Clock`、`Net`、`Process`），或者 `args: List<Text>`（至多一个）。顺序随意——运行时按**类型**把真实能力递进来，不按位置数（`count_lines` 的定义见 §3.5.7）：
+
+```thesis-sketch
+enum AppError
+  Usage
+  Io(cause: IoError)
+
+fn main(out: Console, fs: Fs, args: List<Text>) -> Result<Unit, AppError>
+  intent "打印参数里那个文件的行数。"
+  otherwise → match list_get(args, 0)
+    Option.None       → Err(AppError.Usage)
+    Option.Some(path) → match count_lines(fs, path)
+      Result.Err(e) → Err(AppError.Io(e))
+      Result.Ok(n)  → Ok(println(out, text_from_int(n)))
+```
+
+五条规矩：
+
+- **`args` 不含程序名。** `list_get(args, 0)` 就是用户给的第一个参数；程序名不是这个程序的输入。
+- **返回类型只有两种**：`Unit`，或者 `Result<Unit, E>`（`E` 任意）。形参既不是能力也不是 `List<Text>`、或者返回类型是别的，报 `T0463` `MainSignature`。
+- **退出码是三个互不相同的数**：`Unit` 或 `Ok` → **0**；`Err(e)` → 把 `e` 渲染到 stderr（就是那个值本身，和测试报告用的是同一套结构渲染，`AppError.Io(IoError.NotFound("x"))` 原样出现），进程以 **1** 退出；运行时陷阱 → **70**（§3.5.6）。
+- **程序的外部界面全在签名里**：能碰什么看能力形参，会怎么失败看 `E`，shell 拿到哪个数看返回类型。
+- **只有入口函数受这套规则约束。** 库里叫 `main` 的普通函数照旧是普通函数。
+
+`thesis run 文件.ths a.txt b` 把文件之后的参数原样交给 `args`（以 `--` 开头的参数仍会被 `thesis` 自己的选项拦下，第一版接受这个限制）；`thesis build` 出来的可执行文件，参数由 shell 直接给。
+
 ---
 
-## 3.5 实现现状（1.13）
+## 3.5 实现现状（1.13、2.1、2.2）
 
 这一节是「现在到底能写什么」的唯一清单。每条都用一段能被 `check` 验证的代码给出。
 
@@ -472,14 +498,40 @@ fn pick(x: Int) -> Option<Int>
   otherwise -> when x > 0 -> Some(x) otherwise -> None
 ```
 
-### 3.5.6 诊断与陷阱（1.11、1.12）
+### 3.5.6 诊断与陷阱（1.11、1.12、2.2）
 
 - `intent` 点名的变体没在 `match` 里单独写，是**警告** `T0450`，不拒绝编译。
 - 所有语言诊断都带行号；源码里没有英文的用户可见报错。
 - 陷阱是程序缺陷，不是失败：整数除以零、内存耗尽、栈溢出、运行时内部错误，进程以 **70** 退出，stderr 前两行为 `thesis: <原因>` 与 `位置 <file>:<line>，函数 <name>`。
+- **失败与缺陷分开，退出码也分开**：`main` 返回 `Unit` 或 `Ok` → **0**；返回 `Err(e)` → `e` 的值渲染到 stderr，进程以 **1** 退出（规则见 §3「程序入口」）；陷阱 → **70**。三个数互不相同，调用这个程序的脚本能分辨「正常」「它说不成功」「它写错了」。
 - 越界和键不存在**不是**陷阱（它们是 `None`）；整数溢出回绕，不是陷阱。
 
-### 3.5.7 还没做
+### 3.5.7 能力参数与程序入口（2.1、2.2）
+
+碰外部世界的函数在签名里带能力参数；没有能力形参的函数是纯的，由编译器保证。
+
+```thesis
+fn count_lines(fs: Fs, path: Text) -> Result<Int, IoError>
+  intent "返回文件的行数；文件不存在是错误。"
+  example count_lines(fake_fs_file(fake_fs(), "a.txt", "x\ny"), "a.txt") => Ok(2)
+  example count_lines(fake_fs(), "missing.txt") => Err(IoError.NotFound("missing.txt"))
+  otherwise → match fs_read(fs, path)
+    Result.Err(e) → Err(e)
+    Result.Ok(text) → Ok(len(text_lines(text)))
+
+fn main(out: Console) -> Unit
+  intent "入口拿真的 Console；example 里的函数拿到的是假的。"
+  otherwise → println(out, "capabilities ready")
+```
+
+- **六种能力**：`Console`、`Fs`、`Env`、`Clock`、`Net`、`Process`。`Net` / `Process` 的名字先占住，写出来是「还没有实现」，不是「不认识的名字」。
+- **能力只能从形参来，只能往下传。** 捕获进闭包、存进集合、放进枚举字段、作为返回值，都是 `T0461` `CapabilityEscapes`。
+- **纯函数调 I/O 内建是编译错误**（`T0462` `ImpureCall`）：`println(out, …)`、`fs_read` 这类只能在带了对应能力的函数里调。
+- **例子里传假的，`main` 拿真的**：`fake_console()` / `fake_fs()` / `fake_fs_file(fs, 路径, 内容)` / `fake_env()` / `fake_clock(时刻)` 造假能力，运行时在入口处把真能力交给 `main`。
+- **`main` 一般没有 `example`**：它拿的是真能力，返回值只是成败，没有可比较的东西；`check` 只给一条「没有 example」的提示。
+- **入口签名与退出码见 §3「程序入口」**；违规报 `T0463` `MainSignature`。
+
+### 3.5.8 还没做
 
 独立 `namespace` 声明、向上引用 `../` 的导入、`match` 分支条件、命名实参、远程 registry 与版本求解、JIT 的 IPC 边界。这些不在当前语法里，写出来会有带码的诊断。
 
@@ -718,7 +770,7 @@ otherwise → total
    所以不必再引入 `let mut` / `var` 这类显式的可变标记——默认可写、`const` 显式不可写，
    两种意图都有写法了。两个关键字的分工与作用域规则见 [const-design.md](const-design.md)。
 3. **异步**：`async`/`await` 是语法还是普通函数？暂不引入。
-3. **副作用与 `example`**：例子里的调用如果有 IO，怎么声明？目前要求例子是纯的。
+3. **副作用与 `example`**：已由能力参数回答（2.1）。碰外部世界的函数在签名里带能力，例子传假的（`fake_console()`、`fake_fs()`）；没有能力形参的函数由编译器保证是纯的，所以例子一定可重放。见 §3.5.7。
 4. **模块系统的下一步**：已有 `pub` 可见性、选择导入与 alias 命名空间。独立 `namespace` 声明和向上路径（`../`）仍未开放。
 5. **性能模型**：已决定——**不做 GC，也不引进所有权/生命周期，回收用引用计数**。
    理由：语言里没有、也不打算有引用（`&`），所以没有别名，计数就是权威；被记账的只有
@@ -757,6 +809,7 @@ otherwise → total
 跨行   → 括号里换行是空白，括号外换行就是新的一行
 列表   → [1, 2, 3]，元素同构，个数不进类型
 模块   → import 相对文件，pub 控制导出，as 建立命名空间
+入口   → main 的形参只有能力和 args，返回 Unit 或 Result；退出码 0 / 1 / 70
 读者   → 是主要用户，写的人排第二
 ```
 

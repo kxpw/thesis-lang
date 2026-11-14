@@ -58,9 +58,9 @@ const char *kDivZero =
     "  intent \"divide\"\n"
     "  otherwise → a / b\n"
     "\n"
-    "fn main() -> Unit\n"
+    "fn main(out: Console) -> Unit\n"
     "  intent \"run\"\n"
-    "  otherwise → println(text_from_int(average(6, 0)))\n";
+    "  otherwise → println(out, text_from_int(average(6, 0)))\n";
 
 const char *kStack =
     "fn down(n: Int) -> Int\n"
@@ -68,9 +68,9 @@ const char *kStack =
     "  when n <= 0 → 0\n"
     "  otherwise → text_len(text_from_int(down(n - 1)))\n"
     "\n"
-    "fn main() -> Unit\n"
+    "fn main(out: Console) -> Unit\n"
     "  intent \"run\"\n"
-    "  otherwise → println(text_from_int(down(100000)))\n";
+    "  otherwise → println(out, text_from_int(down(100000)))\n";
 
 const char *kOom =
     "fn main() -> Unit\n"

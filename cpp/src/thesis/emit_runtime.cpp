@@ -94,5 +94,7 @@ void Emitter::emitRuntime() {
   declare("thesis_test_record", voidTy_, {ptr_, i64_, i64_, ptr_, ptr_, ptr_});
   declare("thesis_test_leaks", voidTy_, {ptr_, i64_, i64_, i64_, i64_, i64_});
   declare("thesis_test_close", voidTy_, {ptr_});
+  // 能力参数（ROADMAP 2.1）的运行期原语是**按需声明**的（用它们的调用点调
+  // `runtimeFn`）。不在这里无条件声明，是为了让不用能力的程序 emit 字节不变。
 }
 }  // namespace thesis::emit_detail

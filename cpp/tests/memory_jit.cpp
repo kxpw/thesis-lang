@@ -156,7 +156,10 @@ Unit manual(const Manual &options = {}) {
     llvm::IRBuilder<> out(llvm::BasicBlock::Create(context, "entry", provider));
     out.CreateRet(nil);  // No module-specific allocation uses this synthetic provider.
   }
-  auto *main = llvm::Function::Create(llvm::FunctionType::get(i32, {}, false),
+  // 入口的 C 形状是 `i32 @main(i32 argc, ptr argv)`（ROADMAP 2.2）：JIT 侧的
+  // ABI 校验会拒绝无参的旧形状。
+  auto *main = llvm::Function::Create(
+      llvm::FunctionType::get(i32, {i32, pointer}, false),
       llvm::GlobalValue::ExternalLinkage, "main", *unit.module);
   llvm::IRBuilder<> out(llvm::BasicBlock::Create(context, "entry", main));
   if (options.leak) {

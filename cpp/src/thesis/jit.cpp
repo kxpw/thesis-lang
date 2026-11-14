@@ -3,12 +3,14 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cstdint>
 #include <string>
 #include <limits>
 
 #include "../../runtime/memory.h"
 #include "../../runtime/float.h"
 #include "../../runtime/collections.h"
+#include "../../runtime/capability.h"
 #include "../../runtime/test_report.h"
 #include "../../runtime/trap.h"
 #include "thesis/runtime_types_host.h"
@@ -46,11 +48,13 @@ std::string takeMessage(llvm::Error err) {
   return text;
 }
 
-/// 把 `@main` 取出来当 `int()` 调用。
+/// 把 `@main` 取出来当 `int(int, char **)` 调用。
 ///
 /// 名字必须是 C 的 `@main`:emit.cpp 的 emitCFunctions 已经把入口发成它
 /// (用户写的 `fn main` 叫 `@thesis_main`,被 `@main` 转调)。
-using MainFn = int (*)();
+/// 签名是 `i32 @main(i32 argc, ptr argv)`(ROADMAP 2.2):JIT 路径不经过 CRT,
+/// 所以自己递 `(0, nullptr)` —— 测试路径不需要真的命令行参数。
+using MainFn = int (*)(int32_t, const char *const *);
 using ModuleTypesFn = const ThesisModuleTypes *(*)();
 
 class RuntimeTypeDomain {
@@ -155,6 +159,25 @@ llvm::orc::SymbolMap runtimeSymbols(llvm::orc::ExecutionSession &es,
   add("thesis_collection_copy_bytes", reinterpret_cast<void *>(&thesis_collection_copy_bytes));
   add("thesis_list_append_take", reinterpret_cast<void *>(&thesis_list_append_take));
   add("thesis_list_set_take", reinterpret_cast<void *>(&thesis_list_set_take));
+  // 能力参数（ROADMAP 2.1）的运行期原语。
+  add("thesis_fake_fs_new", reinterpret_cast<void *>(&thesis_fake_fs_new));
+  add("thesis_fake_fs_put", reinterpret_cast<void *>(&thesis_fake_fs_put));
+  add("thesis_fs_read_raw", reinterpret_cast<void *>(&thesis_fs_read_raw));
+  add("thesis_text_lines", reinterpret_cast<void *>(&thesis_text_lines));
+  // 文件与流（ROADMAP 2.3）：字节、写/追加、列目录、存在、读行、假控制台、stderr。
+  add("thesis_fs_read_bytes_raw", reinterpret_cast<void *>(&thesis_fs_read_bytes_raw));
+  add("thesis_fs_write_raw", reinterpret_cast<void *>(&thesis_fs_write_raw));
+  add("thesis_fs_append_raw", reinterpret_cast<void *>(&thesis_fs_append_raw));
+  add("thesis_fs_list_raw", reinterpret_cast<void *>(&thesis_fs_list_raw));
+  add("thesis_fs_exists_raw", reinterpret_cast<void *>(&thesis_fs_exists_raw));
+  add("thesis_read_line_raw", reinterpret_cast<void *>(&thesis_read_line_raw));
+  add("thesis_fake_console_new", reinterpret_cast<void *>(&thesis_fake_console_new));
+  add("thesis_fake_console_input", reinterpret_cast<void *>(&thesis_fake_console_input));
+  add("thesis_stderr_stream", reinterpret_cast<void *>(&thesis_stderr_stream));
+  add("fprintf", reinterpret_cast<void *>(&std::fprintf));
+  // 程序入口（ROADMAP 2.2）的两个原语：`@main` 的 `args` 列表和 `Err(e)` 的 stderr 渲染。
+  add("thesis_args_list", reinterpret_cast<void *>(&thesis_args_list));
+  add("thesis_print_value_stderr", reinterpret_cast<void *>(&thesis_print_value_stderr));
   add("thesis_collection_size", reinterpret_cast<void *>(&thesis_collection_size));
   add("thesis_collection_equal", reinterpret_cast<void *>(&thesis_collection_equal));
   add("thesis_collection_new_typed", reinterpret_cast<void *>(&thesis_collection_new_typed));
@@ -234,10 +257,12 @@ int JitSession::runModule(std::unique_ptr<llvm::LLVMContext> contextArgument,
       !providerDecl || providerDecl->isDeclaration() || providerDecl->arg_size() != 1 ||
       providerDecl->isVarArg() || !providerDecl->getReturnType()->isPointerTy() ||
       !providerDecl->getFunctionType()->getParamType(0)->isIntegerTy(32) ||
-      !mainDecl || mainDecl->isDeclaration() || mainDecl->arg_size() != 0 ||
+      !mainDecl || mainDecl->isDeclaration() || mainDecl->arg_size() != 2 ||
       mainDecl->isVarArg() || !mainDecl->getReturnType()->isIntegerTy(32) ||
+      !mainDecl->getFunctionType()->getParamType(0)->isIntegerTy(32) ||
+      !mainDecl->getFunctionType()->getParamType(1)->isPointerTy() ||
       mainDecl->getCallingConv() != llvm::CallingConv::C) {
-    lastError_ = "模块缺少兼容的内存ABI getter/provider或int main()入口；请重新编译旧bitcode";
+    lastError_ = "模块缺少兼容的内存ABI getter/provider或int main(int32, ptr)入口；请重新编译旧bitcode";
     throw ThesisError("JIT 内存ABI无效：" + lastError_);
   }
 
@@ -296,7 +321,7 @@ int JitSession::runModule(std::unique_ptr<llvm::LLVMContext> contextArgument,
     lastError_ = "入口 main 的地址是空的";
     throw ThesisError("JIT 入口无效:" + lastError_);
   }
-  return fn();
+  return fn(0, nullptr);
 }
 
 std::string moduleToBitcode(llvm::Module &module) {

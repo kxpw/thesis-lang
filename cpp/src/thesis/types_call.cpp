@@ -272,7 +272,134 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
     throw impl.err(DiagCode::UnknownFunction, "集合内建已删除：" + name, e.line)
         .withHint("1.8只留下List、Map、Set；空集合使用 map_new()/set_new()，查询使用 map_has/set_has");
 
-  if (name == "println") {
+  if (isFakeCapabilityBuiltin(name)) {
+    // 假能力构造器：返回对应的能力类型。
+    //
+    // 它们不是 I/O：不碰外部世界，只造一个句柄，所以纯函数也能造、也不需要能力形参——
+    // 这正是 example 能拿假能力的原因（specs/capability-design.md §2 规则一）。
+    // `fake_console_input(console, 一行)` 是 2 个参数：它把一行揣进队列，
+    // 并把同一个句柄递回去。其它假能力构造器都没有参数（`fake_clock` 取一个起始时刻）。
+    const size_t want = name == "fake_fs_file" ? 3 : (name == "fake_console_input" ? 2 :
+                        (name == "fake_clock" ? 1 : 0));
+    if (argc != want) {
+      throw impl.err(DiagCode::WrongArgCount,
+                     name + " 需要 " + std::to_string(want) + " 个参数，给了 " +
+                         std::to_string(argc) + " 个",
+                     e.line);
+    }
+    for (size_t i = 0; i < argc; ++i) implInfer(impl, e.argAt(i), scope);
+    result = Ty::capability(capabilityOfFakeBuiltin(name));
+    return result;
+  }
+  if (name == "text_lines") {
+    // 纯文本函数：按行拆开。它不是 I/O，不需要能力形参。
+    const Ty textType(Ty::Text);
+    if (argc != 1)
+      throw impl.err(DiagCode::WrongArgCount, "text_lines 需要 1 个参数", e.line);
+    if (implInfer(impl, e.argAt(0), scope, &textType).kind != Ty::Text)
+      throw impl.err(DiagCode::ArgTypeMismatch, "text_lines 需要 Text", e.line);
+    result = Ty::list(Ty(Ty::Text));
+    return result;
+  }
+  if (isIoBuiltinName(name)) {
+    // 能力规则：I/O 内建只能在带了对应能力形参的函数里调 —— 没有能力形参的
+    // 函数是纯的，这不是约定而是编译器保证（ROADMAP 2.1）。
+    // 能力的**值**从形参来，所以这里查的是当前函数的形参表。
+    const std::string capability = capabilityOfIoBuiltin(name);
+    if (impl.currentFn != nullptr && !fnHasCapability(*impl.currentFn, capability)) {
+      throw impl.err(DiagCode::ImpureCall,
+                     "纯函数 " + impl.currentFn->name + " 不能调用 " + name + "：它要 " + capability, e.line)
+          .withHint("给 " + impl.currentFn->name + " 加一个 " + capability +
+                    " 形参（写 `" + impl.currentFn->name + "(…, " +
+                    (capability == "Console" ? "out" : "fs") + ": " + capability +
+                    ")`），再把它传进来；没有能力形参的函数保持纯");
+    }
+    if (name == "fs_read" || name == "fs_read_bytes") {
+      // `fs_read(fs, path) -> Result<Text, IoError>`
+      // `fs_read_bytes(fs, path) -> Result<Bytes, IoError>`
+      // 两者只差结果的类型：`fs_read` 会拒绝非 UTF-8，`fs_read_bytes` 原样返回。
+      if (argc != 2)
+        throw impl.err(DiagCode::WrongArgCount, name + " 需要 2 个参数", e.line);
+      const Ty fsType = implInfer(impl, e.argAt(0), scope);
+      if (!fsType.isCapability() || fsType.displayName() != "Fs")
+        throw impl.err(DiagCode::ArgTypeMismatch,
+                       name + " 的第一个参数需要 Fs 能力，给的是 " + fsType.displayName(),
+                       e.line);
+      const Ty textType(Ty::Text);
+      if (implInfer(impl, e.argAt(1), scope, &textType).kind != Ty::Text)
+        throw impl.err(DiagCode::ArgTypeMismatch, name + " 的路径需要 Text", e.line);
+      result = Ty::result(name == "fs_read" ? Ty(Ty::Text) : Ty(Ty::Bytes),
+                          Ty::variant("IoError", ""));
+      return result;
+    }
+    if (name == "fs_write" || name == "fs_append") {
+      // `fs_write(fs, path, text) -> Result<Unit, IoError>`
+      if (argc != 3)
+        throw impl.err(DiagCode::WrongArgCount, name + " 需要 3 个参数", e.line);
+      const Ty fsType = implInfer(impl, e.argAt(0), scope);
+      if (!fsType.isCapability() || fsType.displayName() != "Fs")
+        throw impl.err(DiagCode::ArgTypeMismatch,
+                       name + " 的第一个参数需要 Fs 能力，给的是 " + fsType.displayName(),
+                       e.line);
+      const Ty textType(Ty::Text);
+      if (implInfer(impl, e.argAt(1), scope, &textType).kind != Ty::Text)
+        throw impl.err(DiagCode::ArgTypeMismatch, name + " 的路径需要 Text", e.line);
+      if (implInfer(impl, e.argAt(2), scope, &textType).kind != Ty::Text)
+        throw impl.err(DiagCode::ArgTypeMismatch, name + " 的内容需要 Text", e.line);
+      result = Ty::result(Ty(Ty::Unit), Ty::variant("IoError", ""));
+      return result;
+    }
+    if (name == "fs_list") {
+      // `fs_list(fs, dir) -> Result<List<Text>, IoError>`
+      if (argc != 2)
+        throw impl.err(DiagCode::WrongArgCount, "fs_list 需要 2 个参数", e.line);
+      const Ty fsType = implInfer(impl, e.argAt(0), scope);
+      if (!fsType.isCapability() || fsType.displayName() != "Fs")
+        throw impl.err(DiagCode::ArgTypeMismatch,
+                       "fs_list 的第一个参数需要 Fs 能力，给的是 " + fsType.displayName(),
+                       e.line);
+      const Ty textType(Ty::Text);
+      if (implInfer(impl, e.argAt(1), scope, &textType).kind != Ty::Text)
+        throw impl.err(DiagCode::ArgTypeMismatch, "fs_list 的目录需要 Text", e.line);
+      result = Ty::result(Ty::list(Ty(Ty::Text)), Ty::variant("IoError", ""));
+      return result;
+    }
+    if (name == "fs_exists") {
+      // `fs_exists(fs, path) -> Bool`：唯一一个不返回 `Result` 的文件函数
+      // （「存在吗」这个问题本身不失败），照 ROADMAP 表格。
+      if (argc != 2)
+        throw impl.err(DiagCode::WrongArgCount, "fs_exists 需要 2 个参数", e.line);
+      const Ty fsType = implInfer(impl, e.argAt(0), scope);
+      if (!fsType.isCapability() || fsType.displayName() != "Fs")
+        throw impl.err(DiagCode::ArgTypeMismatch,
+                       "fs_exists 的第一个参数需要 Fs 能力，给的是 " + fsType.displayName(),
+                       e.line);
+      const Ty textType(Ty::Text);
+      if (implInfer(impl, e.argAt(1), scope, &textType).kind != Ty::Text)
+        throw impl.err(DiagCode::ArgTypeMismatch, "fs_exists 的路径需要 Text", e.line);
+      result = Ty(Ty::Bool);
+      return result;
+    }
+    if (name == "read_line") {
+      // `read_line(in: Console) -> Option<Text>`：输入结束是 `None`，
+      // 空行是 `Some("")` —— 这两个必须分开。
+      if (argc != 1)
+        throw impl.err(DiagCode::WrongArgCount, "read_line 需要 1 个参数", e.line);
+      for (size_t i = 0; i < argc; ++i) implInfer(impl, e.argAt(i), scope);
+      result = Ty::option(Ty(Ty::Text));
+      return result;
+    }
+    if (name == "eprintln") {
+      // `eprintln(out: Console, text: Text) -> Unit`：和 `println` 一样，
+      // 只是目标流是 stderr。`Console` 一个能力同时管 stdout 和 stderr，
+      // 所以不新增能力名。
+      if (argc != 2)
+        throw impl.err(DiagCode::WrongArgCount, "eprintln 需要 2 个参数", e.line);
+      const Ty textType(Ty::Text);
+      for (size_t i = 0; i < argc; ++i) implInfer(impl, e.argAt(i), scope);
+      result = Ty(Ty::Unit);
+      return result;
+    }
     for (size_t i = 0; i < argc; ++i) implInfer(impl, e.argAt(i), scope);
     result = Ty(Ty::Unit);
     return result;

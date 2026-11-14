@@ -11,7 +11,9 @@ bool Emitter::needsRc(const Ty &type) const {
   std::function<bool(const Ty &)> check = [&](const Ty &t) {
     switch (t.kind) {
       case Ty::Unit: case Ty::Int: case Ty::Float: case Ty::Bool: return false;
-      case Ty::Text: case Ty::Path: case Ty::List: case Ty::Collection: case Ty::Closure: return true;
+      case Ty::Text: case Ty::Path: case Ty::Bytes: case Ty::List: case Ty::Collection: case Ty::Closure: return true;
+      // 能力是 null 或一个假能力句柄；两者都不归发射器所有，不参与引用计数。
+      case Ty::Capability: return false;
       case Ty::Option: return t.element && check(*t.element);
       case Ty::Result: return (t.ok && check(*t.ok)) || (t.err && check(*t.err));
       case Ty::Variant: case Ty::Payload: {
