@@ -49,6 +49,9 @@ bool builtin(const std::string &name) {
       "fs_list", "fs_exists", "read_line", "eprintln",
       "Ok", "Err", "Some", "None", "none", "len",
       "list_get", "list_append", "list_set", "path_join", "path_name", "env_get",
+      // ROADMAP 2.5：列表与映射的读侧算法。
+      "list_slice", "list_concat", "list_reverse", "list_sort", "list_sort_by", "list_has",
+      "map_keys", "map_values",
       "text_len", "text_slice", "text_contains", "text_from_int", "text_to_int", "text_lines",
       // ROADMAP 2.4：文本算法。
       "text_split", "text_join", "text_trim", "text_starts_with", "text_ends_with",

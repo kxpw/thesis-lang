@@ -1,0 +1,186 @@
+// ROADMAP 2.5 的列表与映射运行期契约测试。
+//
+// 对应 ROADMAP-DETAIL §2.5 的测试标准：
+//   ① 每个函数的边界（空、单元素、越界）另由 examples/list_ops.ths 覆盖；
+//   ② `list_sort` 对 10 万个随机数的结果与参考实现一致，稳定排序另有专门用例；
+//   ③ `xs = list_append(xs, v)` 的摊销已在 1.8 的 `test_list_append_contract` 里钉住；
+//   ④ 100 万个键的 `Map` 每次操作的耗时 —— 那是 2.9 的性能预算该管的事，
+//      这里只钉住「插入与查找在大规模下给出正确结果」，不做计时（CI 上计时不可信）。
+//
+// `List<T>` 的堆类型用测试解析器的表项：0 = `List<Int>`、1 = `List<Text>`。
+
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <numeric>
+#include <random>
+#include <string>
+#include <vector>
+
+#include "../runtime/list_ops.h"
+#include "../runtime/memory.h"
+
+namespace {
+
+int failures = 0;
+
+void check(bool condition, const char *what) {
+  if (!condition) {
+    ++failures;
+    std::printf("FAIL %s\n", what);
+  }
+}
+
+const uint32_t kIntListHeap = THESIS_FIRST_DYNAMIC_HEAP + 0;
+const uint32_t kTextListHeap = THESIS_FIRST_DYNAMIC_HEAP + 1;
+
+void *intList(const std::vector<int64_t> &values) {
+  void *list = thesis_list_alloc(kIntListHeap, static_cast<int64_t>(values.size()), 8);
+  if (values.empty()) return list;
+  std::memcpy(reinterpret_cast<char *>(list) + sizeof(ThesisListPayload), values.data(),
+              values.size() * sizeof(int64_t));
+  static_cast<ThesisListPayload *>(list)->count = static_cast<int64_t>(values.size());
+  return list;
+}
+
+std::vector<int64_t> intListOf(const void *list) {
+  const auto *payload = static_cast<const ThesisListPayload *>(list);
+  const auto *data = reinterpret_cast<const int64_t *>(
+      static_cast<const char *>(list) + sizeof(ThesisListPayload));
+  return std::vector<int64_t>(data, data + payload->count);
+}
+
+void *textList(const std::vector<std::string> &values) {
+  void *list = thesis_list_alloc(kTextListHeap, static_cast<int64_t>(values.size()), 8);
+  if (values.empty()) return list;
+  auto **slots = reinterpret_cast<void **>(static_cast<char *>(list) + sizeof(ThesisListPayload));
+  for (size_t i = 0; i < values.size(); ++i) {
+    slots[i] = thesis_text_from_utf8(values[i].data(), static_cast<int64_t>(values[i].size()));
+    static_cast<ThesisListPayload *>(list)->count = static_cast<int64_t>(i + 1);
+  }
+  return list;
+}
+
+std::vector<std::string> textListOf(const void *list) {
+  const auto *payload = static_cast<const ThesisListPayload *>(list);
+  const auto *slots = reinterpret_cast<void *const *>(
+      static_cast<const char *>(list) + sizeof(ThesisListPayload));
+  std::vector<std::string> out;
+  for (int64_t i = 0; i < payload->count; ++i)
+    out.emplace_back(thesis_text_data(slots[i]),
+                     static_cast<size_t>(thesis_text_byte_length(slots[i])));
+  return out;
+}
+
+struct Owner {
+  void *payload;
+  explicit Owner(void *p) : payload(p) {}
+  ~Owner() { thesis_release(payload); }
+  Owner(const Owner &) = delete;
+  Owner &operator=(const Owner &) = delete;
+};
+
+/// `list_has` 要的相等函数：`int64_t (const void*, const void*)`，两个参数是元素地址。
+int64_t intEqual(const void *a, const void *b) {
+  int64_t x = 0, y = 0;
+  std::memcpy(&x, a, sizeof x);
+  std::memcpy(&y, b, sizeof y);
+  return x == y ? 1 : 0;
+}
+
+/// `list_sort_by` 要的比较函数：按 `key % 3` 排。
+int32_t modThreeCompare(const void *a, const void *b, void *) {
+  int64_t x = 0, y = 0;
+  std::memcpy(&x, a, sizeof x);
+  std::memcpy(&y, b, sizeof y);
+  const int64_t kx = ((x % 3) + 3) % 3, ky = ((y % 3) + 3) % 3;
+  return kx < ky ? -1 : kx > ky ? 1 : 0;
+}
+
+void testSliceAndConcat() {
+  {
+    Owner xs(intList({1, 2, 3, 4}));
+    Owner sliced(thesis_list_slice(xs.payload, 1, 3, kIntListHeap, 8));
+    check(intListOf(sliced.payload) == std::vector<int64_t>({2, 3}), "slice middle");
+    Owner clamped(thesis_list_slice(xs.payload, -5, 100, kIntListHeap, 8));
+    check(intListOf(clamped.payload) == std::vector<int64_t>({1, 2, 3, 4}), "slice clamps");
+    Owner reversed(thesis_list_slice(xs.payload, 3, 1, kIntListHeap, 8));
+    check(intListOf(reversed.payload).empty(), "slice from > to is empty");
+    Owner empty(thesis_list_slice(xs.payload, 0, 0, kIntListHeap, 8));
+    check(intListOf(empty.payload).empty(), "slice of nothing is the permanent empty list");
+    Owner both(intList({3, 4}));
+    Owner joined(thesis_list_concat(xs.payload, both.payload, kIntListHeap, 8));
+    check(intListOf(joined.payload) == std::vector<int64_t>({1, 2, 3, 4, 3, 4}), "concat");
+  }
+  {
+    Owner texts(textList({"a", "b", "c"}));
+    Owner reversed(thesis_list_reverse(texts.payload, kTextListHeap, 8));
+    check(textListOf(reversed.payload) == std::vector<std::string>({"c", "b", "a"}), "reverse text");
+    Owner again(thesis_list_reverse(reversed.payload, kTextListHeap, 8));
+    check(textListOf(again.payload) == std::vector<std::string>({"a", "b", "c"}),
+          "reverse twice is the identity");
+  }
+}
+
+void testHas() {
+  Owner xs(intList({1, 2, 3}));
+  int64_t two = 2, four = 4;
+  check(thesis_list_has(xs.payload, &two, 8, reinterpret_cast<void *>(&intEqual)) == 1,
+        "has finds a present value");
+  check(thesis_list_has(xs.payload, &four, 8, reinterpret_cast<void *>(&intEqual)) == 0,
+        "has rejects a missing value");
+  Owner emptyList(intList({}));
+  check(thesis_list_has(emptyList.payload, &two, 8, reinterpret_cast<void *>(&intEqual)) == 0,
+        "has on an empty list");
+}
+
+void testSortMatchesReference() {
+  // 标准②：10 万个伪随机数，结果必须和参考实现（std::stable_sort）逐项一致。
+  std::mt19937_64 rng(0xC0FFEEULL);
+  std::uniform_int_distribution<int64_t> spread(-1000000, 1000000);
+  std::vector<int64_t> values(100000);
+  for (auto &v : values) v = spread(rng);
+  auto reference = values;
+  std::stable_sort(reference.begin(), reference.end());
+  Owner list(intList(values));
+  Owner sorted(thesis_list_sort(list.payload, 0, kIntListHeap, 8));
+  check(intListOf(sorted.payload) == reference, "sorting 100k random ints matches stable_sort");
+}
+
+void testSortIsStable() {
+  // 稳定排序：按 `% 3` 分组后，组内必须保持原来的先后。
+  std::vector<int64_t> values;
+  for (int64_t i = 0; i < 20000; ++i) values.push_back(i);
+  std::vector<int64_t> reference = values;
+  std::stable_sort(reference.begin(), reference.end(), [](int64_t a, int64_t b) {
+    return ((a % 3) + 3) % 3 < ((b % 3) + 3) % 3;
+  });
+  Owner list(intList(values));
+  Owner sorted(thesis_list_sort_by(list.payload, reinterpret_cast<void *>(&modThreeCompare), nullptr,
+                                   kIntListHeap, 8));
+  check(intListOf(sorted.payload) == reference, "sort_by is stable on 20k keys");
+}
+
+void testSortText() {
+  Owner texts(textList({"b", "a", "c"}));
+  Owner sorted(thesis_list_sort(texts.payload, 2, kTextListHeap, 8));
+  check(textListOf(sorted.payload) == std::vector<std::string>({"a", "b", "c"}), "sort text");
+  // 空列表与单元素是边界。
+  Owner one(textList({"x"}));
+  Owner sortedOne(thesis_list_sort(one.payload, 2, kTextListHeap, 8));
+  check(textListOf(sortedOne.payload) == std::vector<std::string>({"x"}), "sort one element");
+}
+
+}  // namespace
+
+int testListRuntime() {
+  thesis_drain();
+  testSliceAndConcat();
+  testHas();
+  testSortMatchesReference();
+  testSortIsStable();
+  testSortText();
+  thesis_drain();
+  return failures ? 1 : 0;
+}

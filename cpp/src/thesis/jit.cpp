@@ -9,6 +9,7 @@
 
 #include "../../runtime/memory.h"
 #include "../../runtime/text_ops.h"
+#include "../../runtime/list_ops.h"
 #include "../../runtime/float.h"
 #include "../../runtime/collections.h"
 #include "../../runtime/capability.h"
@@ -146,6 +147,15 @@ llvm::orc::SymbolMap runtimeSymbols(llvm::orc::ExecutionSession &es,
   add("thesis_text_from_bytes", reinterpret_cast<void *>(&thesis_text_from_bytes));
   add("thesis_text_append_take", reinterpret_cast<void *>(&thesis_text_append_take));
   add("thesis_text_capacity", reinterpret_cast<void *>(&thesis_text_capacity));
+  // 列表与映射的读侧算法（ROADMAP 2.5）。
+  add("thesis_list_slice", reinterpret_cast<void *>(&thesis_list_slice));
+  add("thesis_list_concat", reinterpret_cast<void *>(&thesis_list_concat));
+  add("thesis_list_reverse", reinterpret_cast<void *>(&thesis_list_reverse));
+  add("thesis_list_has", reinterpret_cast<void *>(&thesis_list_has));
+  add("thesis_list_sort", reinterpret_cast<void *>(&thesis_list_sort));
+  add("thesis_list_sort_by", reinterpret_cast<void *>(&thesis_list_sort_by));
+  add("thesis_map_keys", reinterpret_cast<void *>(&thesis_map_keys));
+  add("thesis_map_values", reinterpret_cast<void *>(&thesis_map_values));
   add("thesis_trap", reinterpret_cast<void *>(&thesis_trap));
   add("thesis_stack_init", reinterpret_cast<void *>(&thesis_stack_init));
   add("thesis_stack_check", reinterpret_cast<void *>(&thesis_stack_check));

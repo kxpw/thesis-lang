@@ -138,6 +138,8 @@ class Emitter {
   llvm::Value *emitFloatBuiltin(const Expr &e, const std::string &name);
   /// ROADMAP 2.4 的文本算法（`emit_text.cpp`）。
   llvm::Value *emitTextOp(const Expr &e, const std::string &name);
+  /// ROADMAP 2.5 的列表与映射算法（`emit_list_ops.cpp`）。
+  llvm::Value *emitListOp(const Expr &e, const std::string &name);
   llvm::Constant *foldFloatBinary(const std::string &op, llvm::Constant *left, llvm::Constant *right);
   llvm::Constant *foldFloatCall(const Expr &e, llvm::Constant *argument);
   bool needsRc(const Ty &type) const;

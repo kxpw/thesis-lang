@@ -49,6 +49,7 @@ set(THESIS_FRONTEND_SOURCES
   src/thesis/emit_collections.cpp
   src/thesis/emit_float.cpp
   src/thesis/emit_text.cpp
+  src/thesis/emit_list_ops.cpp
   src/thesis/examples.cpp
   src/thesis/error.cpp
   src/thesis/format.cpp
@@ -104,10 +105,10 @@ if(MSVC)
 endif()
 
 # AOT runtime deliberately excludes compiler TLS providers and native test resolvers.
-add_library(thesis_collections STATIC runtime/memory.cpp runtime/text.cpp runtime/text_ops.cpp runtime/bytes.cpp runtime/float.cpp runtime/collections.cpp runtime/test_report.cpp runtime/trap.cpp runtime/capability.cpp)
+add_library(thesis_collections STATIC runtime/memory.cpp runtime/text.cpp runtime/text_ops.cpp runtime/list_ops.cpp runtime/bytes.cpp runtime/float.cpp runtime/collections.cpp runtime/test_report.cpp runtime/trap.cpp runtime/capability.cpp)
 add_executable(collections_runtime_tests tests/collections_runtime.cpp tests/value_collections_runtime.cpp
   tests/collection_semantics.cpp tests/runtime_type_resolver.cpp tests/memory_runtime.cpp tests/float_runtime.cpp
-  tests/text_runtime.cpp)
+  tests/text_runtime.cpp tests/list_runtime.cpp)
 target_link_libraries(collections_runtime_tests PRIVATE thesis_collections)
 
 # ROADMAP 2.3：文件与流的运行时契约（含 NUL / 非 UTF-8 / 原子写 / 行尾）。

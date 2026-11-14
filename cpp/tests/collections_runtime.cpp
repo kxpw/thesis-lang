@@ -19,6 +19,8 @@
 
 // ROADMAP 2.4 的文本算法契约测试（`tests/text_runtime.cpp`）。
 int testTextRuntime();
+// ROADMAP 2.5 的列表与映射契约测试（`tests/list_runtime.cpp`）。
+int testListRuntime();
 
 using runtime_test::Owner;
 
@@ -200,6 +202,7 @@ int main(int argc, char **argv) {
   test_float_runtime();
   // ROADMAP 2.4：文本算法的运行期契约（含 10 万次追加只常数次分配）。
   if (testTextRuntime() != 0) return 1;
+  if (testListRuntime() != 0) return 1;
   runtime_test::testMemoryRuntime(argv[0]);
   valueSemantics();
   textOperations();
