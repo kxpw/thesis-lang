@@ -10,6 +10,7 @@
 #include "../../runtime/memory.h"
 #include "../../runtime/text_ops.h"
 #include "../../runtime/list_ops.h"
+#include "../../runtime/bytes.h"
 #include "../../runtime/float.h"
 #include "../../runtime/collections.h"
 #include "../../runtime/capability.h"
@@ -147,6 +148,10 @@ llvm::orc::SymbolMap runtimeSymbols(llvm::orc::ExecutionSession &es,
   add("thesis_text_from_bytes", reinterpret_cast<void *>(&thesis_text_from_bytes));
   add("thesis_text_append_take", reinterpret_cast<void *>(&thesis_text_append_take));
   add("thesis_text_capacity", reinterpret_cast<void *>(&thesis_text_capacity));
+  // `Bytes` 上的按字节访问（ROADMAP 2.6）。
+  add("thesis_bytes_at", reinterpret_cast<void *>(&thesis_bytes_at));
+  add("thesis_bytes_slice", reinterpret_cast<void *>(&thesis_bytes_slice));
+  add("thesis_text_from_codepoint", reinterpret_cast<void *>(&thesis_text_from_codepoint));
   // 列表与映射的读侧算法（ROADMAP 2.5）。
   add("thesis_list_slice", reinterpret_cast<void *>(&thesis_list_slice));
   add("thesis_list_concat", reinterpret_cast<void *>(&thesis_list_concat));
