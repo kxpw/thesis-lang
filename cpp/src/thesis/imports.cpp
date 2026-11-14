@@ -50,6 +50,10 @@ bool builtin(const std::string &name) {
       "Ok", "Err", "Some", "None", "none", "len",
       "list_get", "list_append", "list_set", "path_join", "path_name", "env_get",
       "text_len", "text_slice", "text_contains", "text_from_int", "text_to_int", "text_lines",
+      // ROADMAP 2.4：文本算法。
+      "text_split", "text_join", "text_trim", "text_starts_with", "text_ends_with",
+      "text_find", "text_replace", "text_upper", "text_lower", "text_chars",
+      "text_bytes", "text_from_bytes",
       "float_from_int", "int_from_float", "text_from_float", "text_to_float",
       // 假能力构造器：它们是内建，不是用户函数（specs/capability-design.md §1）。
       "fake_console", "fake_console_input", "fake_fs", "fake_fs_file", "fake_env", "fake_clock"};

@@ -41,7 +41,11 @@ llvm::Function *Emitter::valueVisitFor(const Ty &type) {
     out.SetInsertPoint(next);
   };
   if (type.kind == Ty::Closure) edge(out.CreateLoad(ptr_, out.CreateStructGEP(closureTy_, address, 1)));
-  else if (type.kind == Ty::Text || type.kind == Ty::Path || type.kind == Ty::List || type.kind == Ty::Collection)
+  // `Bytes` 和 `Text` 一样是托管指针，必须一起释放。2.3 加 `Bytes` 时漏了这一支：
+  // `fs_read_bytes` 的返回值当时只在 `match` 里用，看起来没漏；2.4 的 `text_bytes`
+  // 让 Bytes 直接出现在表达式里，漏出来的字节立刻被内存基线检查抓到。
+  else if (type.kind == Ty::Text || type.kind == Ty::Path || type.kind == Ty::Bytes ||
+           type.kind == Ty::List || type.kind == Ty::Collection)
     edge(out.CreateLoad(ptr_, address));
   else if (type.kind == Ty::Option || type.kind == Ty::Result) {
     auto *structure = llvm::cast<llvm::StructType>(llvmType(type));

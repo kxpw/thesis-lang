@@ -28,7 +28,32 @@ template<class F> auto boundary(F f) noexcept -> decltype(f()) {
 }
 uint64_t textSize(const void *payload) {
   const int64_t length = thesis_text_byte_length(payload);
+  const auto *h = reinterpret_cast<const ThesisHeader *>(payload) - 1;
+  // 可增长 Text 的字节数由**容量**决定，不是长度：容量之外的尾巴也要算在
+  // live_bytes 里，否则就地追加会悄悄绕过预算和泄漏检查。
+  if (h->type_index == THESIS_HEAP_TEXTBUF) {
+    const int64_t capacity = static_cast<const int64_t *>(payload)[1];
+    return static_cast<uint64_t>(capacity) + 17;
+  }
   return static_cast<uint64_t>(length) + 9;
+}
+/// 字段布局：type 1 `[i64 len][bytes][NUL]`，type 6 `[i64 len][i64 cap][bytes][NUL]`。
+constexpr int64_t kBufPrefix = 2 * static_cast<int64_t>(sizeof(int64_t));
+bool isBuf(const void *payload) noexcept {
+  return (reinterpret_cast<const ThesisHeader *>(payload) - 1)->type_index == THESIS_HEAP_TEXTBUF;
+}
+/// 分配一块可增长缓冲，容量至少是 `capacity`。载荷长度按容量算。
+void *allocBuf(int64_t length, int64_t capacity) {
+  if (length < 0 || capacity < length) capacity = length;
+  if (capacity < 0 || static_cast<uint64_t>(capacity) + 17 > std::numeric_limits<size_t>::max())
+    fail("Text is too large");
+  auto *payload = static_cast<int64_t *>(
+      thesis_alloc(THESIS_HEAP_TEXTBUF, static_cast<uint64_t>(capacity) + 17));
+  payload[0] = length;
+  payload[1] = capacity;
+  auto *data = reinterpret_cast<char *>(payload) + kBufPrefix;
+  data[length] = '\0';
+  return payload;
 }
 void *makeText(const std::string &text) {
   if (text.size() > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) fail("Text is too large");
@@ -46,10 +71,18 @@ int64_t cpWidth(const char *s, int64_t i, int64_t n) noexcept {
 }
 
 extern const ThesisHeapTypeInfo thesis_text_heap_type{0, textSize, nullptr, nullptr};
+extern const ThesisHeapTypeInfo thesis_textbuf_heap_type{0, textSize, nullptr, nullptr};
 
 extern "C" const char *thesis_text_data(const void *text) noexcept {
   if (!text) fail("null Text");
-  return static_cast<const char *>(text) + sizeof(int64_t);
+  // 两个 Text 堆类型的偏移不同，唯一的分界就在这里。
+  return static_cast<const char *>(text) +
+      (isBuf(text) ? kBufPrefix : static_cast<int64_t>(sizeof(int64_t)));
+}
+extern "C" int64_t thesis_text_capacity(const void *text) noexcept {
+  if (!text) return 0;
+  if (isBuf(text)) return static_cast<const int64_t *>(text)[1];
+  return static_cast<const int64_t *>(text)[0];  // 不可变的：容量就是长度
 }
 extern "C" int64_t thesis_text_byte_length(const void *text) noexcept {
   if (!text || *static_cast<const int64_t *>(text) < 0) fail("invalid Text length");
@@ -65,7 +98,54 @@ extern "C" void *thesis_text_from_utf8(const char *bytes, int64_t length) noexce
   return payload;
 }
 extern "C" void *thesis_concat(const void *a, const void *b) noexcept {
-  return boundary([&] { return makeText(std::string(thesis_text_data(a)) + thesis_text_data(b)); });
+  // 按**长度**拼，不用 `std::string(const char*)`：那条路会在第一个 NUL
+  // 处截断，和 `Text` 可以含 NUL 的语义（ROADMAP §10 第 1 条）相反。
+  return boundary([&] {
+    const int64_t na = thesis_text_byte_length(a);
+    const int64_t nb = thesis_text_byte_length(b);
+    std::string joined;
+    joined.reserve(static_cast<size_t>(na + nb));
+    joined.append(thesis_text_data(a), static_cast<size_t>(na));
+    joined.append(thesis_text_data(b), static_cast<size_t>(nb));
+    return makeText(joined);
+  });
+}
+/// `s = s + x` 的追加路径（ROADMAP 2.4：拼接不再是每次整份拷贝）。
+///
+/// `owned` 是调用方**移交**给我们的唯一一份引用（发射器在赋值处把槽清空，
+/// 见 `Emitter::assignmentTransfer_`）。所以：
+///   * 它是一块我们分配、且当前唯一持有的可增长 Text，容量还够 → 就地追加；
+///   * 否则另分配一块，容量按几何级数长大（摊销 O(1)），再释放旧的那一份。
+/// 唯一的判据是「当前只有一个持有者」：有人共享时改它就等于改了别人的值。
+extern "C" void *thesis_text_append_take(void *owned, const void *other) noexcept {
+  return boundary([&]() -> void * {
+    if (!owned) fail("null Text in append");
+    const int64_t na = thesis_text_byte_length(owned);
+    const int64_t nb = other ? thesis_text_byte_length(other) : 0;
+    if (nb == 0) return owned;
+    const auto *h = reinterpret_cast<const ThesisHeader *>(owned) - 1;
+    if (h->type_index == THESIS_HEAP_TEXTBUF && h->refs == 1 &&
+        static_cast<const int64_t *>(owned)[1] >= na + nb) {
+      auto *data = reinterpret_cast<char *>(owned) + kBufPrefix;
+      std::memcpy(data + na, thesis_text_data(other), static_cast<size_t>(nb));
+      data[na + nb] = '\0';
+      static_cast<int64_t *>(owned)[0] = na + nb;
+      return owned;
+    }
+    int64_t capacity = thesis_text_capacity(owned);
+    if (capacity < 16) capacity = 16;
+    const int64_t want = na + nb;
+    while (capacity < want) {
+      if (capacity > std::numeric_limits<int64_t>::max() / 2) { capacity = want; break; }
+      capacity *= 2;
+    }
+    void *grown = allocBuf(want, capacity);
+    auto *data = reinterpret_cast<char *>(grown) + kBufPrefix;
+    std::memcpy(data, thesis_text_data(owned), static_cast<size_t>(na));
+    std::memcpy(data + na, thesis_text_data(other), static_cast<size_t>(nb));
+    thesis_release(owned);
+    return grown;
+  });
 }
 // A missing variable is null, not a sentinel string: the caller wraps the
 // result in Option<Text>. An empty value is present (Some("")).

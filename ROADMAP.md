@@ -292,7 +292,7 @@ thesis 适合这条路，靠的是三个性质（第二个要等 1.8）：
 | 2.1 | 能力参数设计稿 | 碰外部世界的函数在签名里带能力（`fs: Fs`、`out: Console`、`env: Env`、`clock: Clock`）；`main` 拿到真的，例子里传假的。**没有能力参数的函数是纯的，由编译器保证**——这同时修掉「`println` 污染例子」。先写设计稿再动手 | 阶段 1 | 中（设计） |
 | 2.2 | 程序入口 | `main` 接收能力和命令行参数，返回 `Unit` 或 `Result`；退出码由它决定（`Unit`/`Ok` → 0，`Err` → 1） | 2.1 | 小 |
 | 2.3 | 文件与流 | 读写文件、列目录、stdin/stdout/stderr；错误是具名枚举 `IoError` | 2.1 | 中 | **完成（2026-11-15）**。九个内建（`fs_read`/`fs_read_bytes`/`fs_write`/`fs_append`/`fs_list`/`fs_exists`/`read_line`/`println`/`eprintln`）；新增 `Bytes` 类型的最小切片；`fs_write` 原子（临时文件 + 改名）；`fs_read` 对非法 UTF-8 报 `Invalid`；`Text` 的读路径统一到字节长度（可含 NUL）。假 `Fs` 可写。18/18 CTest、288 例、92 条 golden。[验收](specs/verifications/PHASE-2.3.md) |
-| 2.4 | 文本 | `split`/`join`/`trim`/`starts_with`/`find`/大小写；码点与字节的边界写明；拼接不再是 O(n²) | 1.9 | 中 |
+| 2.4 | 文本 | `split`/`join`/`trim`/`starts_with`/`find`/大小写；码点与字节的边界写明；拼接不再是 O(n²) | 1.9 | 中 | **完成（2026-11-15）**。十二个内建全部落地（`text_split`/`text_join`/`text_trim`/`text_starts_with`/`text_ends_with`/`text_find`/`text_replace`/`text_upper`/`text_lower`/`text_chars`/`text_bytes`/`text_from_bytes`），`TextError` 按需注入；下标与长度按**码点**、字节只在 `text_bytes`/`text_from_bytes` 出现；`s = s + x` 走所有权移交的可增长 `Text`（新堆类型 6），**摊销 O(1)**（10 万次追加新增分配 < 64 次）。修掉两个真实缺陷：`Bytes` 临时值从不释放（2.3 的 `valueVisitFor` 漏了 Bytes）、`thesis_concat` 在第一个 NUL 处截断。18/18 CTest、361 例、73 条新 example。[证据](specs/verifications/PHASE-2.4.md) |
 | 2.5 | 列表与映射 | 追加摊销 O(1)（写时复制下只有一个持有者时原地改）；`sort`、切片；`Map` 的遍历与键序 | 1.8（摊销追加与插入序遍历已在 1.8 落地） | 中 |
 | 2.6 | JSON | **用 thesis 自己写**，作为递归类型、记录、`Result` 的第一个真实用户 | 1.5、1.6、2.4 | 中 |
 | 2.7 | 平台 | Linux、macOS 构建；`build.cmd` 里写死的路径改成发现；CI 三个平台都跑 | 1.0 | 中 |
@@ -573,7 +573,7 @@ Python 的地盘。Python 赢在「想到就能跑」，不赢在语言本身；
 
 | # | 问题 | 现状 | 倾向 | 最迟定在 |
 |---|---|---|---|---|
-| 1 | **文本的表示** | `Text` 当作 NUL 结尾的 C 字符串在用（比较走 `strcmp`、打印走 `%s`），所以文本里不能有 NUL，也装不了任意字节 | `Text` 是带长度的合法 UTF-8；另加 `Bytes` 装任意字节；两者之间的转换返回 `Result` | 2.4 |
+| 1 | **文本的表示** | `Text` 是带长度的 UTF-8（2.3 把读路径改到字节长度），`Bytes` 装任意字节；`text_bytes`/`text_from_bytes` 是唯一的转换边界，非法 UTF-8 返回 `Result` | 已定：`Text` 带长度可含 NUL；`Bytes` 独立类型；转换返回 `Result`（2.3 + 2.4） | **已定（2.4）** |
 | 2 | **数的种类** | 只有 64 位 `Int` | `Int`、`Float`、`Bytes` 就够前三个战场用；定宽整数只在调 C 库的边界上出现 | 1.7 |
 | 3 | **没有宏，派生怎么办** | 没有答案。不解决的话，每个库都要手写编解码 | 编译器内建一组固定的派生（相等、打印、JSON 编解码），不开放自定义 | 4.3 |
 | 4 | **包怎么命名** | 本地路径 | 从第一天就用带来源的全名（像 Go 的导入路径），不做全局的短名抢注 | 4.2 |

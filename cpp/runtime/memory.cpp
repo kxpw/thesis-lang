@@ -22,6 +22,7 @@
 #include <vector>
 
 extern const ThesisHeapTypeInfo thesis_text_heap_type;
+extern const ThesisHeapTypeInfo thesis_textbuf_heap_type;
 extern const ThesisHeapTypeInfo thesis_bytes_heap_type;
 extern const ThesisHeapTypeInfo thesis_collection_heap_type;
 
@@ -126,6 +127,7 @@ const EmptyList emptyList{{0, THESIS_HEAP_EMPTY_LIST}, {0, 0}};
 extern "C" const ThesisHeapTypeInfo *thesis_builtin_type_info(uint32_t id) noexcept {
   switch (id) {
     case THESIS_HEAP_TEXT: return &thesis_text_heap_type;
+    case THESIS_HEAP_TEXTBUF: return &thesis_textbuf_heap_type;
     case THESIS_HEAP_BYTES: return &thesis_bytes_heap_type;
     case THESIS_HEAP_COLLECTION: return &thesis_collection_heap_type;
     case THESIS_HEAP_EMPTY_LIST: return &emptyListType;
@@ -219,6 +221,9 @@ extern "C" void thesis_drain() noexcept {
 
 extern "C" int64_t thesis_live_objects() noexcept { return state.live_objects; }
 extern "C" uint64_t thesis_live_bytes() noexcept { return state.live_bytes; }
+// 从进程启动到现在已经分配过多少次（含释放）。测试用它把「每次拼接都要新分配
+// 一份」这种 O(n²) 的行为钉死：摊销追加一轮循环只动常数次分配。
+extern "C" uint64_t thesis_total_allocations() noexcept { return state.total_allocations; }
 
 extern "C" void *thesis_empty_list() noexcept {
   return const_cast<ThesisListPayload *>(&emptyList.payload);

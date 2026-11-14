@@ -301,6 +301,51 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
     result = Ty::list(Ty(Ty::Text));
     return result;
   }
+  // ROADMAP 2.4 的文本算法。参数一律 Text；返回类型见下。
+  if (name == "text_split" || name == "text_join" || name == "text_trim" ||
+      name == "text_starts_with" || name == "text_ends_with" || name == "text_find" ||
+      name == "text_replace" || name == "text_upper" || name == "text_lower" ||
+      name == "text_chars" || name == "text_bytes" || name == "text_from_bytes") {
+    const size_t want = (name == "text_split" || name == "text_join" ||
+                         name == "text_starts_with" || name == "text_ends_with" ||
+                         name == "text_find") ? 2
+                        : (name == "text_replace") ? 3 : 1;
+    if (argc != want)
+      throw impl.err(DiagCode::WrongArgCount,
+                     name + " 需要 " + std::to_string(want) + " 个参数，给了 " +
+                         std::to_string(argc) + " 个",
+                     e.line);
+    const Ty textType(Ty::Text);
+    if (name == "text_join") {
+      // `text_join(parts: List<Text>, sep: Text) -> Text`。
+      const Ty listTy = implInfer(impl, e.argAt(0), scope);
+      if (listTy.kind != Ty::List || !listTy.element || listTy.element->kind != Ty::Text)
+        throw impl.err(DiagCode::ArgTypeMismatch, "text_join 的第一个参数需要 List<Text>", e.line);
+      if (implInfer(impl, e.argAt(1), scope, &textType).kind != Ty::Text)
+        throw impl.err(DiagCode::ArgTypeMismatch, "text_join 的分隔符需要 Text", e.line);
+      result = Ty(Ty::Text);
+      return result;
+    }
+    if (name == "text_from_bytes") {
+      // `text_from_bytes(b: Bytes) -> Result<Text, TextError>`：参数是 Bytes，不是 Text。
+      const Ty bytesTy = implInfer(impl, e.argAt(0), scope);
+      if (bytesTy.kind != Ty::Bytes)
+        throw impl.err(DiagCode::ArgTypeMismatch, "text_from_bytes 需要 Bytes", e.line);
+      result = Ty::result(Ty(Ty::Text), Ty::variant("TextError", ""));
+      return result;
+    }
+    for (size_t i = 0; i < argc; ++i)
+      if (implInfer(impl, e.argAt(i), scope, &textType).kind != Ty::Text)
+        throw impl.err(DiagCode::ArgTypeMismatch, name + " 的参数需要 Text", e.line);
+    if (name == "text_split" || name == "text_chars") result = Ty::list(Ty(Ty::Text));
+    else if (name == "text_join" || name == "text_trim" || name == "text_replace" ||
+             name == "text_upper" || name == "text_lower") result = Ty(Ty::Text);
+    else if (name == "text_starts_with" || name == "text_ends_with") result = Ty(Ty::Bool);
+    else if (name == "text_find") result = Ty::option(Ty(Ty::Int));
+    else if (name == "text_bytes") result = Ty(Ty::Bytes);
+    else result = Ty::result(Ty(Ty::Text), Ty::variant("TextError", ""));
+    return result;
+  }
   if (isIoBuiltinName(name)) {
     // 能力规则：I/O 内建只能在带了对应能力形参的函数里调 —— 没有能力形参的
     // 函数是纯的，这不是约定而是编译器保证（ROADMAP 2.1）。

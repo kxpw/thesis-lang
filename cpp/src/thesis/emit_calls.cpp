@@ -210,6 +210,13 @@ llvm::Value *Emitter::emitCallRaw(const Expr &e) {
           {text, llvm::ConstantInt::get(i32_, listHeapType(element))}, "text.lines");
     }
     if (!fns_.count(name) &&
+        (name == "text_split" || name == "text_join" || name == "text_trim" ||
+         name == "text_starts_with" || name == "text_ends_with" || name == "text_find" ||
+         name == "text_replace" || name == "text_upper" || name == "text_lower" ||
+         name == "text_chars" || name == "text_bytes" || name == "text_from_bytes")) {
+      return emitTextOp(e, name);
+    }
+    if (!fns_.count(name) &&
         (name == "fs_read" || name == "fs_read_bytes" || name == "fs_write" ||
          name == "fs_append" || name == "fs_list")) {
       return emitFsResult(e, name);

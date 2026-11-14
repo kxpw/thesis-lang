@@ -544,6 +544,7 @@ enum IoError
 |---|---|
 | 规则 | 下标和长度按**码点**算，文档写明这不是字节也不是用户看到的「字」。拼接不再是每次整份拷贝 |
 | 测试标准 | ① 每个函数至少五条 example，包括空文本、非 ASCII、分隔符在开头和结尾；② 往返性质各一条：`text_join(text_split(s, sep), sep) == s`；`text_from_bytes(text_bytes(s)) == Ok(s)`；③ 循环里拼接 10 万次是线性时间；④ 用三种自然语言的文本各跑一遍大小写与查找 |
+| 已落实 | 十二个内建全落地（`text_lines` 2.1 已有）；运行期算法在 `runtime/text_ops.cpp`，表示与追加在 `runtime/text.cpp`。**三条边界**写进 `cpp/docs/stdlib-stage2.md`：码点 ≠ 字节 ≠ 用户眼里的「一个字」；字节只在 `text_bytes`/`text_from_bytes` 出现；非法 UTF-8 按一个 U+FFFD 计，"text_from_bytes" 报 `TextError.InvalidUtf8(at)`（`TextError` 按需注入，同 `IoError`）。**拼接**三条路：插值走 `thesis_concat`；`a + b` 也是一次拷贝；`s = s + x` 把槽所有权**移交**给 `thesis_text_append_take`，容量够就地追加、不够按几何级数另分配 —— 新增堆类型 `THESIS_HEAP_TEXTBUF`（载荷 `[i64 长度][i64 容量][字节][NUL]`），字面量仍是 type 1、只读、容量等于长度。判据只有一条：引用计数是不是 1。回归：`ctest` **18/18**、`thesis test examples` **361** 例（新增 [examples/text_ops.ths](examples/text_ops.ths) 73 条）、`tests/text_runtime.cpp` 按步骤比内存基线、10 万次追加新增分配 **< 64** 次。[验收记录](specs/verifications/PHASE-2.4.md) |
 
 ### 2.5 列表与映射
 
