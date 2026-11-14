@@ -62,6 +62,17 @@ Ty Impl::resolve(const TypeRef &t) {
   if (!t.args.empty() && (t.name == "Int" || t.name == "Float" || t.name == "Bool" || t.name == "Text" || t.name == "Unit" || t.name == "Path"))
     throw genericErr(DiagCode::ArgTypeMismatch, "基础类型 " + t.name + " 不能带类型实参", t.line,
                      "Int / Bool / Text / Unit / Float / Path 都是单个类型，没有参数");
+  if (Ty::isCapabilityName(t.name)) {
+    if (!t.args.empty())
+      throw genericErr(DiagCode::ArgTypeMismatch, "能力类型 " + t.name + " 不能带类型实参", t.line,
+                       "能力没有参数：`" + t.name + "` 就是它本身");
+    return Ty::capability(t.name);
+  }
+
+  // 规则二（逃逸）：能力只能当作**形参**，不能装在别的类型里。
+  // 在类型解析这一层拦，比在每个构造点拦更彻底：`List<Console>`、
+  // `Map<Text, Fs>`、枚举字段 `Fn(c: Console)` 一共只有这一个入口。
+  // 注意形参本身不走这里 —— 形参的类型直接是 `Console`，不是容器。
   if (t.name == "Unit") return Ty(Ty::Unit);
   if (t.name == "Int") return Ty(Ty::Int);
   if (t.name == "Float") return Ty(Ty::Float);

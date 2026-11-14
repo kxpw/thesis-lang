@@ -296,6 +296,16 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
           e.captureTypes.push_back(kv.second);
         }
       }
+      // 规则二（逃逸）：闭包捕获一个能力，等于让授权活得比函数长。
+      // `Fn` 值可以在函数返回之后还活着，所以这条路必须堵住（T0461）。
+      for (const Ty &captured : e.captureTypes) {
+        if (captured.isCapability()) {
+          throw impl.err(DiagCode::CapabilityEscapes,
+                         "闭包不能捕获能力 " + captured.displayName(), e.line)
+              .withHint("能力只能往下传：把 " + captured.displayName() +
+                        " 作为形参直接传给需要的函数，不要拿进闭包；这样闭包保持纯");
+        }
+      }
       e.captures = std::move(caps);
       result = Ty::closure(std::move(ps), body);
       break;

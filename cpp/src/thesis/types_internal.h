@@ -166,6 +166,7 @@ std::optional<Ty> mergeBranches(const Ty &a, const Ty &b);
 
 /// Infer an expression and write its type back to the AST node.
 Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected = nullptr);
+
 Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected);
 Ty inferEquality(Impl &impl, Expr &e, const Scope &scope);
 Ty inferCollectionCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected);

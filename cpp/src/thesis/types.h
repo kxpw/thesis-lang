@@ -92,4 +92,43 @@ bool tyMatches(const Ty &a, const Ty &b);
 /// 判断一个表达式是不是 `Ok(x)` / `Err(x)`。类型层用它给 Result 标分支。
 bool resultTagOf(const Expr &e, bool &isOk);
 
+/// 哪些内建要碰外部世界，以及各自归哪个能力（ROADMAP 2.1 的表）。
+/// 2.1 只实现演示能力机制所需的那一片：`println` 归 `Console`，`fs_read` 归 `Fs`。
+/// 其余（写文件、目录、环境变量、时钟）随 2.3/2.4 补，补的时候**只在这里加名字** ——
+/// 两条能力规则都从这张表读。
+inline bool isIoBuiltinName(const std::string &name) {
+  return name == "println" || name == "fs_read" || name == "fs_read_bytes" ||
+      name == "fs_write" || name == "fs_append" || name == "fs_list" || name == "fs_exists" ||
+      name == "read_line" || name == "eprintln";
+}
+
+/// 假能力的构造器（只能用在 example 的输入里）。
+/// 它们**不是** I/O：不碰外部世界，只造一个句柄，所以纯函数也能造，
+/// 也不需要能力形参——这正是 example 能拿假能力的原因。
+inline bool isFakeCapabilityBuiltin(const std::string &name) {
+  return name == "fake_console" || name == "fake_console_input" || name == "fake_fs" ||
+      name == "fake_fs_file" || name == "fake_env" || name == "fake_clock";
+}
+
+inline std::string capabilityOfFakeBuiltin(const std::string &name) {
+  if (name == "fake_fs" || name == "fake_fs_file") return "Fs";
+  if (name == "fake_env") return "Env";
+  if (name == "fake_clock") return "Clock";
+  return "Console";
+}
+
+inline std::string capabilityOfIoBuiltin(const std::string &name) {
+  if (name == "fs_read" || name == "fs_read_bytes" || name == "fs_write" ||
+      name == "fs_append" || name == "fs_list" || name == "fs_exists")
+    return "Fs";
+  return "Console";
+}
+
+/// 这个形参表里有没有名为 `capability` 的能力形参。
+inline bool fnHasCapability(const FnDecl &fn, const std::string &capability) {
+  for (const Param &p : fn.params)
+    if (p.ty.name == capability && p.ty.args.empty()) return true;
+  return false;
+}
+
 }  // namespace thesis

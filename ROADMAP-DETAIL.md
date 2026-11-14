@@ -469,7 +469,8 @@ fn count_lines(fs: Fs, path: Text) -> Result<Int, IoError>
 |---|---|
 | 规则 | 能力只能从形参来，只能往下传：不能被闭包捕获、不能存进集合或枚举、不能作为返回值（新诊断 `CapabilityEscapes`）。因此闭包一定是纯的。`println` 改成 `println(out, 文本)`，第一个参数是 `Console`。假能力只是输入：example 通过函数的**返回值**判断对错 |
 | 测试标准 | ① 上面两条 example 通过；② 没有能力参数的函数里调用任何 I/O 内建是编译错误；③ 反例夹具：闭包捕获能力、把能力放进列表、返回能力；④ 同一个函数，example 里传假的、`thesis run` 里拿到真的，行为一致（用一个真实的临时文件对照）；⑤ ROADMAP §6「`println` 污染例子」那条发现的夹具通过；⑥ 设计稿先于实现合入，并过 ROADMAP §4 的两问 |
-| 待定 ⚠ | `println` 归 `Console`（ROADMAP §9 第 2 条，建议归）；能力的粒度先定上表这六个（ROADMAP §10 第 5 条）；**怎么断言一个函数写出了什么**（比如它往假的 `Fs` 里写了哪个文件）还没有写法——第一版靠「让函数把要写的内容作为返回值，由 `main` 去写」 |
+| 已落实 | 核心机制已落地：`Ty::Kind::Capability`（一个机器字，`null` = 真 OS 能力，非 null = 假能力句柄）；`T0461 CapabilityEscapes`（闭包捕获 / 容器与枚举字段 / 返回值三处挂点；顶层能力类型合法）；`T0462 ImpureCall`（`isIoBuiltinName` 分派，`println`/`fs_read` 都要对应能力形参）；`println(out, …)` 双形态（`console == null` 走原 printf 路径、字节不变；假 console 静默——这就是「`println` 污染例子」的修法）；`main` 真能力交付（入口按形参顺序递 `null`）；假能力构造器 `fake_console`/`fake_fs`/`fake_fs_file`/`fake_env`/`fake_clock`。**按设计稿 §7.1 自带最小 I/O 切片**：`IoError`（按需注入，见 [设计](specs/capability-design.md) §7.4）、`fs_read`、`text_lines`、假 `Fs`（运行期宿主表）。标准①–⑥ 全部满足（⑥ 见设计稿 §6），证据与回归见设计稿 §8：`ctest` 17/17、`thesis test examples` 279 条、golden 88 条快照（新增 4 个夹具）。未落地：`Env`/`Clock`/`Net`/`Process` 四种能力只是占位名，`fake_env_var`/`fake_clock` 的真行为随 2.3/2.4/6.2/7.6 补齐 |
+| 待定 ⚠ | `println` 归 `Console`（ROADMAP §9 第 2 条，建议归）；能力的粒度先定上表这六个（ROADMAP §10 第 5 条）；**怎么断言一个函数写出了什么**（比如它往假的 `Fs` 里写了哪个文件）还没有写法——第一版靠「让函数把要写的内容作为返回值，由 `main` 去写」（实现时又确认了一次：假能力只是输入，读不回来，见设计稿 §5） |
 
 ### 2.2 程序入口
 
@@ -491,8 +492,10 @@ fn main(out: Console, fs: Fs, args: List<Text>) -> Result<Unit, AppError>
 
 | | |
 |---|---|
-| 规则 | `main` 的形参只能是能力和 `args: List<Text>`；运行时按**类型**把真的能力交给它，顺序随意。一个程序能碰什么，看 `main` 的签名就知道。返回类型是 `Unit` 或 `Result<Unit, E>`：`Ok` 时退出码 0；`Err` 时把错误值打印到 stderr，退出码 1 |
-| 测试标准 | ① 上面的程序：给存在的文件输出行数、退出码 0；不给参数退出码 1、stderr 是 `AppError.Usage`；给不存在的文件退出码 1、stderr 是 `AppError.Io(IoError.NotFound("…"))`；② `main` 里写一个不是能力的形参是编译错误；③ 陷阱的退出码（70）与 `Err` 的退出码（1）不同 |
+| 规则 | `main` 的形参只能是能力和 `args: List<Text>`；运行时按**类型**把真的能力交给它，顺序随意。一个程序能碰什么，看 `main` 的签名就知道。返回类型是 `Unit` 或 `Result<Unit, E>`：`Ok` 时退出码 0；`Err` 时把错误值打印到 stderr，退出码 1。**细则**：`List<Text>` 至多一个（它就是 `args`，不含程序名）；能力形参一律拿 `null`（2.1 定的「`null` 就是真的 OS 能力」，每个能力都是同一个值，所以位置无关）；返回 `Unit` 或 `Result<Unit, E>` 之外的、形参既不是能力也不是 `List<Text>` 的、以及两个 `List<Text>` 的，都报新诊断 `T0463 MainSignature`，带改法。只有**入口函数**受这套约束：`program.entryFunction` 才是入口（`imports.cpp` 钉的），库里叫 `main` 的普通函数不管。运行时陷阱是**第三个数** 70（1.12 定的），和 0 / 1 互不相同 |
+| 测试标准 | ① 上面的程序：给存在的文件输出行数、退出码 0；不给参数退出码 1、stderr 是 `AppError.Usage`；给不存在的文件退出码 1、stderr 是 `AppError.Io(IoError.NotFound("…"))`；② `main` 里写一个不是能力的形参是编译错误；③ 陷阱的退出码（70）与 `Err` 的退出码（1）不同；④ `thesis run <文件> [程序参数…]` 把文件之后的位置参数原样转发给程序——没有它，标准①根本没东西可测 |
+| 已落实 | 签名校验在类型检查层（`types_check.cpp` 的 `checkEntrySignature`）：形参不是能力 / 有两个 `List<Text>` / 返回类型不合规三处挂点，都走 `T0463 MainSignature` 并带 hint。入口包装（`emit_test.cpp` 的 `emitCFunctions`）改成 `i32 @main(i32 %argc, ptr %argv)`，逐个形参看**类型**递值——能力 `ConstantPointerNull`，`List<Text>` 调 `thesis_args_list(Text 的 heap type, argc, argv)`；返回值 `void` → `ret i32 0`，`Result` → 取 tag（1 = Ok）分支：`Ok` → 0，`Err` → 先 `thesis_print_value_stderr(E 的描述符, err 地址)` 再 `ret i32 1`（打印只借用，所有权仍归入口，所以先释放再返回）。运行期两个新原语在 `runtime/capability.cpp`：`thesis_args_list`（argv → `List<Text>`，UTF-8，不含 `argv[0]`，返回持有一份引用的列表）、`thesis_print_value_stderr`（复用 `valuePrinterFor`，不另写一套渲染）。`thesis run <文件> [程序参数…]`：`cmdRun` 把文件之后的位置参数原样交给 `inheritProcess`。JIT 契约跟到新签名（`MainFn = int (*)(int32_t, const char *const *)`，测试路径递 `(0, nullptr)`，`arg_size() != 2` 就报模块 ABI 无效），`unit.cpp` 的 `define i32 @main(` 断言同步。`__thesis_test` 作目标时仍一律 `ret i32 0`：例子过没过由报告文件说，不由退出码说。反例夹具 `fixtures/err-main-non-capability.ths`、`fixtures/err-main-bad-return.ths`；端到端 `cli_tests` 的 `entry_point_arguments_and_exit_codes` 把三个数钉在一起（成功 0、`Err` 1、除以零 70，并断言 `Err` 不会落成 70）。设计稿见 [entry-design.md](specs/entry-design.md) |
+| 待定 ⚠ | 程序参数里以 `--` 开头的位置参数会被 `stripFlags` 当成 `thesis` 自己的选项拦下，第一版接受这个限制（`thesis run f.ths -- --weird` 留给需要时再定，见设计稿 §6）；2.2 只做 `args`，`Env` / `Clock` 的真交付仍随 2.3 / 2.4 |
 
 ### 2.3 文件与流
 
@@ -520,6 +523,7 @@ enum IoError
 | 规则 | 第一版只有整文件操作，没有「打开的文件」这种需要关闭的东西。`fs_read` 遇到不是合法 UTF-8 的内容返回 `Invalid`；要读任意字节用 `fs_read_bytes`。`Text` 是带长度的 UTF-8，可以含 NUL（ROADMAP §10 第 1 条） |
 | 测试标准 | ① 每个函数成功与每种错误变体各一条 example（用假的 `Fs`）；② 同一批用例对真实文件系统再跑一遍，三个平台的结果相同（路径分隔符统一成 `/`）；③ 含 NUL 的文本、非 UTF-8 的文件、空文件、1 GB 的文件各一个用例；④ 写入之后进程被杀：文件要么是旧内容要么是新内容，不会是半截（写临时文件再改名） |
 | 待定 | 逐行读大文件、打开的文件句柄——等「资源是二等值」（[设计](concurrency-memory-design.md) §9）的设计稿 |
+| 已落实 | 九个内建全部落地（`fs_read` 2.1 已有，本包补其余八个）。**设计稿**：[io-design.md](specs/io-design.md)。三个 ROADMAP 内部矛盾的裁定：①`fs_read_bytes` 返回的 `Bytes` 本是 2.4 的交付物 → 2.3 自带最小切片（`Ty::Kind::Bytes`、运行期 `runtime/bytes.cpp`、逐字节相等、十六进制打印，不做转换）；②标准③要求「含 NUL 的文本」但 `Text` 的读取还在走 `strcmp`/`strlen` → 2.3 把读路径统一到字节长度（`thesis_text_equal`/`compare`/`len`/`slice`/`contains`）；③标准②要求三平台结果相同 → 路径输入接受 `/` 和 `\`，输出只用 `/`，目录列举按**字节序**排。实现要点：`fs_write` 原子（临时文件 + `MoveFileExW(REPLACE_EXISTING)`，失败删临时文件）；`fs_append` 不存在时创建；`fs_list` 只返回文件名；`fs_exists` 是唯一一个不返回 `Result` 的（「存在吗」本身不失败）；`read_line` 的输入结束是 `None`、空行是 `Some("")`；`eprintln` 走 `stderr`，复用 `println` 的双形态（假 `Console` 静默）；`fs_read` 对**非法 UTF-8** 报 `Invalid`（新加校验），要读任意字节用 `fs_read_bytes`；假 `Fs` 变成可写（write/append/list/exists 都作用于宿主表）。丢失真能力交付 / 入口 / 迁移 见 2.1、2.2。回归：`ctest` **18/18**、`thesis test examples` **288** 条、golden **92** 条快照、`docs_blocks` 全过。[验收记录](specs/verifications/PHASE-2.3.md) |
 
 ### 2.4 文本
 
@@ -915,6 +919,8 @@ let next = recv(jobs)
 | 1.10 | 返回类型可省 | 必填 | 破坏 |
 | 2.1 | `println("x")` | `println(out, "x")` | **破坏** |
 | 2.2 | `fn main() -> Unit` | `fn main(out: Console, …)` | 破坏 |
+| 2.3 | 没有读写的写法 | `fs_read` / `fs_write` / `fs_list` / `read_line` 等九个内建 | 新增 |
+| 2.3 | `Text` 遇到 NUL 会被截断 | `Text` 是带长度的 UTF-8，可含 NUL | 修正 |
 | 4.1 | — | `extern fn` | 新增 |
 | 4.4 | — | `spawn`、`join`、`channel` | 新增 |
 

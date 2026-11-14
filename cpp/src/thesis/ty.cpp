@@ -173,6 +173,17 @@ bool Ty::isCollectionName(const std::string &name) {
   return name == "Map" || name == "Set";
 }
 
+bool Ty::isCapabilityName(const std::string &name) {
+  return name == "Console" || name == "Fs" || name == "Env" || name == "Clock" ||
+      name == "Net" || name == "Process";
+}
+
+Ty Ty::capability(std::string name) {
+  Ty t(Capability);
+  t.enumName = std::move(name);
+  return t;
+}
+
 Ty Ty::collection(std::string name, std::vector<Ty> args) {
   Ty t(Collection);
   t.enumName = std::move(name);
@@ -198,7 +209,8 @@ const char *Ty::llvmName() const {
     case Result: return "{ i8, ok, err }";
     case Payload: return "{ i64, … }";
     case Closure: return "{ ptr, ptr }";
-    case List: return "{ i64, ptr }";
+    case List: return "ptr";
+    case Capability: return "ptr";
     case Option: return "{ i8, typed payload }";
   }
   return "void";
@@ -211,6 +223,7 @@ std::string Ty::displayName() const {
     case Float: return "Float";
     case Bool: return "Bool";
     case Text: return "Text";
+    case Bytes: return "Bytes";
     case Path: return "Path";
     case Variant: return enumName + "." + variantName;
 
@@ -248,6 +261,7 @@ std::string Ty::displayName() const {
       return "List<" + (elementUnknown || !element ? std::string("?")
                                                    : element->displayName()) +
              ">";
+    case Capability: return enumName;
   }
   return "Unit";
 }
@@ -280,6 +294,7 @@ bool Ty::operator==(const Ty &o) const {
     if (!element || !o.element) return element == o.element;
     return *element == *o.element;
   }
+  if (kind == Capability) return enumName == o.enumName;
   return enumName == o.enumName && variantName == o.variantName;
 }
 

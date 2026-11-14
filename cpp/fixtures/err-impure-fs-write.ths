@@ -1,0 +1,3 @@
+fn save(path: Text) -> Result<Unit, IoError>
+  intent "没有 Fs 形参却想写文件。"
+  otherwise → fs_write(save, path, "x")

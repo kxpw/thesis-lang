@@ -1,6 +1,8 @@
 #include "thesis/types_internal.h"
 #include "thesis/collections.h"
 
+#include <functional>
+
 namespace thesis::types_detail {
 namespace {
 void position(Impl &impl, const Expr &e, bool valueRoot, bool statement = false) {
@@ -76,6 +78,33 @@ bool pendingCollectionType(const Ty &type) {
 }
 
 void validateCollectionType(Impl &impl, const Ty &type, size_t line, bool allowUnknown) {
+  // 规则二（逃逸）：能力不能**装在容器里**。
+  //
+  // 要递归找：入口拿到的是**外层**类型（`List<Console>`），
+  // 只查顶层 `isCapability()` 会放过元素位置上的能力。
+  // 枚举字段、`Fn` 参数/返回、`Result` 两支也走这一份表，
+  // 所以 `List<Console>` / `Map<Text, Fs>` / `Fn(c: Console) -> Unit` 一个不少。
+  //
+  // 但**顶层是能力本身**不算逃逸：`fake_console()` 的返回类型就是 `Console`，
+  // 这是合法的表达式类型（它会作为实参传给要它的函数）。只有能力出现在
+  // 某个容器**内部**才是把授权装进了会活得更久的值里。
+  if (!type.isCapability()) {
+    std::function<const Ty *(const Ty &)> findCapability = [&](const Ty &t) -> const Ty * {
+      if (t.isCapability()) return &t;
+      if (t.element) if (const Ty *hit = findCapability(*t.element)) return hit;
+      if (t.ok) if (const Ty *hit = findCapability(*t.ok)) return hit;
+      if (t.err) if (const Ty *hit = findCapability(*t.err)) return hit;
+      for (const Ty &field : t.fields) if (const Ty *hit = findCapability(field)) return hit;
+      for (const Ty &parameter : t.params) if (const Ty *hit = findCapability(parameter)) return hit;
+      if (t.ret) if (const Ty *hit = findCapability(*t.ret)) return hit;
+      return nullptr;
+    };
+    if (const Ty *escaped = findCapability(type))
+      throw impl.err(DiagCode::CapabilityEscapes,
+                     "能力 " + escaped->displayName() + " 不能放进容器", line)
+          .withHint("能力只能作为形参往下传：不要把 " + escaped->displayName() +
+                    " 放进 List / Map / Set 或枚举字段");
+  }
   if (type.kind == Ty::List) {
     if (type.elementUnknown || !type.element) {
       if (!allowUnknown) throw impl.err(DiagCode::UnknownType, "无法推断空列表的元素类型", line);

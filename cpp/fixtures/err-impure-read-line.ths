@@ -1,0 +1,3 @@
+fn ask() -> Option<Text>
+  intent "没有 Console 形参却想读一行。"
+  otherwise → read_line(ask)

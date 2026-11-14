@@ -203,8 +203,17 @@ void Emitter::emitTestDriver(const std::vector<ExampleSpec> &examples, const std
 
 void Emitter::emitCFunctions() {
   if (mod_.getFunction("main")) return;
-  auto *main = llvm::Function::Create(llvm::FunctionType::get(i32_, {}, false),
+  // 入口的 C 形状是 `i32 @main(i32 argc, ptr argv)`（ROADMAP 2.2）。
+  //
+  // 为什么必须是这个签名，而不是 `__argc` / 宿主 API 反查命令行：它是 C 标准里
+  // 唯一跨平台正确的取参办法（specs/entry-design.md §3）。代价只有两处测试性的
+  // 路径要跟着改（jit.cpp 的 `int()` 约定、unit.cpp 的一条断言）。
+  auto *main = llvm::Function::Create(llvm::FunctionType::get(i32_, {i32_, ptr_}, false),
       llvm::GlobalValue::ExternalLinkage, "main", mod_);
+  llvm::Value *argc = main->getArg(0);
+  argc->setName("argc");
+  llvm::Value *argv = main->getArg(1);
+  argv->setName("argv");
   llvm::IRBuilderBase::InsertPointGuard insertion(builder_);
   builder_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", main));
   if (llvm::Function *stackInit = mod_.getFunction("thesis_stack_init")) {
@@ -213,12 +222,84 @@ void Emitter::emitCFunctions() {
   }
   auto *target = mod_.getFunction("__thesis_test");
   std::string entry = program_.entryFunction.empty() ? "main" : program_.entryFunction;
-  if (!target) { auto found = fns_.find(entry); if (found != fns_.end()) target = found->second; }
+  // `__thesis_test` 是运行器自己造的无参包装，它**不是** entry：给它递能力实参
+  // 会让 IR 校验报「参数个数不对」。只有真的落在 entry 上才递。
+  bool targetIsEntry = false;
+  if (!target) {
+    auto found = fns_.find(entry);
+    if (found != fns_.end()) { target = found->second; targetIsEntry = true; }
+  }
+  const size_t declaration = functionIndex(entry);
   if (target) {
-    auto *result = builder_.CreateCall(target, {});
+    // 实参**按类型**交付，不按位置（specs/entry-design.md §2）：
+    //   - 能力形参 → `null`。null 就是真的 OS 能力（specs/capability-design.md §4），
+    //     而且每个能力的实参都是同一个值，所以形参顺序怎么排都对。
+    //   - `List<Text>` 形参 → 真的命令行参数（不含 argv[0]，程序名不是这个程序的输入）。
+    //   - 别的类型到不了这里：checker 的 T0463 已经拒了。发射层仍然兜底给 null，
+    //     因为「后端崩掉」比「给出一个能看的诊断」差得多——这里至少要留下能跑的 IR。
+    std::vector<llvm::Value *> args;
+    if (targetIsEntry && declaration < program_.decls.size() &&
+        program_.decls[declaration].kind == Decl::Fn) {
+      // 形参类型用推断层已经算好的那一份（`typed_.fnParams`），和 `emitFunction`
+      // 同一个来源；`resolveTypeRef` 只是它缺席时的兜底。
+      const auto resolved = typed_.fnParams.find(declaration);
+      const auto &params = program_.decls[declaration].fn.params;
+      for (size_t i = 0; i < params.size(); ++i) {
+        const bool known = resolved != typed_.fnParams.end() && i < resolved->second.size();
+        const Ty type = known ? resolved->second[i] : resolveTypeRef(params[i].ty);
+        if (type.kind == Ty::List && type.element && !type.elementUnknown &&
+            isText(*type.element)) {
+          // 运行期原语按需声明（和 emit_calls.cpp 里 `thesis_text_lines` 同一套办法）：
+          // 不用 args 的程序 emit 出来的字节因此一个都不变。
+          args.push_back(builder_.CreateCall(
+              runtimeFn("thesis_args_list",
+                        llvm::FunctionType::get(ptr_, {i32_, i32_, ptr_}, false)),
+              {llvm::ConstantInt::get(i32_, listHeapType(Ty(Ty::Text))), argc, argv},
+              "args"));
+        } else {
+          // 能力形参 → `null`（`null` 就是真的 OS 能力，specs/capability-design.md §4）。
+          // 别的类型到不了这里：checker 的 T0463 已经拒了。但 T0463 是**类型检查**
+          // 层的规则，`finish()` 的其它调用方（fuzz、`emit` 的早退路径）未必跑过它，
+          // 所以这里按**形参自己的 LLVM 类型**给零值，而不是硬写 `ptr null`——
+          // 否则一个漏网的 `Int` 形参会让 IR 校验报「参数类型不符」，把用户
+          // 引向一个根本不存在的后端 bug。
+          auto *paramType = target->getFunctionType()->getParamType(i);
+          args.push_back(llvm::Constant::getNullValue(paramType));
+        }
+      }
+    }
+    auto *result = builder_.CreateCall(target, args);
+    // 返回值：只有 entry 的返回值决定退出码。`__thesis_test` 作目标时（`thesis test`）
+    // 一律 0——例子过没过由报告文件说，不由退出码说（specs/entry-design.md §2）。
+    const auto found = typed_.fnRet.find(declaration);
+    const Ty ret = found == typed_.fnRet.end() ? Ty(Ty::Unit) : found->second;
+    if (targetIsEntry && ret.kind == Ty::Result && !ret.resultPartial && ret.ok && ret.err) {
+      // `Result` 是 `{ i8 tag, ok, err }`，tag 1 = Ok、0 = Err（emit_types.cpp 的
+      // `resultStruct`）。先落到栈槽：下面要取 `err` 那一支的**地址**交给运行期。
+      auto *slot = createEntryAlloca(llvmType(ret), "main.result");
+      builder_.CreateStore(result, slot);
+      llvm::Value *tag = builder_.CreateExtractValue(result, 0);
+      auto *okBlock = llvm::BasicBlock::Create(ctx_, "main.ok", main);
+      auto *errBlock = llvm::BasicBlock::Create(ctx_, "main.err", main);
+      builder_.CreateCondBr(builder_.CreateICmpNE(tag, llvm::ConstantInt::get(i8_, 0)),
+                            okBlock, errBlock);
+      builder_.SetInsertPoint(errBlock);
+      // 渲染到 stderr 复用运行期的值打印器，不在这里重写一套（设计稿 §4）。
+      // `valueDescriptor` 在类型不可比较时把 `print` 置空，运行期容忍 null 并写一行
+      // 兼容提示，所以这里**无条件**调一次：少一条编译期分支，也就少一处漏掉的情形。
+      builder_.CreateCall(
+          runtimeFn("thesis_print_value_stderr",
+                    llvm::FunctionType::get(voidTy_, {ptr_, ptr_}, false)),
+          {valueDescriptor(*ret.err), builder_.CreateStructGEP(llvmType(ret), slot, 2)});
+      // 打印只**借用**这个值；所有权仍归这里，所以先释放再返回（和下面 Ok 一支同一个顺序）。
+      if (needsRc(ret)) {
+        dropValue(result, ret);
+        builder_.CreateCall(mod_.getFunction("thesis_drain"), {});
+      }
+      builder_.CreateRet(llvm::ConstantInt::get(i32_, 1));
+      builder_.SetInsertPoint(okBlock);
+    }
     if (!target->getReturnType()->isVoidTy()) {
-      const size_t declaration = functionIndex(entry);
-      auto found = typed_.fnRet.find(declaration);
       if (found != typed_.fnRet.end() && needsRc(found->second)) {
         dropValue(result, found->second); builder_.CreateCall(mod_.getFunction("thesis_drain"), {});
       }

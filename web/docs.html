@@ -1,0 +1,736 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>语言指南 — thesis</title>
+<meta name="description" content="thesis 语言指南：函数、例子、分支、枚举、Result、Option、集合、模块、入口与诊断。">
+<meta name="color-scheme" content="light dark">
+<script>
+  try {
+    var theme = localStorage.getItem("color-scheme");
+    if (theme === "light" || theme === "dark") {
+      document.querySelector('meta[name="color-scheme"]').content = theme;
+    }
+  } catch (error) {}
+</script>
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0c0c0b" media="(prefers-color-scheme: dark)">
+<meta property="og:type" content="article">
+<meta property="og:title" content="语言指南 — thesis">
+<meta property="og:description" content="函数、例子、分支、枚举、Result、Option、集合、模块、入口与诊断。">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="assets/favicon-180.png">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<a class="skip-link" href="#main">跳到正文</a>
+
+<svg class="sprite" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="mark-t" viewBox="0 0 100 100">
+    <path d="M2 0H98V24H62V100H38V24H2Z" fill="currentColor"/>
+    <rect x="38" y="76" width="24" height="24" fill="#e5402a"/>
+  </symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="9" y="9" width="11" height="11" rx="1"/>
+    <path d="M15 5.5H6.5A1.5 1.5 0 0 0 5 7v8.5"/>
+  </symbol>
+  <symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4.5 12.5 9.5 17.5 19.5 6.5"/>
+  </symbol>
+  <symbol id="i-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+    <path d="M6.5 6.5 17.5 17.5M17.5 6.5 6.5 17.5"/>
+  </symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round">
+    <path d="M20.2 14.6A8.7 8.7 0 0 1 9.4 3.8a8.7 8.7 0 1 0 10.8 10.8Z"/>
+  </symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+    <circle cx="12" cy="12" r="4"/>
+    <path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.5 1.5M17.2 17.2l1.5 1.5M18.7 5.3l-1.5 1.5M6.8 17.2l-1.5 1.5"/>
+  </symbol>
+</svg>
+
+<div class="progress" aria-hidden="true"><span></span></div>
+
+<header class="site-header">
+  <div class="wrap header-inner">
+    <a class="brand" href="index.html" aria-label="thesis 首页">
+      <svg class="mark" viewBox="0 0 100 100" aria-hidden="true" focusable="false"><use href="#mark-t"/></svg>
+      <span>thesis</span>
+    </a>
+
+    <nav class="nav" id="nav" aria-label="主导航">
+      <a href="index.html#language">语言</a>
+      <a href="index.html#install">安装</a>
+      <a href="examples.html">示例</a>
+      <a href="docs.html" aria-current="page">文档</a>
+      <a href="https://github.com/kxpw/thesis-lang" rel="noopener" target="_blank">GitHub</a>
+    </nav>
+
+    <div class="header-tools">
+      <button class="icon-btn theme-toggle" type="button" data-theme-toggle aria-label="切换到深色主题">
+        <svg class="i-moon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-moon"/></svg>
+        <svg class="i-sun" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-sun"/></svg>
+      </button>
+      <button class="nav-toggle" id="navToggle" type="button" aria-expanded="false" aria-controls="nav">菜单</button>
+    </div>
+  </div>
+</header>
+
+<main id="main" tabindex="-1">
+
+  <div class="page-head">
+    <div class="wrap">
+      <p class="eyebrow">文档 · v0.1</p>
+      <h1>语言指南</h1>
+      <p class="lede">按写代码的顺序读：先函数，再例子，再分支；类型和工程部分当手册查。每一节都能对应到仓库里的 <code class="code-inline">LANGUAGE.md</code>。</p>
+      <p class="page-meta">
+        <span>14 节</span>
+        <span class="dot" aria-hidden="true"></span>
+        <span>约 20 分钟</span>
+        <span class="dot" aria-hidden="true"></span>
+        <span>所有代码块由 <code class="code-inline">thesis check</code> 验证</span>
+      </p>
+    </div>
+  </div>
+
+  <div class="wrap doc-layout">
+    <aside class="doc-toc">
+      <p class="toc-label">目录</p>
+
+      <div class="toc-group">
+        <span>基础</span>
+        <nav aria-label="基础">
+          <ol>
+            <li><a href="#start"><span class="num">01</span>从一段代码开始</a></li>
+            <li><a href="#fn"><span class="num">02</span>函数：签名是全的</a></li>
+            <li><a href="#examples"><span class="num">03</span>例子：写在旁边</a></li>
+            <li><a href="#when"><span class="num">04</span>分支：一张表</a></li>
+            <li><a href="#names"><span class="num">05</span>名字与值</a></li>
+          </ol>
+        </nav>
+      </div>
+
+      <div class="toc-group">
+        <span>类型</span>
+        <nav aria-label="类型">
+          <ol>
+            <li><a href="#enum"><span class="num">06</span>变体与 match</a></li>
+            <li><a href="#result"><span class="num">07</span>错误是值</a></li>
+            <li><a href="#option"><span class="num">08</span>缺失也是值</a></li>
+            <li><a href="#collections"><span class="num">09</span>集合是值</a></li>
+            <li><a href="#text"><span class="num">10</span>文本与浮点</a></li>
+          </ol>
+        </nav>
+      </div>
+
+      <div class="toc-group">
+        <span>工程</span>
+        <nav aria-label="工程">
+          <ol>
+            <li><a href="#modules"><span class="num">11</span>模块与可见性</a></li>
+            <li><a href="#entry"><span class="num">12</span>入口、能力、退出码</a></li>
+            <li><a href="#diagnostics"><span class="num">13</span>诊断</a></li>
+            <li><a href="#nongoals"><span class="num">14</span>非目标与现状</a></li>
+          </ol>
+        </nav>
+      </div>
+    </aside>
+
+    <article class="doc-body">
+
+      <section class="doc-section" id="start" tabindex="-1">
+        <h2><span class="num">01</span>从一段代码开始</h2>
+        <div class="prose">
+          <p>一个 <code>.ths</code> 文件可以有多个顶层声明：函数、枚举、常量、导入。缩进即块，没有分号，也没有语句分隔符。函数体从 <code>intent</code> 开始，以分支表结束。</p>
+        </div>
+
+        <figure class="code-card">
+          <figcaption class="code-head">
+            <span class="code-file">examples/half.ths</span>
+            <span class="copy">
+              <button class="copy-btn" type="button" command="--copy" commandfor="c-start" aria-label="复制 half.ths 的代码">
+                <svg class="i-copy" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-copy"/></svg>
+                <svg class="i-check" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-check"/></svg>
+                <svg class="i-fail" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-x"/></svg>
+              </button>
+              <span class="copy-tip" role="status"></span>
+            </span>
+          </figcaption>
+<pre class="code"><code id="c-start"><span class="t-kw">enum</span> DivideError
+  Odd
+
+<span class="t-kw">fn</span> <span class="t-fn">half</span>(n: <span class="t-ty">Int</span>) <span class="t-op">-&gt;</span> <span class="t-ty">Result</span>&lt;<span class="t-ty">Int</span>, <span class="t-ty">DivideError</span>&gt;
+
+  <span class="t-kw">intent</span> <span class="t-str">"把整数除以二；奇数返回错误，不做四舍五入。"</span>
+  <span class="t-kw">example</span> <span class="t-fn">half</span>(<span class="t-num">4</span>) <span class="t-op">=&gt;</span> <span class="t-ok">Ok</span>(<span class="t-num">2</span>)
+  <span class="t-kw">example</span> <span class="t-fn">half</span>(<span class="t-num">3</span>) <span class="t-op">=&gt;</span> <span class="t-err">Err</span>(<span class="t-ty">DivideError</span>.Odd)
+
+  <span class="t-kw">when</span> n <span class="t-op">%</span> <span class="t-num">2</span> <span class="t-op">==</span> <span class="t-num">1</span> <span class="t-op">→</span> <span class="t-err">Err</span>(<span class="t-ty">DivideError</span>.Odd)
+  <span class="t-kw">otherwise</span> <span class="t-op">→</span> <span class="t-ok">Ok</span>(n <span class="t-op">/</span> <span class="t-num">2</span>)</code></pre>
+        </figure>
+
+        <div class="prose">
+          <ul>
+            <li><strong>读法</strong>：签名 → <code>intent</code> → <code>example</code> → 分支表。实现是最后才看的部分。</li>
+            <li><strong>验证</strong>：<code>thesis check 文件.ths</code> 只做前端检查；<code>thesis test</code> 会编译并运行每一行 <code>example</code>。</li>
+            <li><strong>顺序</strong>：函数体里先写 <code>let</code> / <code>const</code> / 循环，最后是分支表；分支表末尾必须有 <code>otherwise</code>。</li>
+          </ul>
+        </div>
+      </section>
+
+      <section class="doc-section" id="fn" tabindex="-1">
+        <h2><span class="num">02</span>函数：签名是全的</h2>
+        <div class="prose">
+          <p>参数、返回值、错误类型一个都不能省。默认值写在参数上。函数体内的局部绑定一律推断——重复标注是警告，不是风格选择。</p>
+        </div>
+
+        <figure class="code-card">
+          <figcaption class="code-head">
+            <span class="code-file">greet.ths</span>
+            <span class="copy">
+              <button class="copy-btn" type="button" command="--copy" commandfor="c-fn" aria-label="复制 greet 函数的代码">
+                <svg class="i-copy" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-copy"/></svg>
+                <svg class="i-check" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-check"/></svg>
+                <svg class="i-fail" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-x"/></svg>
+              </button>
+              <span class="copy-tip" role="status"></span>
+            </span>
+          </figcaption>
+<pre class="code"><code id="c-fn"><span class="t-kw">fn</span> <span class="t-fn">greet</span>(name: <span class="t-ty">Text</span>, greeting: <span class="t-ty">Text</span> = <span class="t-str">"hello"</span>) <span class="t-op">-&gt;</span> <span class="t-ty">Text</span>
+
+  <span class="t-kw">intent</span> <span class="t-str">"""
+    返回一行问候。greeting 省略时用 "hello"。
+  """</span>
+  <span class="t-kw">example</span> <span class="t-fn">greet</span>(<span class="t-str">"world"</span>) <span class="t-op">=&gt;</span> <span class="t-str">"hello, world"</span>
+  <span class="t-kw">example</span> <span class="t-fn">greet</span>(<span class="t-str">"world"</span>, <span class="t-str">"hi"</span>) <span class="t-op">=&gt;</span> <span class="t-str">"hi, world"</span>
+
+  <span class="t-kw">otherwise</span> <span class="t-op">→</span> <span class="t-str">"{greeting}, {name}"</span></code></pre>
+        </figure>
+
+        <div class="prose">
+          <ul>
+            <li><code>intent</code> 是函数体的第一条，必填、非空；可以是一行，也可以是三引号多行。</li>
+            <li>返回值必填。没有返回值就写 <code>-&gt; Unit</code>。</li>
+            <li>默认值只能出现在参数上；调用时省略，取默认值。</li>
+            <li>函数名是值吗？不是。语言里只有值才能被传递，函数名只在调用位置出现。</li>
+          </ul>
+        </div>
+      </section>
+
+      <section class="doc-section" id="examples" tabindex="-1">
+        <h2><span class="num">03</span>例子：写在旁边</h2>
+        <div class="prose">
+          <p><code>example 调用 =&gt; 期望值</code> 参与编译与测试。签名一改、例子对不上，编译失败。这是设计目的，不是副作用：例子就是规格本身，测试框架只是执行它的工具。</p>
+        </div>
+
+        <figure class="code-card">
+          <figcaption class="code-head">
+            <span class="code-file">sessions.ths</span>
+            <span class="copy">
+              <button class="copy-btn" type="button" command="--copy" commandfor="c-example" aria-label="复制 active_sessions 的代码">
+                <svg class="i-copy" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-copy"/></svg>
+                <svg class="i-check" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-check"/></svg>
+                <svg class="i-fail" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-x"/></svg>
+              </button>
+              <span class="copy-tip" role="status"></span>
+            </span>
+          </figcaption>
+<pre class="code"><code id="c-example"><span class="t-kw">enum</span> SessionError
+  InvalidLimit(value: <span class="t-ty">Int</span>)
+
+<span class="t-kw">fn</span> <span class="t-fn">active_sessions</span>(limit: <span class="t-ty">Int</span> = <span class="t-num">20</span>) <span class="t-op">-&gt;</span> <span class="t-ty">Result</span>&lt;<span class="t-ty">List</span>&lt;<span class="t-ty">Text</span>&gt;, <span class="t-ty">SessionError</span>&gt;
+
+  <span class="t-kw">intent</span> <span class="t-str">"返回有效的会话，最多 limit 条。limit 小于 1 是错误。"</span>
+  <span class="t-kw">example</span> <span class="t-fn">active_sessions</span>(<span class="t-num">2</span>) <span class="t-op">=&gt;</span> <span class="t-ok">Ok</span>([<span class="t-str">"s1"</span>, <span class="t-str">"s2"</span>])
+  <span class="t-kw">example</span> <span class="t-fn">active_sessions</span>(<span class="t-num">0</span>) <span class="t-op">=&gt;</span> <span class="t-err">Err</span>(<span class="t-ty">SessionError</span>.InvalidLimit(<span class="t-num">0</span>))
+
+  <span class="t-kw">when</span> limit <span class="t-op">&lt;</span> <span class="t-num">1</span> <span class="t-op">→</span> <span class="t-err">Err</span>(<span class="t-ty">SessionError</span>.InvalidLimit(limit))
+  <span class="t-kw">otherwise</span> <span class="t-op">→</span> <span class="t-ok">Ok</span>([<span class="t-str">"s1"</span>, <span class="t-str">"s2"</span>])</code></pre>
+        </figure>
+
+        <div class="prose">
+          <p>期望值按这一次调用的返回类型检查：<code>Ok(["s1"])</code> 不能写进返回 <code>Int</code> 的函数，类型不符是编译诊断。通过与否由程序内的结构相等决定；函数自己的 stdout 单独显示在「输出」栏，不会混进断言。</p>
+          <ul>
+            <li>失败的例子会带出所属函数的 <code>intent</code>，以及期望和实际的具名结构值。</li>
+            <li><code>thesis test 目录/</code> 跑全部；加 <code>--leak-check</code> 逐例检查对象数与请求字节回到基线。</li>
+            <li><code>main</code> 通常没有 <code>example</code>：它拿真能力，返回值只是成败，<code>check</code> 只给一条提示。</li>
+          </ul>
+        </div>
+      </section>
+
+      <section class="doc-section" id="when" tabindex="-1">
+        <h2><span class="num">04</span>分支：一张表</h2>
+        <div class="prose">
+          <p>函数体末尾是一张「条件 → 结果」的表，按书写顺序匹配，命中即返回。末尾必须有 <code>otherwise</code>：编译器不推断「还有没有别的可能」。</p>
+        </div>
+
+        <figure class="code-card">
+          <figcaption class="code-head">
+            <span class="code-file">branch.ths</span>
+            <span class="copy">
+              <button class="copy-btn" type="button" command="--copy" commandfor="c-when" aria-label="复制 classify 的代码">
+                <svg class="i-copy" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-copy"/></svg>
+                <svg class="i-check" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-check"/></svg>
+                <svg class="i-fail" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-x"/></svg>
+              </button>
+              <span class="copy-tip" role="status"></span>
+            </span>
+          </figcaption>
+<pre class="code"><code id="c-when"><span class="t-kw">fn</span> <span class="t-fn">classify</span>(n: <span class="t-ty">Int</span>) <span class="t-op">-&gt;</span> <span class="t-ty">Text</span>
+  <span class="t-kw">intent</span> <span class="t-str">"正数、零、负数各一句话。"</span>
+  <span class="t-kw">example</span> <span class="t-fn">classify</span>(<span class="t-num">3</span>) <span class="t-op">=&gt;</span> <span class="t-str">"positive"</span>
+  <span class="t-kw">example</span> <span class="t-fn">classify</span>(<span class="t-num">0</span>) <span class="t-op">=&gt;</span> <span class="t-str">"zero"</span>
+  <span class="t-kw">example</span> <span class="t-fn">classify</span>(<span class="t-num">-2</span>) <span class="t-op">=&gt;</span> <span class="t-str">"negative"</span>
+
+  <span class="t-kw">when</span> n <span class="t-op">&gt;</span> <span class="t-num">0</span> <span class="t-op">→</span> <span class="t-str">"positive"</span>
+  <span class="t-kw">when</span> n <span class="t-op">==</span> <span class="t-num">0</span> <span class="t-op">→</span> <span class="t-str">"zero"</span>
+  <span class="t-kw">otherwise</span> <span class="t-op">→</span> <span class="t-str">"negative"</span></code></pre>
+        </figure>
+
+        <div class="prose">
+          <ul>
+            <li>每个 <code>→</code> 右侧是一个表达式，不是一个块。</li>
+            <li>条件必须是 <code>Bool</code>（<code>T0406</code>）；每一支的结果必须是同一个类型（<code>T0445</code>）。</li>
+            <li><code>when</code> 也是表达式，可以写在值的位置上；三行以上时格式化器把 <code>→</code> 对齐成一列。</li>
+            <li>没有 <code>if/else</code> 链，没有三元运算符，没有 <code>switch</code> 落空。</li>
+          </ul>
+          <p>要逐轮推进一个状态，用循环——循环是<em>语句</em>，不产生值：</p>
+        </div>
+
+        <figure class="code-card">
+          <figcaption class="code-head">
+            <span class="code-file">loop.ths · 节选</span>
+            <span class="copy">
+              <button class="copy-btn" type="button" command="--copy" commandfor="c-loop" aria-label="复制 sum_to 的代码">
+                <svg class="i-copy" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-copy"/></svg>
+                <svg class="i-check" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-check"/></svg>
+                <svg class="i-fail" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-x"/></svg>
+              </button>
+              <span class="copy-tip" role="status"></span>
+            </span>
+          </figcaption>
+<pre class="code"><code id="c-loop"><span class="t-kw">fn</span> <span class="t-fn">sum_to</span>(n: <span class="t-ty">Int</span>) <span class="t-op">-&gt;</span> <span class="t-ty">Int</span>
+  <span class="t-kw">intent</span> <span class="t-str">"从 1 一直加到 n。"</span>
+  <span class="t-kw">example</span> <span class="t-fn">sum_to</span>(<span class="t-num">3</span>) <span class="t-op">=&gt;</span> <span class="t-num">6</span>
+  <span class="t-kw">let</span> total = <span class="t-num">0</span>
+  <span class="t-kw">let</span> i = <span class="t-num">1</span>
+  <span class="t-kw">while</span> i <span class="t-op">&lt;=</span> n
+    total = total <span class="t-op">+</span> i
+    i = i <span class="t-op">+</span> <span class="t-num">1</span>
+  <span class="t-kw">otherwise</span> <span class="t-op">→</span> total</code></pre>
+        </figure>
+
+        <div class="prose">
+          <ul>
+            <li><code>while</code> 的条件必须是 <code>Bool</code>；数字不做真值（<code>T0448</code>）。</li>
+            <li><code>for i in 起点..终点</code>：两端必须是 <code>Int</code>，起点含、终点不含；两端在进循环前只求值一次。</li>
+            <li><code>break</code> 不带值；<code>break</code> / <code>continue</code> 只作用于最近的一层；写在循环外是 <code>T0447</code>。</li>
+            <li>循环体是一层新作用域，每轮重新绑定；循环变量不可赋值。</li>
+          </ul>
+        </div>
+      </section>
+
+      <section class="doc-section" id="names" tabindex="-1">
+        <h2><span class="num">05</span>名字与值</h2>
+        <div class="prose">
+          <p><code>let</code> 是「后面可能改的中间结果」，<code>const</code> 是「一次绑定」。两种意图都有写法，所以不必再引入 <code>var</code> / <code>let mut</code> 这类显式可变标记。</p>
+        </div>
+
+        <figure class="code-card">
+          <figcaption class="code-head">
+            <span class="code-file">accumulate.ths</span>
+            <span class="copy">
+              <button class="copy-btn" type="button" command="--copy" commandfor="c-names" aria-label="复制 accumulate 的代码">
+                <svg class="i-copy" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-copy"/></svg>
+                <svg class="i-check" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-check"/></svg>
+                <svg class="i-fail" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-x"/></svg>
+              </button>
+              <span class="copy-tip" role="status"></span>
+            </span>
+          </figcaption>
+<pre class="code"><code id="c-names"><span class="t-kw">const</span> MAX: <span class="t-ty">Int</span> = <span class="t-num">10</span>
+
+<span class="t-kw">fn</span> <span class="t-fn">accumulate</span>(n: <span class="t-ty">Int</span>) <span class="t-op">-&gt;</span> <span class="t-ty">Int</span>
+
+  <span class="t-kw">intent</span> <span class="t-str">"起步是 n，然后按顺序改两次，最后不超过 MAX。"</span>
+  <span class="t-kw">example</span> <span class="t-fn">accumulate</span>(<span class="t-num">3</span>) <span class="t-op">=&gt;</span> <span class="t-num">14</span>
+
+  <span class="t-kw">let</span> total = n
+  total = total <span class="t-op">+</span> <span class="t-num">4</span>
+  total = total <span class="t-op">*</span> <span class="t-num">2</span>
+  <span class="t-kw">otherwise</span> <span class="t-op">→</span> total</code></pre>
+        </figure>
+
+        <div class="prose">
+          <ul>
+            <li>只改已经存在的 <code>let</code> 名字（<code>T0425</code>）——拼写错误不会静默变成「新建一个变量」。</li>
+            <li>类型不能变（<code>T0426</code>）；形参和闭包捕获的值不能改（<code>T0427</code>）。</li>
+            <li>赋值的结果是 <code>Unit</code>，所以不能写在分支体里；裸表达式也不能独占一行（<code>T0428</code>）。</li>
+            <li><code>const</code> 不可赋值（<code>T0429</code>）；初值必须是编译期常量；声明顺序就是求值顺序。</li>
+            <li><code>let</code> / <code>const</code> 只能写在分支之前——否则「这个名字有没有定义」就要看控制流了。</li>
+            <li>闭包 <code>|x: Int| → 表达式</code> 按值捕获当时的值；参数不写默认值（<code>T0422</code>）。</li>
+          </ul>
+        </div>
+      </section>
+
+      <section class="doc-section" id="enum" tabindex="-1">
+        <h2><span class="num">06</span>变体与 match</h2>
+        <div class="prose">
+          <p>带字段的变体只能<strong>造</strong>，不能猜——<code>s.radius</code> 是编译错误（<code>T0440</code>）。要取字段，就得在 <code>match</code> 里把每一种可能都写出来。</p>
+        </div>
+
+        <figure class="code-card">
+          <figcaption class="code-head">
+            <span class="code-file">examples/match.ths</span>
+            <span class="copy">
+              <button class="copy-btn" type="button" command="--copy" commandfor="c-enum" aria-label="复制 match.ths 的代码">
+                <svg class="i-copy" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-copy"/></svg>
+                <svg class="i-check" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-check"/></svg>
+                <svg class="i-fail" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-x"/></svg>
+              </button>
+              <span class="copy-tip" role="status"></span>
+            </span>
+          </figcaption>
+<pre class="code"><code id="c-enum"><span class="t-kw">enum</span> Shape
+  Circle(radius: <span class="t-ty">Int</span>)
+  Rect(w: <span class="t-ty">Int</span>, h: <span class="t-ty">Int</span>)
+
+<span class="t-kw">fn</span> <span class="t-fn">area</span>(s: <span class="t-ty">Shape</span>) <span class="t-op">-&gt;</span> <span class="t-ty">Int</span>
+  <span class="t-kw">intent</span> <span class="t-str">"圆的面积按 3 倍半径平方算，方的按长乘宽。"</span>
+  <span class="t-kw">example</span> <span class="t-fn">area</span>(Shape.Circle(<span class="t-num">2</span>)) <span class="t-op">=&gt;</span> <span class="t-num">12</span>
+  <span class="t-kw">example</span> <span class="t-fn">area</span>(Shape.Rect(<span class="t-num">3</span>, <span class="t-num">4</span>)) <span class="t-op">=&gt;</span> <span class="t-num">12</span>
+  <span class="t-kw">otherwise</span> <span class="t-op">→</span> <span class="t-kw">match</span> s
+    Shape.Circle(radius) <span class="t-op">→</span> radius <span class="t-op">*</span> radius <span class="t-op">*</span> <span class="t-num">3</span>
+    Shape.Rect(w, h) <span class="t-op">→</span> w <span class="t-op">*</span> h</code></pre>
+        </figure>
+
+        <div class="prose">
+          <ul>
+            <li>每一支写全名 <code>Shape.Circle(...)</code>；同一个变体名可能属于好几个枚举。</li>
+            <li>每一支都点名时可以省掉 <code>otherwise</code>；漏一支是 <code>T0431</code>。</li>
+            <li>同一个变体不能写两次（<code>T0432</code>）；绑定名个数要跟字段对上（<code>T0433</code>），<code>_</code> 表示「这个字段我不要」。</li>
+            <li>单变体枚举可以当记录直接读字段；递归字段自动装箱并计数，支持直接、互相递归与具体泛型。</li>
+          </ul>
+        </div>
+      </section>
+
+      <section class="doc-section" id="result" tabindex="-1">
+        <h2><span class="num">07</span>错误是值</h2>
+        <div class="prose">
+          <p>没有 <code>throw</code>，没有 <code>try/catch</code>，也没有 <code>?</code>。一个函数会不会失败，只看返回类型；失败怎么传，是 <code>match</code> 里写出来的一支。</p>
+        </div>
+
+        <figure class="code-card">
+          <figcaption class="code-head">
+            <span class="code-file">sum.ths</span>
+            <span class="copy">
+              <button class="copy-btn" type="button" command="--copy" commandfor="c-result" aria-label="复制 sum.ths 的代码">
+                <svg class="i-copy" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-copy"/></svg>
+                <svg class="i-check" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-check"/></svg>
+                <svg class="i-fail" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-x"/></svg>
+              </button>
+              <span class="copy-tip" role="status"></span>
+            </span>
+          </figcaption>
+<pre class="code"><code id="c-result"><span class="t-kw">enum</span> Failure
+  Missing
+
+<span class="t-kw">fn</span> <span class="t-fn">checked</span>(n: <span class="t-ty">Int</span>) <span class="t-op">-&gt;</span> <span class="t-ty">Result</span>&lt;<span class="t-ty">Int</span>, <span class="t-ty">Failure</span>&gt;
+  <span class="t-kw">intent</span> <span class="t-str">"正数原样返回，其余是失败。"</span>
+  <span class="t-kw">example</span> <span class="t-fn">checked</span>(<span class="t-num">3</span>) <span class="t-op">=&gt;</span> <span class="t-ok">Ok</span>(<span class="t-num">3</span>)
+  <span class="t-kw">when</span> n <span class="t-op">&gt;</span> <span class="t-num">0</span> <span class="t-op">→</span> <span class="t-ok">Ok</span>(n)
+  <span class="t-kw">otherwise</span> <span class="t-op">→</span> <span class="t-err">Err</span>(<span class="t-ty">Failure</span>.Missing)
+
+<span class="t-kw">fn</span> <span class="t-fn">sum</span>(a: <span class="t-ty">Int</span>, b: <span class="t-ty">Int</span>) <span class="t-op">-&gt;</span> <span class="t-ty">Result</span>&lt;<span class="t-ty">Int</span>, <span class="t-ty">Failure</span>&gt;
+  <span class="t-kw">intent</span> <span class="t-str">"两步都可能失败；第二步在第一步的成功支里拆开。"</span>
+  <span class="t-kw">example</span> <span class="t-fn">sum</span>(<span class="t-num">1</span>, <span class="t-num">2</span>) <span class="t-op">=&gt;</span> <span class="t-ok">Ok</span>(<span class="t-num">3</span>)
+  <span class="t-kw">example</span> <span class="t-fn">sum</span>(<span class="t-num">0</span>, <span class="t-num">2</span>) <span class="t-op">=&gt;</span> <span class="t-err">Err</span>(<span class="t-ty">Failure</span>.Missing)
+  <span class="t-kw">otherwise</span> <span class="t-op">→</span> <span class="t-kw">match</span> checked(a)
+    Result.Err(e) <span class="t-op">→</span> <span class="t-err">Err</span>(e)
+    Result.Ok(x) <span class="t-op">→</span> <span class="t-kw">match</span> checked(b)
+      Result.Err(e2) <span class="t-op">→</span> <span class="t-err">Err</span>(e2)
+      Result.Ok(y) <span class="t-op">→</span> <span class="t-ok">Ok</span>(x <span class="t-op">+</span> y)</code></pre>
+        </figure>
+
+        <div class="prose">
+          <ul>
+            <li>失败那一支必须是具名类型，通常是 <code>enum</code>，可以带字段——<code>Result&lt;List&lt;Text&gt;, QueryError&gt;</code> 是合法的。</li>
+            <li>成功那一支可以是任何类型，包括 <code>Unit</code> 和另一个 <code>Result</code>。</li>
+            <li><code>Result</code> 不能用 <code>==</code> 比（<code>T0411</code>），只能拆；两支都要写，或由 <code>otherwise</code> 收尾。</li>
+            <li>为什么不要 <code>?</code>：它从表达式中间返回，把一条失败出口藏在一个字符里，而且是「同一件事的第二种写法」。</li>
+          </ul>
+        </div>
+      </section>
+
+      <section class="doc-section" id="option" tabindex="-1">
+        <h2><span class="num">08</span>缺失也是值</h2>
+        <div class="prose">
+          <p>越界、查不到、没有参数，都是 <code>None</code>。它不是陷阱，也不是空指针；类型由参数、返回、注解或另一支推出来。</p>
+        </div>
+
+        <figure class="code-card">
+          <figcaption class="code-head">
+            <span class="code-file">option.ths · 节选</span>
+            <span class="copy">
+              <button class="copy-btn" type="button" command="--copy" commandfor="c-option" aria-label="复制 option.ths 的代码">
+                <svg class="i-copy" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-copy"/></svg>
+                <svg class="i-check" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-check"/></svg>
+                <svg class="i-fail" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-x"/></svg>
+              </button>
+              <span class="copy-tip" role="status"></span>
+            </span>
+          </figcaption>
+<pre class="code"><code id="c-option"><span class="t-kw">fn</span> <span class="t-fn">pick</span>(n: <span class="t-ty">Int</span>) <span class="t-op">-&gt;</span> <span class="t-ty">Option</span>&lt;<span class="t-ty">Int</span>&gt;
+  <span class="t-kw">intent</span> <span class="t-str">"正数才是有效的。"</span>
+  <span class="t-kw">example</span> <span class="t-fn">pick</span>(<span class="t-num">3</span>) <span class="t-op">=&gt;</span> <span class="t-ok">Some</span>(<span class="t-num">3</span>)
+  <span class="t-kw">example</span> <span class="t-fn">pick</span>(<span class="t-num">0</span>) <span class="t-op">=&gt;</span> <span class="t-ok">None</span>
+  <span class="t-kw">when</span> n <span class="t-op">&gt;</span> <span class="t-num">0</span> <span class="t-op">→</span> <span class="t-ok">Some</span>(n)
+  <span class="t-kw">otherwise</span> <span class="t-op">→</span> <span class="t-ok">None</span>
+
+<span class="t-kw">fn</span> <span class="t-fn">unwrap_or</span>(value: <span class="t-ty">Option</span>&lt;<span class="t-ty">Int</span>&gt;) <span class="t-op">-&gt;</span> <span class="t-ty">Int</span>
+  <span class="t-kw">intent</span> <span class="t-str">"有值就取出来，没有就用 0。"</span>
+  <span class="t-kw">example</span> <span class="t-fn">unwrap_or</span>(<span class="t-ok">Some</span>(<span class="t-num">7</span>)) <span class="t-op">=&gt;</span> <span class="t-num">7</span>
+  <span class="t-kw">example</span> <span class="t-fn">unwrap_or</span>(<span class="t-ok">None</span>) <span class="t-op">=&gt;</span> <span class="t-num">0</span>
+  <span class="t-kw">otherwise</span> <span class="t-op">→</span> <span class="t-kw">match</span> value
+    Option.Some(x) <span class="t-op">→</span> x
+    Option.None <span class="t-op">→</span> <span class="t-num">0</span></code></pre>
+        </figure>
+
+        <div class="prose">
+          <ul>
+            <li>空值只有 <code>None</code> 一种写法；<code>Some(v)</code> 构造值。</li>
+            <li><code>Option</code> 在 <code>match</code> 里拆：<code>Option.Some(x)</code> / <code>Option.None</code>，必须穷尽。</li>
+            <li><code>list_get</code> 返回 <code>Option&lt;T&gt;</code>：负数或越界给 <code>None</code>，不是陷阱。</li>
+            <li>语言没有 <code>?</code>；缺失怎么处理，写在分支里。</li>
+          </ul>
+        </div>
+      </section>
+
+      <section class="doc-section" id="collections" tabindex="-1">
+        <h2><span class="num">09</span>集合是值</h2>
+        <div class="prose">
+          <p>只有三种集合：<code>List&lt;T&gt;</code>、<code>Map</code>、<code>Set</code>。它们都是<strong>值</strong>：更新返回新值，写成 <code>m = map_put(m, k, v)</code>；编译器在唯一持有时原地改，共享时分离一次。</p>
+        </div>
+
+        <figure class="code-card">
+          <figcaption class="code-head">
+            <span class="code-file">examples/collections.ths · 节选</span>
+            <span class="copy">
+              <button class="copy-btn" type="button" command="--copy" commandfor="c-collections" aria-label="复制 collections.ths 的代码">
+                <svg class="i-copy" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-copy"/></svg>
+                <svg class="i-check" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-check"/></svg>
+                <svg class="i-fail" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-x"/></svg>
+              </button>
+              <span class="copy-tip" role="status"></span>
+            </span>
+          </figcaption>
+<pre class="code"><code id="c-collections"><span class="t-kw">fn</span> <span class="t-fn">add</span>(xs: <span class="t-ty">List</span>&lt;<span class="t-ty">Int</span>&gt;, n: <span class="t-ty">Int</span>) <span class="t-op">-&gt;</span> <span class="t-ty">List</span>&lt;<span class="t-ty">Int</span>&gt;
+  <span class="t-kw">intent</span> <span class="t-str">"集合是值：更新返回新值。"</span>
+  <span class="t-kw">example</span> <span class="t-fn">add</span>([<span class="t-num">1</span>], <span class="t-num">2</span>) <span class="t-op">=&gt;</span> [<span class="t-num">1</span>, <span class="t-num">2</span>]
+  <span class="t-kw">otherwise</span> <span class="t-op">→</span> list_append(xs, n)
+
+<span class="t-kw">fn</span> <span class="t-fn">total</span>(m: <span class="t-ty">Map</span>&lt;<span class="t-ty">Text</span>, <span class="t-ty">Int</span>&gt;) <span class="t-op">-&gt;</span> <span class="t-ty">Int</span>
+  <span class="t-kw">intent</span> <span class="t-str">"Map 按插入顺序遍历。"</span>
+  <span class="t-kw">let</span> s = <span class="t-num">0</span>
+  <span class="t-kw">for</span> k, v <span class="t-kw">in</span> m
+    s = s <span class="t-op">+</span> v
+  <span class="t-kw">otherwise</span> <span class="t-op">→</span> s</code></pre>
+        </figure>
+
+        <div class="prose">
+          <ul>
+            <li>列表字面量 <code>[1, 2, 3]</code>：元素类型由第一个元素定下，个数不进类型。</li>
+            <li><code>len(xs)</code>、<code>list_get(xs, i)</code>（返回 <code>Option</code>）、<code>list_append(xs, v)</code>（返回新列表）。</li>
+            <li><code>map_new</code> / <code>map_put</code> / <code>map_get</code> / <code>map_remove</code>；<code>set_new</code> / <code>set_add</code> / <code>set_has</code>。</li>
+            <li>按插入序遍历：<code>for k, v in m</code>；Map / Set 可以装复合值。</li>
+            <li>含闭包的类型不能比较，也不能作 Map 键或 Set 元素；Float 及其复合值同理。</li>
+          </ul>
+        </div>
+      </section>
+
+      <section class="doc-section" id="text" tabindex="-1">
+        <h2><span class="num">10</span>文本与浮点</h2>
+        <div class="prose">
+          <p><code>Text</code> 的下标按<strong>码点</strong>算：<code>text_len("你好") == 2</code>。越界会夹紧而不是陷阱；解析失败返回 <code>None</code>。</p>
+        </div>
+
+        <figure class="code-card">
+          <figcaption class="code-head">
+            <span class="code-file">text.ths · 节选</span>
+            <span class="copy">
+              <button class="copy-btn" type="button" command="--copy" commandfor="c-text" aria-label="复制 text.ths 的代码">
+                <svg class="i-copy" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-copy"/></svg>
+                <svg class="i-check" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-check"/></svg>
+                <svg class="i-fail" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-x"/></svg>
+              </button>
+              <span class="copy-tip" role="status"></span>
+            </span>
+          </figcaption>
+<pre class="code"><code id="c-text"><span class="t-kw">fn</span> <span class="t-fn">width</span>(s: <span class="t-ty">Text</span>) <span class="t-op">-&gt;</span> <span class="t-ty">Int</span>
+  <span class="t-kw">intent</span> <span class="t-str">"按码点计算长度：中文也算一个字。"</span>
+  <span class="t-kw">example</span> <span class="t-fn">width</span>(<span class="t-str">"你好"</span>) <span class="t-op">=&gt;</span> <span class="t-num">2</span>
+  <span class="t-kw">example</span> <span class="t-fn">width</span>(<span class="t-str">"hello"</span>) <span class="t-op">=&gt;</span> <span class="t-num">5</span>
+  <span class="t-kw">otherwise</span> <span class="t-op">→</span> text_len(s)
+
+<span class="t-kw">fn</span> <span class="t-fn">greeting</span>(name: <span class="t-ty">Text</span>, age: <span class="t-ty">Int</span>) <span class="t-op">-&gt;</span> <span class="t-ty">Text</span>
+  <span class="t-kw">intent</span> <span class="t-str">"插值只放 Text：数字先显式转成文本。"</span>
+  <span class="t-kw">example</span> <span class="t-fn">greeting</span>(<span class="t-str">"ann"</span>, <span class="t-num">7</span>) <span class="t-op">=&gt;</span> <span class="t-str">"hi ann, 7"</span>
+  <span class="t-kw">otherwise</span> <span class="t-op">→</span> <span class="t-str">"hi {name}, {text_from_int(age)}"</span></code></pre>
+        </figure>
+
+        <div class="prose">
+          <ul>
+            <li><code>text_len</code> / <code>text_slice</code> / <code>text_contains</code> / <code>text_from_int</code> / <code>text_to_int</code>。</li>
+            <li>插值写 <code>"{name}"</code>；花括号本身用 <code>\{</code> / <code>\}</code> 转义；三引号字符串不插值。</li>
+            <li>插值里只放 <code>Text</code>（<code>T0437</code>）：不做隐式 <code>toString</code>，枚举打名字还是打编号是一个语义选择。</li>
+            <li><code>Float</code> 是 IEEE binary64：四则、精确比较、带指数的小数字面量；和 <code>Int</code> 之间只有显式转换（<code>float_from_int</code>、<code>int_from_float</code>、<code>text_from_float</code>、<code>text_to_float</code>）。</li>
+          </ul>
+        </div>
+      </section>
+
+      <section class="doc-section" id="modules" tabindex="-1">
+        <h2><span class="num">11</span>模块与可见性</h2>
+        <div class="prose">
+          <p><code>import</code> 的路径是字面量、相对于当前文件，没有搜索路径——读到哪一份文件只取决于写在哪，不取决于环境。</p>
+        </div>
+
+        <figure class="code-card">
+          <figcaption class="code-head">
+            <span class="code-file">examples/import.ths</span>
+            <span class="copy">
+              <button class="copy-btn" type="button" command="--copy" commandfor="c-modules" aria-label="复制 import.ths 的代码">
+                <svg class="i-copy" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-copy"/></svg>
+                <svg class="i-check" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-check"/></svg>
+                <svg class="i-fail" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-x"/></svg>
+              </button>
+              <span class="copy-tip" role="status"></span>
+            </span>
+          </figcaption>
+<pre class="code"><code id="c-modules"><span class="t-kw">import</span> lib/math
+
+<span class="t-kw">fn</span> <span class="t-fn">scaled</span>(n: <span class="t-ty">Int</span>) <span class="t-op">-&gt;</span> <span class="t-ty">Int</span>
+  <span class="t-kw">intent</span> <span class="t-str">"导入进来的函数和常量，和本文件里写的没有区别。"</span>
+  <span class="t-kw">example</span> <span class="t-fn">scaled</span>(<span class="t-num">9</span>) <span class="t-op">=&gt;</span> <span class="t-num">40</span>
+  <span class="t-kw">otherwise</span> <span class="t-op">→</span> half(n) <span class="t-op">*</span> SCALE</code></pre>
+        </figure>
+
+        <div class="prose">
+          <ul>
+            <li>文件里出现任意 <code>pub fn</code> / <code>pub enum</code> / <code>pub const</code>，就只导出带 <code>pub</code> 的声明；完全不带 <code>pub</code> 的旧模块保留全导出。</li>
+            <li><code>import lib/math (gcd)</code> 只绑定 <code>gcd</code>；<code>import lib/math as m</code> 建立命名空间，写 <code>m.gcd()</code>、<code>m.SCALE</code>。</li>
+            <li>循环导入是错误（<code>T0443</code>）；菱形导入合法，被导入的模块只展开一次。</li>
+            <li>包由 <code>thesis.toml</code> 声明，默认入口 <code>src/main.ths</code>；本地 <code>[dependencies]</code> 按拓扑排序，不解析远程依赖。</li>
+          </ul>
+        </div>
+      </section>
+
+      <section class="doc-section" id="entry" tabindex="-1">
+        <h2><span class="num">12</span>入口、能力、退出码</h2>
+        <div class="prose">
+          <p>程序从 <code>main</code> 开始。它的形参只有两类：<strong>能力</strong>（<code>Console</code>、<code>Fs</code>、<code>Env</code>、<code>Clock</code>、<code>Net</code>、<code>Process</code>），或者至多一个 <code>args: List&lt;Text&gt;</code>。运行时按类型递进真实能力，不按位置数。</p>
+        </div>
+
+        <figure class="code-card">
+          <figcaption class="code-head">
+            <span class="code-file">main.ths</span>
+            <span class="copy">
+              <button class="copy-btn" type="button" command="--copy" commandfor="c-main" aria-label="复制 main 函数的代码">
+                <svg class="i-copy" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-copy"/></svg>
+                <svg class="i-check" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-check"/></svg>
+                <svg class="i-fail" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-x"/></svg>
+              </button>
+              <span class="copy-tip" role="status"></span>
+            </span>
+          </figcaption>
+<pre class="code"><code id="c-main"><span class="t-kw">fn</span> <span class="t-fn">main</span>(out: <span class="t-ty">Console</span>, args: <span class="t-ty">List</span>&lt;<span class="t-ty">Text</span>&gt;) <span class="t-op">-&gt;</span> <span class="t-ty">Unit</span>
+  <span class="t-kw">intent</span> <span class="t-str">"打印参数个数。args 不含程序名。"</span>
+  <span class="t-kw">otherwise</span> <span class="t-op">→</span> println(out, text_from_int(len(args)))</code></pre>
+        </figure>
+
+        <div class="prose">
+          <ul>
+            <li>返回类型只有两种：<code>Unit</code>，或 <code>Result&lt;Unit, E&gt;</code>；其他签名是 <code>T0463</code>。</li>
+            <li>退出码分开三件事：<code>Unit</code> / <code>Ok</code> → <strong>0</strong>；<code>Err(e)</code> → 把 <code>e</code> 渲染到 stderr 并以 <strong>1</strong> 退出；运行时陷阱 → <strong>70</strong>。</li>
+            <li>能碰什么看能力形参，会怎么失败看 <code>E</code>。能力只能从形参来、只能往下传；捕获进闭包、存进集合、作为返回值都是 <code>T0461</code>。</li>
+            <li>纯函数调用 I/O 内建是编译错误（<code>T0462</code>）；例子里传 <code>fake_console()</code> / <code>fake_fs()</code>，运行时可重放。</li>
+          </ul>
+        </div>
+      </section>
+
+      <section class="doc-section" id="diagnostics" tabindex="-1">
+        <h2><span class="num">13</span>诊断</h2>
+        <div class="prose">
+          <p>每条报错都有稳定 ID（<code>T0101</code>）。文案可以重写，ID 不改：<code>thesis codes</code> 是清单，<code>thesis explain T0101</code> 是那条规则的正文。三种渲染方式：人读、<code>error[T…]</code> 一行、JSON。</p>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>场景</th><th>诊断码</th><th>行为</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>match 漏支</td><td><code>T0431</code></td><td>编译错误，报告里带出函数的 intent</td></tr>
+              <tr><td>intent 点名的变体没在 match 里出现</td><td><code>T0450</code></td><td>警告，不拒绝编译</td></tr>
+              <tr><td>同一作用域重名</td><td><code>T0301</code></td><td>编译错误；内层同名是遮蔽，不是重名</td></tr>
+              <tr><td>给不存在的名字赋值</td><td><code>T0425</code></td><td>编译错误，而不是静默新建</td></tr>
+              <tr><td>整数除以零、栈溢出、内存耗尽</td><td>陷阱</td><td>stderr 打印原因与位置，退出码 70</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="prose">
+          <p>失败与缺陷分开：越界和键不存在是 <code>None</code>，不是陷阱；整数溢出回绕，也不是陷阱。源码里没有英文的用户可见报错——诊断文案是中文的，代码和类型名保持原样。</p>
+        </div>
+      </section>
+
+      <section class="doc-section" id="nongoals" tabindex="-1">
+        <h2><span class="num">14</span>非目标与现状</h2>
+        <div class="prose">
+          <p>明确不做，是为了让前面十三条站得住：</p>
+          <ul>
+            <li><strong>不做宏系统</strong>——语法一旦可编程，就没法保证「读一遍能懂」。</li>
+            <li><strong>不做继承</strong>——组合已经够用；继承会把「这个函数到底做了什么」藏到父类里。</li>
+            <li><strong>不做隐式转换</strong>——类型必须看得见。</li>
+            <li><strong>不追求最短语法</strong>——不为少敲几个字符牺牲扫读。</li>
+            <li><strong>不做多种「正确写法」</strong>——一个函数体只有一种排列方式，减少争论。</li>
+          </ul>
+          <p>还没做：独立 <code>namespace</code>、向上引用 <code>../</code> 的导入、<code>match</code> 分支条件、命名实参、远程 registry 与版本求解、常驻 JIT 的 IPC 边界。写出来会有带码的诊断，而不是静默失败。</p>
+        </div>
+
+        <div class="rule-box">
+          <p><strong>这一页是导读，不是全文。</strong> 完整依据、每条规则的取舍与未定问题在仓库的 <a class="link" href="https://github.com/kxpw/thesis-lang/blob/main/LANGUAGE.md" rel="noopener" target="_blank">LANGUAGE.md</a>；实现细节在 <a class="link" href="https://github.com/kxpw/thesis-lang/blob/main/INTERPRETER.md" rel="noopener" target="_blank">INTERPRETER.md</a>。</p>
+          <p>想先看跑起来的样子？<a class="link" href="examples.html">去示例页</a>。</p>
+        </div>
+      </section>
+
+    </article>
+  </div>
+
+</main>
+
+<footer class="site-footer">
+  <div class="wrap footer-inner">
+    <a class="brand footer-brand" href="index.html">
+      <svg class="mark" viewBox="0 0 100 100" aria-hidden="true" focusable="false"><use href="#mark-t"/></svg>
+      <span>thesis</span>
+    </a>
+    <p class="footer-line">一门把「意图、例子、结果」写进语法的语言。</p>
+    <nav class="footer-links" aria-label="页脚">
+      <a href="docs.html">文档</a>
+      <a href="examples.html">示例</a>
+      <a href="https://github.com/kxpw/thesis-lang" rel="noopener" target="_blank">GitHub</a>
+      <a href="https://github.com/kxpw/thesis-lang/blob/main/LICENSE" rel="noopener" target="_blank">MIT</a>
+    </nav>
+    <p class="footer-copy">© 2026 thesis-lang · 无构建 · 无依赖</p>
+  </div>
+</footer>
+
+<script src="script.js" defer></script>
+</body>
+</html>
+
+
+
+

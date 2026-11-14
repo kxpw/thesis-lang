@@ -179,6 +179,6 @@ fn expression_cfg(n: Int) -> Option<Int>
     Option.None → None
     Option.Some(value) → when value > 2 → pick(4) otherwise → pick(2)
 
-fn main() -> Unit
+fn main(out: Console) -> Unit
   intent "Print one completion line."
-  otherwise → println("finished")
+  otherwise → println(out, "finished")

@@ -1,0 +1,3 @@
+fn main(n: Int) -> Unit
+  intent "入口的形参只能是能力，或者一个 args: List<Text>。"
+  otherwise → ()

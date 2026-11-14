@@ -34,15 +34,15 @@ fn set_example() -> Set<List<Int>>
   example set_example() => set_new([1, 2])
   otherwise → set_new([1, 2])
 
-fn noisy_example(n: Int) -> Int
+fn noisy_example(out: Console, n: Int) -> Int
   intent "函数自己的输出独立呈现，不能冒充或污染 example 的比较结果。"
-  example noisy_example(7) => 7
-  println("R 0 1 0 0")
-  println("函数输出：原样保留")
+  example noisy_example(fake_console(), 7) => 7
+  println(out, "R 0 1 0 0")
+  println(out, "函数输出：原样保留")
   otherwise → n
 
-fn unit_example() -> Unit
+fn unit_example(out: Console) -> Unit
   intent "Unit 例子照常执行调用，唯一的无值结果和 () 相等。"
-  example unit_example() => ()
-  println("Unit example output")
+  example unit_example(fake_console()) => ()
+  println(out, "Unit example output")
   otherwise → ()

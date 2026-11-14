@@ -1,0 +1,11 @@
+fn count_lines(fs: Fs, path: Text) -> Result<Int, IoError>
+  intent "返回文件的行数；文件不存在是错误。"
+  example count_lines(fake_fs_file(fake_fs(), "a.txt", "x\ny"), "a.txt") => Ok(2)
+  example count_lines(fake_fs(), "missing.txt") => Err(IoError.NotFound("missing.txt"))
+  otherwise → match fs_read(fs, path)
+    Result.Err(e) → Err(e)
+    Result.Ok(text) → Ok(len(text_lines(text)))
+
+fn main(out: Console) -> Unit
+  intent "入口拿真的 Console；example 里的函数拿到的是假的。"
+  otherwise → println(out, "capabilities ready")

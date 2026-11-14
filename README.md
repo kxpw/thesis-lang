@@ -176,7 +176,7 @@ python -m http.server 8000
 # http://localhost:8000
 ```
 
-单页静态站，无构建、无依赖。标志在 `web/assets/`，配色与排版规范写在 `web/styles.css` 顶部的变量里。
+三页静态站，无构建、无依赖：`web/index.html` 是首页（语言、原则、安装），`web/docs.html` 是语言指南，`web/examples.html` 是六个可运行的例子。深色模式跟随系统，也可以在页头手动切换。标志在 `web/assets/`，配色与排版规范写在 `web/styles.css` 顶部的变量里；`preview.png` 是首页截图。
 
 ## 测试
 

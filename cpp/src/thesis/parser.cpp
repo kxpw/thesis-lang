@@ -126,6 +126,37 @@ Token Parser::expectBranchArrow() {
                "分支写成 `条件 → 值`；`->` 也接受，格式化时会统一成 →", peek(0));
 }
 
+namespace {
+
+/// `IoError`：语言预置的错误枚举（ROADMAP-DETAIL §2.3）。
+///
+/// 文件与目录操作失败时用它带原因。它必须在标准①的 `count_lines` 里就能用，
+/// 而那时还没有「预置模块」机制，所以这里合成一份声明 **注入每个程序**。
+/// 复用现成的枚举机制（变体、`match`、发射布局）—— 不特判，就不会有第二套语义。
+///
+/// 用户自己声明了 `IoError` 时不注入：那是他的类型，不是我们的。
+Decl makeIoErrorDecl() {
+  Decl d;
+  d.kind = Decl::Enum;
+  d.en.name = "IoError";
+  auto textField = [](const char *variant, const char *field) {
+    VariantDecl v;
+    v.name = variant;
+    Param p;
+    p.name = field;
+    p.ty.name = "Text";
+    v.params.push_back(std::move(p));
+    return v;
+  };
+  d.en.variants.push_back(textField("NotFound", "path"));
+  d.en.variants.push_back(textField("Denied", "path"));
+  d.en.variants.push_back(textField("Invalid", "path"));
+  d.en.variants.push_back(textField("Other", "message"));
+  return d;
+}
+
+}  // namespace
+
 Program Parser::parseProgram() {
   Program program;
   program.file = src_.file;
@@ -207,6 +238,36 @@ Program Parser::parseProgram() {
   }
   // 交给格式化器：写成 `->` 的分支的位置（行/列）。
   program.branchArrows = branchArrows_;
+  // 预置枚举：只有程序**真的会用到** IoError 时才注入。为什么按需而不是无条件：
+  // 注入的声明会进入 `Program::decls`，而 `decls` 是「源文件里写了什么」的信实
+  // 记录。无条件注入会让每个模块都导出一个 IoError（无 `pub` 的模块全导出），
+  // 导入时报同名冲突；也会让按位置遍历 `decls` 的检查看到源码里没有的声明。
+  //
+  // 扫 token 是保守的过度近似：凡是**返回 Result<…, IoError> 的 fs 内建**，
+  // 调用点不一定写出 `IoError`（比如 `fs_list(fs, "a")` 直接进 `match`），
+  // 但它们的名字一定会出现。所以名字表要和 `isIoBuiltinName` 保持同步。
+  static const char *const kIoBuiltins[] = {"fs_read",     "fs_read_bytes", "fs_write",
+                                            "fs_append",   "fs_list",       "fs_exists"};
+  bool needsIoError = false;
+  for (const Token &t : toks_) {
+    if (t.text() == "IoError") {
+      needsIoError = true;
+      break;
+    }
+    for (const char *builtin : kIoBuiltins)
+      if (t.text() == builtin) {
+        needsIoError = true;
+        break;
+      }
+    if (needsIoError) break;
+  }
+  bool hasIoError = false;
+  for (const Decl &d : program.decls)
+    if (d.kind == Decl::Enum && d.en.name == "IoError") {
+      hasIoError = true;
+      break;
+    }
+  if (needsIoError && !hasIoError) program.decls.push_back(makeIoErrorDecl());
   return program;
 }
 

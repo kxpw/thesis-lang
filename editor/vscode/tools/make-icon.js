@@ -6,11 +6,15 @@
  * 不装任何依赖：PNG 用 node 自带的 zlib 手写（IHDR + IDAT + IEND），
  * 形状直接沿用官网的标记（web/assets/mark.svg）：
  *
- *     ┌────────┐
- *     │  墨黑   │◀── 红色三角（"意图"的箭头，指向实现）
- *     └────────┘
+ *     ┌──────────┐
+ *     │ ████████ │   T = thesis 的首字母
+ *     │    ██    │
+ *     │    ██    │
+ *     │    ▓▓    │   红脚 = 函数最后要交出的结果
+ *     └──────────┘
  *
  *   黑：#121212   红：#E5402A   纸：#FFFFFF（沿用 web/styles.css 的变量）
+ *   模数：横杠高 24、竖干宽 24、红脚高 24（标记坐标系 100×100）
  *
  * 用法：node tools/make-icon.js
  */
@@ -26,19 +30,27 @@ const PAPER = [0xff, 0xff, 0xff];
 
 /* ---------- 几何 ---------- */
 
-// mark.svg 的坐标系：136 × 132，左侧 88 宽的黑矩形 + 右侧红三角。
-const MARK_W = 136;
-const MARK_H = 132;
+// mark.svg 的坐标系：100 × 100。
+// T：横杠 x 2..98 / y 0..24，竖干 x 38..62 / y 0..100。
+// 红脚：x 38..62 / y 76..100。
+const MARK = 100;
+
+function inT(x, y) {
+  return (x >= 2 && x <= 98 && y >= 0 && y <= 24) || (x >= 38 && x <= 62 && y >= 0 && y <= 100);
+}
+
+function inFoot(x, y) {
+  return x >= 38 && x <= 62 && y >= 76 && y <= 100;
+}
 
 /**
- * 把标度到图标里：留出四周 10% 的边距。
+ * 把标记缩放到图标里：四周留 14% 的边距（与 web 的 favicon 一致）。
  * 返回一个（x, y）→ 颜色的取样函数。
  */
 function makeSampler() {
-  const pad = SIZE * 0.16;
-  const scale = (SIZE - pad * 2) / MARK_W; // 高度方向自然适应：132 * scale < SIZE
-  const originX = (SIZE - MARK_W * scale) / 2;
-  const originY = (SIZE - MARK_H * scale) / 2;
+  const pad = SIZE * 0.14;
+  const scale = (SIZE - pad * 2) / MARK;
+  const origin = (SIZE - MARK * scale) / 2;
 
   // 圆角矩形的半径（与 favicon.svg 的 13/64 比例一致）。
   const radius = SIZE * (13 / 64);
@@ -53,20 +65,13 @@ function makeSampler() {
       if (dx * dx + dy * dy > radius * radius) return null;
     }
 
-    // 换算回 mark 坐标（像素中心取样）。
-    const mx = (x + 0.5 - originX) / scale;
-    const my = (y + 0.5 - originY) / scale;
-    if (mx < 0 || mx > MARK_W || my < 0 || my > MARK_H) return PAPER;
+    // 换算回标记坐标（像素中心取样）。
+    const mx = (x + 0.5 - origin) / scale;
+    const my = (y + 0.5 - origin) / scale;
+    if (mx < 0 || mx > MARK || my < 0 || my > MARK) return PAPER;
 
-    // 黑色矩形：0 ≤ x < 88
-    if (mx < 88) return INK;
-
-    // 红色三角：M88 0 L136 66 L88 132 Z
-    // 用两边方程判断：从 (88,0) 到 (136,66) 这条边以下、从 (88,132) 到 (136,66) 这条边以上。
-    const t1 = (mx - 88) / 48; // 0..1，从底边到顶点
-    const upper = 66 * t1; // 上边界 y
-    const lower = 132 - 66 * t1; // 下边界 y
-    if (my >= upper && my <= lower) return RED;
+    if (inFoot(mx, my)) return RED;
+    if (inT(mx, my)) return INK;
     return PAPER;
   };
 }

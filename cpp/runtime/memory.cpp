@@ -22,6 +22,7 @@
 #include <vector>
 
 extern const ThesisHeapTypeInfo thesis_text_heap_type;
+extern const ThesisHeapTypeInfo thesis_bytes_heap_type;
 extern const ThesisHeapTypeInfo thesis_collection_heap_type;
 
 namespace {
@@ -125,6 +126,7 @@ const EmptyList emptyList{{0, THESIS_HEAP_EMPTY_LIST}, {0, 0}};
 extern "C" const ThesisHeapTypeInfo *thesis_builtin_type_info(uint32_t id) noexcept {
   switch (id) {
     case THESIS_HEAP_TEXT: return &thesis_text_heap_type;
+    case THESIS_HEAP_BYTES: return &thesis_bytes_heap_type;
     case THESIS_HEAP_COLLECTION: return &thesis_collection_heap_type;
     case THESIS_HEAP_EMPTY_LIST: return &emptyListType;
     default: return nullptr;

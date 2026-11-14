@@ -1,0 +1,3 @@
+fn channels(out: Console) -> List<Console>
+  intent "能力不能存进集合。"
+  otherwise → [out]

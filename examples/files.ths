@@ -1,0 +1,47 @@
+enum AppError
+  Io(cause: IoError)
+
+fn roundtrip(fs: Fs) -> Result<Text, IoError>
+  intent "写进去再读出来，内容不变。"
+  example roundtrip(fake_fs()) => Ok("hello")
+  otherwise → match fs_write(fs, "a.txt", "hello")
+    Result.Err(e) → Err(e)
+    Result.Ok(_) → fs_read(fs, "a.txt")
+
+fn appending(fs: Fs) -> Result<Text, IoError>
+  intent "追加不覆盖已有内容；文件不存在时创建。"
+  example appending(fake_fs_file(fake_fs(), "a.txt", "ab")) => Ok("abcd")
+  example appending(fake_fs()) => Ok("cd")
+  otherwise → match fs_append(fs, "a.txt", "cd")
+    Result.Err(e) → Err(e)
+    Result.Ok(_) → fs_read(fs, "a.txt")
+
+fn listing(fs: Fs) -> List<Text>
+  intent "目录里的文件名，按字节序；空目录是空列表，不是错误。"
+  example listing(fake_fs_file(fake_fs_file(fake_fs(), "d/b.txt", "1"), "d/a.txt", "2")) => ["a.txt", "b.txt"]
+  example listing(fake_fs()) => []
+  otherwise → match fs_list(fs, "d")
+    Result.Err(e) → []
+    Result.Ok(xs) → xs
+
+fn present(fs: Fs) -> Bool
+  intent "存在吗：这个问题本身不会失败，所以不返回 Result。"
+  example present(fake_fs_file(fake_fs(), "a.txt", "x")) => true
+  example present(fake_fs()) => false
+  otherwise → fs_exists(fs, "a.txt")
+
+fn first_two(src: Console) -> List<Text>
+  intent "读两行；输入结束是 None，空行是 Some(\"\")。"
+  example first_two(fake_console()) => []
+  example first_two(fake_console_input(fake_console(), "only")) => ["only"]
+  otherwise → match read_line(src)
+    Option.None → []
+    Option.Some(a) → match read_line(src)
+      Option.None → [a]
+      Option.Some(b) → [a, b]
+
+fn main(out: Console, fs: Fs) -> Result<Unit, AppError>
+  intent "把上面几个函数在真文件系统上跑一遍。"
+  otherwise → match roundtrip(fs)
+    Result.Err(e) → Err(AppError.Io(e))
+    Result.Ok(text) → Ok(println(out, text))

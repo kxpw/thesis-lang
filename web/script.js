@@ -1,110 +1,269 @@
-/* thesis — site behaviour: tabs, copy, mobile nav. No dependencies. */
+/* ============================================================
+   thesis — site behaviour
+   no dependencies. everything here is progressive enhancement.
+   ============================================================ */
 
 (function () {
-  'use strict';
+  "use strict";
 
-  /* ---------- code tabs ---------- */
+  /* ----------------------------------------------------------
+     colour scheme
+     two-state toggle: follow the system, or pin the opposite.
+     the <meta name="color-scheme"> is the data model; CSS maps it
+     back onto `color-scheme`, so the page never depends on a class.
+     ---------------------------------------------------------- */
 
-  const tabs = Array.from(document.querySelectorAll('.tab'));
-  const panels = Array.from(document.querySelectorAll('.panel'));
+  var meta = document.querySelector('meta[name="color-scheme"]');
+  var themeBtn = document.querySelector("[data-theme-toggle]");
+  var darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
 
-  function selectTab(tab) {
-    tabs.forEach(function (t) {
-      const on = t === tab;
-      t.setAttribute('aria-selected', String(on));
-      t.tabIndex = on ? 0 : -1;
-    });
-    panels.forEach(function (p) {
-      const on = p.dataset.panel === tab.dataset.tab;
-      p.hidden = !on;
-      p.classList.toggle('is-active', on);
-    });
+  function systemMode() {
+    return darkQuery.matches ? "dark" : "light";
   }
 
-  tabs.forEach(function (tab, i) {
-    tab.addEventListener('click', function () { selectTab(tab); });
-    tab.addEventListener('keydown', function (e) {
-      let next = null;
-      if (e.key === 'ArrowRight') next = tabs[(i + 1) % tabs.length];
-      else if (e.key === 'ArrowLeft') next = tabs[(i - 1 + tabs.length) % tabs.length];
-      else if (e.key === 'Home') next = tabs[0];
-      else if (e.key === 'End') next = tabs[tabs.length - 1];
-      if (next) {
-        e.preventDefault();
-        next.focus();
-        selectTab(next);
+  function storedMode() {
+    try {
+      var value = localStorage.getItem("color-scheme");
+      return value === "dark" || value === "light" ? value : null;
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function renderTheme() {
+    var mode = storedMode() || systemMode();
+    if (themeBtn) {
+      themeBtn.dataset.mode = mode;
+      themeBtn.setAttribute(
+        "aria-label",
+        mode === "dark" ? "切换到浅色主题" : "切换到深色主题"
+      );
+      themeBtn.setAttribute(
+        "title",
+        mode === "dark" ? "切换到浅色主题" : "切换到深色主题"
+      );
+    }
+  }
+
+  if (meta) {
+    renderTheme();
+
+    if (themeBtn) {
+      themeBtn.addEventListener("click", function () {
+        var target = (storedMode() || systemMode()) === "dark" ? "light" : "dark";
+        var system = systemMode();
+
+        try {
+          if (target === system) {
+            localStorage.removeItem("color-scheme");
+            meta.setAttribute("content", "light dark");
+          } else {
+            localStorage.setItem("color-scheme", target);
+            meta.setAttribute("content", target);
+          }
+        } catch (error) {
+          // storage blocked: still honour the click for this page view
+          meta.setAttribute("content", target);
+        }
+
+        renderTheme();
+      });
+    }
+
+    // a second tab changed the choice
+    window.addEventListener("storage", function (event) {
+      if (event.key !== "color-scheme") return;
+      meta.setAttribute("content", storedMode() || "light dark");
+      renderTheme();
+    });
+
+    // the OS switched while we were open: the resolved mode may have flipped
+    var onSystemChange = function () {
+      renderTheme();
+    };
+
+    if (darkQuery.addEventListener) {
+      darkQuery.addEventListener("change", onSystemChange);
+    } else if (darkQuery.addListener) {
+      darkQuery.addListener(onSystemChange);
+    }
+  }
+
+  /* ----------------------------------------------------------
+     mobile navigation
+     ---------------------------------------------------------- */
+
+  var navToggle = document.getElementById("navToggle");
+  var nav = document.getElementById("nav");
+
+  function setNav(open) {
+    if (!nav || !navToggle) return;
+    if (open) {
+      nav.dataset.open = "true";
+    } else {
+      delete nav.dataset.open;
+    }
+    navToggle.setAttribute("aria-expanded", String(open));
+    navToggle.textContent = open ? "关闭" : "菜单";
+  }
+
+  if (nav && navToggle) {
+    navToggle.addEventListener("click", function () {
+      setNav(nav.dataset.open !== "true");
+    });
+
+    nav.addEventListener("click", function (event) {
+      if (event.target.closest("a")) setNav(false);
+    });
+
+    document.addEventListener("click", function (event) {
+      if (nav.dataset.open !== "true") return;
+      if (nav.contains(event.target) || navToggle.contains(event.target)) return;
+      setNav(false);
+    });
+
+    document.addEventListener("keydown", function (event) {
+      if (event.key === "Escape" && nav.dataset.open === "true") {
+        setNav(false);
+        navToggle.focus();
       }
     });
-  });
 
-  /* ---------- copy to clipboard ---------- */
-
-  const IDLE = '复制';
-  const DONE = '已复制';
-
-  document.querySelectorAll('[data-copy]').forEach(function (btn) {
-    btn.addEventListener('click', function () {
-      const text = btn.dataset.copy;
-
-      const finish = function () {
-        btn.textContent = DONE;
-        btn.classList.add('is-done');
-        clearTimeout(btn._timer);
-        btn._timer = setTimeout(function () {
-          btn.textContent = IDLE;
-          btn.classList.remove('is-done');
-        }, 1600);
-      };
-
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text).then(finish).catch(function () {
-          legacyCopy(text);
-          finish();
-        });
-      } else {
-        legacyCopy(text);
-        finish();
-      }
+    window.addEventListener("resize", function () {
+      if (window.innerWidth > 760) setNav(false);
     });
-  });
-
-  function legacyCopy(text) {
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    ta.setAttribute('readonly', '');
-    ta.style.position = 'fixed';
-    ta.style.top = '-1000px';
-    ta.style.opacity = '0';
-    document.body.appendChild(ta);
-    ta.select();
-    try { document.execCommand('copy'); } catch (err) { /* ignore */ }
-    document.body.removeChild(ta);
   }
 
-  /* ---------- mobile nav ---------- */
+  /* ----------------------------------------------------------
+     copy buttons
+     invoker commands where available, one delegated click path otherwise
+     ---------------------------------------------------------- */
 
-  const toggle = document.getElementById('navToggle');
-  const nav = document.getElementById('nav');
+  var timers = new WeakMap();
+  var lastMessage = "";
 
-  function closeNav() {
-    nav.classList.remove('is-open');
-    toggle.setAttribute('aria-expanded', 'false');
-    toggle.textContent = '菜单';
+  function targetText(element) {
+    if (element.matches("input, textarea")) return element.value;
+    var text = element.innerText != null ? element.innerText : element.textContent;
+    return (text || "").trim();
   }
 
-  if (toggle && nav) {
-    toggle.addEventListener('click', function () {
-      const open = nav.classList.toggle('is-open');
-      toggle.setAttribute('aria-expanded', String(open));
-      toggle.textContent = open ? '关闭' : '菜单';
-    });
+  function report(button, ok) {
+    var tip = button.nextElementSibling;
 
-    nav.addEventListener('click', function (e) {
-      if (e.target.closest('a')) closeNav();
-    });
+    if (tip && !tip.hasAttribute("role")) tip = null;
+    clearTimeout(timers.get(button));
+    button.removeAttribute("data-copied");
+    button.removeAttribute("data-failed");
 
-    document.addEventListener('keydown', function (e) {
-      if (e.key === 'Escape' && nav.classList.contains('is-open')) closeNav();
+    var message = ok ? "已复制" : "复制失败";
+    if (tip) tip.textContent = "";
+
+    // restart the fade even on a repeat click
+    void button.offsetWidth;
+
+    button.setAttribute(ok ? "data-copied" : "data-failed", "");
+
+    if (tip) {
+      if (message === lastMessage) message += "\u00a0";
+      lastMessage = message;
+      requestAnimationFrame(function () {
+        tip.textContent = message;
+      });
+    }
+
+    timers.set(
+      button,
+      setTimeout(function () {
+        button.removeAttribute("data-copied");
+        button.removeAttribute("data-failed");
+        if (tip) tip.textContent = "";
+      }, 2000)
+    );
+  }
+
+  async function copyFrom(button, target) {
+    if (!button || !target) return;
+    var text = targetText(target);
+    if (!text) return;
+
+    try {
+      await navigator.clipboard.writeText(text);
+      report(button, true);
+    } catch (error) {
+      report(button, false);
+    }
+  }
+
+  if ("CommandEvent" in window) {
+    document.addEventListener(
+      "command",
+      function (event) {
+        if (!event.command || !event.command.startsWith("--copy")) return;
+        copyFrom(event.source, event.target);
+      },
+      true
+    );
+  } else {
+    document.addEventListener("click", function (event) {
+      var button = event.target.closest('button[command^="--copy"]');
+      if (!button) return;
+      var target = document.getElementById(button.getAttribute("commandfor"));
+      copyFrom(button, target);
     });
+  }
+
+  /* ----------------------------------------------------------
+     docs: table of contents highlighting
+     native scroll-target-group first, scroll position fallback
+     ---------------------------------------------------------- */
+
+  var toc = document.querySelector(".doc-toc");
+
+  if (toc) {
+    var tocLinks = Array.prototype.slice.call(
+      toc.querySelectorAll('a[href^="#"]')
+    );
+    var sections = tocLinks
+      .map(function (link) {
+        return document.getElementById(link.getAttribute("href").slice(1));
+      })
+      .filter(Boolean);
+
+    var setCurrent = function (id) {
+      tocLinks.forEach(function (link) {
+        var on = link.getAttribute("href") === "#" + id;
+        if (on) {
+          link.setAttribute("aria-current", "true");
+        } else {
+          link.setAttribute("aria-current", "false");
+        }
+        link.classList.toggle("is-current", on);
+      });
+    };
+
+    // one deterministic rule: the last section whose top passed the line
+    var ticking = false;
+
+    var updateFromScroll = function () {
+      ticking = false;
+      var line = 140;
+      var active = sections[0];
+      sections.forEach(function (section) {
+        if (section.getBoundingClientRect().top <= line) active = section;
+      });
+      if (active) setCurrent(active.id);
+    };
+
+    var requestUpdate = function () {
+      if (ticking) return;
+      ticking = true;
+      requestAnimationFrame(updateFromScroll);
+    };
+
+    updateFromScroll();
+    document.addEventListener("scroll", requestUpdate, { passive: true });
+    window.addEventListener("resize", requestUpdate);
+    window.addEventListener("hashchange", requestUpdate);
   }
 })();

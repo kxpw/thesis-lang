@@ -367,7 +367,8 @@ int cmdBuild(const std::string &target, const Style &st, std::ostream &out) {
 
 /* ---------- run ---------- */
 
-int cmdRun(const std::string &file, const Style &st, std::ostream &out, const std::string &arg0) {
+int cmdRun(const std::string &file, const std::vector<std::string> &programArgs, const Style &st,
+           std::ostream &out, const std::string &arg0) {
   // IPC authentication and JIT stream handling are not release-ready.
   requireToolchain();
   Compiled compiled = load(fs::path(file));
@@ -376,7 +377,10 @@ int cmdRun(const std::string &file, const Style &st, std::ostream &out, const st
   }
   out.flush();
   const std::string exe = buildExecutable(compiled);
-  const int64_t code = inheritProcess(exe, {});
+  // `thesis run <文件> [程序参数…]`：文件之后的位置参数原样交给被构建的程序
+  // （ROADMAP 2.2 标准①要靠它才跑得起来）。以前这里传的是空表，于是
+  // `main(args: List<Text>)` 永远只看到空列表。
+  const int64_t code = inheritProcess(exe, programArgs);
   discardBuild(exe, code);
   // 命令行退出码要回到 int:用低 8 位以外的没有意义,直接截。
   return static_cast<int>(code);
@@ -544,7 +548,7 @@ const char *const kUsage =
     "  check    只做检查（词法 / 语法 / 规则）\n"
     "  test     跑文件里所有的 example（需要 LLVM）\n"
     "  build    构建项目到 build/\n"
-    "  run      编译并执行 main（需要 LLVM）\n"
+    "  run      编译并执行 main（需要 LLVM），文件后的参数转发给程序\n"
     "  emit     打印生成的 LLVM IR\n"
     "  tokens   打印 token 流（调试）\n"
     "  ast      打印 AST（调试）\n"
@@ -589,7 +593,8 @@ int runCli(const std::vector<std::string> &argv, std::ostream &out, ErrorFormat 
   if (cmd == "check") return cmdCheck(args, st, out, errorFormat);
   if (cmd == "test") return cmdTest(args, st, out, errorFormat, leakCheck);
   if (cmd == "build") return cmdBuild(args[0], st, out);
-  if (cmd == "run") return cmdRun(args[0], st, out, arg0);
+  if (cmd == "run")
+    return cmdRun(args[0], std::vector<std::string>(args.begin() + 1, args.end()), st, out, arg0);
   if (cmd == "tokens") return cmdTokens(args[0], st, out);
   if (cmd == "ast") return cmdAst(args[0], out);
   if (cmd == "emit") return cmdEmit(args[0], out);

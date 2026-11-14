@@ -1,4 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 136 132" width="136" height="132">
-  <rect width="88" height="132" fill="#121212"/>
-  <path d="M88 0 L136 66 L88 132 Z" fill="#E5402A"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100">
+  <!-- thesis 标记：一个 T（thesis 的首字母），一个红脚（函数最后要交出的结果）。
+       同一套模数：横杠高 24、竖干宽 24、红脚高 24。 -->
+  <path d="M2 0H98V24H62V100H38V24H2Z" fill="#121212"/>
+  <rect x="38" y="76" width="24" height="24" fill="#E5402A"/>
 </svg>

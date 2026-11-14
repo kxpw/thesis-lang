@@ -187,6 +187,11 @@ class Emitter {
   llvm::Value *emitCall(const Expr &e);
   llvm::Value *emitFunctionCall(const Expr &e, llvm::Function *fn);
   llvm::Value *emitBuiltin(const Expr &e, const std::string &name);
+  /// `fs_*` 的 `Result<…, IoError>` 发射：五个函数只用参数表和目标类型区分，
+  /// 所以归一到一个地方 —— 否则就是五份不可能一致的 PHI 拼装。
+  llvm::Value *emitFsResult(const Expr &e, const std::string &name);
+  /// `fprintf(stderr, fmt, 一个参数)`：给 `eprintln` 用。
+  void emitFprintfStderr(const std::string &format, llvm::Value *argument);
   llvm::Value *emitCtor(const Expr &e, bool isOk);
   llvm::Value *emitField(const Expr &e);
   llvm::Value *emitProj(const Expr &e);

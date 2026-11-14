@@ -1,5 +1,5 @@
 # ok: main 没有 example 只会产生一条警告，不是错误
 
-fn main() -> Unit
+fn main(out: Console) -> Unit
   intent "打印一行问候。"
-  otherwise → println("hello, from fixture")
+  otherwise → println(out, "hello, from fixture")

@@ -45,10 +45,14 @@ void bindImported(Names &names, const std::string &name, const Symbol &symbol, s
 }
 
 bool builtin(const std::string &name) {
-  static const std::set<std::string> names = {"println", "Ok", "Err", "Some", "None", "none", "len",
+  static const std::set<std::string> names = {"println", "fs_read", "fs_read_bytes", "fs_write", "fs_append",
+      "fs_list", "fs_exists", "read_line", "eprintln",
+      "Ok", "Err", "Some", "None", "none", "len",
       "list_get", "list_append", "list_set", "path_join", "path_name", "env_get",
-      "text_len", "text_slice", "text_contains", "text_from_int", "text_to_int",
-      "float_from_int", "int_from_float", "text_from_float", "text_to_float"};
+      "text_len", "text_slice", "text_contains", "text_from_int", "text_to_int", "text_lines",
+      "float_from_int", "int_from_float", "text_from_float", "text_to_float",
+      // 假能力构造器：它们是内建，不是用户函数（specs/capability-design.md §1）。
+      "fake_console", "fake_console_input", "fake_fs", "fake_fs_file", "fake_env", "fake_clock"};
   return names.count(name) || collectionBuiltin(name);
 }
 
@@ -92,7 +96,10 @@ struct Resolver {
       throw error(DiagCode::UnknownType, "Iterator 已删除", t.line, file)
           .withHint("1.9 删除了迭代器和组合子；遍历用 for");
     static const std::set<std::string> builtins = {"Unit", "Int", "Float", "Bool", "Text",
-        "Path", "Result", "Option", "List", "Fn"};
+        "Path", "Result", "Option", "List", "Fn",
+        // 能力类型也是内建的：它们只作为形参类型出现（能力名在其它位置是标签，
+        // 见 specs/capability-design.md §1）。
+        "Console", "Fs", "Env", "Clock", "Net", "Process"};
     // List 的类型参数个数有自己的一条码（T0444）：它说的是「`List` 只收一个元素
     // 类型」这件事，而不是「这个位置的实参类型不对」。两者混用会让读者以为
     // 元素类型写对了、只是位置不对。Option 没有这条码，仍然报 T0414。

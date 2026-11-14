@@ -36,6 +36,14 @@ struct Ty {
     List,    ///< List<T>,运行期是 { 长度, 元素指针 } —— 元素在堆上连续存放
     Path,    ///< UTF-8 path represented as text at runtime
     Collection, ///< 有类型参数的可变集合；运行期为受运行时管理的句柄
+    Capability, ///< 能力参数（`Console` / `Fs` / `Env` / `Clock` / `Net` / `Process`）：
+                ///< 运行期是一个 `ptr` —— null 是真的 OS 能力，非 null 是假能力句柄。
+                ///< 真假编码在值里而不是在编译期标志里，因为同一个函数在 example 里
+                ///< 拿假值、在 `thesis run` 里拿真值（见 specs/capability-design.md §4）。
+    Bytes,   ///< 任意字节序，可含 NUL（ROADMAP 2.3 / §10 第 1 条）。运行期和 `Text`
+                ///< 一样是一个 `ptr`：8 字节长度 + 字节 + 结尾 NUL。和 `Text` 的差别只在
+                ///< **语义**：`Text` 是合法 UTF-8，`Bytes` 什么都不保证。2.4 再给两者的
+                ///< 转换（`text_bytes` / `text_from_bytes`）。
   };
 
   Kind kind = Unit;
@@ -75,9 +83,16 @@ struct Ty {
   Ty &operator=(Ty &&o) noexcept;
 
   bool isUnit() const { return kind == Unit; }
-  // Collection reuses enumName for its name and fields for type arguments.
+  /// 能力类型：只允许出现在形参位置，且不能逃逸（见 `CapabilityEscapes`）。
+  bool isCapability() const { return kind == Capability; }
+  /// Collection reuses enumName for its name and fields for type arguments.
   static Ty collection(std::string name, std::vector<Ty> args);
   static bool isCollectionName(const std::string &name);
+
+  /// 六种能力的名字。`Net` / `Process` 先占住名字（6.2 / 7.6 才实现）。
+  static bool isCapabilityName(const std::string &name);
+  /// 能力类型。名字存在 `enumName` 里（和 Collection 同一处）。
+  static Ty capability(std::string name);
 
   static Ty variant(std::string enumName, std::string variantName);
   /// 带字段的变体实例。字段为空时退化成 `variant`(不带字段的变体就是一个编号),

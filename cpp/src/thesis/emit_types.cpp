@@ -125,6 +125,8 @@ llvm::Type *Emitter::llvmType(const Ty &t) {
       return i1_;
     case Ty::Text:
     case Ty::Path:
+    case Ty::Bytes:
+      // `Bytes` 和 `Text` 一样是堆上的托管指针（8 字节长度 + 字节）。
       return ptr_;
 
     case Ty::Variant:
@@ -142,6 +144,10 @@ llvm::Type *Emitter::llvmType(const Ty &t) {
     case Ty::List:
       return listTy_;
     case Ty::Collection:
+      return ptr_;
+    case Ty::Capability:
+      // 能力就是一个机器字：null = 真的 OS 能力，非 null = 假能力句柄。
+      // 不能像 Unit 一样丢掉 —— 真假是动态的，丢了就无从区分。
       return ptr_;
   }
   return voidTy_;

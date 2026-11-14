@@ -279,6 +279,73 @@ void checkResultExhaustive(Impl &impl, const FnDecl &f, const Ty &ret) {
       .withHint("补一条 otherwise，或者把缺的那一支写成 Ok(...) / Err(...)");
 }
 
+/* ---------- 入口函数的签名 ---------- */
+
+namespace {
+
+/// `args: List<Text>`：命令行参数。元素类型必须是 Text —— `List<Int>` 那种
+/// 入口包装不知道怎么从 `argv` 造出来。
+bool isArgsList(const Ty &t) {
+  return t.kind == Ty::List && t.element && t.element->kind == Ty::Text;
+}
+
+/// 入口的返回类型：`Unit`，或者 `Result<Unit, E>`（`E` 任意，但必须是 enum，
+/// 那一条由 T0402 在 resolve 时就管了）。
+bool isEntryReturn(const Ty &t) {
+  if (t.kind == Ty::Unit) return true;
+  return t.kind == Ty::Result && t.ok && t.ok->kind == Ty::Unit;
+}
+
+}  // namespace
+
+/// 入口函数的签名规则（ROADMAP 2.2，specs/entry-design.md §2）。
+///
+/// 为什么校验在类型检查层，而不是发射层兜底：发射层只能「不崩」，给不出改法；
+/// 而这里已经拿到了**解析过的**形参类型和返回类型，正好能把「形参只能是能力
+/// 或者一个 `args: List<Text>`」说清楚。
+///
+/// 只有入口受约束：`program.entryFunction` 是导入解析阶段钉下的入口身份
+/// （imports.cpp），库里叫 `main` 的普通函数与它不等，自然不受影响。
+void checkEntrySignature(Impl &impl, const FnDecl &f, const Ty &ret) {
+  if (impl.program.entryFunction.empty() || f.name != impl.program.entryFunction) return;
+  // 诊断说用户写下的名字：私有入口在解析后带上了模块前缀（`$m0$main`）。
+  const std::string &shown = f.sourceName.empty() ? f.name : f.sourceName;
+  const auto sig = impl.fnSig.find(f.name);
+  if (sig != impl.fnSig.end() && sig->second.params.size() == f.params.size()) {
+    bool sawArgs = false;
+    for (size_t i = 0; i < f.params.size(); ++i) {
+      const Param &p = f.params[i];
+      const Ty &t = sig->second.params[i];
+      const size_t line = p.line != 0 ? p.line : f.line;
+      if (t.isCapability()) continue;
+      if (isArgsList(t)) {
+        if (!sawArgs) {
+          sawArgs = true;
+          continue;
+        }
+        throw impl.err(DiagCode::MainSignature,
+                       "入口函数 " + shown + " 有两个 List<Text> 形参，命令行参数只能有一个",
+                       line)
+            .withHint("只留一个 List<Text> 形参（习惯叫 args），它是程序的命令行参数，不含程序名");
+      }
+      throw impl.err(DiagCode::MainSignature,
+                     "入口函数 " + shown + " 的形参 " + p.name + " 是 " + t.displayName() +
+                         "，入口只接受能力或者一个 List<Text>",
+                     line)
+          .withHint("改成能力形参（Console / Fs / Env / Clock / Net / Process），或者 args: List<Text>；"
+                    "别的值在函数体里自己算出来，或者由调用方传给普通函数");
+    }
+  }
+  if (!isEntryReturn(ret)) {
+    throw impl.err(DiagCode::MainSignature,
+                   "入口函数 " + shown + " 不能返回 " + ret.displayName() +
+                       "，只能是 Unit 或者 Result<Unit, 错误枚举>",
+                   f.line)
+        .withHint("返回 Unit 表示总是成功；要能失败就写 Result<Unit, 你的错误枚举>，"
+                  "Err(e) 会渲染到 stderr 并让退出码变成 1");
+  }
+}
+
 /* ---------- 函数 ---------- */
 
 void implCheckFn(Impl &impl, FnDecl &f) {
@@ -293,6 +360,18 @@ void implCheckFn(Impl &impl, FnDecl &f) {
   } fnScope(impl, f);
 
   const Ty ret = impl.fnSig.count(f.name) ? impl.fnSig[f.name].ret : Ty(Ty::Unit);
+  // 规则二（逃逸）：能力不能作为返回值 —— 否则调用者持有了一个签名没说从哪来的
+  // 授权，而它已经离开了自己被交给的那个作用域。
+  //
+  // 只查签名就够：函数体的每条分支都要和 `ret` 相容（`resultCompatible` 已经
+  // 强制），所以一个能返回能力的函数体免不了要写 `ret` 是能力的签名。
+  if (f.hasRet && ret.isCapability()) {
+    throw impl.err(DiagCode::CapabilityEscapes,
+                   "函数 " + f.name + " 不能返回能力 " + ret.displayName(), f.line)
+        .withHint("能力只能往下传：在拿到它的函数里用完，不要把能力交出去；"
+                  "若想交出「做了什么」的结果，就返回那个数据");
+  }
+  checkEntrySignature(impl, f, ret);
   // 参数作用域。先铺顶层常量,再让形参和局部覆盖 —— 这就是「内层优先」:
   // 同一个名字,近的那个赢。不靠控制流判断,只看缩进深度。
   Scope scope = impl.globals;

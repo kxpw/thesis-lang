@@ -3,141 +3,251 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>thesis — 例子就是规格</title>
-<meta name="description" content="thesis 是一门把「意图、例子、结果」写进语法的语言。函数的第一行是它要做什么；例子既是文档也是测试；错误是值，不是异常。">
-<meta name="theme-color" content="#ffffff">
+<title>thesis — 先说意图，再给例子</title>
+<meta name="description" content="thesis 是一门把「意图、例子、结果」写进语法的语言。函数的第一行是它要做什么；例子既是文档也是测试；错误是值。">
+<meta name="color-scheme" content="light dark">
+<script>
+  try {
+    var theme = localStorage.getItem("color-scheme");
+    if (theme === "light" || theme === "dark") {
+      document.querySelector('meta[name="color-scheme"]').content = theme;
+    }
+  } catch (error) {}
+</script>
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0c0c0b" media="(prefers-color-scheme: dark)">
+<meta property="og:type" content="website">
+<meta property="og:title" content="thesis — 先说意图，再给例子">
+<meta property="og:description" content="把「意图、例子、结果」写进语法的语言。v0.1，C++17 + LLVM，MIT。">
 <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="assets/favicon-180.png">
-<meta name="color-scheme" content="light">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
 
+<a class="skip-link" href="#main">跳到正文</a>
+
+<svg class="sprite" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="mark-t" viewBox="0 0 100 100">
+    <path d="M2 0H98V24H62V100H38V24H2Z" fill="currentColor"/>
+    <rect x="38" y="76" width="24" height="24" fill="#e5402a"/>
+  </symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="9" y="9" width="11" height="11" rx="1"/>
+    <path d="M15 5.5H6.5A1.5 1.5 0 0 0 5 7v8.5"/>
+  </symbol>
+  <symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4.5 12.5 9.5 17.5 19.5 6.5"/>
+  </symbol>
+  <symbol id="i-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+    <path d="M6.5 6.5 17.5 17.5M17.5 6.5 6.5 17.5"/>
+  </symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round">
+    <path d="M20.2 14.6A8.7 8.7 0 0 1 9.4 3.8a8.7 8.7 0 1 0 10.8 10.8Z"/>
+  </symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+    <circle cx="12" cy="12" r="4"/>
+    <path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.5 1.5M17.2 17.2l1.5 1.5M18.7 5.3l-1.5 1.5M6.8 17.2l-1.5 1.5"/>
+  </symbol>
+</svg>
+
 <header class="site-header">
   <div class="wrap header-inner">
-    <a class="brand" href="#top" aria-label="thesis 首页">
-      <svg class="mark mark-brand" viewBox="0 0 136 132" aria-hidden="true"><rect width="88" height="132" fill="currentColor"/><path d="M88 0 L136 66 L88 132 Z" fill="#E5402A"/></svg>
+    <a class="brand" href="index.html" aria-label="thesis 首页">
+      <svg class="mark" viewBox="0 0 100 100" aria-hidden="true" focusable="false"><use href="#mark-t"/></svg>
       <span>thesis</span>
     </a>
-    <nav class="nav" id="nav">
-      <a href="#code">代码</a>
-      <a href="#rules">原则</a>
+
+    <nav class="nav" id="nav" aria-label="主导航">
+      <a href="#language">语言</a>
       <a href="#install">安装</a>
-      <a href="#" class="nav-gh">GitHub</a>
+      <a href="examples.html">示例</a>
+      <a href="docs.html">文档</a>
+      <a href="https://github.com/kxpw/thesis-lang" rel="noopener" target="_blank">GitHub</a>
     </nav>
-    <button class="nav-toggle" id="navToggle" aria-expanded="false" aria-controls="nav">菜单</button>
+
+    <div class="header-tools">
+      <button class="icon-btn theme-toggle" type="button" data-theme-toggle aria-label="切换到深色主题">
+        <svg class="i-moon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-moon"/></svg>
+        <svg class="i-sun" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-sun"/></svg>
+      </button>
+      <button class="nav-toggle" id="navToggle" type="button" aria-expanded="false" aria-controls="nav">菜单</button>
+    </div>
   </div>
 </header>
 
-<main id="top">
+<main id="main" tabindex="-1">
 
   <section class="hero">
-    <div class="wrap hero-grid">
+    <div class="wrap hero-top">
       <div class="hero-copy">
-        <p class="eyebrow">THESIS · 0.1</p>
-        <h1>先说意图，<br>再给例子，<br>最后才是实现。</h1>
-        <p class="lede">thesis 把「意图、例子、结果」写进语法。函数的第一行是它要做什么；例子既是文档也是测试；错误是值，不是异常。</p>
-        <div class="install" id="install">
-          <code>curl -fsSL https://thesis.sh/install | sh</code>
-          <button class="copy" data-copy="curl -fsSL https://thesis.sh/install | sh" aria-label="复制安装命令">复制</button>
+        <p class="eyebrow">v0.1 · Windows · MIT</p>
+        <h1 class="display">先说意图，<br>再给例子，<br>最后才是实现。</h1>
+        <p class="lede">thesis 把意图、例子和结果写进语法：函数的第一行是它要做什么，例子既是文档也是测试，错误是值而不是异常。</p>
+        <div class="hero-actions">
+          <a class="btn" href="docs.html">读语言指南 <span class="arrow" aria-hidden="true">→</span></a>
+          <a class="btn btn-ghost" href="examples.html">看示例</a>
         </div>
       </div>
-      <div class="hero-mark"><svg class="mark mark-hero" viewBox="0 0 136 132" aria-hidden="true"><rect width="88" height="132" fill="currentColor"/><path d="M88 0 L136 66 L88 132 Z" fill="#E5402A"/></svg><p class="mark-note">一个方块，<br>一个方向。</p></div>
-    </div>
-  </section>
 
-  <section class="section" id="code">
-    <div class="wrap">
-      <p class="eyebrow">01 — 一段代码</p>
-      <h2 class="h2">一个函数，从陈述开始。</h2>
-
-      <div class="tabs" role="tablist" aria-label="代码片段">
-        <button class="tab" role="tab" aria-selected="true" aria-controls="panel-intent" id="tab-intent" data-tab="intent">意图</button>
-        <button class="tab" role="tab" aria-selected="false" aria-controls="panel-example" id="tab-example" data-tab="example" tabindex="-1">例子</button>
-        <button class="tab" role="tab" aria-selected="false" aria-controls="panel-result" id="tab-result" data-tab="result" tabindex="-1">结果</button>
-      </div>
-
-      <div class="panel is-active" id="panel-intent" role="tabpanel" aria-labelledby="tab-intent" data-panel="intent">
-<pre class="code"><code><span class="tok-kw">fn</span> <span class="tok-fn">active_sessions</span>(user: <span class="tok-ty">User</span>, limit: <span class="tok-ty">Int</span> = <span class="tok-num">20</span>)
-    <span class="tok-op">-&gt;</span> <span class="tok-ty">Result</span>&lt;<span class="tok-ty">List</span>&lt;<span class="tok-ty">Session</span>&gt;, <span class="tok-ty">DbError</span>&gt;
-
-  <span class="tok-kw">intent</span> <span class="tok-str">"""</span>
-<span class="tok-str">    返回该用户当前有效的会话，按最近活动时间倒序，</span>
-<span class="tok-str">    最多 limit 条。过期会话视为无效，不返回。</span>
-<span class="tok-str">  """</span></code></pre>
-        <p class="caption"><strong>intent 是必填的。</strong>编译器从这句话开始读，读代码的人也应该是。</p>
-      </div>
-
-      <div class="panel" id="panel-example" role="tabpanel" aria-labelledby="tab-example" data-panel="example" hidden>
-<pre class="code"><code>  <span class="tok-kw">example</span> <span class="tok-fn">active_sessions</span>(alice, <span class="tok-num">2</span>) <span class="tok-op">=&gt;</span> <span class="tok-ok">Ok</span>([s1, s2])
-  <span class="tok-kw">example</span> <span class="tok-fn">active_sessions</span>(bob, <span class="tok-num">2</span>)   <span class="tok-op">=&gt;</span> <span class="tok-ok">Ok</span>([])
-  <span class="tok-kw">example</span> <span class="tok-fn">active_sessions</span>(alice, <span class="tok-num">0</span>) <span class="tok-op">=&gt;</span> <span class="tok-err">Err</span>(<span class="tok-ty">InvalidLimit</span>(<span class="tok-num">0</span>))</code></pre>
-        <p class="caption"><strong>例子不是测试的补充，是规格本身。</strong>签名改了而例子没跟上，编译失败。</p>
-      </div>
-
-      <div class="panel" id="panel-result" role="tabpanel" aria-labelledby="tab-result" data-panel="result" hidden>
-<pre class="code"><code>  <span class="tok-kw">when</span> user.suspended <span class="tok-op">→</span> <span class="tok-err">Err</span>(<span class="tok-ty">UserSuspended</span>(user.id))
-  <span class="tok-kw">when</span> limit &lt; <span class="tok-num">1</span>      <span class="tok-op">→</span> <span class="tok-err">Err</span>(<span class="tok-ty">InvalidLimit</span>(limit))
-  <span class="tok-kw">otherwise</span>           <span class="tok-op">→</span> db.sessions
-                          .where(user: user, ended_at: none)
-                          .sort(by: last_seen, desc)
-                          .take(limit)
-                          .collect()
-                          .map_err(<span class="tok-ty">DbError</span>.from)</code></pre>
-        <p class="caption"><strong>没有 throw，没有 try。</strong>失败从 Result 返回，类型系统不会让它溜走。</p>
+      <div class="hero-mark">
+        <svg class="mark" viewBox="0 0 100 100" aria-hidden="true" focusable="false"><use href="#mark-t"/></svg>
+        <p class="mark-note">一个字母，<br>一个结果。</p>
       </div>
     </div>
   </section>
 
-  <section class="section" id="rules">
+  <section class="section" id="language">
     <div class="wrap">
-      <p class="eyebrow">02 — 原则</p>
-      <h2 class="h2">六条。其余都不管。</h2>
+      <header class="section-head">
+        <h2 class="h2">一个函数，三段式。</h2>
+        <p class="section-note">签名说清契约，<strong>intent</strong> 说清意图，<strong>example</strong> 说清对错。三者都写在编译器读得到的位置，所以不会像注释那样过期。</p>
+      </header>
 
-      <ol class="rules">
-        <li>
-          <span class="num">01</span>
+      <div class="anatomy">
+        <figure class="code-card">
+          <figcaption class="code-head">
+            <span class="code-file">examples/half.ths</span>
+            <span class="copy">
+              <button class="copy-btn" type="button" command="--copy" commandfor="code-half" aria-label="复制 half.ths 的代码">
+                <svg class="i-copy" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-copy"/></svg>
+                <svg class="i-check" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-check"/></svg>
+                <svg class="i-fail" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-x"/></svg>
+              </button>
+              <span class="copy-tip" role="status"></span>
+            </span>
+          </figcaption>
+          <ol class="lines" id="code-half">
+            <li><code><span class="t-kw">enum</span> DivideError</code></li>
+            <li><code>  Odd</code></li>
+            <li><code></code></li>
+            <li><code><span class="t-kw">fn</span> <span class="t-fn">half</span>(n: <span class="t-ty">Int</span>) <span class="t-op">-&gt;</span> <span class="t-ty">Result</span>&lt;<span class="t-ty">Int</span>, <span class="t-ty">DivideError</span>&gt;</code></li>
+            <li><code></code></li>
+            <li class="is-part" data-part="1"><code>  <span class="t-kw">intent</span> <span class="t-str">"把整数除以二；奇数返回错误，不做四舍五入。"</span></code></li>
+            <li class="is-part" data-part="2"><code>  <span class="t-kw">example</span> <span class="t-fn">half</span>(<span class="t-num">4</span>) <span class="t-op">=&gt;</span> <span class="t-ok">Ok</span>(<span class="t-num">2</span>)</code></li>
+            <li class="is-part" data-part="2"><code>  <span class="t-kw">example</span> <span class="t-fn">half</span>(<span class="t-num">3</span>) <span class="t-op">=&gt;</span> <span class="t-err">Err</span>(<span class="t-ty">DivideError</span>.Odd)</code></li>
+            <li class="is-part" data-part="2"><code>  <span class="t-kw">example</span> <span class="t-fn">half</span>(<span class="t-num">10</span>) <span class="t-op">=&gt;</span> <span class="t-ok">Ok</span>(<span class="t-num">5</span>)</code></li>
+            <li><code></code></li>
+            <li class="is-part" data-part="3"><code>  <span class="t-kw">when</span> n <span class="t-op">%</span> <span class="t-num">2</span> <span class="t-op">==</span> <span class="t-num">1</span> <span class="t-op">→</span> <span class="t-err">Err</span>(<span class="t-ty">DivideError</span>.Odd)</code></li>
+            <li class="is-part" data-part="3"><code>  <span class="t-kw">otherwise</span> <span class="t-op">→</span> <span class="t-ok">Ok</span>(n <span class="t-op">/</span> <span class="t-num">2</span>)</code></li>
+          </ol>
+          <div class="run-strip">
+            <span class="dot" aria-hidden="true"></span>
+            <span>thesis test examples/half.ths</span>
+            <span class="run-result">3 个例子通过</span>
+          </div>
+        </figure>
+
+        <ol class="notes">
+          <li data-part="1">
+            <span class="note-num" aria-hidden="true">1</span>
+            <div>
+              <h3><code>intent</code>：先说做什么</h3>
+              <p>必填、非空，是函数体的第一条。注释会过期，它不会。</p>
+            </div>
+          </li>
+          <li data-part="2">
+            <span class="note-num" aria-hidden="true">2</span>
+            <div>
+              <h3><code>example</code>：例子就是规格</h3>
+              <p>调用与期望并排写，参与编译与测试。签名改了而例子没跟上，编译失败。</p>
+            </div>
+          </li>
+          <li data-part="3">
+            <span class="note-num" aria-hidden="true">3</span>
+            <div>
+              <h3><code>when →</code>：一张表</h3>
+              <p>分支按顺序匹配，末尾必须有 <code>otherwise</code>。没有 if/else 链，也没有三元嵌套。</p>
+            </div>
+          </li>
+        </ol>
+      </div>
+
+      <p class="section-more"><a class="link" href="docs.html">完整语法与规则 <span class="arrow" aria-hidden="true">→</span></a></p>
+    </div>
+  </section>
+
+  <section class="section" id="principles">
+    <div class="wrap">
+      <header class="section-head">
+        <h2 class="h2">六条原则。</h2>
+        <p class="section-note">每一条都落在语法和编译器里，而不只是写在文档里。</p>
+      </header>
+
+      <ol class="principles">
+        <li class="principle">
+          <span class="principle-num">01</span>
           <h3>意图优先</h3>
-          <p>每个函数先说清它要做什么，再用代码实现。intent 是语法，不是注释。</p>
+          <p>函数的第一行是它要做什么。</p>
         </li>
-        <li>
-          <span class="num">02</span>
+        <li class="principle">
+          <span class="principle-num">02</span>
           <h3>示例即规格</h3>
-          <p>例子既是文档也是可执行的测试。写完签名就得写例子，写不出例子说明没想清楚。</p>
+          <p>例子既是文档，也是可执行的测试。</p>
         </li>
-        <li>
-          <span class="num">03</span>
+        <li class="principle">
+          <span class="principle-num">03</span>
           <h3>类型明确，但不啰嗦</h3>
-          <p>签名保留完整类型；函数体内不再重复标注，编译器自己知道。</p>
+          <p>签名全写，函数体内不再重复标注。</p>
         </li>
-        <li>
-          <span class="num">04</span>
+        <li class="principle">
+          <span class="principle-num">04</span>
           <h3>错误是值</h3>
-          <p>用 <code class="inline">Result</code> 显式表达成功与失败。没有异常，没有隐式约定。</p>
+          <p>用 <code class="code-inline">Result</code> 表达失败，没有异常。</p>
         </li>
-        <li>
-          <span class="num">05</span>
-          <h3>when →</h3>
-          <p>条件与结果写成一张表。比 if-else 链短，又比纯表达式好读，适合扫读。</p>
+        <li class="principle">
+          <span class="principle-num">05</span>
+          <h3>控制流是一张表</h3>
+          <p><code class="code-inline">when</code> 按顺序匹配，末尾兜底。</p>
         </li>
-        <li>
-          <span class="num">06</span>
+        <li class="principle">
+          <span class="principle-num">06</span>
           <h3>人类阅读优先</h3>
-          <p>语法服务于「人能快速看懂」，不追求最短字符数，也不追求纯形式化。</p>
+          <p>缩进即块，无分号，无三元嵌套。</p>
         </li>
       </ol>
     </div>
   </section>
 
-  <section class="section cta" id="start">
-    <div class="wrap cta-inner">
-      <svg class="mark mark-cta" viewBox="0 0 136 132" aria-hidden="true"><rect width="88" height="132" fill="currentColor"/><path d="M88 0 L136 66 L88 132 Z" fill="#E5402A"/></svg>
-      <h2 class="h2">装上，写第一个函数。</h2>
-      <div class="install install-dark">
-        <code>curl -fsSL https://thesis.sh/install | sh</code>
-        <button class="copy" data-copy="curl -fsSL https://thesis.sh/install | sh" aria-label="复制安装命令">复制</button>
+  <section class="section" id="install">
+    <div class="wrap">
+      <header class="section-head">
+        <h2 class="h2">从源码装。</h2>
+        <p class="section-note">Windows 10/11、MSVC Build Tools，以及 LLVM ≥ 21 的预编译包。四行命令，最后一行会跑完全部示例。</p>
+      </header>
+
+      <div class="install-grid">
+        <figure class="code-card">
+          <figcaption class="code-head">
+            <span class="code-file">PowerShell</span>
+            <span class="copy">
+              <button class="copy-btn" type="button" command="--copy" commandfor="install-commands" aria-label="复制安装命令">
+                <svg class="i-copy" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-copy"/></svg>
+                <svg class="i-check" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-check"/></svg>
+                <svg class="i-fail" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-x"/></svg>
+              </button>
+              <span class="copy-tip" role="status"></span>
+            </span>
+          </figcaption>
+<pre class="code"><code id="install-commands">$env:LLVM_ROOT = "F:\llvm\clang+llvm-23.1.5-x86_64-pc-windows-msvc"
+cd cpp
+.\build.cmd
+.\build\bin\thesis.exe test ..\examples</code></pre>
+        </figure>
+
+        <div class="install-side">
+          <p>全部通过时，最后一行是「279 个例子通过」。没有包管理器，也没有远程 registry。</p>
+          <ul>
+            <li>只支持 Windows</li>
+            <li>需要 MSVC Build Tools 与 CMake、Ninja</li>
+            <li>编辑器高亮见 <code class="code-inline">editor/vscode</code></li>
+          </ul>
+          <p class="links">
+            <a class="link" href="https://github.com/kxpw/thesis-lang/blob/main/cpp/README.md" rel="noopener" target="_blank">完整安装说明 <span class="arrow" aria-hidden="true">→</span></a>
+            <a class="link" href="examples.html">看示例 <span class="arrow" aria-hidden="true">→</span></a>
+          </p>
+        </div>
       </div>
-      <p class="cta-links"><a href="#">读文档</a><span>·</span><a href="#">看例子</a><span>·</span><a href="#">GitHub</a></p>
     </div>
   </section>
 
@@ -145,17 +255,21 @@
 
 <footer class="site-footer">
   <div class="wrap footer-inner">
-    <div class="footer-brand">
-      <svg class="mark mark-footer" viewBox="0 0 136 132" aria-hidden="true"><rect width="88" height="132" fill="currentColor"/><path d="M88 0 L136 66 L88 132 Z" fill="#E5402A"/></svg>
+    <a class="brand footer-brand" href="index.html">
+      <svg class="mark" viewBox="0 0 100 100" aria-hidden="true" focusable="false"><use href="#mark-t"/></svg>
       <span>thesis</span>
-    </div>
-    <p class="footer-line">a language where the example is the spec</p>
-    <p class="footer-copy">© 2026</p>
+    </a>
+    <p class="footer-line">一门把「意图、例子、结果」写进语法的语言。</p>
+    <nav class="footer-links" aria-label="页脚">
+      <a href="docs.html">文档</a>
+      <a href="examples.html">示例</a>
+      <a href="https://github.com/kxpw/thesis-lang" rel="noopener" target="_blank">GitHub</a>
+      <a href="https://github.com/kxpw/thesis-lang/blob/main/LICENSE" rel="noopener" target="_blank">MIT</a>
+    </nav>
+    <p class="footer-copy">© 2026 thesis-lang · 无构建 · 无依赖</p>
   </div>
 </footer>
 
 <script src="script.js" defer></script>
 </body>
 </html>
-
-

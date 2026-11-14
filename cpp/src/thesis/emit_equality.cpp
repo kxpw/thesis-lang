@@ -34,9 +34,12 @@ bool Emitter::valueComparable(const Ty &type) {
   std::set<std::string> visiting;
   std::function<bool(const Ty &)> check = [&](const Ty &t) {
     switch (t.kind) {
-      case Ty::Unit: case Ty::Int: case Ty::Float: case Ty::Bool: case Ty::Text: case Ty::Path:
+      case Ty::Unit: case Ty::Int: case Ty::Float: case Ty::Bool: case Ty::Text: case Ty::Bytes: case Ty::Path:
         return true;
       case Ty::Closure:
+        return false;
+      // 能力没有相等性：它们不是数据，没法从源码里造一个能力去比较。
+      case Ty::Capability:
         return false;
       case Ty::Option: case Ty::List:
         return t.element && !t.elementUnknown && check(*t.element);
@@ -96,6 +99,15 @@ llvm::Function *Emitter::equalityFor(const Ty &type) {
       break;
     case Ty::Text: case Ty::Path: {
       auto *runtime = runtimeFn("thesis_text_equal",
+          llvm::FunctionType::get(i64_, {ptr_, ptr_}, false));
+      auto *same = out.CreateCall(runtime, {left, right});
+      out.CreateCondBr(out.CreateICmpNE(same, llvm::ConstantInt::get(i64_, 0)), yes, no);
+      break;
+    }
+    case Ty::Bytes: {
+      // `Bytes` 是逐字节比,它自己的原语(不能借用 `thesis_text_equal`:
+      // 虽然表示一样,但那是两个不同的类型,混用会让以后改一个表示变成两处风险)。
+      auto *runtime = runtimeFn("thesis_bytes_equal",
           llvm::FunctionType::get(i64_, {ptr_, ptr_}, false));
       auto *same = out.CreateCall(runtime, {left, right});
       out.CreateCondBr(out.CreateICmpNE(same, llvm::ConstantInt::get(i64_, 0)), yes, no);

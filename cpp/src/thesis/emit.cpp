@@ -190,6 +190,9 @@ void Emitter::emitGlobalConsts() {
       }
       case Ty::Result: case Ty::Closure: case Ty::Collection:
         return std::nullopt;
+      // 能力不是常量：它只能从形参来，常量折叠这里没有它的事。
+      case Ty::Capability:
+        return std::nullopt;
     }
     return std::nullopt;
   };

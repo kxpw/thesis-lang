@@ -100,7 +100,10 @@ namespace thesis {
   X(MissingReturnType, "T0204", "函数必须写返回类型", "每个 `fn` 的签名都要写出返回类型，什么都不返回就写 `-> Unit`。漏写时读者分不清「这个函数没有结果」和「作者只是忘了写」，而后者会让一个本该有值的函数被当成 Unit，错误要到调用点才冒出来。\n  改法：在参数表后面补 `-> 类型`；没有返回值就写 `-> Unit`。") \
   X(ForeignKeyword, "T0205", "别的语言的习惯写法", "这个词来自别的语言，thesis 里没有对应的语法。诊断直接写出这门语言里的替代写法，而不是笼统地说「看不懂的 token」。\n  改法：按提示里那一句改写。") \
   X(ReservedWord, "T0206", "这个词保留给将来的语法", "`spawn`、`extern`、`derive`、`select`、`type`、`where` 是留给后面阶段的关键字（见 ROADMAP §10），现在还没有对应语法。先把这些名字占住，是为了将来加语法时不会和用户已经写下的名字冲突。\n  改法：换一个名字；等这些语法落地后再用。") \
-  X(NoneSpelling, "T0460", "None 只有一种写法", "`Option` 的空值只写 `None` 这一种。`none`、`None()`、`Option.None` 都是同一件事的第二种写法，读的人会以为它们之间有区别。`match` 的模式里仍然写全名 `Option.None`，那是枚举变体的位置，不是表达式。\n  改法：表达式里的空值统一写成 `None`。")
+  X(NoneSpelling, "T0460", "None 只有一种写法", "`Option` 的空值只写 `None` 这一种。`none`、`None()`、`Option.None` 都是同一件事的第二种写法，读的人会以为它们之间有区别。`match` 的模式里仍然写全名 `Option.None`，那是枚举变体的位置，不是表达式。\n  改法：表达式里的空值统一写成 `None`。") \
+  X(CapabilityEscapes, "T0461", "能力不能逃逸出形参", "能力是有作用范围的授权：`Fs`、`Console`、`Env`、`Clock` 这些值只能从函数的形参来，也只能再往下传给别的函数。把它捕获进闭包、存进 `List` / `Map` / `Set`、放进枚举字段，或者作为返回值送出去，都会让授权活到签名不再能说明的范围之外——读签名的人看不出这个函数碰得到什么。\n  改法：在用到能力的那个函数里当场用完；需要把「做什么」交给调用方时，传一个纯的 `Fn`（闭包捕获不了能力，所以它一定纯），而不是把能力本身递出去。") \
+  X(ImpureCall, "T0462", "纯函数里调用了外部世界的内建", "没有能力参数的函数是纯的，这是编译器保证的：它的例子一定可重放。`println`、`read_line`、`fs_read`、`fs_write`、`fs_list`、`env_get` 这些内建要碰外部世界，所以只能在形参表里带了对应能力的函数里调用——`println` 要 `Console`，文件操作要 `Fs`，`env_get` 要 `Env`。\n  改法：给这个函数加一个能力形参并往下传（例如 `fn f(out: Console)`），或者把这一步移到已经有能力的 `main` 里。") \
+  X(MainSignature, "T0463", "入口函数的签名不合规", "入口函数的签名就是整个程序对外的接口：它能碰什么、失败长什么样、退出码给谁看。所以形参只有两类——能力（`Console`、`Fs`、`Env`、`Clock`、`Net`、`Process`），或者一个 `args: List<Text>`（命令行参数，不含程序名）；返回类型只有两种——`Unit`，或者 `Result<Unit, 错误枚举>`。这不是风格约定：入口包装按**类型**逐个形参递值，能力拿 `null`（2.1 定的「`null` 就是真的 OS 能力」），`List<Text>` 拿真的命令行参数，别的类型它没有东西可递；返回类型决定退出码，`Unit` / `Ok` 是 0，`Err(e)` 把 `e` 渲染到 stderr 并返回 1。只有入口函数受这条约束，库里叫 `main` 的普通函数不受影响。\n  改法：写成 `fn main(out: Console, fs: Fs, args: List<Text>) -> Result<Unit, AppError>`：能力形参按需取，`args` 至多一个；别的值让调用方传不进来，改成在函数体里自己算出来。")
 
 enum class DiagCode : int {
   None = 0,

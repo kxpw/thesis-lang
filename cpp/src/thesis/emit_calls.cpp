@@ -1,5 +1,6 @@
 // Constructors, function calls and builtins.
 #include "thesis/emit_internal.h"
+#include "thesis/types_internal.h"
 #include "thesis/generics.h"
 
 #include <algorithm>
@@ -129,32 +130,176 @@ llvm::Value *Emitter::emitCallRaw(const Expr &e) {
       return builder_.CreateCall(mod_.getFunction("thesis_text_slice"), {a, b, c}, "text.slice");
     }
     if (!fns_.count(name) && name == "println") {
-      for (size_t i = 0; i < e.argCount(); ++i) {
-        llvm::Value *v = emitArgument(e.argAt(i)).ir;
-        const Ty t = e.argAt(i).ty;
+      // `println(out, …)`：第一个实参是 `Console` 能力。它只是**授权**，不是要打印的值。
+      //
+      // 真假之分就在这里：null = 真的 stdout（走原来的 printf 路径，一个字节不改，
+      // golden 钉住的输出因此不变）；非 null = 假 console，**什么也不打印** ——
+      // 这就是 ROADMAP 标准①「println 污染例子」的修法：例子里的输出不进入比较。
+      size_t first = 0;
+      llvm::Value *console = nullptr;
+      llvm::BasicBlock *done = nullptr;
+      if (e.argCount() > 0 && e.argAt(0).ty.isCapability()) {
+        console = emitArgument(e.argAt(0)).ir;
+        first = 1;
+      }
+      // 实参一律先求值：它们可能有副作用（嵌套的 I/O 调用），跳过求值会改变语义。
+      std::vector<llvm::Value *> values;
+      for (size_t i = first; i < e.argCount(); ++i) values.push_back(emitArgument(e.argAt(i)).ir);
+
+      if (console != nullptr) {
+        auto *fn = builder_.GetInsertBlock()->getParent();
+        auto *real = llvm::BasicBlock::Create(ctx_, "console.real", fn);
+        done = llvm::BasicBlock::Create(ctx_, "console.done", fn);
+        auto *isReal = builder_.CreateIsNull(console, "console.real?");
+        builder_.CreateCondBr(isReal, real, done);
+        builder_.SetInsertPoint(real);
+      }
+      for (size_t i = 0; i < values.size(); ++i) {
+        llvm::Value *v = values[i];
+        const Ty t = e.argAt(i + first).ty;
+        const bool last = i + 1 == values.size();
         llvm::Function *printfFn = mod_.getFunction("printf");
         if (t.kind == Ty::Option) {
       emitOptionValue(v, t);
-      builder_.CreateCall(printfFn, {rawStringConstant(i + 1 == e.argCount() ? "\n" : " ")});
+      builder_.CreateCall(printfFn, {rawStringConstant(last ? "\n" : " ")});
     } else if (t.kind == Ty::Text || t.kind == Ty::Path) {
-          llvm::Value *fmt =
-              rawStringConstant(i + 1 == e.argCount() ? "%s\n" : "%s");
+          llvm::Value *fmt = rawStringConstant(last ? "%s\n" : "%s");
           builder_.CreateCall(printfFn, {fmt, textData(v)});
         } else if (t.kind == Ty::Float) {
-          auto *format = rawStringConstant(i + 1 == e.argCount() ? "%.17g\n" : "%.17g ");
+          auto *format = rawStringConstant(last ? "%.17g\n" : "%.17g ");
           builder_.CreateCall(printfFn, {format, v});
         } else if (t.kind == Ty::Bool) {
-          llvm::Value *fmt = rawStringConstant(i + 1 == e.argCount() ? "%s\n" : "%s ");
+          llvm::Value *fmt = rawStringConstant(last ? "%s\n" : "%s ");
           llvm::Value *pick = builder_.CreateSelect(
               v, rawStringConstant("true"), rawStringConstant("false"), "bool.text");
           builder_.CreateCall(printfFn, {fmt, pick});
         } else {
           // Int 用 `%lld`:Int 是 i64,而 MSVC CRT 的 long 只有 32 位。
-          llvm::Value *fmt = rawStringConstant(i + 1 == e.argCount() ? "%lld\n" : "%lld ");
+          llvm::Value *fmt = rawStringConstant(last ? "%lld\n" : "%lld ");
           builder_.CreateCall(printfFn, {fmt, v});
         }
       }
+      if (console != nullptr) {
+        builder_.CreateBr(done);
+        builder_.SetInsertPoint(done);
+      }
       return nullptr;
+    }
+    if (!fns_.count(name) && name == "fake_fs") {
+      return builder_.CreateCall(
+          runtimeFn("thesis_fake_fs_new", llvm::FunctionType::get(ptr_, {}, false)), {}, "fake.fs");
+    }
+    if (!fns_.count(name) && name == "fake_fs_file") {
+      // `fake_fs_file(fs, path, content)`：内容被拷进宿主表，三个实参的所有权
+      // 仍归调用方（临时值由作用域清理兜底）。
+      llvm::Value *fs = emitArgument(e.argAt(0)).ir;
+      llvm::Value *path = emitArgument(e.argAt(1)).ir;
+      llvm::Value *content = emitArgument(e.argAt(2)).ir;
+      return builder_.CreateCall(
+          runtimeFn("thesis_fake_fs_put",
+                    llvm::FunctionType::get(ptr_, {ptr_, ptr_, ptr_}, false)),
+          {fs, path, content}, "fake.fs.file");
+    }
+    if (!fns_.count(name) && name == "text_lines") {
+      // 纯函数：按行拆成 `List<Text>`。堆类型参数是发射器为 `List<Text>` 生成的，
+      // 运行期靠它把每个元素的引用计数接上。
+      llvm::Value *text = emitArgument(e.argAt(0)).ir;
+      const Ty element(Ty::Text);
+      return builder_.CreateCall(
+          runtimeFn("thesis_text_lines", llvm::FunctionType::get(ptr_, {ptr_, i32_}, false)),
+          {text, llvm::ConstantInt::get(i32_, listHeapType(element))}, "text.lines");
+    }
+    if (!fns_.count(name) &&
+        (name == "fs_read" || name == "fs_read_bytes" || name == "fs_write" ||
+         name == "fs_append" || name == "fs_list")) {
+      return emitFsResult(e, name);
+    }
+    if (!fns_.count(name) && name == "fs_exists") {
+      // `fs_exists(fs, path) -> Bool`：唯一一个不返回 `Result` 的文件函数。
+      // 运行期直接给 i64（1 = 存在），这里截成 i1。
+      llvm::Value *fs = emitArgument(e.argAt(0)).ir;
+      llvm::Value *path = emitArgument(e.argAt(1)).ir;
+      auto *exists = builder_.CreateCall(
+          runtimeFn("thesis_fs_exists_raw", llvm::FunctionType::get(i64_, {ptr_, ptr_}, false)),
+          {fs, path}, "fs.exists");
+      return builder_.CreateICmpNE(exists, llvm::ConstantInt::get(i64_, 0), "fs.exists?");
+    }
+    if (!fns_.count(name) && name == "read_line") {
+      // `read_line(in: Console) -> Option<Text>`。`Option` 是 `{ i8 标签, ptr }`，
+      // 标签 0 = None、1 = Some（和 `emit_types.cpp` 里 `llvmType` 的一致）。
+      // 运行期返回「持有一份引用」的 Text 或 null，所以不用再 retain。
+      llvm::Value *console = emitArgument(e.argAt(0)).ir;
+      llvm::Value *line = builder_.CreateCall(
+          runtimeFn("thesis_read_line_raw", llvm::FunctionType::get(ptr_, {ptr_}, false)),
+          {console}, "line");
+      const Ty &resultTy = e.ty;
+      llvm::StructType *st = llvm::cast<llvm::StructType>(llvmType(resultTy));
+      llvm::Function *fn = builder_.GetInsertBlock()->getParent();
+      auto *someBlock = llvm::BasicBlock::Create(ctx_, "line.some", fn);
+      auto *noneBlock = llvm::BasicBlock::Create(ctx_, "line.none", fn);
+      auto *done = llvm::BasicBlock::Create(ctx_, "line.done", fn);
+      builder_.CreateCondBr(builder_.CreateIsNull(line, "line.eof?"), noneBlock, someBlock);
+      builder_.SetInsertPoint(someBlock);
+      llvm::Value *some = llvm::Constant::getNullValue(st);
+      some = builder_.CreateInsertValue(some, llvm::ConstantInt::get(i8_, 1), 0, "some.tag");
+      some = builder_.CreateInsertValue(some, line, 1, "some.text");
+      builder_.CreateBr(done);
+      llvm::BasicBlock *someEnd = builder_.GetInsertBlock();
+      builder_.SetInsertPoint(noneBlock);
+      // `None` 的负载用 null 而不是未初始化值：这个槽是 `ptr`，留下垃圾值会让
+      // 一个写得不严谨的 `match` 拿到野指针。
+      llvm::Value *none = llvm::Constant::getNullValue(st);
+      none = builder_.CreateInsertValue(none, llvm::ConstantInt::get(i8_, 0), 0, "none.tag");
+      builder_.CreateBr(done);
+      llvm::BasicBlock *noneEnd = builder_.GetInsertBlock();
+      builder_.SetInsertPoint(done);
+      auto *phi = builder_.CreatePHI(st, 2, "line.option");
+      phi->addIncoming(some, someEnd);
+      phi->addIncoming(none, noneEnd);
+      return ownedResult(phi, resultTy);
+    }
+    if (!fns_.count(name) && name == "eprintln") {
+      // `eprintln(out, text)`：和 `println` 一样的双形态，只是目标流是 stderr。
+      // 真 console（null）→ `fprintf(stderr, …)`；假 console → 静默（标准⑤）。
+      llvm::Value *console = e.argAt(0).ty.isCapability() ? emitArgument(e.argAt(0)).ir : nullptr;
+      llvm::Value *text = emitArgument(e.argAt(1)).ir;
+      llvm::Function *fn = builder_.GetInsertBlock()->getParent();
+      if (console == nullptr) {
+        emitFprintfStderr("%s\n", text);
+        return nullptr;
+      }
+      auto *real = llvm::BasicBlock::Create(ctx_, "eprint.real", fn);
+      auto *done = llvm::BasicBlock::Create(ctx_, "eprint.done", fn);
+      builder_.CreateCondBr(builder_.CreateIsNull(console, "eprint.real?"), real, done);
+      builder_.SetInsertPoint(real);
+      emitFprintfStderr("%s\n", text);
+      builder_.CreateBr(done);
+      builder_.SetInsertPoint(done);
+      return nullptr;
+    }
+    if (!fns_.count(name) && name == "fake_console") {
+      return builder_.CreateCall(
+          runtimeFn("thesis_fake_console_new", llvm::FunctionType::get(ptr_, {}, false)), {},
+          "fake.console");
+    }
+    if (!fns_.count(name) && name == "fake_console_input") {
+      llvm::Value *console = emitArgument(e.argAt(0)).ir;
+      llvm::Value *line = emitArgument(e.argAt(1)).ir;
+      return builder_.CreateCall(
+          runtimeFn("thesis_fake_console_input",
+                    llvm::FunctionType::get(ptr_, {ptr_, ptr_}, false)),
+          {console, line}, "fake.console.input");
+    }
+    if (!fns_.count(name) && isFakeCapabilityBuiltin(name)) {
+      // 假能力 = 一个**非 null** 的哨兵指针。真的能力是 null，所以非 null 就是假。
+      //
+      // 为什么不用真分配：规则二已经保证能力不能逃逸，所以这个指针
+      // 永远不需要释放、也永远不会被比较——它只需要「不是 null」这一个性质。
+      //
+      // 这同时就是 specs/capability-design.md §4 那句「真假编码在指针本身」的落点。
+      for (size_t i = 0; i < e.argCount(); ++i) emitArgument(e.argAt(i));
+      return llvm::ConstantExpr::getIntToPtr(
+          llvm::ConstantInt::get(i64_, 1), llvm::cast<llvm::PointerType>(ptr_));
     }
     if (!fns_.count(name) &&
         (name == "len" || name == "list_get" || name == "list_append" || name == "list_set" ||
@@ -303,6 +448,134 @@ llvm::Value *Emitter::emitBuiltin(const Expr &e, const std::string &name) {
     return updated;
   }
   return emitBoxedBuiltin(e, name);
+}
+
+/// `fs_*` 的 `Result<…, IoError>` 发射。
+///
+/// 五个函数（`fs_read` / `fs_read_bytes` / `fs_write` / `fs_append` / `fs_list`）
+/// 的**失败支完全相同**，成功支只差负载。写五份 PHI 拼装就等于给自己五次
+/// 让它们漂移的机会 —— 所以在这里一处归拢，用参数表区分。
+///
+/// 约定（`capability.h`）：运行期返回「持有一份引用的值或 null」+ 一个原因码；
+/// `Result` 与 `IoError` 的**布局归发射器**，运行期不碰编译器内部表示。
+llvm::Value *Emitter::emitFsResult(const Expr &e, const std::string &name) {
+  llvm::Value *fs = emitArgument(e.argAt(0)).ir;
+  const bool writes = name == "fs_write" || name == "fs_append";
+  const bool lists = name == "fs_list";
+  // 路径总是第二个实参；写类的第三个实参是内容。
+  EmitValue pathValue = emitArgument(e.argAt(1));
+  // 我们负责这一份引用：错支装进 IoError，对支释放。
+  llvm::Value *path = take(pathValue);
+  llvm::Value *content = nullptr;
+  // 内容的所有权：写失败时随错误走路（它不是负载）；成功时由运行期拷走，
+  // 所以两条路径都不留到函数外。—— 但失败支里我们要释放它，见下。
+  bool contentTaken = false;
+  if (writes) {
+    content = take(emitArgument(e.argAt(2)));
+    contentTaken = needsRc(Ty(Ty::Text));
+  }
+  llvm::Function *fn = builder_.GetInsertBlock()->getParent();
+  auto *errSlot = createEntryAlloca(i64_, "fs.err");
+  // -1 = 成功（和 `errorCodeOf` 的约定一致）。用它而不是 0 起手，是因为
+  // 0 是合法的「NotFound」，用 0 起手会让“运行期没写”和“NotFound”分不开。
+  builder_.CreateStore(llvm::ConstantInt::get(i64_, -1), errSlot);
+
+  llvm::Value *payload = nullptr;
+  if (writes) {
+    // `fs_write` / `fs_append` 运行期只回一个原因码，没有负载。
+    llvm::Value *code = builder_.CreateCall(
+        runtimeFn(writes && name == "fs_append" ? "thesis_fs_append_raw" : "thesis_fs_write_raw",
+                  llvm::FunctionType::get(i64_, {ptr_, ptr_, ptr_}, false)),
+        {fs, path, content}, "fs.code");
+    builder_.CreateStore(code, errSlot);
+  } else if (lists) {
+    const Ty element(Ty::Text);
+    payload = builder_.CreateCall(
+        runtimeFn("thesis_fs_list_raw",
+                  llvm::FunctionType::get(ptr_, {ptr_, ptr_, ptr_, i32_}, false)),
+        {fs, path, errSlot, llvm::ConstantInt::get(i32_, listHeapType(element))}, "fs.list");
+  } else {
+    // 读类：`fs_read` 给 Text，`fs_read_bytes` 给 Bytes。
+    payload = builder_.CreateCall(
+        runtimeFn(name == "fs_read_bytes" ? "thesis_fs_read_bytes_raw" : "thesis_fs_read_raw",
+                  llvm::FunctionType::get(ptr_, {ptr_, ptr_, ptr_}, false)),
+        {fs, path, errSlot}, name == "fs_read_bytes" ? "fs.bytes" : "fs.text");
+  }
+
+  const Ty &resultTy = e.ty;
+  llvm::StructType *st = resultStruct(resultTy);
+  const EnumLayout &layout = layoutOf("IoError");
+  const unsigned pathLane = layout.indices.at("NotFound").front();
+
+  auto *okBlock = llvm::BasicBlock::Create(ctx_, "fs.ok", fn);
+  auto *errBlock = llvm::BasicBlock::Create(ctx_, "fs.err", fn);
+  auto *done = llvm::BasicBlock::Create(ctx_, "fs.done", fn);
+  // 写类没有负载：成败全看原因码是不是 -1。读类看负载是不是 null。
+  if (writes) {
+    llvm::Value *code = builder_.CreateLoad(i64_, errSlot, "fs.code.read");
+    builder_.CreateCondBr(builder_.CreateICmpEQ(code, llvm::ConstantInt::get(i64_, -1)),
+                          okBlock, errBlock);
+  } else {
+    builder_.CreateCondBr(builder_.CreateIsNull(payload, "fs.missing?"), errBlock, okBlock);
+  }
+
+  // 对支：`Ok(负载)`。读类的负载已经是一份带引用的值，直接装进去，不再 retain。
+  builder_.SetInsertPoint(okBlock);
+  llvm::Value *ok = llvm::Constant::getNullValue(st);
+  ok = builder_.CreateInsertValue(ok, llvm::ConstantInt::get(i8_, 1), 0, "ok.tag");
+  if (!writes) ok = builder_.CreateInsertValue(ok, payload, 1, "ok.value");
+  // 对支用不上路径，释放我们那一份引用。写类还要释放内容。
+  dropValue(path, Ty(Ty::Text));
+  if (contentTaken) dropValue(content, Ty(Ty::Text));
+  builder_.CreateBr(done);
+  llvm::BasicBlock *okEnd = builder_.GetInsertBlock();
+
+  // 错支：`Err(IoError.变体(path))`。原因码 → 变体名，**永不假设枚举编号**
+  // （编号来自推断层，见 `emit_types.cpp` 的 `collectEnums`）。
+  builder_.SetInsertPoint(errBlock);
+  llvm::Value *code = builder_.CreateLoad(i64_, errSlot, "fs.err.code");
+  llvm::Value *tag = llvm::ConstantInt::get(i64_, layout.tags.at("Other"));
+  tag = builder_.CreateSelect(builder_.CreateICmpEQ(code, llvm::ConstantInt::get(i64_, 1)),
+                              llvm::ConstantInt::get(i64_, layout.tags.at("Denied")), tag,
+                              "err.denied");
+  tag = builder_.CreateSelect(builder_.CreateICmpEQ(code, llvm::ConstantInt::get(i64_, 0)),
+                              llvm::ConstantInt::get(i64_, layout.tags.at("NotFound")), tag,
+                              "err.tag");
+  llvm::Value *slot = llvm::Constant::getNullValue(slotType("IoError"));
+  slot = builder_.CreateInsertValue(slot, tag, 0, "err.slot.tag");
+  slot = builder_.CreateInsertValue(slot, path, pathLane, "err.slot.path");
+  llvm::Value *io = llvm::Constant::getNullValue(layout.type);
+  io = builder_.CreateInsertValue(io, tag, 0, "err.io.tag");
+  io = builder_.CreateInsertValue(io, slot, 1, "err.io.slot");
+  llvm::Value *err = llvm::Constant::getNullValue(st);
+  err = builder_.CreateInsertValue(err, llvm::ConstantInt::get(i8_, 0), 0, "err.tag");
+  err = builder_.CreateInsertValue(err, io, 2, "err.value");
+  // 写类的 `path` 和 `content` 都进了错误值/已用完，没有额外释放要做：
+  // `path` 的所有权已经转进 `IoError` 的字段，`content` 是被借用的拷贝。
+  if (contentTaken) dropValue(content, Ty(Ty::Text));
+  builder_.CreateBr(done);
+  llvm::BasicBlock *errEnd = builder_.GetInsertBlock();
+
+  builder_.SetInsertPoint(done);
+  auto *phi = builder_.CreatePHI(st, 2, "fs.result");
+  phi->addIncoming(ok, okEnd);
+  phi->addIncoming(err, errEnd);
+  return ownedResult(phi, resultTy);
+}
+
+/// `fprintf(stderr, format, argument)`。
+///
+/// 为什么不直接在 IR 里引用 `@stderr`：那是个跨平台名字不一样的全局符号，
+/// 而运行期本来就有一份 `stderr`，用一个小原语拿过来最省事。
+void Emitter::emitFprintfStderr(const std::string &format, llvm::Value *argument) {
+  auto *stream = builder_.CreateCall(
+      runtimeFn("thesis_stderr_stream", llvm::FunctionType::get(ptr_, {}, false)), {},
+      "stderr");
+  auto *fprintfFn = runtimeFn(
+      "fprintf", llvm::FunctionType::get(i32_, {ptr_, ptr_}, true));
+  // `Text` 的值是一个托管指针，指针**背后**才是字节（8 字节长度前缀之后）。
+  // 所以 `%s` 要的是 `textData()` 解出来的那个地址，不是 `Text` 本身。
+  builder_.CreateCall(fprintfFn, {stream, rawStringConstant(format), textData(argument)});
 }
 
 }  // namespace thesis::emit_detail

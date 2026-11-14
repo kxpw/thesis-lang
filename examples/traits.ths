@@ -19,7 +19,11 @@ fn measured<T: Measure>(value: T) -> Int
   intent "Call the implementation selected for T."
   otherwise → Measure.measure(value)
 
-fn main() -> Int
+fn combined() -> Int
   intent "Exercise static dispatch for integers and a user enum."
-  example main() => 42
+  example combined() => 42
   otherwise → measured(20) + measured(Reading.Value(22))
+
+fn main(out: Console) -> Unit
+  intent "Display the static dispatch result."
+  otherwise → println(out, combined())
