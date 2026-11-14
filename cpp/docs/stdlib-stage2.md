@@ -79,3 +79,25 @@ Run the executable example with `thesis test ../examples/stdlib.ths` and the ful
 
 判据只有一个：**引用计数是不是 1**。有人共享时绝不就地改 —— 那等于改了别人的值。
 
+
+## 列表与映射的读侧算法（2.5 已落地）
+
+可运行样例见 [examples/list_ops.ths](../../examples/list_ops.ths)（55 条 example），
+运行期在 `runtime/list_ops.cpp`、头文件 `runtime/list_ops.h`。
+
+| 函数 | 签名 | 边界 |
+|---|---|---|
+| `list_slice` | `(xs: List<T>, from: Int, to: Int) -> List<T>` | 区间 `[from, to)`；越界**夹紧**（负数当 0、超过长度当尾部、`from > to` 给空列表），和 `text_slice` 同一套 |
+| `list_concat` | `(a: List<T>, b: List<T>) -> List<T>` | 一次分配装两段；两个列表的元素类型必须相同 |
+| `list_reverse` | `(xs: List<T>) -> List<T>` | 一次分配；逆两次回到原样 |
+| `list_sort` | `(xs: List<T>) -> List<T>` | 只收 `Int` / `Float` / `Text`；`Float` 的 NaN 排在所有数**之前**（这是决定，不是继承来的语义）；**稳定** |
+| `list_sort_by` | `(xs: List<T>, key: Fn<T> -> K) -> List<T>` | 键必须是 `Int` / `Float` / `Text`；**稳定** |
+| `list_has` | `(xs: List<T>, v: T) -> Bool` | 用的就是 `==` 那条结构相等规则（编译器按元素类型生成相等函数），不会出现「`==` 说相等、`list_has` 说没有」 |
+| `map_keys` / `map_values` | `(m: Map<K, V>) -> List<K>` / `List<V>` | 按**插入顺序**（1.8 定的 Map 顺序），每个元素各持一份引用 |
+
+`list_sort` 的排序是自底向上的稳定归并；元素整块搬运，不动引用计数（排序是**置换**
+所有权，不是复制值）。10 万个随机整数的结果和参考实现逐项一致、2 万个键的
+`list_sort_by` 稳定性由 `tests/list_runtime.cpp` 钉住。
+
+`xs = list_append(xs, v)` 的摊销 O(1) 属于 1.8（写时复制：只有一个持有者时原地改），
+2.5 没有改动它，只加了读侧算法。

@@ -561,6 +561,7 @@ enum IoError
 | | |
 |---|---|
 | 测试标准 | ① 每个函数的边界 example（空、单元素、越界）；② `list_sort` 对 10 万个随机数的结果与参考实现一致，稳定排序有专门的 example；③ `xs = list_append(xs, v)` 摊销 O(1)（1.8 的原地性测试）；④ 100 万个键的 `Map`：插入、查找各自的每次操作耗时不随规模明显增长 |
+| 已落实 | 八个读侧内建落地，运行期在 `runtime/list_ops.cpp`：`list_slice`（越界夹紧）、`list_concat`（一次分配装两段）、`list_reverse`、`list_sort`（`Int`/`Float`/`Text`，稳定归并；NaN 排在所有数之前是**决定**）、`list_sort_by`（键同样是这三种，稳定）、`list_has`（复用结构相等）、`map_keys`/`map_values`（插入顺序）。排序把元素整块搬运，**不动引用计数**——它是置换所有权，不是复制值。`list_has` 的相等函数与 `list_sort_by` 的比较函数由发射器生成薄壳（只有编译器知道按 `T` 的 ABI 怎么把元素摆进闭包调用），算法留在运行期。撞到一个真实陷阱：`thesis_list_alloc(heap, 0, …)` 返回**只读的永久空列表**，往它的 `count` 写会直接崩——`allocate` 现在只在 `count > 0` 时写。回归：`ctest` **18/18**、`thesis test examples` **416** 例（新增 [examples/list_ops.ths](examples/list_ops.ths) 55 条）、`tests/list_runtime.cpp` 把 10 万随机整数与 `std::stable_sort` 逐项比对、2 万个键的 `list_sort_by` 稳定性。标准④的耗时上限归 2.9 的性能预算（CI 上计时不可信，这里只钉正确性）。[验收记录](specs/verifications/PHASE-2.5.md) |
 
 ### 2.6 JSON，用 thesis 自己写
 

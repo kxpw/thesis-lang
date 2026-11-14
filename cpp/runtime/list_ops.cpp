@@ -42,12 +42,15 @@ int64_t countOf(const void *list) {
 /// 填完必须调 `retainChildren` —— 那些字节搬过来的是**共享**的引用。
 void *allocate(int64_t count, uint32_t heap_type, int64_t element_size) {
   void *list = thesis_list_alloc(heap_type, count, element_size);
-  static_cast<ThesisListPayload *>(list)->count = count;
+  // count == 0 时 `thesis_list_alloc` 返回**只读的永久空列表**（heap 4）：
+  // 写它的 count 是往只读段写，会直接崩。它本来就是 0，不用写。
+  if (count > 0) static_cast<ThesisListPayload *>(list)->count = count;
   return list;
 }
 
 /// 让新缓冲为每个元素各持一份引用（visitor 只访问已计入 count 的元素）。
 void retainChildren(void *list, uint32_t heap_type) {
+  if (countOf(list) <= 0) return;  // 永久空列表没有子引用
   const auto *info = thesis_type_info(heap_type);
   if (!info) fail("missing dynamic List heap type");
   if (info->visit) info->visit(list, retainingVisit, nullptr);
@@ -218,7 +221,8 @@ void *collectionSide(void *map, uint32_t list_heap_type, int64_t element_size, b
   if (!map || element_size <= 0) fail("invalid Map projection");
   const int64_t count = thesis_collection_size(map);
   void *out = allocate(count, list_heap_type, element_size);
-  static_cast<ThesisListPayload *>(out)->count = 0;
+  // 逐项抬高 count，所以先从 0 起；空表直接返回只读的永久空列表，不写它。
+  if (count > 0) static_cast<ThesisListPayload *>(out)->count = 0;
   auto *elements = elementsMutable(out);
   for (int64_t i = 0; i < count; ++i) {
     void *slot = elements + i * element_size;

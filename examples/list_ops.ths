@@ -1,0 +1,147 @@
+fn sliced(xs: List<Int>, from: Int, to: Int) -> List<Int>
+  intent "区间 [from, to)；越界一律夹紧，起点在终点之后给空列表。"
+  example sliced([1, 2, 3, 4], 1, 3) => [2, 3]
+  example sliced([1, 2, 3, 4], 0, 0) => []
+  example sliced([1, 2, 3, 4], -5, 2) => [1, 2]
+  example sliced([1, 2, 3, 4], 2, 100) => [3, 4]
+  example sliced([1, 2, 3, 4], 3, 1) => []
+  otherwise → list_slice(xs, from, to)
+
+fn slice_all(xs: List<Text>) -> Bool
+  intent "整段切片就是原来那份值。"
+  example slice_all(["a", "b"]) => true
+  example slice_all([]) => true
+  otherwise → list_slice(xs, 0, len(xs)) == xs
+
+fn joined(a: List<Int>, b: List<Int>) -> List<Int>
+  intent "拼接：原来两份都不动，结果是新的列表。"
+  example joined([1, 2], [3]) => [1, 2, 3]
+  example joined([], [1]) => [1]
+  example joined([1], []) => [1]
+  example joined([], []) => []
+  otherwise → list_concat(a, b)
+
+fn joined_length(a: List<Int>, b: List<Int>) -> Bool
+  intent "拼接后的长度是两段之和。"
+  example joined_length([1, 2], [3, 4, 5]) => true
+  otherwise → len(list_concat(a, b)) == len(a) + len(b)
+
+fn backwards(xs: List<Text>) -> List<Text>
+  intent "逆序；逆两次回到原样。"
+  example backwards(["a", "b", "c"]) => ["c", "b", "a"]
+  example backwards([]) => []
+  example backwards(["only"]) => ["only"]
+  example backwards(["a", "a"]) => ["a", "a"]
+  otherwise → list_reverse(xs)
+
+fn backwards_twice(xs: List<Text>) -> Bool
+  intent "逆序是自反的。"
+  example backwards_twice(["a", "b", "c"]) => true
+  otherwise → list_reverse(list_reverse(xs)) == xs
+
+fn sorted_ints(xs: List<Int>) -> List<Int>
+  intent "升序。"
+  example sorted_ints([3, 1, 2]) => [1, 2, 3]
+  example sorted_ints([]) => []
+  example sorted_ints([5]) => [5]
+  example sorted_ints([2, 2, 1]) => [1, 2, 2]
+  example sorted_ints([-1, 3, 0]) => [-1, 0, 3]
+  otherwise → list_sort(xs)
+
+fn sorted_text(xs: List<Text>) -> List<Text>
+  intent "文本升序按**字节序**，不是语言环境序。"
+  example sorted_text(["b", "a", "c"]) => ["a", "b", "c"]
+  example sorted_text([]) => []
+  example sorted_text(["a"]) => ["a"]
+  example sorted_text(["ab", "aa"]) => ["aa", "ab"]
+  example sorted_text(["B", "a"]) => ["B", "a"]
+  otherwise → list_sort(xs)
+
+fn sorted_floats(xs: List<Float>) -> List<Float>
+  intent "浮点升序。"
+  example sorted_floats([2.5, 1.5]) => [1.5, 2.5]
+  example sorted_floats([]) => []
+  example sorted_floats([1.0]) => [1.0]
+  example sorted_floats([0.0, -1.5, 3.25]) => [-1.5, 0.0, 3.25]
+  example sorted_floats([2.0, 2.0]) => [2.0, 2.0]
+  otherwise → list_sort(xs)
+
+fn mod_three() -> Fn<Int> -> Int
+  intent "取模 3 的键。"
+  otherwise → |n: Int| → n % 3
+
+fn sorted_by_remainder(xs: List<Int>) -> List<Int>
+  intent "按除以 3 的余数排；相等时保持原来的先后（稳定）。"
+  example sorted_by_remainder([3, 1, 4, 2]) => [3, 1, 4, 2]
+  example sorted_by_remainder([4, 5, 6]) => [6, 4, 5]
+  example sorted_by_remainder([]) => []
+  example sorted_by_remainder([0]) => [0]
+  otherwise → list_sort_by(xs, mod_three())
+
+fn text_length_key() -> Fn<Text> -> Int
+  intent "按文本长度取键。"
+  otherwise → |s: Text| → text_len(s)
+
+fn sorted_by_length(xs: List<Text>) -> List<Text>
+  intent "按长度排，短的在前；等长的保持原来的顺序。"
+  example sorted_by_length(["ccc", "a", "bb"]) => ["a", "bb", "ccc"]
+  example sorted_by_length(["bb", "aa"]) => ["bb", "aa"]
+  example sorted_by_length([]) => []
+  otherwise → list_sort_by(xs, text_length_key())
+
+fn has(xs: List<Int>, value: Int) -> Bool
+  intent "存在性。用的是 `==` 那条规则，所以和手写的比较不会打架。"
+  example has([1, 2, 3], 2) => true
+  example has([1, 2, 3], 4) => false
+  example has([], 1) => false
+  example has([1], 1) => true
+  example has([2, 2], 2) => true
+  otherwise → list_has(xs, value)
+
+fn has_text(xs: List<Text>, value: Text) -> Bool
+  intent "文本列表的存在性也是按内容比。"
+  example has_text(["a", "b"], "b") => true
+  example has_text(["a", "b"], "c") => false
+  example has_text([], "") => false
+  example has_text([""], "") => true
+  otherwise → list_has(xs, value)
+
+fn sample_table() -> Map<Text, Int>
+  intent "插入顺序是 b 然后 a 的样例表。"
+  let m: Map<Text, Int> = map_new()
+  m = map_put(m, "b", 1)
+  m = map_put(m, "a", 2)
+  otherwise → m
+
+fn keys_of(m: Map<Text, Int>) -> List<Text>
+  intent "键按**插入顺序**，不是排序后的顺序。"
+  example keys_of(sample_table()) => ["b", "a"]
+  example keys_of(empty_table()) => []
+  otherwise → map_keys(m)
+
+fn values_of(m: Map<Text, Int>) -> List<Int>
+  intent "值也是插入顺序，和键一一对上。"
+  example values_of(sample_table()) => [1, 2]
+  example values_of(empty_table()) => []
+  otherwise → map_values(m)
+
+fn empty_table() -> Map<Text, Int>
+  intent "空表，用来钉住「空 Map 的两个投影都是空列表」。"
+  let m: Map<Text, Int> = map_new()
+  otherwise → m
+
+fn append_n(n: Int) -> List<Int>
+  intent "循环里追加：写时复制下只有一个持有者时原地改，所以是摊销 O(1)。"
+  example append_n(0) => []
+  example append_n(1) => [1]
+  example append_n(4) => [1, 2, 3, 4]
+  let xs: List<Int> = []
+  let i = 1
+  while i <= n
+    xs = list_append(xs, i)
+    i = i + 1
+  otherwise → xs
+
+fn main(out: Console) -> Unit
+  intent "跑一遍列表操作，看实际输出。"
+  otherwise → println(out, text_join(map_keys(sample_table()), ","))

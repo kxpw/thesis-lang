@@ -29,8 +29,12 @@ int sortKindOf(const Ty &t) {
 }  // namespace
 
 llvm::Value *Emitter::emitListOp(const Expr &e, const std::string &name) {
-  const Ty &result = e.ty;
-  const Ty element = result.element ? *result.element : Ty(Ty::Unit);
+  // 元素类型：`map_keys` / `map_values` 的入参是 Map，元素类型只在**结果**上；
+  // 其余函数的入参是 List，结果和它同元素类型（`list_has` 的结果是 Bool，
+  // 反而没有元素类型）。所以这两条各取一处，别的都从入参取。
+  const bool projection = name == "map_keys" || name == "map_values";
+  const Ty &source = projection ? e.ty : e.argAt(0).ty;
+  const Ty element = source.element ? *source.element : Ty(Ty::Unit);
   llvm::Type *elementTy = element.isUnit() ? i8_ : llvmType(element);
   auto *elementSize = llvm::ConstantExpr::getSizeOf(elementTy);
   auto *heap = llvm::ConstantInt::get(i32_, listHeapType(element));
@@ -74,19 +78,25 @@ llvm::Value *Emitter::emitListOp(const Expr &e, const std::string &name) {
     llvm::Value *rightAddress = &*argument;
     llvm::Value *left = builder_.CreateLoad(elementTy, leftAddress, "list.has.left");
     llvm::Value *right = builder_.CreateLoad(elementTy, rightAddress, "list.has.right");
-    llvm::Value *same = element.isUnit() ? llvm::ConstantInt::getTrue(ctx_)
-                                         : builder_.CreateCall(equalityFor(element), {left, right});
+    llvm::Value *same = llvm::ConstantInt::getTrue(ctx_);
+    if (!element.isUnit()) same = builder_.CreateCall(equalityFor(element), {left, right});
     builder_.CreateRet(builder_.CreateZExt(same, i64_));
     builder_.SetInsertPoint(savedBlock, savedPoint);
-    return builder_.CreateCall(
+    // 运行期要的是**元素地址**：把值落到栈槽再递地址（借用，不动所有权）。
+    EmitValue value = emitArgument(e.argAt(1));
+    auto *valueSlot = createEntryAlloca(elementTy, "list.has.value");
+    builder_.CreateStore(value.ir, valueSlot);
+    // 运行期给 i64（1 = 存在），语言里是 Bool（i1）。
+    auto *found = builder_.CreateCall(
         runtimeFn("thesis_list_has",
                   llvm::FunctionType::get(i64_, {ptr_, ptr_, i64_, ptr_}, false)),
-        {valueArg(0), valueArg(1), elementSize, thunk}, "list.has");
+        {valueArg(0), valueSlot, elementSize, thunk}, "list.has");
+    return builder_.CreateTrunc(found, i1_, "list.has?");
   }
   if (name == "list_sort_by") {
     // `key: Fn<T> -> K`。闭包的类型在 `e.argAt(1).ty` 上：`args[0]` 是 T，`ret[0]` 是 K。
     const Ty &keyTy = e.argAt(1).ty;
-    const Ty key = keyTy.ret.empty() ? Ty(Ty::Int) : keyTy.ret.front();
+    const Ty key = keyTy.ret ? *keyTy.ret : Ty(Ty::Int);
     const int kind = sortKindOf(key);
     auto *savedBlock = builder_.GetInsertBlock();
     const auto savedPoint = builder_.GetInsertPoint();
@@ -106,8 +116,10 @@ llvm::Value *Emitter::emitListOp(const Expr &e, const std::string &name) {
                                            "key.env");
     auto callKey = [&](llvm::Value *address, const char *label) {
       llvm::Value *value = builder_.CreateLoad(elementTy, address, label);
-      return builder_.CreateCall(llvm::FunctionType::get(keyTyLLVM, {llvm::cast<llvm::Type>(llvmType(element)), ptr_}, false),
-                                 code, {value, env}, label);
+      // 闭包的调用约定是 `code(环境, 实参…)` —— 环境在**第一个**位置
+      // （见 emit_calls.cpp 里作用域闭包那一段）。
+      return builder_.CreateCall(llvm::FunctionType::get(keyTyLLVM, {ptr_, elementTy}, false),
+                                 code, {env, value}, label);
     };
     llvm::Value *leftKey = callKey(leftAddress, "key.left");
     llvm::Value *rightKey = callKey(rightAddress, "key.right");
