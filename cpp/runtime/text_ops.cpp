@@ -361,3 +361,14 @@ extern "C" void *thesis_text_from_bytes(const void *b, int64_t *at) noexcept {
     return thesis_text_from_utf8(bytes, n);
   });
 }
+
+extern "C" void *thesis_text_from_codepoint(int64_t cp, int64_t *at) noexcept {
+  if (at) *at = 0;
+  return boundary([&]() -> void * {
+    if (cp < 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return nullptr;
+    std::string out;
+    encodeTo(out, static_cast<uint32_t>(cp));
+    if (at) *at = -1;
+    return thesis_text_from_utf8(out.data(), static_cast<int64_t>(out.size()));
+  });
+}

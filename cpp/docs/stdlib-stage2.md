@@ -101,3 +101,21 @@ Run the executable example with `thesis test ../examples/stdlib.ths` and the ful
 
 `xs = list_append(xs, v)` 的摊销 O(1) 属于 1.8（写时复制：只有一个持有者时原地改），
 2.5 没有改动它，只加了读侧算法。
+
+## `Bytes` 的按字节访问（2.6 的前置，已落地）
+
+可运行样例见 [examples/bytes.ths](../../examples/bytes.ths)（27 条 example）。
+
+| 函数 / 名字 | 签名 | 边界 |
+|---|---|---|
+| `Bytes` | 类型名 | 2.3 只在运行期用它；2.6 起它也是源码里能写的类型名 |
+| `len` | `(b: Bytes) -> Int` | 给**字节数**。`len` 对 `Text` 给码点数，对 `List`/集合给元素个数 —— 同一个名字，三种「长度」，各不相同 |
+| `bytes_at` | `(b: Bytes, i: Int) -> Option<Int>` | 0..255；越界是 `None`（没有 -1 哨兵） |
+| `bytes_slice` | `(b: Bytes, from: Int, to: Int) -> Bytes` | 越界夹紧，和 `text_slice` 同一套规则。切在码点中间仍然是合法 `Bytes`，但 `text_from_bytes` 会拒绝它 |
+| `text_from_codepoint` | `(cp: Int) -> Result<Text, TextError>` | 拒绝代理对与 `> U+10FFFF`；`\uXXXX` 这类转义要用它 |
+
+**为什么需要这四个口。** JSON 要在 thesis 里写成线性时间的解析器，只有两条路：
+在 `Text` 上逐码点扫（`text_slice` 每次都从头走，O(n²)），或者在字节上扫。
+语言原来没有后者的入口——2.3 / 2.4 刻意只让 `Bytes` 承担「装任意字节 + 转换」。
+2.6 把这条边界推开了最小的一步：读一个字节、切一段、看长度、由一个码点造字符。
+没有加 `Bytes` 上的查找、拼接、可变写入。

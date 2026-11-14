@@ -57,6 +57,8 @@ bool builtin(const std::string &name) {
       "text_split", "text_join", "text_trim", "text_starts_with", "text_ends_with",
       "text_find", "text_replace", "text_upper", "text_lower", "text_chars",
       "text_bytes", "text_from_bytes",
+      // ROADMAP 2.6：Bytes 上的按字节访问。
+      "bytes_at", "bytes_slice", "text_from_codepoint",
       "float_from_int", "int_from_float", "text_from_float", "text_to_float",
       // 假能力构造器：它们是内建，不是用户函数（specs/capability-design.md §1）。
       "fake_console", "fake_console_input", "fake_fs", "fake_fs_file", "fake_env", "fake_clock"};
@@ -103,7 +105,7 @@ struct Resolver {
       throw error(DiagCode::UnknownType, "Iterator 已删除", t.line, file)
           .withHint("1.9 删除了迭代器和组合子；遍历用 for");
     static const std::set<std::string> builtins = {"Unit", "Int", "Float", "Bool", "Text",
-        "Path", "Result", "Option", "List", "Fn",
+        "Path", "Bytes", "Result", "Option", "List", "Fn",
         // 能力类型也是内建的：它们只作为形参类型出现（能力名在其它位置是标签，
         // 见 specs/capability-design.md §1）。
         "Console", "Fs", "Env", "Clock", "Net", "Process"};

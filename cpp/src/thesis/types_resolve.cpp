@@ -59,7 +59,7 @@ Ty Impl::resolve(const TypeRef &t) {
     auto it = enumTypes.find(t.name);
     return it == enumTypes.end() ? Ty::variant(t.name, "") : it->second;
   }
-  if (!t.args.empty() && (t.name == "Int" || t.name == "Float" || t.name == "Bool" || t.name == "Text" || t.name == "Unit" || t.name == "Path"))
+  if (!t.args.empty() && (t.name == "Int" || t.name == "Float" || t.name == "Bool" || t.name == "Text" || t.name == "Unit" || t.name == "Path" || t.name == "Bytes"))
     throw genericErr(DiagCode::ArgTypeMismatch, "基础类型 " + t.name + " 不能带类型实参", t.line,
                      "Int / Bool / Text / Unit / Float / Path 都是单个类型，没有参数");
   if (Ty::isCapabilityName(t.name)) {
@@ -79,6 +79,9 @@ Ty Impl::resolve(const TypeRef &t) {
   if (t.name == "Bool") return Ty(Ty::Bool);
   if (t.name == "Text") return Ty(Ty::Text);
   if (t.name == "Path") return Ty(Ty::Path);
+  // （ROADMAP 2.3 / 2.6）：任意字节序。2.3 只在运行期用它，2.6 起
+  // 它也是一个可以在源码里写出来的类型名（ /  的参数）。
+  if (t.name == "Bytes") return Ty(Ty::Bytes);
 
   if (t.name == "Option") {
     if (t.args.size() != 1) throw err(DiagCode::ArgTypeMismatch, "Option 需要一个类型参数", t.line);

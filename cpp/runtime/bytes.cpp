@@ -94,3 +94,23 @@ extern "C" void thesis_format_bytes(void *sink, const void *bytes) noexcept {
     thesis_format_raw(sink, out.c_str());
   });
 }
+
+extern "C" int64_t thesis_bytes_at(const void *bytes, int64_t index) noexcept {
+  if (!bytes) fail("null Bytes");
+  const int64_t length = thesis_bytes_length(bytes);
+  if (index < 0 || index >= length) return -1;
+  return static_cast<unsigned char>(thesis_bytes_data(bytes)[index]);
+}
+
+extern "C" void *thesis_bytes_slice(const void *bytes, int64_t begin, int64_t end) noexcept {
+  return boundary([&]() -> void * {
+    if (!bytes) fail("null Bytes");
+    const int64_t length = thesis_bytes_length(bytes);
+    if (begin < 0) begin = 0;
+    if (end < 0) end = 0;
+    if (begin > length) begin = length;
+    if (end > length) end = length;
+    if (end < begin) end = begin;
+    return thesis_bytes_from_raw(thesis_bytes_data(bytes) + begin, end - begin);
+  });
+}

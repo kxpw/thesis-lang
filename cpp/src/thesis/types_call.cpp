@@ -237,6 +237,11 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
       result = Ty(Ty::Int);
       return result;
     }
+    // ROADMAP 2.6：`len` 也认 `Bytes`（字节数），否则「一段字节多长」要另起一个名字。
+    if (name == "len" && list.kind == Ty::Bytes) {
+      result = Ty(Ty::Int);
+      return result;
+    }
     if (list.kind != Ty::List)
       throw impl.err(DiagCode::ArgTypeMismatch, name + " 需要 List", e.line);
     if (name == "len") { result = Ty(Ty::Int); return result; }
@@ -370,6 +375,29 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
     return result;
   }
   // ROADMAP 2.4 的文本算法。参数一律 Text；返回类型见下。
+  // ROADMAP 2.6：`Bytes` 上的按字节访问。0..255 的字节值，越界是 None。
+  if (name == "text_from_codepoint") {
+    if (argc != 1)
+      throw impl.err(DiagCode::WrongArgCount, "text_from_codepoint 需要 1 个参数", e.line);
+    if (implInfer(impl, e.argAt(0), scope).kind != Ty::Int)
+      throw impl.err(DiagCode::ArgTypeMismatch, "text_from_codepoint 需要 Int 码点", e.line);
+    result = Ty::result(Ty(Ty::Text), Ty::variant("TextError", ""));
+    return result;
+  }
+  if (name == "bytes_at" || name == "bytes_slice") {
+    const size_t want = name == "bytes_at" ? 2 : 3;
+    if (argc != want)
+      throw impl.err(DiagCode::WrongArgCount,
+                     name + " 需要 " + std::to_string(want) + " 个参数", e.line);
+    const Ty bytesType = implInfer(impl, e.argAt(0), scope);
+    if (bytesType.kind != Ty::Bytes)
+      throw impl.err(DiagCode::ArgTypeMismatch, name + " 的第一个参数需要 Bytes", e.line);
+    for (size_t i = 1; i < argc; ++i)
+      if (implInfer(impl, e.argAt(i), scope).kind != Ty::Int)
+        throw impl.err(DiagCode::ArgTypeMismatch, name + " 的下标需要 Int", e.line);
+    result = name == "bytes_at" ? Ty::option(Ty(Ty::Int)) : Ty(Ty::Bytes);
+    return result;
+  }
   if (name == "text_split" || name == "text_join" || name == "text_trim" ||
       name == "text_starts_with" || name == "text_ends_with" || name == "text_find" ||
       name == "text_replace" || name == "text_upper" || name == "text_lower" ||

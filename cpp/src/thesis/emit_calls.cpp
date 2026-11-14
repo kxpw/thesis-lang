@@ -200,6 +200,8 @@ llvm::Value *Emitter::emitCallRaw(const Expr &e) {
                     llvm::FunctionType::get(ptr_, {ptr_, ptr_, ptr_}, false)),
           {fs, path, content}, "fake.fs.file");
     }
+    if (!fns_.count(name) && (name == "bytes_at" || name == "bytes_slice" || name == "text_from_codepoint"))
+      return emitTextOp(e, name);
     if (!fns_.count(name) && name == "text_lines") {
       // 纯函数：按行拆成 `List<Text>`。堆类型参数是发射器为 `List<Text>` 生成的，
       // 运行期靠它把每个元素的引用计数接上。
@@ -413,6 +415,11 @@ llvm::Value *Emitter::emitBuiltin(const Expr &e, const std::string &name) {
   if (name == "len") {
     auto value = emitValue(e.argAt(0));
     if (e.argAt(0).ty.kind == Ty::Collection) return builder_.CreateCall(mod_.getFunction("thesis_collection_size"), {value.ir}, "size");
+    // `Bytes` 的长度就是它的字节数（ROADMAP 2.6）。
+    if (e.argAt(0).ty.kind == Ty::Bytes)
+      return builder_.CreateCall(
+          runtimeFn("thesis_bytes_length", llvm::FunctionType::get(i64_, {ptr_}, false)),
+          {value.ir}, "bytes.length");
     return listCount(value.ir);
   }
   if (name == "list_get") {

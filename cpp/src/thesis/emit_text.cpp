@@ -66,56 +66,84 @@ llvm::Value *Emitter::emitTextOp(const Expr &e, const std::string &name) {
     result = builder_.CreateInsertValue(result, builder_.CreateZExt(present, i8_), 0);
     return builder_.CreateInsertValue(result, builder_.CreateLoad(i64_, out), 1);
   }
+  if (name == "bytes_at") {
+    // `Option<Int>`：运行期给 0..255，越界给 -1，这里包成 `{ i8 标签, i64 值 }`。
+    auto *raw = builder_.CreateCall(
+        runtimeFn("thesis_bytes_at", llvm::FunctionType::get(i64_, {ptr_, i64_}, false)),
+        {textArg(0), textArg(1)}, "bytes.at");
+    auto *present = builder_.CreateICmpSGE(raw, llvm::ConstantInt::get(i64_, 0), "bytes.present?");
+    llvm::Value *result = llvm::Constant::getNullValue(llvmType(e.ty));
+    result = builder_.CreateInsertValue(result, builder_.CreateZExt(present, i8_), 0);
+    return builder_.CreateInsertValue(result, raw, 1);
+  }
+  if (name == "bytes_slice") {
+    return builder_.CreateCall(
+        runtimeFn("thesis_bytes_slice", llvm::FunctionType::get(ptr_, {ptr_, i64_, i64_}, false)),
+        {textArg(0), textArg(1), textArg(2)}, "bytes.slice");
+  }
   if (name == "text_bytes")
     return builder_.CreateCall(
         runtimeFn("thesis_text_bytes", llvm::FunctionType::get(ptr_, {ptr_}, false)),
         {textArg(0)}, "text.bytes");
+  if (name == "text_from_codepoint") {
+    auto *atSlot = createEntryAlloca(i64_, "codepoint.at");
+    builder_.CreateStore(llvm::ConstantInt::get(i64_, 0), atSlot);
+    llvm::Value *payload = builder_.CreateCall(
+        runtimeFn("thesis_text_from_codepoint", llvm::FunctionType::get(ptr_, {i64_, ptr_}, false)),
+        {textArg(0), atSlot}, "text.from.codepoint");
+    return emitTextErrorResult(e, payload, atSlot, "codepoint");
+  }
   if (name == "text_from_bytes") {
-    // `Result<Text, TextError.InvalidUtf8(at)>`。失败时运行期给 null 并把第一个
-    // 非法字节的下标写进槽；成功时负载已经带一份引用，直接装进 `Ok`。
     auto *atSlot = createEntryAlloca(i64_, "text.from.bytes.at");
     builder_.CreateStore(llvm::ConstantInt::get(i64_, -1), atSlot);
     llvm::Value *payload = builder_.CreateCall(
         runtimeFn("thesis_text_from_bytes", llvm::FunctionType::get(ptr_, {ptr_, ptr_}, false)),
         {textArg(0), atSlot}, "text.from.bytes");
-    llvm::Function *fn = builder_.GetInsertBlock()->getParent();
-    auto *okBlock = llvm::BasicBlock::Create(ctx_, "text.bytes.ok", fn);
-    auto *errBlock = llvm::BasicBlock::Create(ctx_, "text.bytes.err", fn);
-    auto *done = llvm::BasicBlock::Create(ctx_, "text.bytes.done", fn);
-    builder_.CreateCondBr(builder_.CreateIsNull(payload, "text.invalid?"), errBlock, okBlock);
-
-    llvm::StructType *st = resultStruct(e.ty);
-    builder_.SetInsertPoint(okBlock);
-    llvm::Value *ok = llvm::Constant::getNullValue(st);
-    ok = builder_.CreateInsertValue(ok, llvm::ConstantInt::get(i8_, 1), 0, "ok.tag");
-    ok = builder_.CreateInsertValue(ok, payload, 1, "ok.value");
-    builder_.CreateBr(done);
-    llvm::BasicBlock *okEnd = builder_.GetInsertBlock();
-
-    builder_.SetInsertPoint(errBlock);
-    const EnumLayout &layout = layoutOf("TextError");
-    const unsigned atLane = layout.indices.at("InvalidUtf8").front();
-    llvm::Value *slot = llvm::Constant::getNullValue(slotType("TextError"));
-    slot = builder_.CreateInsertValue(
-        slot, llvm::ConstantInt::get(i64_, layout.tags.at("InvalidUtf8")), 0, "err.text.tag");
-    slot = builder_.CreateInsertValue(slot, builder_.CreateLoad(i64_, atSlot), atLane, "err.text.at");
-    llvm::Value *variant = llvm::Constant::getNullValue(layout.type);
-    variant = builder_.CreateInsertValue(
-        variant, llvm::ConstantInt::get(i64_, layout.tags.at("InvalidUtf8")), 0, "err.variant.tag");
-    variant = builder_.CreateInsertValue(variant, slot, 1, "err.variant.slot");
-    llvm::Value *err = llvm::Constant::getNullValue(st);
-    err = builder_.CreateInsertValue(err, llvm::ConstantInt::get(i8_, 0), 0, "err.tag");
-    err = builder_.CreateInsertValue(err, variant, 2, "err.value");
-    builder_.CreateBr(done);
-    llvm::BasicBlock *errEnd = builder_.GetInsertBlock();
-
-    builder_.SetInsertPoint(done);
-    auto *phi = builder_.CreatePHI(st, 2, "text.from.bytes.result");
-    phi->addIncoming(ok, okEnd);
-    phi->addIncoming(err, errEnd);
-    return ownedResult(phi, e.ty);
+    return emitTextErrorResult(e, payload, atSlot, "text.bytes");
   }
   bug("没有实现的文本内建 " + name);
+}
+
+/// `Result<Text, TextError.InvalidUtf8(at)>` 的组装。两个入口（`text_from_bytes`
+/// 与 `text_from_codepoint`）共用：失败时运行期给 null 并把位置写进槽。
+llvm::Value *Emitter::emitTextErrorResult(const Expr &e, llvm::Value *payload,
+                                          llvm::Value *atSlot, const std::string &label) {
+  llvm::Function *fn = builder_.GetInsertBlock()->getParent();
+  auto *okBlock = llvm::BasicBlock::Create(ctx_, label + ".ok", fn);
+  auto *errBlock = llvm::BasicBlock::Create(ctx_, label + ".err", fn);
+  auto *done = llvm::BasicBlock::Create(ctx_, label + ".done", fn);
+  builder_.CreateCondBr(builder_.CreateIsNull(payload, "invalid?"), errBlock, okBlock);
+
+  llvm::StructType *st = resultStruct(e.ty);
+  builder_.SetInsertPoint(okBlock);
+  llvm::Value *ok = llvm::Constant::getNullValue(st);
+  ok = builder_.CreateInsertValue(ok, llvm::ConstantInt::get(i8_, 1), 0, "ok.tag");
+  ok = builder_.CreateInsertValue(ok, payload, 1, "ok.value");
+  builder_.CreateBr(done);
+  llvm::BasicBlock *okEnd = builder_.GetInsertBlock();
+
+  builder_.SetInsertPoint(errBlock);
+  const EnumLayout &layout = layoutOf("TextError");
+  const unsigned atLane = layout.indices.at("InvalidUtf8").front();
+  llvm::Value *slot = llvm::Constant::getNullValue(slotType("TextError"));
+  slot = builder_.CreateInsertValue(
+      slot, llvm::ConstantInt::get(i64_, layout.tags.at("InvalidUtf8")), 0, "err.text.tag");
+  slot = builder_.CreateInsertValue(slot, builder_.CreateLoad(i64_, atSlot), atLane, "err.text.at");
+  llvm::Value *variant = llvm::Constant::getNullValue(layout.type);
+  variant = builder_.CreateInsertValue(
+      variant, llvm::ConstantInt::get(i64_, layout.tags.at("InvalidUtf8")), 0, "err.variant.tag");
+  variant = builder_.CreateInsertValue(variant, slot, 1, "err.variant.slot");
+  llvm::Value *err = llvm::Constant::getNullValue(st);
+  err = builder_.CreateInsertValue(err, llvm::ConstantInt::get(i8_, 0), 0, "err.tag");
+  err = builder_.CreateInsertValue(err, variant, 2, "err.value");
+  builder_.CreateBr(done);
+  llvm::BasicBlock *errEnd = builder_.GetInsertBlock();
+
+  builder_.SetInsertPoint(done);
+  auto *phi = builder_.CreatePHI(st, 2, label + ".result");
+  phi->addIncoming(ok, okEnd);
+  phi->addIncoming(err, errEnd);
+  return ownedResult(phi, e.ty);
 }
 
 }  // namespace thesis::emit_detail

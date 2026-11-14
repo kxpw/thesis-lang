@@ -52,6 +52,13 @@ void *thesis_text_chars(const void *s, uint32_t heap_type) noexcept;
 /// `text_bytes(s) -> Bytes`：原样字节。
 void *thesis_text_bytes(const void *s) noexcept;
 
+/// `text_from_codepoint(cp) -> Result<Text, TextError.InvalidUtf8(at)`：
+/// 一个码点 → 一个 `Text`。非法（代理对、> U+10FFFF）返回 null 并把 `*at` 置 0。
+/// 为什么需要它：`\uXXXX` 的转义要用**码点**造字符，而语言里没有「从字节造
+/// Bytes」的入口（2.3 / 2.4 刻意没做）。没有这个原语，JSON 库只能拒绝所有
+/// `\u` 转义 —— 那过不了「必须接受」的用例。
+void *thesis_text_from_codepoint(int64_t cp, int64_t *at) noexcept;
+
 /// `text_from_bytes(b) -> Result<Text, TextError.InvalidUtf8(at)`：
 /// 合法则返回持有一份引用的 `Text` 并把 `*at` 置 -1；非法则返回 null
 /// 并把 `*at` 置成第一个非法字节的下标。

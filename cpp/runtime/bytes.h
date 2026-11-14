@@ -22,4 +22,15 @@ void *thesis_bytes_from_raw(const char *data, int64_t length) noexcept;
 int64_t thesis_bytes_equal(const void *a, const void *b) noexcept;
 /// 打印成 `b"\x61\x00"`：十六进制、逐字节稳定（跨平台输出必须相同）。
 void thesis_format_bytes(void *sink, const void *bytes) noexcept;
+/// ROADMAP 2.6 带进来的三个最小原语：`Bytes` 上的**按字节**访问。
+///
+/// 为什么现在才加：2.3 / 2.4 刻意只做了「能拿、能相等、能打印、能看长度」。
+/// 2.6 的要求是「解析 10 MB 不比 Python 慢 3 倍以上」，而在 `Text` 上逐字符
+/// 扫描是 O(n²)（`text_slice` 每次都要从头走）。要在 thesis 里写出线性时间的
+/// 解析器，就必须有一个 O(1) 的字节读取口。
+///
+/// 边界：`thesis_bytes_at` 返回 0..255；越界由调用方处理（返回 -1）。
+int64_t thesis_bytes_at(const void *bytes, int64_t index) noexcept;
+/// `[begin, end)` 的字节切片，越界夹紧（和 `text_slice` 同一套规则）。
+void *thesis_bytes_slice(const void *bytes, int64_t begin, int64_t end) noexcept;
 }
