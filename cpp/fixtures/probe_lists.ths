@@ -1,0 +1,47 @@
+fn sliced(xs: List<Int>) -> List<Int>
+  intent "切片，越界夹紧。"
+  example sliced([1, 2, 3, 4]) => [2, 3]
+  otherwise → list_slice(xs, 1, 3)
+
+fn concat(xs: List<Int>, ys: List<Int>) -> List<Int>
+  intent "拼接。"
+  example concat([1, 2], [3]) => [1, 2, 3]
+  otherwise → list_concat(xs, ys)
+
+fn reversed(xs: List<Int>) -> List<Int>
+  intent "逆序。"
+  example reversed([1, 2, 3]) => [3, 2, 1]
+  otherwise → list_reverse(xs)
+
+fn sorted(xs: List<Int>) -> List<Int>
+  intent "升序。"
+  example sorted([3, 1, 2]) => [1, 2, 3]
+  otherwise → list_sort(xs)
+
+fn sorted_text(xs: List<Text>) -> List<Text>
+  intent "文本升序（按字节序）。"
+  example sorted_text(["b", "a", "c"]) => ["a", "b", "c"]
+  otherwise → list_sort(xs)
+
+fn has(xs: List<Int>, v: Int) -> Bool
+  intent "存在性。"
+  example has([1, 2], 2) => true
+  example has([1, 2], 5) => false
+  otherwise → list_has(xs, v)
+
+fn sample() -> Map<Text, Int>
+  intent "两个键的样例表，插入顺序是 b 然后 a。"
+  let m: Map<Text, Int> = map_new()
+  m = map_put(m, "b", 1)
+  m = map_put(m, "a", 2)
+  otherwise → m
+
+fn keys_labels(m: Map<Text, Int>) -> List<Text>
+  intent "键按插入顺序。"
+  example keys_labels(sample()) => ["b", "a"]
+  otherwise → map_keys(m)
+
+fn values_labels(m: Map<Text, Int>) -> List<Int>
+  intent "值按插入顺序。"
+  example values_labels(sample()) => [1, 2]
+  otherwise → map_values(m)

@@ -267,6 +267,74 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
     result = Ty::list(value);
     return result;
   }
+  if (name == "list_slice" || name == "list_concat" || name == "list_reverse" ||
+      name == "list_sort" || name == "list_sort_by" || name == "list_has" ||
+      name == "map_keys" || name == "map_values") {
+    // ROADMAP 2.5：列表与映射的读侧算法。
+    const size_t want = (name == "list_slice") ? 3
+                        : (name == "list_concat" || name == "list_sort_by" || name == "list_has") ? 2
+                        : 1;
+    if (argc != want)
+      throw impl.err(DiagCode::WrongArgCount,
+                     name + " 需要 " + std::to_string(want) + " 个参数，给了 " +
+                         std::to_string(argc) + " 个",
+                     e.line);
+    const Ty intType(Ty::Int);
+    if (name == "map_keys" || name == "map_values") {
+      const Ty map = implInfer(impl, e.argAt(0), scope);
+      if (map.kind != Ty::Collection || map.enumName != "Map" || map.fields.size() != 2)
+        throw impl.err(DiagCode::ArgTypeMismatch, name + " 需要 Map<K, V>", e.line);
+      result = Ty::list(name == "map_keys" ? map.fields[0] : map.fields[1]);
+      return result;
+    }
+    const Ty xs = implInfer(impl, e.argAt(0), scope);
+    if (xs.kind != Ty::List)
+      throw impl.err(DiagCode::ArgTypeMismatch, name + " 的第一个参数需要 List", e.line);
+    if (xs.elementUnknown || !xs.element)
+      throw impl.err(DiagCode::UnknownType, "无法推断空列表的元素类型", e.line)
+          .withHint("给列表一个元素类型注解，例如 let xs: List<Int> = []");
+    const Ty element = *xs.element;
+    const auto ordered = [](const Ty &t) {
+      return t.kind == Ty::Int || t.kind == Ty::Float || t.kind == Ty::Text;
+    };
+    if (name == "list_slice") {
+      for (size_t i = 1; i <= 2; ++i)
+        if (implInfer(impl, e.argAt(i), scope, &intType).kind != Ty::Int)
+          throw impl.err(DiagCode::ArgTypeMismatch, "list_slice 的区间需要 Int", e.line);
+    } else if (name == "list_concat") {
+      const Ty other = implInfer(impl, e.argAt(1), scope);
+      if (other.kind != Ty::List)
+        throw impl.err(DiagCode::ArgTypeMismatch, "list_concat 需要两个 List", e.line);
+      if (!other.elementUnknown && other.element && !resultCompatible(*other.element, element))
+        throw impl.err(DiagCode::ArgTypeMismatch, "list_concat 两个列表的元素类型不同", e.line);
+    } else if (name == "list_sort") {
+      if (!ordered(element))
+        throw impl.err(DiagCode::ArgTypeMismatch,
+                       "list_sort 只接受 Int、Float、Text 元素，给的是 " + element.displayName(),
+                       e.line)
+            .withHint("其它元素类型用 list_sort_by，把元素映射成 Int、Float 或 Text 再排");
+    } else if (name == "list_sort_by") {
+      const Ty key = implInfer(impl, e.argAt(1), scope);
+      if (key.kind != Ty::Closure)
+        throw impl.err(DiagCode::ArgTypeMismatch, "list_sort_by 需要 Fn<T> -> K 形式的键函数", e.line);
+      if (key.ret && !ordered(*key.ret))
+        throw impl.err(DiagCode::ArgTypeMismatch,
+                       "list_sort_by 的键必须是 Int、Float 或 Text，给的是 " +
+                           key.ret->displayName(),
+                       e.line);
+      if (!key.params.empty() && !resultCompatible(element, key.params.front()))
+        throw impl.err(DiagCode::ArgTypeMismatch,
+                       "list_sort_by 的键函数参数需要 " + element.displayName(), e.line);
+    } else if (name == "list_has") {
+      const Ty value = implInfer(impl, e.argAt(1), scope, &element);
+      if (!resultCompatible(value, element))
+        throw impl.err(DiagCode::ArgTypeMismatch,
+                       "list_has 的第二个参数需要 " + element.displayName(), e.line);
+    }
+    result = Ty::list(element);
+    if (name == "list_has") result = Ty(Ty::Bool);
+    return result;
+  }
   if (collectionBuiltin(name)) return inferCollectionCall(impl, e, scope, expected);
   if (removedCollectionBuiltin(name) && !impl.fnSig.count(name))
     throw impl.err(DiagCode::UnknownFunction, "集合内建已删除：" + name, e.line)
