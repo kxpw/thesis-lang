@@ -155,6 +155,24 @@ Decl makeIoErrorDecl() {
   return d;
 }
 
+/// `TextError`：`text_from_bytes` 的失败类型（ROADMAP-DETAIL §2.4）。
+///
+/// 和 `IoError` 同一套做法：合成一份声明注入，复用现成的枚举机制，不特判。
+/// 用户自己写了 `TextError` 就不注入。
+Decl makeTextErrorDecl() {
+  Decl d;
+  d.kind = Decl::Enum;
+  d.en.name = "TextError";
+  VariantDecl v;
+  v.name = "InvalidUtf8";
+  Param p;
+  p.name = "at";
+  p.ty.name = "Int";
+  v.params.push_back(std::move(p));
+  d.en.variants.push_back(std::move(v));
+  return d;
+}
+
 }  // namespace
 
 Program Parser::parseProgram() {
@@ -268,6 +286,21 @@ Program Parser::parseProgram() {
       break;
     }
   if (needsIoError && !hasIoError) program.decls.push_back(makeIoErrorDecl());
+  // `TextError` 同理：`text_from_bytes` 的失败支需要一个具名枚举。
+  bool needsTextError = false;
+  for (const Token &t : toks_) {
+    if (t.text() == "TextError" || t.text() == "text_from_bytes") {
+      needsTextError = true;
+      break;
+    }
+  }
+  bool hasTextError = false;
+  for (const Decl &d : program.decls)
+    if (d.kind == Decl::Enum && d.en.name == "TextError") {
+      hasTextError = true;
+      break;
+    }
+  if (needsTextError && !hasTextError) program.decls.push_back(makeTextErrorDecl());
   return program;
 }
 

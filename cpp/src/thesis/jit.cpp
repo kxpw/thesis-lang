@@ -8,6 +8,7 @@
 #include <limits>
 
 #include "../../runtime/memory.h"
+#include "../../runtime/text_ops.h"
 #include "../../runtime/float.h"
 #include "../../runtime/collections.h"
 #include "../../runtime/capability.h"
@@ -129,6 +130,22 @@ llvm::orc::SymbolMap runtimeSymbols(llvm::orc::ExecutionSession &es,
   add("thesis_text_parse_float", reinterpret_cast<void *>(&thesis_text_parse_float));
   add("thesis_format_float", reinterpret_cast<void *>(&thesis_format_float));
   add("thesis_text_parse_int", reinterpret_cast<void *>(&thesis_text_parse_int));
+  // 文本算法（ROADMAP 2.4）：切分、拼接、修剪、前后缀、查找、替换、大小写、
+  // 码点、字节转换，以及 `s = s + x` 的摊销追加。
+  add("thesis_text_split", reinterpret_cast<void *>(&thesis_text_split));
+  add("thesis_text_join", reinterpret_cast<void *>(&thesis_text_join));
+  add("thesis_text_trim", reinterpret_cast<void *>(&thesis_text_trim));
+  add("thesis_text_starts_with", reinterpret_cast<void *>(&thesis_text_starts_with));
+  add("thesis_text_ends_with", reinterpret_cast<void *>(&thesis_text_ends_with));
+  add("thesis_text_find", reinterpret_cast<void *>(&thesis_text_find));
+  add("thesis_text_replace", reinterpret_cast<void *>(&thesis_text_replace));
+  add("thesis_text_upper", reinterpret_cast<void *>(&thesis_text_upper));
+  add("thesis_text_lower", reinterpret_cast<void *>(&thesis_text_lower));
+  add("thesis_text_chars", reinterpret_cast<void *>(&thesis_text_chars));
+  add("thesis_text_bytes", reinterpret_cast<void *>(&thesis_text_bytes));
+  add("thesis_text_from_bytes", reinterpret_cast<void *>(&thesis_text_from_bytes));
+  add("thesis_text_append_take", reinterpret_cast<void *>(&thesis_text_append_take));
+  add("thesis_text_capacity", reinterpret_cast<void *>(&thesis_text_capacity));
   add("thesis_trap", reinterpret_cast<void *>(&thesis_trap));
   add("thesis_stack_init", reinterpret_cast<void *>(&thesis_stack_init));
   add("thesis_stack_check", reinterpret_cast<void *>(&thesis_stack_check));

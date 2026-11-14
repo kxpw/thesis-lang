@@ -1,0 +1,149 @@
+fn split_csv(line: Text) -> List<Text>
+  intent "按逗号拆开。空串是一段空串，不是零段。"
+  example split_csv("") => [""]
+  example split_csv("a") => ["a"]
+  example split_csv("a,b,c") => ["a", "b", "c"]
+  example split_csv(",a,") => ["", "a", ""]
+  example split_csv("你好,世界") => ["你好", "世界"]
+  otherwise → text_split(line, ",")
+
+fn split_on_word(word: Text, separator: Text) -> List<Text>
+  intent "分隔符可以是一整段文本，不只是一个字符。"
+  example split_on_word("a::b::c", "::") => ["a", "b", "c"]
+  example split_on_word("::a", "::") => ["", "a"]
+  example split_on_word("a::", "::") => ["a", ""]
+  example split_on_word("a", "::") => ["a"]
+  example split_on_word("", "::") => [""]
+  otherwise → text_split(word, separator)
+
+fn split_on_empty(one: Text) -> List<Text>
+  intent "空分隔符不切：切不动的地方原样留着，而不是每个字节一刀。"
+  example split_on_empty("abc") => ["abc"]
+  example split_on_empty("") => [""]
+  otherwise → text_split(one, "")
+
+fn join_csv(parts: List<Text>) -> Text
+  intent "按逗号拼回去。空列表给空串，单元素不带分隔符。"
+  example join_csv([]) => ""
+  example join_csv(["a"]) => "a"
+  example join_csv(["a", "b", "c"]) => "a,b,c"
+  example join_csv(["", ""]) => ","
+  example join_csv(["你好", "世界"]) => "你好,世界"
+  otherwise → text_join(parts, ",")
+
+fn join_round_trip(line: Text) -> Bool
+  intent "拆开再拼回来必须还是原串——这是分隔符在开头、结尾、以及空串上都成立的性质。"
+  example join_round_trip("") => true
+  example join_round_trip("a") => true
+  example join_round_trip(",a,") => true
+  example join_round_trip("a,,b") => true
+  example join_round_trip("你好,世界") => true
+  otherwise → text_join(text_split(line, ","), ",") == line
+
+fn trimmed(line: Text) -> Text
+  intent "去掉两端的空白（空格、制表符、换行、全角空格都算）。"
+  example trimmed("  hi  ") => "hi"
+  example trimmed("") => ""
+  example trimmed("   ") => ""
+  example trimmed("\t\nhi\n\t") => "hi"
+  example trimmed("hi there") => "hi there"
+  otherwise → text_trim(line)
+
+fn starts_with_prefix(line: Text, prefix: Text) -> Bool
+  intent "前缀判断。空串是任何串的前缀。"
+  example starts_with_prefix("hello", "he") => true
+  example starts_with_prefix("hello", "") => true
+  example starts_with_prefix("hello", "lo") => false
+  example starts_with_prefix("", "a") => false
+  example starts_with_prefix("你好世界", "你好") => true
+  otherwise → text_starts_with(line, prefix)
+
+fn ends_with_suffix(line: Text, suffix: Text) -> Bool
+  intent "后缀判断。空串是任何串的后缀。"
+  example ends_with_suffix("hello", "lo") => true
+  example ends_with_suffix("hello", "") => true
+  example ends_with_suffix("hello", "he") => false
+  example ends_with_suffix("", "a") => false
+  example ends_with_suffix("你好世界", "世界") => true
+  otherwise → text_ends_with(line, suffix)
+
+fn find_at(line: Text, needle: Text) -> Int
+  intent "第一次出现的位置，按**码点**数；找不到是 -1。"
+  example find_at("hello", "ll") => 2
+  example find_at("hello", "hello") => 0
+  example find_at("hello", "") => 0
+  example find_at("hello", "zz") => -1
+  example find_at("你好world", "world") => 2
+  otherwise → match text_find(line, needle)
+    Option.Some(at) → at
+    Option.None → -1
+
+fn replaced(line: Text, from: Text, to: Text) -> Text
+  intent "替换一切出现；空 from 不替换（否则会无限展开）。"
+  example replaced("a-b-c", "-", ".") => "a.b.c"
+  example replaced("aaa", "a", "b") => "bbb"
+  example replaced("abc", "", "x") => "abc"
+  example replaced("abc", "b", "") => "ac"
+  example replaced("你好", "好", "！") => "你！"
+  otherwise → text_replace(line, from, to)
+
+fn shout(line: Text) -> Text
+  intent "大写。ASCII、Latin-1、希腊、西里尔都按 simple case mapping 处理。"
+  example shout("hello") => "HELLO"
+  example shout("") => ""
+  example shout("héllo") => "HÉLLO"
+  example shout("αβγ") => "ΑΒΓ"
+  example shout("привет") => "ПРИВЕТ"
+  otherwise → text_upper(line)
+
+fn whisper(line: Text) -> Text
+  intent "小写，和 shout 是同一张表。"
+  example whisper("HELLO") => "hello"
+  example whisper("") => ""
+  example whisper("HÉLLO") => "héllo"
+  example whisper("ΑΒΓ") => "αβγ"
+  example whisper("ПРИВЕТ") => "привет"
+  otherwise → text_lower(line)
+
+fn letters(word: Text) -> List<Text>
+  intent "按码点拆成单字。中文按字数，不按字节数。"
+  example letters("") => []
+  example letters("ab") => ["a", "b"]
+  example letters("你好") => ["你", "好"]
+  example letters("a你") => ["a", "你"]
+  example letters("héllo") => ["h", "é", "l", "l", "o"]
+  otherwise → text_chars(word)
+
+fn letter_count(word: Text) -> Bool
+  intent "拆出来的个数必须等于 text_len——两处都按码点算，不能各说各话。"
+  example letter_count("") => true
+  example letter_count("hello") => true
+  example letter_count("你好世界") => true
+  example letter_count("héllo") => true
+  otherwise → len(text_chars(word)) == text_len(word)
+
+fn bytes_round_trip(line: Text) -> Bool
+  intent "字节往返：text_from_bytes(text_bytes(s)) 必须是 Ok(s)。"
+  example bytes_round_trip("") => true
+  example bytes_round_trip("hi") => true
+  example bytes_round_trip("你好") => true
+  example bytes_round_trip("a\tb") => true
+  otherwise → match text_from_bytes(text_bytes(line))
+    Result.Ok(back) → back == line
+    Result.Err(cause) → false
+
+fn accumulate(n: Int) -> Text
+  intent "循环里拼接：追加是摊销 O(1)，所以这一条在 n 大时也不会变成 O(n²)。"
+  example accumulate(0) => ""
+  example accumulate(1) => "x"
+  example accumulate(4) => "xxxx"
+  let text = ""
+  let i = 0
+  while i < n
+    text = text + "x"
+    i = i + 1
+  otherwise → text
+
+fn main(out: Console) -> Unit
+  intent "跑一遍文本操作，看实际输出。"
+  otherwise → println(out, join_csv(split_csv("first,second,third")))

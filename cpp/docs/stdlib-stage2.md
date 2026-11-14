@@ -34,3 +34,48 @@ Text 的长度和下标一律按**码点**算，和词法分析算列号的 `utf
 Still pending: file read/write, directory iteration, path canonicalization/existence checks, `Result`-based I/O errors, command-line argument access, and environment mutation. Path arguments are checked for non-null runtime pointers only; paths are not checked for existence or sandboxed.
 
 Run the executable example with `thesis test ../examples/stdlib.ths` and the full suite with `ctest --test-dir build`.
+
+## 文本算法（2.4 已落地）
+
+可运行样例见 [examples/text_ops.ths](../../examples/text_ops.ths)（73 条 example），
+运行期 C ABI 在 `runtime/text_ops.cpp`、头文件 `runtime/text_ops.h`。
+
+### 边界：码点、字节、「字」是三件事
+
+| 问题 | 答案 |
+|---|---|
+| `text_len` / `text_slice` / `text_find` 的 `/` 下标按什么算？ | **码点**。`text_len("你好") == 2`，不是 6 个字节。 |
+| 那是不是用户看到的「一个字」？ | **不是**。一个 emoji 组合序列、一个带变音符号的字母，在码点层是好几个。语言里没有「字素簇」这个概念，也不假装有。 |
+| 字节在哪里出现？ | 只有 `text_bytes` / `text_from_bytes` 和 `Bytes` 认识字节。两者之间的转换是唯一的边界。 |
+| 非法 UTF-8 的文本怎么办？ | 运行期把每个非法字节当一个 U+FFFD 码点算（和 `utf8.cpp` 的列号一致），所以切片、查找、大小写不会互相矛盾。`text_from_bytes` 对非法输入给 `Result.Err(TextError.InvalidUtf8(at))`，`at` 是非法序列**起始**那个字节。 |
+
+### 函数
+
+| 函数 | 签名 | 边界 |
+|---|---|---|
+| `text_split` | `(s: Text, sep: Text) -> List<Text>` | 空 `sep` 不切（返回 `[s]`）；开头/结尾的分隔符各产生一个空串，所以 `text_join(text_split(s, sep), sep) == s` 恒成立 |
+| `text_join` | `(parts: List<Text>, sep: Text) -> Text` | 先量总长再拷：一次分配，不是逐段拼接。空列表是空串 |
+| `text_trim` | `(s: Text) -> Text` | 去两端的 Unicode White_Space（含全角空格 U+3000、NBSP） |
+| `text_starts_with` / `text_ends_with` | `(s: Text, part: Text) -> Bool` | 空串是任何串的前后缀 |
+| `text_find` | `(s: Text, part: Text) -> Option<Int>` | 结果按**码点**；空 `part` 恒为 `Some(0)` |
+| `text_replace` | `(s: Text, from: Text, to: Text) -> Text` | 替换一切非重叠出现，不重扫替换出来的内容；空 `from` 不替换（否则会无限展开） |
+| `text_upper` / `text_lower` | `(s: Text) -> Text` | **simple case mapping**：ASCII、Latin-1、Latin Extended-A 的成对映射、希腊字母、西里尔字母。不做 `ß -> SS` 这类全长映射 |
+| `text_chars` | `(s: Text) -> List<Text>` | 每个码点一个 `Text`；`len(text_chars(s)) == text_len(s)` 恒成立 |
+| `text_bytes` | `(s: Text) -> Bytes` | 原样字节，可以含 NUL |
+| `text_from_bytes` | `(b: Bytes) -> Result<Text, TextError>` | 拒绝过度长编码、代理对、`> U+10FFFF`；`TextError.InvalidUtf8(at)` 带字节位置 |
+
+`TextError` 是预置枚举，和 `IoError` 一样按需注入：用户自己声明了同名枚举就用用户的。
+
+### 拼接不再是 O(n²)
+
+三种写法，三条路：
+
+1. **插值 `"a{x}b"`** —— 每段一次 `thesis_concat`。模板的段数是编译期常量，够用。
+2. **`a + b`（两边都不是我们能改的）** —— `thesis_concat` 另分配一份。正确，但不是最优。
+3. **`s = s + x`（赋值回同一个名字）** —— 发射器把槽的所有权**移交**给
+   `thesis_text_append_take`，运行期看到「当前只有我一个持有者、容量还够」就
+   就地追加；不够时按几何级数另分配一块并释放旧的。所以循环里的拼接是**摊销 O(1)**，
+   10 万次追加只发生常数次分配（`tests/text_runtime.cpp` 用分配次数钉住这一点）。
+
+判据只有一个：**引用计数是不是 1**。有人共享时绝不就地改 —— 那等于改了别人的值。
+

@@ -14,6 +14,18 @@ void Emitter::emitAssign(const Expr &e) {
     auto owner = slot ? ownedSlots_.find(slot) : ownedSlots_.end();
     if (owner != ownedSlots_.end()) assignmentTransfer_ = {&rhs, slot, owner->second};
   }
+  // `s = s + x`（Text，ROADMAP 2.4）：把槽的所有权移给最左边那一次追加。
+  // 左脊柱（`s + a + b` 一直往左）的叶子就是被赋名的那个本地绑定。
+  if (found != slots_.end() && rhs.hasTy && rhs.ty.kind == Ty::Text) {
+    const Expr *leftmost = &rhs;
+    while (leftmost->kind == ExprKind::Binary && leftmost->text == "+" && !leftmost->children.empty())
+      leftmost = &leftmost->childAt(0);
+    if (leftmost->kind == ExprKind::Ident && leftmost->text == e.text) {
+      auto *slot = llvm::dyn_cast<llvm::AllocaInst>(found->second);
+      auto owner = slot ? ownedSlots_.find(slot) : ownedSlots_.end();
+      if (owner != ownedSlots_.end()) assignmentTransfer_ = {leftmost, slot, owner->second};
+    }
+  }
   auto value = emitValue(rhs);
   assignmentTransfer_ = savedTransfer;
   const Ty type = slotTy_.at(e.text); if (type.isUnit()) return;

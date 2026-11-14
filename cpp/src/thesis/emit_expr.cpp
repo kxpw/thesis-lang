@@ -145,9 +145,21 @@ llvm::Value *Emitter::emitBinary(const Expr &e) {
   }
 
   const Ty lt = e.childAt(0).ty;
-  llvm::Value *l = emitExpr(e.childAt(0));
+  EmitValue leftValue = emitValue(e.childAt(0));
+  llvm::Value *l = leftValue.ir;
   llvm::Value *r = emitExpr(e.childAt(1));
   if (op == "+" && lt.kind == Ty::Text) {
+    // `s = s + x` 与链式拼接（ROADMAP 2.4）：左边那一份所有权如果只握在
+    // 我们自己手里（赋值移交的槽，或者本表达式里刚拼出来的临时值），就把
+    // 它移进追加调用 —— 容量够就地长大，循环里的拼接因此是摊销线性的。
+    // 运行期仍然要查一次引用计数（`thesis_text_append_take`）：拿不准就另分配。
+    const bool transferSlot = assignmentTransfer_.update == &e.childAt(0);
+    if (transferSlot || leftValue.ownership == Ownership::OwnedTemp) {
+      llvm::Value *owned = transferSlot ? takeUpdateSource(e.childAt(0), leftValue) : take(leftValue);
+      return ownedResult(builder_.CreateCall(
+          runtimeFn("thesis_text_append_take", llvm::FunctionType::get(ptr_, {ptr_, ptr_}, false)),
+          {owned, r}, "text.append"), e.ty);
+    }
     llvm::Function *concat = mod_.getFunction("thesis_concat");
     if (concat == nullptr) bug("运行时还没有发 thesis_concat");
     return ownedResult(builder_.CreateCall(concat, {l, r}, "concat"), e.ty);

@@ -34,6 +34,12 @@ constexpr uint32_t THESIS_HEAP_COLLECTION = 2;
 constexpr uint32_t THESIS_HEAP_EMPTY_LIST = 4;
 // `Bytes`（ROADMAP 2.3）：任意字节序，表示和 `Text` 一样（8 字节长度 + 字节）。
 constexpr uint32_t THESIS_HEAP_BYTES = 5;
+// 可增长的 `Text`（ROADMAP 2.4）：载荷是 `[i64 长度][i64 容量][字节][NUL]`，
+// 数据在 payload+16。为什么要有第二个 Text 堆类型：`Text` 是值语义的不可变
+// 字符串，但 `s = s + x` 在循环里必须是**摊销线性**的 —— 只有在一块我们自己
+// 分配、且当前唯一持有的缓冲上就地追加才做得到。字面量（type 1）在只读段，
+// 容量等于长度，永远走「另分配」那一支。
+constexpr uint32_t THESIS_HEAP_TEXTBUF = 6;
 constexpr uint32_t THESIS_FIRST_DYNAMIC_HEAP = 256;
 
 struct ThesisListPayload {
@@ -51,6 +57,9 @@ int64_t thesis_is_unique(const void *payload) noexcept;
 void thesis_drain() noexcept;
 int64_t thesis_live_objects() noexcept;
 uint64_t thesis_live_bytes() noexcept;
+/// 从进程启动到现在已经分配过多少次（含已释放）。测试用它把「每次拼接都要
+/// 新分配一份」这种 O(n²) 的行为钉死：摊销追加一轮循环只动常数次分配。
+uint64_t thesis_total_allocations() noexcept;
 
 // The core archive only declares the program/host/test provider. Do not add a
 // weak fallback or a mutable production type registry to the runtime library.
@@ -64,6 +73,9 @@ void *thesis_empty_list() noexcept;
 const char *thesis_text_data(const void *text) noexcept;
 int64_t thesis_text_byte_length(const void *text) noexcept;
 void *thesis_text_from_utf8(const char *bytes, int64_t length) noexcept;
+// ROADMAP 2.4：可增长 Text 的容量与就地追加。
+int64_t thesis_text_capacity(const void *text) noexcept;
+void *thesis_text_append_take(void *owned, const void *other) noexcept;
 
 void *thesis_concat(const void *a, const void *b) noexcept;
 void *thesis_env_get(const void *name) noexcept;
