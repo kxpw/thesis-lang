@@ -7,6 +7,7 @@
 //     逐块断言退出码 0，并断言抽出的块数（防止路径/扩展名写错让测试变成空转）。
 //
 // 退出码只看 check；警告不算失败（examples/ 里本来就有若干「没有 example」的提示）。
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -16,6 +17,7 @@
 #include <vector>
 
 #include "thesis/toolchain.h"
+#include "thesis/utf8.h"
 
 namespace fs = std::filesystem;
 using thesis::ProcResult;
@@ -77,6 +79,56 @@ void collectBlocks(const fs::path &file, std::vector<Block> &out) {
     ++failures;
     std::printf("FAIL 未闭合的 ```thesis 代码块: %s:%zu\n", file.string().c_str(), start);
   }
+}
+
+// 工作包 3.2 的测试标准①：docs/AGENT-ONE-PAGER.md 不超过 4000 个词元。
+//
+// 这里没有现成的分词器，所以把近似定义写死：
+//   - 连续的 ASCII 字母 / 数字 / 下划线算一个词元；
+//   - 每个宽字符（CJK 统一表意及其扩展、兼容表意、假名、谚文）单独算一个词元；
+//   - 空白、ASCII 标点和其余非 ASCII 字符只是分隔符，不计数。
+// 近似只在边界上出错：中文标点被当成分隔符只会让计数偏少，所以阈值 4000 仍然成立，
+// 而代码里的标识符按「一段连写」计，比按字符切更接近真实的词元数。
+bool isWideToken(uint32_t cp) {
+  return (cp >= 0x3400 && cp <= 0x4DBF) ||   // CJK 扩展 A
+         (cp >= 0x4E00 && cp <= 0x9FFF) ||   // CJK 统一表意
+         (cp >= 0xF900 && cp <= 0xFAFF) ||   // CJK 兼容表意
+         (cp >= 0x3040 && cp <= 0x30FF) ||   // 平假名 / 片假名
+         (cp >= 0xAC00 && cp <= 0xD7A3) ||   // 谚文
+         (cp >= 0x20000 && cp <= 0x2FA1F);   // CJK 扩展 B 起
+}
+
+size_t approximateTokens(const std::string &text) {
+  size_t tokens = 0;
+  bool inWord = false;
+  for (uint32_t cp : thesis::decode(text)) {
+    if (cp < 0x80) {
+      const bool word = (cp >= '0' && cp <= '9') || (cp >= 'a' && cp <= 'z') ||
+                        (cp >= 'A' && cp <= 'Z') || cp == '_';
+      if (word && !inWord) ++tokens;
+      inWord = word;
+    } else {
+      inWord = false;
+      if (isWideToken(cp)) ++tokens;
+    }
+  }
+  return tokens;
+}
+
+// 找不到文件也判失败：否则这个上限会被一次改名悄悄绕过。
+bool checkOnePagerTokens(const fs::path &repo, size_t limit) {
+  const fs::path file = repo / "docs" / "AGENT-ONE-PAGER.md";
+  if (!fs::exists(file)) {
+    std::printf("FAIL 找不到 docs/AGENT-ONE-PAGER.md（工作包 3.2 的一页说明）\n");
+    return false;
+  }
+  const size_t tokens = approximateTokens(readFile(file));
+  if (tokens > limit) {
+    std::printf("FAIL docs/AGENT-ONE-PAGER.md 约 %zu 个词元，超过上限 %zu\n", tokens, limit);
+    return false;
+  }
+  std::printf("一页说明：约 %zu 个词元（上限 %zu）\n", tokens, limit);
+  return true;
 }
 
 void walkDocs(const fs::path &dir, std::vector<fs::path> &out) {
@@ -144,10 +196,15 @@ int main(int argc, char **argv) {
 
   fs::remove_all(scratch, ec);
 
+  // 一页说明的词元上限独立成一条：失败信息不会被上面的块计数混淆。
+  // 它的代码块由 walkDocs 扫到，这里只负责数词元。
+  const bool onePagerOk = checkOnePagerTokens(repo, 4000);
+
   if (failures) {
     std::printf("%d/%d 个 ```thesis 块未通过 check\n", failures, blocks);
     return 1;
   }
+  if (!onePagerOk) return 1;
   // 防止「一个都没扫到」被当成通过。
   if (blocks < 30) {
     std::printf("只抽出 %d 个 ```thesis 块，扫描器可能失效了\n", blocks);
