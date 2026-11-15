@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/kxpw/thesis-lang/blob/main/docs/schema/examples.schema.json",
+  "title": "thesis test --format=json 的输出行",
+  "description": "stdout 上每行一个独立 JSON 对象，靠 kind 分流：example（一条例子）、output（程序自己的输出）、summary（最后一条）。诊断仍走 stderr，形状见 diagnostics.schema.json。schema_version 目前是 1。",
+  "oneOf": [
+    { "$ref": "#/$defs/example" },
+    { "$ref": "#/$defs/output" },
+    { "$ref": "#/$defs/summary" }
+  ],
+  "$defs": {
+    "example": {
+      "type": "object",
+      "required": ["schema_version", "kind", "file", "fn", "call", "status", "expected", "actual", "intent"],
+      "properties": {
+        "schema_version": { "const": 1 },
+        "kind": { "const": "example" },
+        "file": { "type": "string" },
+        "fn": { "type": "string" },
+        "call": { "type": "string", "description": "例子的调用原文" },
+        "status": { "enum": ["pass", "fail"] },
+        "expected": { "type": "string", "description": "按返回类型的显示形状" },
+        "actual": { "type": "string" },
+        "intent": { "type": "string" },
+        "leak": {
+          "description": "只在 --leak-check 下出现。",
+          "type": "object",
+          "required": ["objects_before", "objects_after", "bytes_before", "bytes_after"],
+          "properties": {
+            "objects_before": { "type": "integer" },
+            "objects_after": { "type": "integer" },
+            "bytes_before": { "type": "integer" },
+            "bytes_after": { "type": "integer" }
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    "output": {
+      "type": "object",
+      "required": ["schema_version", "kind", "stream", "file", "text"],
+      "properties": {
+        "schema_version": { "const": 1 },
+        "kind": { "const": "output" },
+        "stream": { "enum": ["stdout", "stderr"] },
+        "file": { "type": "string" },
+        "text": { "type": "string" }
+      },
+      "additionalProperties": true
+    },
+    "summary": {
+      "type": "object",
+      "required": ["schema_version", "kind", "total", "passed", "failed"],
+      "properties": {
+        "schema_version": { "const": 1 },
+        "kind": { "const": "summary" },
+        "total": { "type": "integer", "minimum": 0 },
+        "passed": { "type": "integer", "minimum": 0 },
+        "failed": { "type": "integer", "minimum": 0 },
+        "leak_checked": { "type": "integer", "minimum": 0 },
+        "leak_unbalanced": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": true
+    }
+  }
+}

@@ -226,6 +226,36 @@ std::vector<ExampleCase> describeExamples(const std::vector<ExampleSpec> &exampl
   return cases;
 }
 
+/// ROADMAP 3.1：`test --format=json` 的每一行。
+///
+/// 形状照 ROADMAP-DETAIL §3.1 给的样例：`kind` / `file` / `fn` / `line` / `call` /
+/// `status` / `expected` / `actual` / `intent`，再加上诊断行也有的 `schema_version`。
+/// 与 `check` 的差别只有一处：诊断走 stderr（stdout 留给程序输出），而逐例结果是
+/// **这份命令的产物**，所以走 stdout，一行一条，行序就是执行序。
+std::string exampleLineJson(const fs::path &file, const ExampleCase &c, const ExampleResult &r) {
+  const bool ok = r.passed && r.memoryBalanced();
+  std::string out = "{";
+  out += "\"schema_version\":1,";
+  out += "\"kind\":\"example\",";
+  out += "\"file\":" + jsonQuote(file.generic_string()) + ",";
+  out += "\"fn\":" + jsonQuote(c.fnName) + ",";
+  out += "\"call\":" + jsonQuote(c.callText) + ",";
+  out += "\"status\":" + jsonQuote(ok ? "pass" : "fail") + ",";
+  out += "\"expected\":" + jsonQuote(r.expected) + ",";
+  out += "\"actual\":" + jsonQuote(r.actual) + ",";
+  out += "\"intent\":" + jsonQuote(c.intent);
+  if (r.leakChecked) {
+    out += ",\"leak\":{";
+    out += "\"objects_before\":" + std::to_string(r.objectsBefore) + ",";
+    out += "\"objects_after\":" + std::to_string(r.objectsAfter) + ",";
+    out += "\"bytes_before\":" + std::to_string(r.bytesBefore) + ",";
+    out += "\"bytes_after\":" + std::to_string(r.bytesAfter);
+    out += "}";
+  }
+  out += "}";
+  return out;
+}
+
 void checkProgram(Compiled &compiled) {
   checkBackend(compiled, collectExampleSpecs(compiled.program));
 }
@@ -254,6 +284,9 @@ int cmdTest(const std::vector<std::string> &targets, const Style &st, std::ostre
   size_t memoryChecked = 0;
   size_t memoryFailures = 0;
 
+  // `--format=json`：一行一个 JSON 对象，**不打印**给人看的那套排版。
+  // 诊断仍然走 stderr（和 `check` 一致），所以 stdout 上的每一行都是结果。
+  const bool machine = format == ErrorFormat::Json;
   for (const fs::path &file : filesFor(targets)) {
     Compiled compiled = load(file);
     const auto examples = collectExampleSpecs(compiled.program);
@@ -265,14 +298,14 @@ int cmdTest(const std::vector<std::string> &targets, const Style &st, std::ostre
         checkProgram(compiled);
       } catch (ThesisError &e) {
         failed += 1;
-        out << st.bold(label(file)) << "\n";
+        if (!machine) out << st.bold(label(file)) << "\n";
         std::cerr << render(e, format) << "\n";
-        out << "\n";
+        if (!machine) out << "\n";
       }
       continue;
     }
 
-    out << st.bold(label(file)) << "\n";
+    if (!machine) out << st.bold(label(file)) << "\n";
 
     ExampleRun exec;
     try {
@@ -281,10 +314,15 @@ int cmdTest(const std::vector<std::string> &targets, const Style &st, std::ostre
       // 编译不过：整个文件算失败，但要说清楚是哪个阶段出的问题
       for (const ExampleCase &c : cases) {
         failed += 1;
-        out << "    " << st.red("FAIL") << "  " << c.callText << "\n";
+        if (machine) {
+          ExampleResult none;
+          out << exampleLineJson(file, c, none) << "\n";
+        } else {
+          out << "    " << st.red("FAIL") << "  " << c.callText << "\n";
+        }
       }
       std::cerr << render(e, format) << "\n";
-      out << "\n";
+      if (!machine) out << "\n";
       continue;
     }
 
@@ -292,6 +330,17 @@ int cmdTest(const std::vector<std::string> &targets, const Style &st, std::ostre
     bool hasLast = false;
     for (size_t i = 0; i < cases.size(); ++i) {
       const ExampleCase &c = cases[i];
+      if (machine) {
+        const auto &result = exec.results.at(i);
+        if (result.leakChecked) {
+          ++memoryChecked;
+          if (!result.memoryBalanced()) ++memoryFailures;
+        }
+        if (result.passed && result.memoryBalanced()) ++passed;
+        else ++failed;
+        out << exampleLineJson(file, c, result) << "\n";
+        continue;
+      }
       if (!hasLast || lastFn != c.fnName) {
         out << "  " << st.dim("fn") << " " << c.fnName << "\n";
         lastFn = c.fnName;
@@ -320,6 +369,17 @@ int cmdTest(const std::vector<std::string> &targets, const Style &st, std::ostre
         }
       }
     }
+    if (machine) {
+      // 程序自己的 stdout 在机器模式下也要给出去，但**不能混进结果行**：
+      // 包成一条 `kind:"output"` 的记录，工具按 kind 分流。
+      if (!exec.stdoutText.empty())
+        out << "{\"schema_version\":1,\"kind\":\"output\",\"stream\":\"stdout\",\"file\":"
+            << jsonQuote(file.generic_string()) << ",\"text\":" << jsonQuote(exec.stdoutText) << "}\n";
+      if (!exec.stderrText.empty())
+        out << "{\"schema_version\":1,\"kind\":\"output\",\"stream\":\"stderr\",\"file\":"
+            << jsonQuote(file.generic_string()) << ",\"text\":" << jsonQuote(exec.stderrText) << "}\n";
+      continue;
+    }
     if (!exec.stdoutText.empty()) {
       out << "  " << st.dim("输出") << "\n";
       writeProgramOutput(out, exec.stdoutText);
@@ -334,6 +394,16 @@ int cmdTest(const std::vector<std::string> &targets, const Style &st, std::ostre
   }
 
   size_t total = passed + failed;
+  if (machine) {
+    // 机器模式的收尾也是一条记录，而不是一句中文。这样「跑完了吗」和
+    // 「有几条通过」都能从同一路输出里读出来。
+    out << "{\"schema_version\":1,\"kind\":\"summary\",\"total\":" << total
+        << ",\"passed\":" << passed << ",\"failed\":" << failed;
+    if (leakCheck) out << ",\"leak_checked\":" << memoryChecked
+                       << ",\"leak_unbalanced\":" << memoryFailures;
+    out << "}\n";
+    return failed == 0 ? 0 : 1;
+  }
   if (leakCheck)
     out << "内存检查：" << memoryChecked << " 个例子，" << memoryFailures << " 个不平衡\n";
   if (failed == 0) {

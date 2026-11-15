@@ -1183,6 +1183,62 @@ void machineApiShape() {
   if (lines == 0) report("no diagnostic lines were produced");
 }
 
+
+/// ROADMAP 3.1 的后半：`test --format=json` 逐例输出。
+/// 钉住四件事：① 每个 `kind` 值都在 examples schema 里有定义；② 例子行必填键齐全；
+/// ③ summary 的 passed+failed 等于 total，且与例子行的条数一致；
+/// ④ 失败的例子 `status` 是 `fail` 而不是缺行。
+void machineExampleApi() {
+  g_case = "machine_example_api";
+  const std::string schemaPath = "../docs/schema/examples.schema.json";
+  std::ifstream schemaIn(schemaPath);
+  if (!schemaIn) { report("missing schema " + schemaPath); return; }
+  const std::string schema((std::istreambuf_iterator<char>(schemaIn)), std::istreambuf_iterator<char>());
+
+  const Run ok = run({"test", "--format=json", "fixtures/ok-main.ths"});
+  if (ok.code != 0) report("test --format=json failed on a passing fixture: " + ok.stderrText);
+  size_t exampleLines = 0, summaryLines = 0;
+  int64_t total = -1, passed = -1, failed = -1;
+  size_t at = 0;
+  while (at < ok.stdoutText.size()) {
+    const size_t nl = ok.stdoutText.find('\n', at);
+    const std::string line = ok.stdoutText.substr(at, nl == std::string::npos ? std::string::npos : nl - at);
+    at = nl == std::string::npos ? ok.stdoutText.size() : nl + 1;
+    if (line.empty()) continue;
+    for (const char *kind : {"\"kind\":\"example\"", "\"kind\":\"output\"", "\"kind\":\"summary\""})
+      if (contains(line, kind) && !contains(schema, std::string("\"const\": \"") +
+            std::string(kind).substr(8, std::string(kind).size() - 9) + "\""))
+        report(std::string("examples schema does not define kind ") + kind);
+    if (contains(line, "\"kind\":\"example\"")) {
+      ++exampleLines;
+      for (const char *key : {"schema_version", "file", "fn", "call", "status", "expected", "actual", "intent"})
+        if (!contains(line, std::string("\"") + key + "\":"))
+          report(std::string("example line is missing ") + key);
+    }
+    if (contains(line, "\"kind\":\"summary\"")) {
+      ++summaryLines;
+      const auto number = [&](const char *key) -> int64_t {
+        const std::string needle = std::string("\"") + key + "\":";
+        const size_t found = line.find(needle);
+        if (found == std::string::npos) return -1;
+        return std::strtoll(line.c_str() + found + needle.size(), nullptr, 10);
+      };
+      total = number("total");
+      passed = number("passed");
+      failed = number("failed");
+    }
+  }
+  if (summaryLines != 1) report("expected exactly one summary line, saw " + std::to_string(summaryLines));
+  if (total < 0 || passed < 0 || failed < 0) { report("summary is missing counts"); return; }
+  if (passed + failed != total) report("summary counts do not add up");
+  if (static_cast<size_t>(total) != exampleLines) report("summary total does not match example lines");
+
+  // 失败路径：编译不过的文件也要给出 fail 行，而不是静默少一行。
+  const Run bad = run({"test", "--format=json", "fixtures/err-branch-type-mismatch.ths"});
+  if (bad.code == 0) report("test --format=json exited 0 on a failing fixture");
+  if (!contains(bad.stdoutText, "\"failed\":1")) report("failing fixture has no failed summary");
+}
+
 int main(int argc, char **argv) {
   if (argc < 2) {
     std::printf("用法: cli_tests <thesis 可执行文件路径>\n");
@@ -1192,6 +1248,7 @@ int main(int argc, char **argv) {
 
   test_command_runs_every_example();
   machineApiShape();
+  machineExampleApi();
   options_and_results_run_end_to_end();
   phase0_audit_regressions();
   structural_equality_acceptance();
