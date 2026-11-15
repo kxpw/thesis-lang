@@ -119,3 +119,26 @@ Run the executable example with `thesis test ../examples/stdlib.ths` and the ful
 语言原来没有后者的入口——2.3 / 2.4 刻意只让 `Bytes` 承担「装任意字节 + 转换」。
 2.6 把这条边界推开了最小的一步：读一个字节、切一段、看长度、由一个码点造字符。
 没有加 `Bytes` 上的查找、拼接、可变写入。
+
+## JSON（2.6）
+
+[examples/json.ths](../../examples/json.ths) **既是库也是示例**：`Json` / `JsonError` /
+`json_parse` / `json_text`，142 条 example 就是它的规格。没有用到任何编译器内建的
+JSON 支持。
+
+| 类型 | 定义 |
+|---|---|
+| `Json` | `Null` / `Boolean(Bool)` / `Number(Float)` / `String(Text)` / `Array(List<Json>)` / `Object(Map<Text, Json>)` |
+| `JsonError` | `UnexpectedEnd` / `UnexpectedChar(at, found)` / `BadNumber(at)` / `BadEscape(at)` / `TooDeep(limit)` |
+
+两个实现决定：
+
+1. **按字节扫描。** `Text` 的下标是码点，`text_slice` 每次都从头走，逐字符扫描是
+   O(n²)。解析器在 `Bytes` 上走，只在造字符串时回到 `Text`。
+2. **游标靠返回值传。** 没有可变全局状态，也没有早返回；每一步「吃掉多少字节」
+   用 `Step.At(值, 下一个下标)` 往上传。字符串转义用「先找下一个反斜杠」的循环
+   加一层递归，所以单个字符串的代价是线性的。
+
+边界：前导零（`01`）非法；`1.`、`1e`、`-` 非法；`\"` `\\` `\/` `\b` `\f` `\n`
+`\r` `\t` `\uXXXX` 全部支持；代理对（`\uD83D\uDE00`）**不支持**，按 `BadEscape`
+处理；深度超过 1000 返回 `TooDeep`，不是栈溢出。

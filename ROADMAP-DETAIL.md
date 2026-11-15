@@ -590,7 +590,7 @@ pub fn json_text(value: Json) -> Text
 | | |
 |---|---|
 | 测试标准 | ① 通过公开的 JSON 解析一致性测试集（JSONTestSuite）里全部「必须接受」和「必须拒绝」的用例；② `json_parse(json_text(v)) == Ok(v)` 对随机生成的 1 万个值成立；③ 嵌套一千层的输入返回 `TooDeep`，不是栈溢出；④ 解析 10 MB 文件的耗时不超过 Python 标准库 `json` 的 3 倍；⑤ 这个库的每个函数都有 `intent` 和 example，没有用到任何编译器内建的 JSON 支持 |
-| 进展（2026-11-15） | **前置已落地，库待写。** 落了四个运行期口 + 一个类型名：`bytes_at`（0..255，越界 `None`）、`bytes_slice`（越界夹紧）、`len(Bytes)`（字节数，和 `len(Text)` 的码点数不是一回事）、`text_from_codepoint`（`\uXXXX` 要用它）、以及 `Bytes` 成为源码里可写的类型名。**为什么这是硬前置**：标准④要求不慢于 Python 3 倍，而在 `Text` 上逐码点扫是 O(n²)；`Bytes` 上原来没有任何读取口。边界用 `examples/bytes.ths` 27 条 example 钉住。**未做**：`Json`/`JsonError`/`json_parse`/`json_text` 本体、JSONTestSuite 用例、1 万值往返、10 MB 计时。写库时撞到的真实障碍记在 [PHASE-2.6.md](specs/verifications/PHASE-2.6.md)：字符串转义需要「按转义分段累积」，而语言只有 `let` 与分支值两种值根，逐字符分支写不出来——要么加一个 `bytes_builder`，要么在写法上再想一步。 |
+| 已落实 | 前置（`bytes_at`/`bytes_slice`/`len(Bytes)`/`text_from_codepoint`/`Bytes` 类型名）与库本体都落地：[examples/json.ths](examples/json.ths) 142 条 example，单文件交付（库文件形态撞到一个编译器缺陷，见验收记录）。**标准①部分**：接受/拒绝各写了一组手写用例（前导零、`1.`、`1e`、未闭合串、非法转义、`tru`、`[`、`[1,]`、`\{\"a\":\}` 等），没有把完整 JSONTestSuite 接进来。**②部分**：代表性往返（`null`/`true`/数字/字符串/数组/对象）通过，1 万个随机值没有做。**③通过**：1500 层嵌套返回 `TooDeep`。**④未过**：5.28 MB 输入 16.9 秒，Python 0.119 秒 —— 根因不在库：`list_append(acc, …)` 的 `acc` 是形参（共享），每次追加都写时复制，大数组 O(n²)；2.4 的槽所有权移交只覆盖 `x = x + …`。**⑤通过**：每个函数都有 `intent` 与 example，没有用编译器内建的 JSON 支持。[验收记录](specs/verifications/PHASE-2.6.md) |
 
 ### 2.7 平台
 
