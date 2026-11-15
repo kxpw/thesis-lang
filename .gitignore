@@ -8,6 +8,7 @@
 
 # CMake / Ninja 构建产物（约 100 MB）
 cpp/build/
+cpp/build-posix/
 build/
 CMakeCache.txt
 CMakeFiles/
