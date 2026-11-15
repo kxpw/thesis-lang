@@ -5,4 +5,4 @@ fn total(n: Int) -> Int
   example total(-1) => 0
   let square = n * n
   when n > 0 → square + n
-  otherwise → square + n
+  otherwise  → square + n

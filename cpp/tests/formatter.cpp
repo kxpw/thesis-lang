@@ -131,7 +131,24 @@ void cli(const std::string &exe, const fs::path &dir) {
   require(r.code == 0 && r.stdoutText.find("format") != std::string::npos, "format absent from help");
 }
 }  // namespace
+/// ROADMAP 3.4 标准③：仓库里 `examples/` 下的每个 `.ths` 都已经是格式化后的样子。
+/// 这就是 CI 的 `format --check` 把关点 —— 有了它，「箭头对齐」不会在某次提交里
+/// 被悄悄改回去。
+void everyExampleIsFormatted() {
+  size_t files = 0;
+  for (const auto &entry : fs::recursive_directory_iterator(fs::path("..") / "examples")) {
+    if (!entry.is_regular_file() || entry.path().extension() != ".ths") continue;
+    const std::string source = read(entry.path());
+    const std::string formatted = thesis::formatSource(source, entry.path().string());
+    require(formatted == source,
+            "example is not formatted: " + entry.path().string());
+    ++files;
+  }
+  require(files >= 30, "expected at least 30 example files, saw " + std::to_string(files));
+}
+
 int main(int argc, char **argv) {
+  everyExampleIsFormatted();
   if (argc != 2) return 2;
   const auto dir = fs::temp_directory_path() /
       ("thesis-formatter-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));

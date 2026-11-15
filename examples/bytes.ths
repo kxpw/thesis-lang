@@ -75,10 +75,10 @@ fn hex_digit_value(b: Int) -> Int
   example hex_digit_value(48) => 0
   example hex_digit_value(102) => 15
   example hex_digit_value(71) => -1
-  when b >= 48 and b <= 57 → b - 48
+  when b >= 48 and b <= 57  → b - 48
   when b >= 97 and b <= 102 → b - 87
-  when b >= 65 and b <= 70 → b - 55
-  otherwise → -1
+  when b >= 65 and b <= 70  → b - 55
+  otherwise                 → -1
 
 fn main(out: Console) -> Unit
   intent "跑一遍字节访问，看实际输出。"

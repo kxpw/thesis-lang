@@ -5,6 +5,6 @@ fn sign(n: Int) -> Text
   example sign(0) => "zero"
   example sign(7) => "positive"
 
-  when n < 0 → "negative"
+  when n < 0  → "negative"
   when n == 0 → "zero"
-  otherwise → "positive"
+  otherwise   → "positive"

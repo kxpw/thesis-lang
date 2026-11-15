@@ -13,16 +13,16 @@ fn named_shape(n: Int) -> ExampleShape
   example named_shape(0) => ExampleShape.Empty
   example named_shape(2) => ExampleShape.Circle(2)
   when n == 0 → ExampleShape.Empty
-  otherwise → ExampleShape.Circle(n)
+  otherwise   → ExampleShape.Circle(n)
 
 fn nested_example(n: Int) -> Result<Option<List<Text>>, ExampleError>
   intent "例子可以完整描述嵌套的成功值与具名错误负载。"
   example nested_example(0) => Ok(None)
   example nested_example(1) => Ok(Some(["你好", "line\nnext\t\"quoted\"\\end"]))
   example nested_example(-1) => Err(ExampleError.Invalid(-1))
-  when n < 0 → Err(ExampleError.Invalid(n))
+  when n < 0  → Err(ExampleError.Invalid(n))
   when n == 0 → Ok(None)
-  otherwise → Ok(Some(["你好", "line\nnext\t\"quoted\"\\end"]))
+  otherwise   → Ok(Some(["你好", "line\nnext\t\"quoted\"\\end"]))
 
 fn map_example() -> Map<Text, List<Option<Int>>>
   intent "例子物化独立的有限映射值，并按内容比较。"

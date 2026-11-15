@@ -13,4 +13,4 @@ fn both_branches_read_the_update() -> Int
   let x = 1
   x = 7
   when x > 100 → x
-  otherwise → x
+  otherwise    → x
