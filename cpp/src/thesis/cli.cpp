@@ -496,17 +496,22 @@ int cmdFormat(const std::vector<std::string> &args, std::ostream &out) {
 /// Error format takes an explicit value; leak-check is a test-only boolean flag.
 std::vector<std::string> stripFlags(const std::vector<std::string> &argv, ErrorFormat &format,
                                      bool &leakCheck) {
+  // ROADMAP 3.1 把机器接口写成 `check --format=json`，而既有名字是
+  // `--error-format=json`。两个都收：写工具的人不该猜哪个才对。
   const std::string prefix = "--error-format=";
+  const std::string shortPrefix = "--format=";
   std::vector<std::string> rest;
   for (const std::string &a : argv) {
-    if (a.rfind(prefix, 0) == 0) {
-      const std::string value = a.substr(prefix.size());
+    if (a.rfind(prefix, 0) == 0 || a.rfind(shortPrefix, 0) == 0) {
+      const bool shortForm = a.rfind(shortPrefix, 0) == 0;
+      const std::string value = a.substr((shortForm ? shortPrefix : prefix).size());
       if (value == "human") format = ErrorFormat::Human;
       else if (value == "short") format = ErrorFormat::Short;
       else if (value == "json") format = ErrorFormat::Json;
       else
-        throw ThesisError("--error-format 只认 human / short / json，给的是 " + value)
-            .withHint("例子：thesis check --error-format=json a.ths");
+        throw ThesisError(std::string(shortForm ? "--format" : "--error-format") +
+                              " 只认 human / short / json，给的是 " + value)
+            .withHint("例子：thesis check --format=json a.ths");
       continue;
     }
     if (a == "--leak-check") {
@@ -558,6 +563,7 @@ const char *const kUsage =
     "\n"
     "选项:\n"
     "  --error-format=human|short|json   诊断怎么打印（默认 human）\n"
+    "  --format=human|short|json         同上（ROADMAP 3.1 的机器接口名字）\n"
     "  --leak-check                      test 逐例检查对象数和字节数回到基线\n"
     "\n"
     "例子:\n"

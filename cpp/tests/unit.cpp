@@ -2498,7 +2498,7 @@ void code_does_not_touch_the_human_rendering() {
   // 这里的文本没有引号和反斜杠,所以逐字符只需处理换行。
   std::string flat;
   for (char ch : coded.format()) flat += (ch == '\n') ? std::string("\\n") : std::string(1, ch);
-  REQUIRE(coded.formatJson().find("\"rendered\":\"" + flat + "\"}") != std::string::npos);
+  REQUIRE(coded.formatJson().find("\"rendered\":\"" + flat + "\"") != std::string::npos);
 }
 
 /// 码不是表里的装饰:四个阶段各抽一条,确认抛出时真的带上了。

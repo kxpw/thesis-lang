@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/kxpw/thesis-lang/blob/main/docs/schema/diagnostics.schema.json",
+  "title": "thesis 诊断行（thesis check|test --format=json）",
+  "description": "每一行是一个独立的 JSON 对象。加字段不算破坏，删字段和改含义算（ROADMAP 3.1）。schema_version 目前是 1。",
+  "type": "object",
+  "required": [
+    "level",
+    "code",
+    "message",
+    "file",
+    "line",
+    "col",
+    "hint",
+    "intent",
+    "intent_line",
+    "rendered",
+    "schema_version",
+    "kind"
+  ],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "kind": { "const": "diagnostic" },
+    "level": { "enum": ["error", "warning"] },
+    "code": {
+      "description": "诊断码；null 表示这条不是语言的一部分（读不了文件之类）。",
+      "type": ["string", "null"],
+      "pattern": "^T[0-9]{4}$"
+    },
+    "message": { "type": "string" },
+    "file": { "type": "string" },
+    "line": { "type": "integer", "minimum": 0 },
+    "col": { "type": "integer", "minimum": 0 },
+    "hint": { "type": ["string", "null"] },
+    "intent": {
+      "description": "这条码引用到的 intent 原文；不引用或没有时是 null。",
+      "type": ["string", "null"]
+    },
+    "intent_line": { "type": ["integer", "null"] },
+    "fix": {
+      "description": "结构化改法：把 [line:col, line:end_col) 换成 replacement。目前只有警告会带。",
+      "type": ["object", "null"],
+      "required": ["line", "col", "end_col", "replacement"],
+      "properties": {
+        "line": { "type": "integer" },
+        "col": { "type": "integer" },
+        "end_col": { "type": "integer" },
+        "replacement": { "type": "string" }
+      }
+    },
+    "rendered": { "type": "string" }
+  },
+  "additionalProperties": true
+}
