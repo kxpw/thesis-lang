@@ -132,7 +132,11 @@ std::string ThesisError::formatJson() const {
   const bool quotes = !intent.empty() && codeQuotesIntent(code);
   out += field("intent", quotes ? jsonQuote(intent) : "null") + ",";
   out += field("intent_line", quotes ? num(intent_line) : "null") + ",";
-  out += strField("rendered", format());
+  out += strField("rendered", format()) + ",";
+  // ROADMAP 3.1：机器接口要能分辨这一行是什么。`kind` 与 `schema_version` 放在
+  // **末尾** —— 早先的字段位置一个都不动，快照的 diff 因此只多两行。
+  out += field("schema_version", "1") + ",";
+  out += strField("kind", "diagnostic");
   out += "}";
   return out;
 }
@@ -176,7 +180,9 @@ std::string Warning::formatJson() const {
   } else {
     out += "\"fix\":null,";
   }
-  out += strField("rendered", format());
+  out += strField("rendered", format()) + ",";
+  out += field("schema_version", "1") + ",";
+  out += strField("kind", "diagnostic");
   out += "}";
   return out;
 }

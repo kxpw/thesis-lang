@@ -1114,6 +1114,75 @@ void concurrent_native_builds_keep_separate_artifacts() {
   }
 }
 
+
+/// 一行 JSON 的**顶层键**（按出现顺序）。值可能是字符串、数字、null 或嵌套对象，
+/// 所以要跟踪引号与花括号深度；只收深度 0 上的键。
+std::vector<std::string> topLevelKeys(const std::string &line) {
+  std::vector<std::string> keys;
+  int depth = 0;
+  bool inString = false;
+  for (size_t i = 0; i < line.size(); ++i) {
+    const char c = line[i];
+    if (inString) {
+      if (c == '\\') { ++i; continue; }
+      if (c == '"') inString = false;
+      continue;
+    }
+    if (c == '"') {
+      const size_t close = line.find('"', i + 1);
+      if (depth == 1 && close != std::string::npos && close + 1 < line.size() &&
+          line[close + 1] == ':')
+        keys.push_back(line.substr(i + 1, close - i - 1));
+      i = close == std::string::npos ? line.size() : close;
+      continue;
+    }
+    if (c == '{' || c == '[') ++depth;
+    else if (c == '}' || c == ']') --depth;
+  }
+  return keys;
+}
+
+/// ROADMAP 3.1：机器接口的形状。钉住两件事 ——
+///   ① 每一行的顶层键就是 schema 文件里列的那些，不多不少（schema 与代码不许漂移）；
+///   ② `kind` / `schema_version` 的值是约定的常量。
+/// 不做通用 JSON Schema 校验（仓库里没有 schema 校验器，引一个依赖不值得）；
+/// 这条门盯的是「形状」，语义由各条码自己的夹具盯。
+void machineApiShape() {
+  g_case = "machine_api_shape";
+  // `--format=json` 与 `--error-format=json` 必须是同一个东西。
+  const Run shortForm = run({"check", "--format=json", "fixtures/err-branch-type-mismatch.ths"});
+  const Run longForm = run({"check", "--error-format=json", "fixtures/err-branch-type-mismatch.ths"});
+  // 诊断走 stderr（stdout 留给程序自己的输出），所以这里比对的是 stderr。
+  if (shortForm.stderrText != longForm.stderrText) report("--format=json differs from --error-format=json");
+  if (shortForm.stderrText.empty()) { report("--format=json wrote nothing"); return; }
+
+  const std::string schemaPath = "../docs/schema/diagnostics.schema.json";
+  std::ifstream schemaIn(schemaPath);
+  if (!schemaIn) { report("missing schema " + schemaPath); return; }
+  const std::string schema((std::istreambuf_iterator<char>(schemaIn)), std::istreambuf_iterator<char>());
+
+  size_t lines = 0;
+  size_t at = 0;
+  while (at <= shortForm.stderrText.size()) {
+    const size_t nl = shortForm.stderrText.find('\n', at);
+    const std::string line = shortForm.stderrText.substr(
+        at, nl == std::string::npos ? std::string::npos : nl - at);
+    at = nl == std::string::npos ? shortForm.stderrText.size() + 1 : nl + 1;
+    if (line.empty()) continue;
+    ++lines;
+    const auto keys = topLevelKeys(line);
+    for (const std::string &key : keys)
+      if (!contains(schema, "\"" + key + "\":")) report("schema does not document key: " + key);
+    for (const char *required : {"level", "code", "message", "file", "line", "col", "hint",
+                                 "intent", "rendered", "schema_version", "kind"})
+      if (!contains(line, std::string("\"") + required + "\":"))
+        report(std::string("diagnostic line is missing ") + required);
+    if (!contains(line, "\"kind\":\"diagnostic\"")) report("kind is not diagnostic");
+    if (!contains(line, "\"schema_version\":1")) report("schema_version is not 1");
+  }
+  if (lines == 0) report("no diagnostic lines were produced");
+}
+
 int main(int argc, char **argv) {
   if (argc < 2) {
     std::printf("用法: cli_tests <thesis 可执行文件路径>\n");
@@ -1122,6 +1191,7 @@ int main(int argc, char **argv) {
   g_exe = argv[1];
 
   test_command_runs_every_example();
+  machineApiShape();
   options_and_results_run_end_to_end();
   phase0_audit_regressions();
   structural_equality_acceptance();

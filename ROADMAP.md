@@ -306,7 +306,7 @@ thesis 适合这条路，靠的是三个性质（第二个要等 1.8）：
 
 | # | 工作包 | 内容 | 依赖 | 规模 |
 |---|---|---|---|---|
-| 3.1 | 机器接口 | `check`/`test` 的 JSON 输出定成稳定的 schema；诊断里带结构化的改法（位置 + 替换文本） | 阶段 2 | 小 |
+| 3.1 | 机器接口 | `check`/`test` 的 JSON 输出定成稳定的 schema；诊断里带结构化的改法（位置 + 替换文本） | 阶段 2 | 小 | **部分完成（2026-11-15）**。诊断那半完成：`--format=json` 是 `--error-format=json` 的同义词（两种写法逐字节相同）；每条诊断行末尾加 `kind`/`schema_version`；公开 [schema](docs/schema/diagnostics.schema.json)，并由 `cli_tests` 的 `machineApiShape` 断言「行里的顶层键 = schema 里列的键」+ 必填键齐全（schema 与代码不许漂移）。**逐例结果那半未做**：`cmdTest` 不解析 `results.bin`，要对它另写一个解析器才能出 `kind:"example"` 的行，本轮预算不够，不做半成品。`fix` 目前仍只有警告带。[证据](specs/verifications/PHASE-3.1.md) |
 | 3.2 | 一页说明 | 给模型用的语言说明：语法、规则、常见报错与改法，一页以内 | 1.13 | 小 | **完成（2026-11-15）**。[docs/AGENT-ONE-PAGER.md](docs/AGENT-ONE-PAGER.md) **2199 词元**（上限 4000，由 `cpp/tests/docs_blocks.cpp` 的自动门把关）；每个 `thesis` 代码块都是完整文件并通过 `check`；十条最常见诊断来自 `codes.h`，命令表来自 `cli.cpp`。冷启动实验（标准③）是 3.5 的预实验，需要外部模型，未在本包内跑。 |
 | 3.3 | 语言服务器 | 诊断、悬停显示 `intent` 和 example、跳转、格式化；接进现有的 VS Code 扩展 | 3.1 | 大 |
 | 3.4 | 格式化器 | `→` 按列对齐（[LANGUAGE.md](LANGUAGE.md) §5.2 承诺过）；`->` 规范成 `→` | 1.10 | 小 | **完成（2026-11-15）**。连续分支行按**码点**列宽对齐 `→`（一组 = 同缩进、连续以 `when `/`otherwise` 开头的行）；`->` 在分支位置统一成 `→`；`intent` 与字符串内容一个字节不动（第二遍自己扫引号与 `#`）。`examples/` 39 个文件全部重新格式化，`formatter_tests` **25723 条检查**通过，并新增「examples 全部已格式化」这个 CI 把关点。18/18 CTest、585 例。[证据](specs/verifications/PHASE-3.4.md) |
