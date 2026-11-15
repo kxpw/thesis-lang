@@ -56,6 +56,74 @@ size_t byteOffsetOfCodePoint(const std::string &s, size_t cpIndex) {
   return i;
 }
 
+
+// 连续的分支行把 `→` 对齐成一列（ROADMAP 3.4）。
+//
+// 为什么在**排好缩进的文本**上再做一遍：对齐要跨行看（一组的宽度由最长的那个
+// 条件决定），而主体循环是逐行流式的。所以两遍：先定缩进，再对齐。
+//
+// 边界：只在箭头**不在字符串和注释里**的时候动手 —— 箭头由 `branchArrows`
+// 的位置给出（那是词法层认出来的分支箭头），本函数则自己再扫一遍行内的引号与
+// `#`，凡是落在里面的箭头一律跳过。`intent` 与字符串内容一个字节都不动。
+std::vector<std::string> alignBranchArrows(const std::vector<std::string> &lines) {
+  auto isBranch = [](const std::string &line, size_t from) {
+    const std::string body = line.substr(from);
+    return body.rfind("when ", 0) == 0 || body.rfind("otherwise", 0) == 0;
+  };
+  auto arrowAt = [](const std::string &line, size_t from) -> size_t {
+    for (size_t i = from; i + 2 < line.size();) {
+      if (line[i] == '#') return std::string::npos;
+      if (line[i] == '"') { i = stringEnd(line, i); continue; }
+      if (line.compare(i, 3, "\xE2\x86\x92") == 0) return i;
+      ++i;
+    }
+    return std::string::npos;
+  };
+  auto columns = [](const std::string &line, size_t bytes) {
+    size_t cp = 0;
+    for (size_t i = 0; i < bytes;) {
+      const unsigned char c = static_cast<unsigned char>(line[i]);
+      if (c < 0x80) i += 1;
+      else if ((c >> 5) == 0x6) i += 2;
+      else if ((c >> 4) == 0xE) i += 3;
+      else if ((c >> 3) == 0x1E) i += 4;
+      else i += 1;
+      ++cp;
+    }
+    return cp;
+  };
+  std::vector<std::string> out = lines;
+  size_t i = 0;
+  while (i < out.size()) {
+    size_t indent = 0;
+    while (indent < out[i].size() && out[i][indent] == ' ') ++indent;
+    const size_t arrow = arrowAt(out[i], indent);
+    if (!isBranch(out[i], indent) || arrow == std::string::npos) { ++i; continue; }
+    size_t end = i;
+    size_t widest = columns(out[i], arrow);
+    std::vector<size_t> members{i}, arrows{arrow};
+    while (end + 1 < out.size()) {
+      size_t nextIndent = 0;
+      while (nextIndent < out[end + 1].size() && out[end + 1][nextIndent] == ' ') ++nextIndent;
+      if (nextIndent != indent) break;
+      const size_t nextArrow = arrowAt(out[end + 1], nextIndent);
+      if (!isBranch(out[end + 1], nextIndent) || nextArrow == std::string::npos) break;
+      ++end;
+      members.push_back(end);
+      arrows.push_back(nextArrow);
+      widest = std::max(widest, columns(out[end], nextArrow));
+    }
+    if (end > i) {
+      for (size_t k = 0; k < members.size(); ++k) {
+        const size_t own = columns(out[members[k]], arrows[k]);
+        if (own < widest) out[members[k]].insert(arrows[k], std::string(widest - own, ' '));
+      }
+    }
+    i = end + 1;
+  }
+  return out;
+}
+
 }  // namespace
 
 std::string formatSource(const std::string &source, const std::string &file) {
@@ -141,6 +209,22 @@ std::string formatSource(const std::string &source, const std::string &file) {
     ++line;
   }
   if (out.empty()) out = "\n";
+  // 第二遍：把连续分支行的 `→` 对齐成一列。行尾的 `\r` 留在行内，对齐只看内容。
+  {
+    std::vector<std::string> lines;
+    size_t at = 0;
+    while (at < out.size()) {
+      const size_t nl = out.find('\n', at);
+      const size_t stop = nl == std::string::npos ? out.size() : nl;
+      lines.push_back(out.substr(at, stop - at));
+      at = stop + 1;
+    }
+    const auto aligned = alignBranchArrows(lines);
+    std::string joined;
+    joined.reserve(out.size());
+    for (const std::string &line : aligned) joined += line + "\n";
+    out = joined;
+  }
   parse(out, file);
   return out;
 }

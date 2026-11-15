@@ -23,16 +23,16 @@ fn greeting(name: Text) -> Result<Text, QueryError>
   intent "成功那一支是文本；空名字是失败。"
   example greeting("world") => Ok("hello, world")
   when name == "" → Err(QueryError.Empty)
-  otherwise → Ok("hello, " + name)
+  otherwise       → Ok("hello, " + name)
 
 fn sessions(user: Text, limit: Int) -> Result<List<Text>, QueryError>
   intent "返回该用户的会话名，最多 limit 条；limit 小于 1 和被停用的用户是两种不同的失败。"
   example sessions("alice", 2) => Ok(["alice-1", "alice-2"])
   example sessions("alice", 1) => Ok(["alice-1"])
   when user == "bob" → Err(QueryError.Suspended(user))
-  when limit < 1 → Err(QueryError.InvalidLimit(limit))
-  when limit == 1 → Ok([user + "-1"])
-  otherwise → Ok([user + "-1", user + "-2"])
+  when limit < 1     → Err(QueryError.InvalidLimit(limit))
+  when limit == 1    → Ok([user + "-1"])
+  otherwise          → Ok([user + "-1", user + "-2"])
 
 fn summary(user: Text, limit: Int) -> Text
   intent "调用方把两支都拆开：成功数条数，失败把带着的原因说出来。"
@@ -70,9 +70,9 @@ fn lookup(n: Int) -> Result<Option<Int>, QueryError>
   intent "成功那一支可以是 Option：查到了、没查到、查询本身失败是三件事。"
   example lookup(5) => Ok(Some(5))
   example lookup(0) => Ok(None)
-  when n < 0 → Err(QueryError.InvalidLimit(n))
+  when n < 0  → Err(QueryError.InvalidLimit(n))
   when n == 0 → Ok(None)
-  otherwise → Ok(Some(n))
+  otherwise   → Ok(Some(n))
 
 fn lookup_or(n: Int) -> Int
   intent "把三种情况各归到一个数。"
@@ -90,7 +90,7 @@ fn lookup_or(n: Int) -> Int
 fn touch(n: Int) -> Result<Unit, QueryError>
   intent "只有成败、没有结果的操作：成功那一支是 Unit。"
   when n > 0 → Ok(())
-  otherwise → Err(QueryError.Empty)
+  otherwise  → Err(QueryError.Empty)
 
 fn touched(n: Int) -> Bool
   intent "Unit 那一支没有东西可绑，用 _ 占位。"

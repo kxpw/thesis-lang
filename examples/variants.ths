@@ -18,4 +18,4 @@ fn describe(r: Request) -> Text
   example describe(Request.Stop) => "stop"
 
   when r == Request.Stop → "stop"
-  otherwise → "a path"
+  otherwise              → "a path"

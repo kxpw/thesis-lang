@@ -48,7 +48,7 @@ fn twice(n: Int) -> Text
 fn positive(n: Int) -> Option<Int>
   intent "只留正数。"
   when n > 0 → Some(n)
-  otherwise → None
+  otherwise  → None
 
 fn guarded(n: Int) -> Option<Int>
   intent "match 的两支都在 Text let 的作用域里结束，返回前释放它。"

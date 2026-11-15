@@ -7,7 +7,7 @@ fn total(n: Int) -> Int
   example total(20) => 23
   const cap = DOUBLE + 3
   when n > MAX → cap
-  otherwise → n + cap
+  otherwise    → n + cap
 
 fn cap_only(n: Int) -> Int
   intent "本地 const 也算得出一个值，不必写成 let。"

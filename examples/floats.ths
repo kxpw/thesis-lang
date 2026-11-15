@@ -3,7 +3,7 @@ fn mean(total: Float, count: Int) -> Float
   example mean(3.0, 2) => 1.5
   example mean(1.0, 0) => 0.0
   when count == 0 → 0.0
-  otherwise → total / float_from_int(count)
+  otherwise       → total / float_from_int(count)
 
 fn float_arithmetic(value: Float) -> Float
   intent "同类型浮点数支持四则运算，保持64位IEEE语义。"

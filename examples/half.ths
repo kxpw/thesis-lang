@@ -9,4 +9,4 @@ fn half(n: Int) -> Result<Int, DivideError>
   example half(10) => Ok(5)
 
   when n % 2 == 1 → Err(DivideError.Odd)
-  otherwise → Ok(n / 2)
+  otherwise       → Ok(n / 2)

@@ -10,7 +10,7 @@ const GLOBAL_ENUM = Failure.Missing
 fn pick(n: Int) -> Option<Int>
   intent "Keep positive values."
   when n > 0 → Some(n)
-  otherwise → None
+  otherwise  → None
 
 fn unwrap_or(value: Option<Int>) -> Int
   intent "Read an optional integer with a fallback."
@@ -59,7 +59,7 @@ fn closure_option(n: Int) -> Int
 fn checked(n: Int) -> Result<Int, Failure>
   intent "Keep the existing Result representation."
   when n > 0 → Ok(n)
-  otherwise → Err(Failure.Missing)
+  otherwise  → Err(Failure.Missing)
 
 fn result_add(n: Int) -> Result<Int, Failure>
   intent "Every failure exit is an arm; the error is passed on by name."
