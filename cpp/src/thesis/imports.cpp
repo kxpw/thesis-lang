@@ -159,7 +159,11 @@ struct Resolver {
         e.children.clear();
         return;
       }
-      if (base == "Option" && !names.count(base)) return;
+      // `Result` / `Option` 是内建的枚举：没有声明可查，原样留给类型层。
+      // 只有 `Option` 有豁免时，被 import 的库文件里写 `Result.Ok(x)` 会报
+      // 「没有定义的类型名 Result」—— 单个文件的解析不走这条路径（2.6 的 JSON
+      // 库是第一个撞到它的程序）。
+      if ((base == "Option" || base == "Result") && !names.count(base)) return;
       Symbol s = lookup(base, e.line, DiagCode::UnknownTypeName);
       if (s.kind != Decl::Enum && s.kind != Decl::Const && s.kind != Decl::Trait)
         throw error(DiagCode::UnknownTypeName, "没有定义的类型名 " + base, e.line, file);
@@ -202,8 +206,9 @@ struct Resolver {
       for (size_t i = 0; i < e.matchArms.size(); ++i) {
         auto &arm = e.matchArms[i];
         // `Option` / `Result` 是内建的两支枚举:没有声明可查,名字原样留给类型层。
-        const bool builtinEnum = (arm.enumName == "Option" || arm.enumName == "Result") &&
-            !names.count(arm.enumName);
+        // `Result` / `Option` 是内建的两支枚举，永远没有声明可查 —— 不设例外就
+        // 会在库文件里把 `Result.Ok(…)` 的臂当成未知类型名。
+        const bool builtinEnum = arm.enumName == "Option" || arm.enumName == "Result";
         if (!arm.isOtherwise && !builtinEnum)
           arm.enumName = lookup(arm.enumName, arm.line, DiagCode::UnknownTypeName).name;
         auto inner = locals;
@@ -216,10 +221,16 @@ struct Resolver {
       expr(e.children[i], locals, e.kind == ExprKind::Call && i == 0, expected);
     // m.E.V initially parses as Proj(Field(m,E),V); E resolves to a canonical Ident.
     if (e.kind == ExprKind::Proj && e.children[0].kind == ExprKind::Ident &&
-        !e.children[0].sourceText.empty() &&
-        (lookup(e.children[0].sourceText, e.line, DiagCode::UnknownTypeName).kind == Decl::Enum ||
-         lookup(e.children[0].sourceText, e.line, DiagCode::UnknownTypeName).kind == Decl::Trait))
-      e.kind = ExprKind::Field;
+        !e.children[0].sourceText.empty()) {
+      const std::string &base = e.children[0].sourceText;
+      // `Result` / `Option` 是内建的两支枚举：没有声明可查，构造与模式都原样留给类型层。
+      // 不豁免的话，**被 import 的库文件**里一写 `Result.Ok(x)` 就报「没有定义的类型名
+      // Result」—— 单个文件不走这条重写路径，所以只有库会撞上（2.6 的 JSON 库第一个撞到）。
+      const bool builtinEnum = base == "Result" || base == "Option";
+      if (builtinEnum || lookup(base, e.line, DiagCode::UnknownTypeName).kind == Decl::Enum ||
+          lookup(base, e.line, DiagCode::UnknownTypeName).kind == Decl::Trait)
+        e.kind = ExprKind::Field;
+    }
   }
 
   void decl(Decl &d) const {
