@@ -7,7 +7,7 @@
 
 2.6 写 JSON 时撞到的事实：**在递归里累积一个容器是 O(n²)**。
 
-```thesis
+```thesis-sketch
 fn array_separator(src: Bytes, at: Int, depth: Int, value: Json, acc: List<Json>) -> Result<Step, JsonError>
   let kept: List<Json> = list_append(acc, value)   # acc 是形参 → 共享 → 每次写时复制
   ...
