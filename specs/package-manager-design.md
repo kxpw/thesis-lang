@@ -440,7 +440,10 @@ edition 2027 · version 0.1.0
 把整数折半，向下取整
 
 ```thesis
-example half(9) => 4
+fn half(n: Int) -> Int
+  intent "把整数折半，向下取整"
+  example half(9) => 4
+  otherwise → n / 2
 ```
 
 ### 公开枚举
