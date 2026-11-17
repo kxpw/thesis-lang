@@ -44,8 +44,11 @@ bool identifier(const std::string &s) {
 }
 
 /// 4.2 的包名：带来源的全名（`github.com/kxpw/textkit`）。在 `identifier` 的
-/// 字符集上放开 `.` 和 `/`，但**不许**以 `/` 开头、不许出现 `..` 段 —— 全名是
-/// 一个身份，不是一个路径（设计稿 §5.1）。
+/// 字符集上放开 `.` 和 `/`，但**不许**以 `/` 开头、不许出现空的 `//` 段。
+///
+/// 为什么不拒绝 `.` / `..` 段：`github.com` 就是一个带点的段，而全名里合法的
+/// 段本来就只有「主机名」和「路径」两种写法 —— 拒绝会误伤最常见的那个名字。
+/// 越界检查不靠这里：全名只当身份用，不拼成文件系统路径（设计稿 §5.1）。
 bool packageName(const std::string &s) {
   if (s.empty() || s.front() == '/') return false;
   if (s.find("//") != std::string::npos) return false;
@@ -53,15 +56,6 @@ bool packageName(const std::string &s) {
     const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
                     c == '_' || c == '-' || c == '.' || c == '/';
     if (!ok) return false;
-  }
-  // `a/../b` 不是全名，是一条路径。
-  size_t begin = 0;
-  while (begin <= s.size()) {
-    const size_t slash = s.find('/', begin);
-    const std::string part = s.substr(begin, slash == std::string::npos ? slash : slash - begin);
-    if (part == "." || part == "..") return false;
-    if (slash == std::string::npos) break;
-    begin = slash + 1;
   }
   return true;
 }
@@ -123,22 +117,38 @@ LocalManifest readManifest(const fs::path &file) {
     const size_t eq = line.find('=');
     if (eq == std::string::npos) throw ThesisError("manifest 需要 name = value: " + line);
     const std::string key = trim(line.substr(0, eq));
-    const std::string quoted = trim(line.substr(eq + 1));
-    if (quoted.size() < 3 || quoted.front() != char(34) || quoted.back() != char(34) ||
-        quoted.find(char(34), 1) != quoted.size() - 1 || quoted.find(char(92)) != std::string::npos ||
-        quoted.find(char(0)) != std::string::npos)
+    // 4.2 起 `[dependencies]` 的值可以是 `{ … }`，而这一段解析器不认它 ——
+    // 见到就明确说「这是 4.2 的写法，用 thesis fetch 或新解析器」，而不是给一句
+    // 「值必须是双引号字符串」。包管理命令读的是 `parseManifest`，不是这里。
+    const std::string quotedValue = trim(line.substr(eq + 1));
+    if (quotedValue.size() >= 2 && quotedValue.front() == '{')
+      throw ThesisError("manifest 里有 4.2 的 git 依赖写法: " + key)
+          .withCode(DiagCode::ManifestField)
+          .withFile(file.string())
+          .withHint("thesis fetch / thesis docs / thesis api-diff 认这个写法；"
+                    "`thesis test` / `build` 读的是解析过的本地依赖");
+    if (quotedValue.size() < 3 || quotedValue.front() != char(34) || quotedValue.back() != char(34) ||
+        quotedValue.find(char(34), 1) != quotedValue.size() - 1 ||
+        quotedValue.find(char(92)) != std::string::npos ||
+        quotedValue.find(char(0)) != std::string::npos)
       throw ThesisError("manifest 的值必须是非空双引号字符串（路径使用 /）: " + key);
     if (!identifier(key) || !keys.insert(section + "." + key).second)
       throw ThesisError("manifest 的键无效或重复: " + key);
-    const std::string value = quoted.substr(1, quoted.size() - 2);
+    const std::string value = quotedValue.substr(1, quotedValue.size() - 2);
     if (section == "package" && key == "name") {
-      if (!identifier(value)) throw ThesisError("manifest 的包名无效: " + value);
+      // 4.2 起包名可以是带来源的全名（`github.com/kxpw/textkit`）。`resolvePackage`
+      // 只把包名当标签看（它不影响任何路径），所以这里只要「像个身份」就够了 ——
+      // 严格的那一份校验在 `parseManifest` 里。
+      if (!packageName(value)) throw ThesisError("manifest 的包名无效: " + value);
       continue;
     }
     const fs::path path(value);
     if (path.has_root_path() || value.find(':') != std::string::npos)
       throw ThesisError("manifest 路径必须是相对路径: " + key);
     if (section == "package" && key == "entry") m.entry = m.root / path;
+    // `edition` / `version` 是 4.2 的元数据，不影响依赖图和入口路径。
+    // 这里只认下来、不解释 —— 它们的取值规则在 `parseManifest` 里。
+    else if (section == "package" && (key == "edition" || key == "version")) continue;
     else if (section == "dependencies") m.deps.emplace(key, m.root / path);
     else throw ThesisError("manifest 不支持的键或段: " + key);
   }
@@ -723,15 +733,18 @@ LockFile parseLockFile(const std::string &text, const std::string &file) {
     if (eq == std::string::npos) reject("锁文件需要 name = value: " + stripped, "thesis.lock 由 thesis add 生成");
     const std::string key = trim(stripped.substr(0, eq));
     const std::string value = trim(stripped.substr(eq + 1));
-    if (value.size() < 2 || value.front() != '"' || value.back() != '"')
-      reject("锁文件的值必须是双引号字符串: " + key, "thesis.lock 由 thesis add 生成");
-    const std::string inner = value.substr(1, value.size() - 2);
     if (section.empty()) {
+      // 顶层只有 version，而且它是**唯一**一个裸整数：它写的是格式版本，不是
+      // 一个值。其余字段全是双引号字符串 —— 引号让「空串」「前导空格」这种
+      // 容易出错的输入在解析期就被挡住。
       if (key != "version") reject("锁文件顶层只认 version", "thesis.lock 由 thesis add 生成");
-      if (inner != "1") reject("锁文件的版本不支持: " + inner, "这一版只读 version = 1");
+      if (value != "1") reject("锁文件的版本不支持: " + value, "这一版只读 version = 1");
       sawVersion = true;
       continue;
     }
+    if (value.size() < 2 || value.front() != '"' || value.back() != '"')
+      reject("锁文件的值必须是双引号字符串: " + key, "thesis.lock 由 thesis add 生成");
+    const std::string inner = value.substr(1, value.size() - 2);
     if (!keys.insert(section + "." + key).second) reject("锁文件的键重复了: " + key, "thesis.lock 由 thesis add 生成");
     if (section == "package") {
       if (key == "name") lock.name = inner;
