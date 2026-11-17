@@ -110,6 +110,8 @@ struct Parser {
 
   ImportDecl parseImport();
   FnDecl parseFn();
+  /// `extern fn` 声明（4.1）：签名照 `fn`，另外读 `library` / `symbol` 子句。
+  ExternalDecl parseExternal();
   EnumDecl parseEnum();
   ConstDecl parseConst();
   bool startsPreludeLine() const;

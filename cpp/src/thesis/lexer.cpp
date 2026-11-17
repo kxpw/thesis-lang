@@ -16,7 +16,8 @@ namespace {
                                    "enum",   "true",   "false",   "and",    "or",
                                    "let",    "const",  "match",   "not",    "import",
                                    "as",     "while",  "for",     "in",     "break",
-                                   "continue", "pub", "trait", "impl"};
+                                   "continue", "pub", "trait", "impl",   "extern",
+                                   "library", "symbol"};
 
   // 别的语言的习惯写法。它们在 thesis 里没有语法，但**必须是关键字**：
   // 被当成普通名字时，读者得到的只是「没有定义的名字」，而不是那句能照着改的话。
@@ -57,7 +58,8 @@ namespace {
 
   // 保留给后面阶段的关键字（ROADMAP §10 第 7 条）。先占住名字，
   // 将来加语法时就不会和用户已经写下的名字冲突。
-  const char *const kReservedWords[] = {"spawn", "extern", "derive", "select", "type", "where"};
+  // `extern` 已在 4.1 落地成真关键字（调 C 库），从这张表移出。
+  const char *const kReservedWords[] = {"spawn", "derive", "select", "type", "where"};
 
 /// 顺序重要:长的放前面("=>" 要在 "=" 之前,"->" 要在 "-" 之前)。
 /// 每一项同时备好码点形式,匹配时按码点比。

@@ -409,8 +409,25 @@ struct TraitImpl {
   size_t line = 0;
 };
 
+/// `extern fn` 声明（4.1 调 C 库）。写在程序顶层，和 `fn` 同级。
+///
+/// 它是「声明一个 C 库里的函数」，不是「写一个函数」：没有函数体，
+/// 也就没有 `intent` / `example` / 分支表。签名照 `fn` 写，另外带两条子句——
+/// `library "z"` 变成链接参数，`symbol "crc32"` 是 C 侧的符号名（缺省就是函数名）。
+///
+/// 第一个形参必须是 `Foreign` 能力：调 C 库是「什么都可能发生」的口子，
+/// 签名上要看得见（见 specs/ffi-design.md §2 规则一）。
+struct ExternalDecl {
+  FnDecl fn;
+  /// `library "z"` 里的库名；空表示这个符号在链接时已经能解析。
+  std::string library;
+  /// `symbol "crc32"` 里的 C 符号名；空表示用函数名本身。
+  std::string symbol;
+  size_t line = 0;
+};
+
 struct Decl {
-  enum Kind { Fn, Enum, Const, Import, Trait, Implementation };
+  enum Kind { Fn, Enum, Const, Import, Trait, Implementation, External };
   Kind kind = Fn;
   bool isPublic = false;
   FnDecl fn;
@@ -419,6 +436,9 @@ struct Decl {
   ImportDecl im;
   TraitDecl tr;
   TraitImpl implementation;
+  /// `extern fn` 声明（4.1 调 C 库）：签名 + `library` / `symbol` 子句。
+  /// 没有函数体，所以没有 intent / example / prelude / clauses。
+  ExternalDecl ext;
 
   const std::string &name() const {
     switch (kind) {
@@ -428,6 +448,7 @@ struct Decl {
       case Import: return im.path;
       case Trait: return tr.name;
       case Implementation: return implementation.name;
+      case External: return ext.fn.name;
     }
     return fn.name;
   }
@@ -439,6 +460,7 @@ struct Decl {
       case Import: return im.line;
       case Trait: return tr.line;
       case Implementation: return implementation.line;
+      case External: return ext.line;
     }
     return fn.line;
   }
@@ -450,6 +472,7 @@ struct Decl {
       case Import: return "import";
       case Trait: return "trait";
       case Implementation: return "impl";
+      case External: return "extern";
     }
     return "fn";
   }

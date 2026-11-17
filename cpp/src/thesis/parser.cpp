@@ -184,8 +184,9 @@ Program Parser::parseProgram() {
     if (atKw("pub")) {
       nextTok();
       d.isPublic = true;
-      if (!atKw("fn") && !atKw("enum") && !atKw("const") && !atKw("trait") && !atKw("impl"))
-        throw fail(DiagCode::DeclExpected, "pub 后面只能声明 fn、enum 或 const",
+      if (!atKw("fn") && !atKw("enum") && !atKw("const") && !atKw("trait") && !atKw("impl") &&
+          !atKw("extern"))
+        throw fail(DiagCode::DeclExpected, "pub 后面只能声明 fn、enum、const、trait、impl 或 extern",
                    "pub 是导出标记，写在声明的开头");
     }
     if (atKw("trait")) {
@@ -235,6 +236,10 @@ Program Parser::parseProgram() {
     } else if (atKw("import")) {
       d.kind = Decl::Import;
       d.im = parseImport();
+    } else if (atKw("extern")) {
+      // `extern fn`（4.1 调 C 库）：顶层声明，没有函数体。
+      d.kind = Decl::External;
+      d.ext = parseExternal();
     } else if (atKw("fn")) {
       d.kind = Decl::Fn;
       d.fn = parseFn();
@@ -368,6 +373,65 @@ ConstDecl Parser::parseConst() {
   c.value = parseExpr(1);
   expect(TokenKind::Newline, nullptr);
   return c;
+}
+
+/// `extern fn` 声明（4.1 调 C 库）。签名照 `fn`，但没有函数体；
+/// 缩进块里只有 `library` / `symbol` 两条子句，各至多一次。
+///
+/// 为什么单独一个解析函数而不是复用 `parseFn`：`fn` 的函数体（intent / example /
+/// 分支表）在这里一条都不该有，混在一起会让「外部函数没有实现」变成要额外解释的规则。
+ExternalDecl Parser::parseExternal() {
+  ExternalDecl e;
+  e.line = expect(TokenKind::Kw, "extern").line;
+  e.fn.line = expect(TokenKind::Kw, "fn").line;
+  e.fn.name = expect(TokenKind::Ident, nullptr).text();
+  e.fn.typeParams = parseTypeParameters();
+  expect(TokenKind::Op, "(");
+  e.fn.params = parseParams();
+  // 返回类型必填（1.10），外部函数也一样：漏写时读者分不清「没有结果」和「忘了写」。
+  if (!atOp("->")) {
+    Token where;
+    where.line = e.line;
+    where.col = 1;
+    throw failAt(DiagCode::MissingReturnType, "外部函数 " + e.fn.name + " 没有写返回类型",
+                 "在参数表后面补 `-> 类型`；没有返回值就写 `-> Unit`", where);
+  }
+  nextTok();
+  e.fn.hasRet = true;
+  e.fn.ret = parseType();
+
+  expect(TokenKind::Newline, nullptr);
+  // `library` / `symbol` 子句写在缩进块里；没有子句时（`extern fn f(...) -> R`）
+  // 下一行就是另一个顶层声明，词法层不会产生 INDENT，所以这里先看有没有缩进。
+  if (!at(TokenKind::Indent, nullptr)) return e;
+  expect(TokenKind::Indent, nullptr);
+  skipNewlines();
+  while (!at(TokenKind::Dedent, nullptr)) {
+    if (atKw("library")) {
+      nextTok();
+      const Token s = expect(TokenKind::Str, nullptr);
+      if (!e.library.empty())
+        throw failAt(DiagCode::TokenExpected, "extern fn 的 library 子句只能写一次",
+                     "删掉重复的那一条", s);
+      e.library = s.text();
+    } else if (atKw("symbol")) {
+      nextTok();
+      const Token s = expect(TokenKind::Str, nullptr);
+      if (!e.symbol.empty())
+        throw failAt(DiagCode::TokenExpected, "extern fn 的 symbol 子句只能写一次",
+                     "删掉重复的那一条", s);
+      e.symbol = s.text();
+    } else {
+      throw failAt(DiagCode::DeclExpected,
+                   "extern fn 的缩进块里只能写 library 或 symbol，但读到了" + describe(peek(0)),
+                   "外部函数没有函数体，它的子句只有 `library \"库名\"` 和 `symbol \"符号名\"`",
+                   peek(0));
+    }
+    expect(TokenKind::Newline, nullptr);
+    skipNewlines();
+  }
+  expect(TokenKind::Dedent, nullptr);
+  return e;
 }
 
 FnDecl Parser::parseFn() {

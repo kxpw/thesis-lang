@@ -29,7 +29,7 @@ int checks = 0;
 struct Row {
   const char *production;
   const char *source;
-  bool parses;  // false = 这条产生式现在是保留词（spawn/extern），必须被拒
+  bool parses;  // false = 这条产生式现在还是保留词（spawn），必须被拒
 };
 
 const char *kFull = R"THS(enum Box<T>
@@ -95,7 +95,8 @@ const Row kRows[] = {
     {"typeArgs", kFull, true},
     {"import", kImport, true},
     {"spawn", "fn f() -> Unit\n  intent \"x\"\n  otherwise → spawn(1)\n", false},
-    {"externDecl", "extern fn c_fn(x: Int) -> Int\n", false},
+    // `externDecl` 在 4.1 落地：现在能解析（子句可选，`Foreign` 首参是类型层的规则）。
+    {"externDecl", "extern fn c_fn(ffi: Foreign, x: Int) -> Int\n", true},
 };
 
 std::string readFile(const std::string &path) {
