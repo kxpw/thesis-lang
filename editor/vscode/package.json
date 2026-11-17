@@ -101,6 +101,11 @@
           "type": "boolean",
           "default": true,
           "description": "用词法分析器补一层语义高亮：区分函数、枚举、参数、`Enum.Variant`、内建函数 println / Ok / Err。"
+        },
+        "thesis.lspPath": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "`thesis-lsp` 可执行文件的路径。留空时会在工作区的 `cpp/build/bin/` 下找。找不到就只有语法高亮，没有诊断 / 悬停 / 跳转 / 格式化。"
         }
       }
     }

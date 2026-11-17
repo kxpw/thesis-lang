@@ -10,6 +10,7 @@
 
 const vscode = require("vscode");
 const { TOKEN_TYPES, semanticTokensFor, tokenize } = require("./lib/thesis-syntax");
+const { startLanguageServer } = require("./lib/lsp-features");
 
 const SELECTOR = { language: "thesis", scheme: "file" };
 
@@ -101,6 +102,13 @@ function activate(context) {
       }),
     ),
   );
+
+  // 语言服务器：诊断 / 悬停 / 跳转 / 格式化（见 lib/lsp-features.js）。
+  // 它是**可选**的——找不到 `thesis-lsp` 就只少了这四项，语法高亮照旧。
+  // 所以这里不 await、失败也不抛：激活流程不能被一个外部二进制卡住。
+  startLanguageServer(context).catch((error) => {
+    console.error("[thesis] 语言服务器启动失败：", error);
+  });
 }
 
 function deactivate() {
