@@ -76,6 +76,7 @@ class Emitter {
   void collectEnums();
   void emitGlobalConsts();
   void collectFunctions();
+  void collectCallGraph();
   size_t functionIndex(const std::string &name) const;
   void emitFunction(const FnDecl &fn);
   void emitTestDriver(const std::vector<ExampleSpec> &examples, const std::string &testResultPath);
@@ -94,6 +95,13 @@ class Emitter {
   size_t currentLine_ = 1;
   /// 正在发射的函数名（陷阱消息用）；用户可见名与 cli 同一规则。
   std::string currentFunction_;
+  /// 当前函数是否可能回到自己：它在调用图上真的处在环里（SCC 大小 > 1，
+  /// 或自环）。不在环上的函数永远不探栈——每函数都探会改变所有函数的 IR 形状。
+  std::set<std::string> inCycle_;
+  /// 每个函数所属的 SCC 编号（只用来回答「两个函数在不在同一个环上」）。
+  /// 键是内部名（`d.fn.name`），不是展示用的 `currentFunction_`。
+  std::map<std::string, size_t> sccOf_;
+  std::string currentFnKey_;
   /// 正在发射的 LLVM 函数；直接递归的调用点靠它识别（栈探针）。
   llvm::Function *currentLlvmFn_ = nullptr;
   /// `TypeRef` → `Ty`。发射层只认内建类型和本文件声明的枚举;

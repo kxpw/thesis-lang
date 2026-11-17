@@ -395,9 +395,19 @@ llvm::Value *Emitter::emitFunctionCall(const Expr &e, llvm::Function *fn) {
     bug("调用 " + e.callee().text + " 的实参个数和签名不一致");
   }
   (void)decl;
-  // 直接递归才探栈：每函数都探会改变所有函数的 IR 形状（也拖慢纯函数），
-  // 而标准③要钉的就是「递归十万层」这一类。位置指向这条递归调用。
-  if (fn == currentLlvmFn_ && mod_.getFunction("thesis_stack_check") != nullptr) {
+  // 探栈插在「这次调用可能回到自己」的地方：
+  //
+  // 旧判据是 `fn == currentLlvmFn_`，只能接住直接递归。互递归
+  // （`array_items` ↔ `array_separator`）一个探针也没有，于是 `json.ths`
+  // 大输入裸崩 exit 253（ROADMAP 2.11）。新判据用调用图的 SCC：
+  // 「被调方与我同属一个环」= 这次调用能回到我。纯函数（不在环上）
+  // 仍然一条指令都不加。
+  const std::string callee = e.callee().text;
+  const auto mine = inCycle_.find(currentFnKey_);
+  const bool recurses = mine != inCycle_.end() && inCycle_.count(callee) &&
+                        sccOf_.at(currentFnKey_) == sccOf_.at(callee);
+  (void)decl;
+  if (recurses && mod_.getFunction("thesis_stack_check") != nullptr) {
     builder_.CreateCall(mod_.getFunction("thesis_stack_check"),
         {rawStringConstant(program_.file),
          llvm::ConstantInt::get(i64_, static_cast<long long>(e.line)),

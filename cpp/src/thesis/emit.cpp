@@ -100,8 +100,7 @@ size_t Emitter::functionIndex(const std::string &name) const {
   return program_.decls.size();
 }
 
-void Emitter::collectFunctions() {
-  for (const Decl &d : program_.decls) {
+void Emitter::collectFunctions() {  for (const Decl &d : program_.decls) {
     if (d.kind != Decl::Fn || !d.fn.typeParams.empty()) continue;
     std::vector<llvm::Type *> params;
     const size_t declIndex = functionIndex(d.fn.name);
@@ -117,6 +116,70 @@ void Emitter::collectFunctions() {
     llvm::Function *f = llvm::Function::Create(ft, llvm::GlobalValue::InternalLinkage,
                                                llvmName(d.fn.name), mod_);
     fns_[d.fn.name] = f;
+  }
+  collectCallGraph();
+}
+
+// 调用图的 Tarjan SCC。只为一个判据服务：探栈该不该插（见 emit_calls.cpp:398）。
+// 建图只看 `Call` 节点的被调用者名字是否是用户函数——闭包调用、字段调用、
+// 内置函数一律不进图，它们不构成递归循环，也从不探栈。
+void Emitter::collectCallGraph() {
+  std::map<std::string, std::set<std::string>> edges;
+  std::function<void(const Expr &, std::set<std::string> &)> calls;
+  calls = [&](const Expr &e, std::set<std::string> &into) {
+    if (e.kind == ExprKind::Call && e.callee().kind == ExprKind::Ident &&
+        fns_.count(e.callee().text)) {
+      into.insert(e.callee().text);
+    }
+    for (const Expr &c : e.children) calls(c, into);
+  };
+  for (const Decl &d : program_.decls) {
+    if (d.kind != Decl::Fn || !d.fn.typeParams.empty()) continue;
+    auto &out = edges[d.fn.name];
+    for (const Stmt &s : d.fn.prelude) calls(s.expr, out);
+    for (const Clause &c : d.fn.clauses) {
+      calls(c.cond, out);
+      calls(c.body, out);
+    }
+  }
+  // Tarjan（迭代写法，递归写法在大函数图上会自己把编译器栈打穿）。
+  std::map<std::string, int> index, low;
+  std::map<std::string, bool> onStack;
+  std::vector<std::string> stack;
+  int next = 0;
+  size_t component = 0;
+  std::function<void(const std::string &)> strong;
+  strong = [&](const std::string &v) {
+    index[v] = low[v] = next++;
+    stack.push_back(v);
+    onStack[v] = true;
+    for (const std::string &w : edges[v]) {
+      if (!index.count(w)) {
+        strong(w);
+        low[v] = std::min(low[v], low[w]);
+      } else if (onStack[w]) {
+        low[v] = std::min(low[v], index[w]);
+      }
+    }
+    if (low[v] != index[v]) return;
+    std::vector<std::string> part;
+    while (true) {
+      std::string w = stack.back();
+      stack.pop_back();
+      onStack[w] = false;
+      part.push_back(w);
+      if (w == v) break;
+    }
+    const size_t id = component++;
+    for (const std::string &w : part) {
+      sccOf_[w] = id;
+      // SCC 大小 > 1 就是一个真环；大小为 1 时只有自己调自己才算环。
+      if (part.size() > 1 || edges[w].count(w)) inCycle_.insert(w);
+    }
+  };
+  for (const auto &[name, out] : edges) {
+    (void)out;
+    if (!index.count(name)) strong(name);
   }
 }
 
