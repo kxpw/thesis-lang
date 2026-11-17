@@ -6,6 +6,11 @@
 #include <cstdlib>
 #include <cstring>
 
+// `setjmp`/`longjmp` 在两边的形状不一样：glibc 的 <setjmp.h> 把它们写成宏
+// （`#define setjmp(env) _setjmp (env)`），所以 `std::setjmp` 在 Linux 编译不过；
+// MSVC 则两者都提供。不带限定的名字两边都有全局声明，是唯一可携的写法。
+// （ROADMAP 2.9 记的 Linux 构建阻塞项之一。）
+
 namespace {
 
 char *g_stack_base = nullptr;
@@ -40,7 +45,7 @@ extern "C" void thesis_trap(const char *reason, const char *file, int64_t line, 
     std::snprintf(g_last_message, sizeof g_last_message, "%s（%s:%lld）",
                   reason != nullptr ? reason : "运行时内部错误",
                   file != nullptr ? file : "运行时", static_cast<long long>(line));
-    std::longjmp(g_recover, 1);
+    longjmp(g_recover, 1);
   }
   std::_Exit(70);
 }
@@ -54,7 +59,7 @@ extern "C" void thesis_stack_check(const char *file, int64_t line, const char *f
 }
 
 extern "C" int thesis_test_protect(void (*body)(void *), void *ctx) {
-  if (std::setjmp(g_recover) == 0) {
+  if (setjmp(g_recover) == 0) {
     g_can_recover = true;
     body(ctx);
     g_can_recover = false;
