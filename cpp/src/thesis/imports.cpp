@@ -107,8 +107,8 @@ struct Resolver {
     static const std::set<std::string> builtins = {"Unit", "Int", "Float", "Bool", "Text",
         "Path", "Bytes", "Result", "Option", "List", "Fn",
         // 能力类型也是内建的：它们只作为形参类型出现（能力名在其它位置是标签，
-        // 见 specs/capability-design.md §1）。
-        "Console", "Fs", "Env", "Clock", "Net", "Process"};
+        // 见 specs/capability-design.md §1）。`Foreign` 是 4.1 调 C 库的能力。
+        "Console", "Fs", "Env", "Clock", "Net", "Process", "Foreign"};
     // List 的类型参数个数有自己的一条码（T0444）：它说的是「`List` 只收一个元素
     // 类型」这件事，而不是「这个位置的实参类型不对」。两者混用会让读者以为
     // 元素类型写对了、只是位置不对。Option 没有这条码，仍然报 T0414。
