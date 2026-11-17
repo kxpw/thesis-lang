@@ -154,6 +154,22 @@ endif()
 add_executable(thesis src/main.cpp)
 target_link_libraries(thesis PRIVATE thesis_lib)
 
+# 3.3 语言服务器：独立可执行文件（设计稿 specs/lsp-design.md §1）。
+#
+# 为什么不塞进 `thesis` 的子命令：`thesis` 的每个子命令都是「跑一次就退出」
+# 的批处理形状，而 LSP 是常驻、双向、无限循环。独立二进制让编辑器只需
+# 要一条命令串（`thesis-lsp`），也不用给协议开一个 `thesis lsp` 的壳。
+#
+# 源文件在 src/lsp/，**不进 `THESIS_FRONTEND_SOURCES`**：那个列表是编译器的
+# 前端，LSP 是它的消费者，方向不能反。
+#
+# 拆成库 + 薄 main：测试要在**进程内**驱动 `Server`（不起子进程、不写
+# 帧解析的客户端），所以 `Server` 必须能从测试里链得到。
+add_library(thesis_lsp STATIC src/lsp/json.cpp src/lsp/server.cpp src/lsp/bigstack.cpp)
+target_link_libraries(thesis_lsp PUBLIC thesis_lib)
+add_executable(thesis-lsp src/lsp/main.cpp)
+target_link_libraries(thesis-lsp PRIVATE thesis_lsp)
+
 # 测试可执行文件在 tests/ 里；三个都要在项目根目录跑:fixtures/ 和
 # tests/diagnostics.golden.json 里的路径是相对的,诊断文本里的文件名也因此和快照一致。
 add_executable(unit_tests tests/unit.cpp)
@@ -237,6 +253,10 @@ set_tests_properties(fuzz PROPERTIES TIMEOUT 300)
 add_test(NAME explain COMMAND explain_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME traps COMMAND trap_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME trait_dispatch COMMAND trait_dispatch_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+# 3.3：LSP 在进程内驱动（不经 stdin/stdout），所以能进 CTest。
+add_executable(lsp_tests tests/lsp.cpp)
+target_link_libraries(lsp_tests PRIVATE thesis_lsp)
+add_test(NAME lsp COMMAND lsp_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME docs_blocks COMMAND docs_block_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME docs_codes COMMAND docs_codes_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME grammar COMMAND grammar_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
