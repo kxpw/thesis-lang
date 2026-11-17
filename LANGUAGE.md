@@ -469,9 +469,9 @@ fn total(m: Map<Text, Int>) -> Int
   otherwise → s
 ```
 
-### 3.5.4 trait 与 impl（冻结到阶段 4）
+### 3.5.4 trait 与 impl（4.3 解冻）
 
-语法可用、语义已实现；但按 [ROADMAP.md](ROADMAP.md) §2，**冻结到 4.3**——期间不进规格、不再扩范围。
+**解冻于工作包 4.3**（此前按 §2 冻结）。本节是它的规格；范围见文末「明确不做」。
 
 ```thesis
 trait Size
@@ -479,13 +479,61 @@ trait Size
 
 impl Size for Int
   fn size(self: Int) -> Int
-    intent "trait 冻结到阶段 4：语法可用，范围不再扩大。"
-    otherwise → 1
+    intent "整数的大小就是它自己。"
+    example size(4) => 4
+    otherwise → self
 
 fn measure<T: Size>(x: T) -> Int
   intent "约束要求实参类型实现 trait。"
+  example measure(7) => 7
   otherwise → Size.size(x)
 ```
+
+**静态分发，没有运行期查表。** 泛型函数 `measure<T: Size>` 在实例化时
+就确定了调哪一份 `impl`；生成的目标码里没有 vtable、没有类型标签、没有
+间接跳转。这就是「零成本」的含义，也是 `spawn` 之外本项目不加动态派发
+的原因。
+
+**分发点是接收者，不是 trait 名字。** 调用写成 `Trait.method(接收者, 其余
+实参…)`。第一实参的**静态类型**决定选哪一份 `impl`；它必须正是某个
+`impl Trait for X` 里的 `X`，不做子类型上溯，也没有隐式转换。
+
+**`Self` 只能出现在 trait 声明里。** trait 里第一个形参必须写成
+`self: Self`——这是分发点的锚；其余形参和返回类型照常写具体类型。
+`impl` 里则必须把 `Self` 换成目标类型（`self: Int`），写 `self: Self`
+是错误。
+
+**约束只约束得住声明过实现的目标。** `fn f<T: Size>(x: T)` 的每次调用，
+实参的静态类型都必须在同一文件里有一份 `impl Size for …`。没有就是编译
+错误，且报错要指名缺的是哪份 `impl`：
+
+```
+d4.ths:7:1: 类型 Reading 没有实现 Measure
+  hint: 给 Reading 写一份 impl Measure；约束只约束得住声明过实现的目标
+```
+
+**`impl` 必须写具体类型。** 泛型 `impl<T> Trait for T` 和兜底写法一律
+拒绝，并给出改法：
+
+```
+d3.ths:4:5: impl 不支持泛型或兜底写法
+  impl<T> Measure for T
+      ^
+  hint: impl 要为具体类型写：impl Trait for Int
+```
+
+这条限制是 4.3 重审范围后的**结论，不是暂缺**。泛型 impl 会立刻要求
+约束求解（`impl<T: A> B for T` 与另一条 `impl<T: C> B for T` 何时重叠、
+重叠了选谁），那是另一门语言的中心问题；本项目的卖点是可预测的编译
+时间与可读的报错，不往那里走。
+
+**一个 trait 里方法名不能重复；`impl` 里也不能漏或多。** trait 声明与
+`impl` 的方法集合必须逐一对上，签名（形参类型、返回类型）也必须一致。
+
+**明确不做**（4.3 重审范围的结论）：泛型 `impl`、兜底 `impl`、
+trait 继承/超 trait、关联类型、默认方法体、trait 对象与动态派发、
+`derive` 自动生成实现（那是工作包 6.4，语法是 `derive Eq, Show`，
+当前仍是保留字）。
 
 ### 3.5.5 一种写法（1.10）
 
