@@ -818,7 +818,13 @@ int cmdAdd(const std::vector<std::string> &argvIn, const Style &st, std::ostream
   const std::string rev = takeRev(args);
   if (args.size() != 1)
     throw ThesisError("用法: thesis add <git 地址> [--rev <提交>]").withHint("例子：thesis add https://github.com/kxpw/thesis-json");
-  const std::string url = args[0];
+  std::string url = args[0];
+  // Windows 路径当 git 地址时先转成正斜杠：`C:\Users\x\dep` 写进 thesis.toml
+  // 之后 `\U` 会被当成转义（写文件那一侧也会转义，但**存下来的形式**里不该
+  // 有反斜杠 —— 一份 `thesis.toml` 在三个平台上应该是同一个样子）。
+  for (char &c : url) {
+    if (c == '\\') c = '/';
+  }
   if (url.empty() || url.find(' ') != std::string::npos)
     throw ThesisError("git 地址不合法: " + url).withCode(DiagCode::GitUnavailable);
 

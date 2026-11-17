@@ -260,3 +260,14 @@ add_test(NAME lsp COMMAND lsp_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR
 add_test(NAME docs_blocks COMMAND docs_block_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME docs_codes COMMAND docs_codes_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME grammar COMMAND grammar_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
+# 4.2 包管理：内容哈希的规范化口径、thesis.toml / thesis.lock 的解析与生成，
+# 以及 add / fetch / api-diff / docs 四条命令的端到端行为。
+#
+# `package_tests` 要起真 `thesis` 可执行文件。需要 git 的用例在 git 不在 PATH 上
+# 时跳过；需要 clang 的那一条（api-diff 跑旧 example）在没装 LLVM 时跳过 ——
+# 和 cli_tests 一个规矩：环境问题不该让代码看起来错了。
+add_executable(package_tests tests/package.cpp)
+target_link_libraries(package_tests PRIVATE thesis_lib)
+add_test(NAME package COMMAND package_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(package PROPERTIES TIMEOUT 300)

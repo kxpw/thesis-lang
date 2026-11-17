@@ -674,7 +674,8 @@ const LockEntry *LockFile::find(const std::string &key) const {
 std::string lockFileText(const LockFile &lock) {
   std::string out;
   out += "# thesis.lock 由 `thesis add` 生成，不要手改。\n";
-  out += "# 行尾是 \\n，路径只用 /，依赖按键的字节序排列：同一份锁文件在三个平台上是同一串字节。\n";
+  out += "# 行尾一律 LF，路径只用正斜杠，依赖按键的字节序排列：\n";
+  out += "# 同一份锁文件在三个平台上是同一串字节（specs/package-manager-design.md §2.1）。\n";
   out += "version = " + std::to_string(lock.version) + "\n";
   out += "\n[package]\n";
   out += "name = \"" + lock.name + "\"\n";
@@ -806,25 +807,41 @@ void writeTextFile(const fs::path &file, const std::string &text) {
 
 /* ---------- manifest 的生成 ---------- */
 
+/// 写进 `thesis.toml` 之前的值转义。
+///
+/// 只转两样：`\` 和 `"`。原因很实际 —— `thesis add "C:\Users\…\dep"` 这种
+/// **Windows 路径**是合法的 git 地址，而解析器把 `\` 当成转义引导符。不转的话，
+/// 写出来的 `thesis.toml` **自己读不回来**（`\U` 会变成「字符串里不认识的转义」）。
+/// 从 `add` 里传进来的路径先转成 `/`（见 cmdAdd），这里兜底处理剩下的情况。
+std::string quoteValue(const std::string &value) {
+  std::string out;
+  out.reserve(value.size());
+  for (const char c : value) {
+    if (c == '\\' || c == '"') out.push_back('\\');
+    out.push_back(c);
+  }
+  return out;
+}
+
 std::string manifestText(const Manifest &manifest) {
   std::string out;
   out += "# thesis.toml。字段说明见 cpp/docs/packages.md。\n";
   out += "[package]\n";
-  out += "name = \"" + manifest.name + "\"\n";
-  out += "edition = \"" + manifest.edition + "\"\n";
-  if (!manifest.version.empty()) out += "version = \"" + manifest.version + "\"\n";
+  out += "name = \"" + quoteValue(manifest.name) + "\"\n";
+  out += "edition = \"" + quoteValue(manifest.edition) + "\"\n";
+  if (!manifest.version.empty()) out += "version = \"" + quoteValue(manifest.version) + "\"\n";
   const std::string entry = fs::relative(manifest.entry, manifest.root).generic_string();
-  if (entry != "src/main.ths") out += "entry = \"" + entry + "\"\n";
+  if (entry != "src/main.ths") out += "entry = \"" + quoteValue(entry) + "\"\n";
   if (manifest.deps.empty()) return out;
   out += "\n[dependencies]\n";
   for (const auto &pair : manifest.deps) {
     const Dependency &dep = pair.second;
     if (dep.source == DependencySource::Path) {
-      out += pair.first + " = \"" + dep.path + "\"\n";
+      out += pair.first + " = \"" + quoteValue(dep.path) + "\"\n";
       continue;
     }
-    out += pair.first + " = { git = \"" + dep.git + "\", rev = \"" + dep.rev + "\", hash = \"" +
-           dep.hash + "\" }\n";
+    out += pair.first + " = { git = \"" + quoteValue(dep.git) + "\", rev = \"" + dep.rev +
+           "\", hash = \"" + dep.hash + "\" }\n";
   }
   return out;
 }
