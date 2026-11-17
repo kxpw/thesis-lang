@@ -96,6 +96,9 @@ size_t Emitter::functionIndex(const std::string &name) const {
   for (size_t i = 0; i < program_.decls.size(); ++i) {
     const Decl &d = program_.decls[i];
     if (d.kind == Decl::Fn && d.fn.name == name) return i;
+    // `extern fn`（4.1）也占一个 decl 位置，签名在推断层同样按这个下标存进了
+    // `typed_.fnParams` / `typed_.fnRet`，所以这里也要认。
+    if (d.kind == Decl::External && d.ext.fn.name == name) return i;
   }
   return program_.decls.size();
 }
@@ -117,7 +120,31 @@ void Emitter::collectFunctions() {  for (const Decl &d : program_.decls) {
                                                llvmName(d.fn.name), mod_);
     fns_[d.fn.name] = f;
   }
+  collectExternals();
   collectCallGraph();
+}
+
+// `extern fn`（4.1 调 C 库）的符号声明。和用户函数相反：它们是**外部链接**的
+// C 符号，链接器在链接时从 `library` 子句给的库里解析。`Foreign` 形参不进 C 的
+// 调用约定，所以声明的参数类型从第二个形参起算。
+void Emitter::collectExternals() {
+  for (const Decl &d : program_.decls) {
+    if (d.kind != Decl::External) continue;
+    ExternalFn ext;
+    ext.symbol = d.ext.symbol.empty() ? d.ext.fn.name : d.ext.symbol;
+    const FnDecl &f = d.ext.fn;
+    std::vector<llvm::Type *> params;
+    // 第一个形参是 `Foreign`，不传给 C。
+    for (size_t i = 1; i < f.params.size(); ++i) {
+      const Ty t = typed_.fnParams.at(functionIndex(f.name)).at(i);
+      params.push_back(llvmType(t));
+    }
+    const Ty ret = typed_.fnRet.at(functionIndex(f.name));
+    llvm::Type *rt = ret.isUnit() ? voidTy_ : llvmType(ret);
+    ext.fn = llvm::Function::Create(llvm::FunctionType::get(rt, params, false),
+                                    llvm::GlobalValue::ExternalLinkage, ext.symbol, mod_);
+    externalFns_[f.name] = ext;
+  }
 }
 
 // 调用图的 Tarjan SCC。只为一个判据服务：探栈该不该插（见 emit_calls.cpp:398）。

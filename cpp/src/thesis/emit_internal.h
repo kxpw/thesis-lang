@@ -36,6 +36,14 @@ struct EnumLayout {
   bool building = false;
 };
 
+/// 一个 `extern fn`（4.1 调 C 库）在 IR 里的形态：C 侧符号名 + 已经声明好的
+/// 外部函数。`Foreign` 形参不进 C 的调用约定，所以声明的参数类型从第二个形参起算。
+struct ExternalFn {
+  /// `symbol "crc32"` 里的 C 符号名（缺省就是 thesis 函数名）。
+  std::string symbol;
+  llvm::Function *fn = nullptr;
+};
+
 enum class Ownership { Trivial, Immortal, Borrowed, OwnedTemp };
 using TempId = size_t;
 struct EmitValue {
@@ -74,6 +82,7 @@ class Emitter {
 
   void emitRuntime();
   void collectEnums();
+  void collectExternals();
   void emitGlobalConsts();
   void collectFunctions();
   void collectCallGraph();
@@ -201,6 +210,8 @@ class Emitter {
   llvm::Value *emitUnary(const Expr &e);
   llvm::Value *emitCall(const Expr &e);
   llvm::Value *emitFunctionCall(const Expr &e, llvm::Function *fn);
+  /// `extern fn` 的调用发射（4.1）：把跨界的实参映射成 C 的表示，跳过 `Foreign` 形参。
+  llvm::Value *emitExternalCall(const Expr &e, const ExternalFn &ext);
   llvm::Value *emitBuiltin(const Expr &e, const std::string &name);
   /// `fs_*` 的 `Result<…, IoError>` 发射：五个函数只用参数表和目标类型区分，
   /// 所以归一到一个地方 —— 否则就是五份不可能一致的 PHI 拼装。
@@ -271,6 +282,8 @@ class Emitter {
   std::map<std::string, EnumLayout> enums_;
   /// 用户函数名 → IR 函数(名字已经过 `llvmName`)。
   std::map<std::string, llvm::Function *> fns_;
+  /// `extern fn` 名 → 外部 C 符号的声明（4.1 调 C 库）。
+  std::map<std::string, ExternalFn> externalFns_;
   /// 顶层 `const` 名 → 全局变量。
   std::map<std::string, llvm::GlobalVariable *> globals_;
   /// 闭包节点地址 → 已经发过的 thunk。同一份源码里的同一个闭包节点只发一次,
