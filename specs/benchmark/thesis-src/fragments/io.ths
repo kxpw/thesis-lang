@@ -1,0 +1,57 @@
+# thesis 参考实现：输入输出
+#
+# thesis 读标准输入只有 `read_line(src: Console) -> Option<Text>`：按行返回、丢掉行尾的
+# `\n`。所以「读全部」= 逐行读到 None，再用 `\n` 拼回去。**这丢了「最后一行有没有换行」
+# 这个事实** —— 依赖它的任务在 reference/thesis/<task>/BLOCKED.md 里记账（见
+# specs/benchmark-design.md §2.5）。
+#
+# 输出只有 `println`（自带换行），没有不带换行的 `print`；不发换行的任务同样记 BLOCKED。
+
+fn read_all(src: Console) -> Text
+  intent "把标准输入逐行读完，用换行拼回整段文本。"
+  example read_all(fake_console()) => ""
+  otherwise → read_all_acc(src, "")
+
+fn read_all_acc(src: Console, acc: Text) -> Text
+  intent "读一行拼一段；EOF 是 None，空行是 Some(\"\")。"
+  example read_all_acc(fake_console(), "") => ""
+  example read_all_acc(fake_console_input(fake_console(), "a"), "") => "a\n"
+  otherwise → match read_line(src)
+    Option.None → acc
+    Option.Some(line) → read_all_acc(src, acc + line + "\n")
+
+fn print_lines(out: Console, lines: List<Text>) -> Unit
+  intent "逐行打印；每行后面由 println 加一个换行。"
+  for line in lines
+    println(out, line)
+  otherwise → ()
+
+fn emit_lines(out: Console, lines: List<Text>) -> Unit
+  intent "空列表什么都不打印；否则逐行打印（对应「没有命中就什么都不输出」的题）。"
+  when len(lines) == 0 → ()
+  otherwise → print_lines(out, lines)
+
+fn emit_text(out: Console, text: Text) -> Unit
+  intent "打印一段文本并换行；空串也打印一个换行（对应「输出一行」的题）。"
+  otherwise → println(out, text)
+
+fn emit_int(out: Console, value: Int) -> Unit
+  intent "打印一个整数加换行。"
+  otherwise → println(out, text_from_int(value))
+
+fn emit_bool(out: Console, flag: Bool) -> Unit
+  intent "真打印 true，假打印 false，各自加换行。"
+  when flag → println(out, "true")
+  otherwise → println(out, "false")
+
+fn join_lines(lines: List<Text>) -> Text
+  intent "把若干行拼成一段文本，每行后面都是换行。"
+  example join_lines([]) => ""
+  example join_lines(["a", "b"]) => "a\nb\n"
+  otherwise → join_lines_acc(lines, "", 0)
+
+fn join_lines_acc(lines: List<Text>, acc: Text, index: Int) -> Text
+  intent "从 index 起往后拼。"
+  example join_lines_acc([], "", 0) => ""
+  otherwise → when index >= len(lines) → acc
+    otherwise → join_lines_acc(lines, acc + text_at(lines, index) + "\n", index + 1)

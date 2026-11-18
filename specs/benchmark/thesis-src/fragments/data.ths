@@ -1,0 +1,830 @@
+# thesis 参考实现：数据与文本算法
+#
+# 覆盖 wc/grep/text 以外的题：列求和、词频、CSV、时间、日期、GCD、Luhn、折行、INI、
+# 日志统计、汇总、直方图、RLE、归并、diff。建立在 common.ths / io.ths / wc.ths /
+# grep.ths / paths.ths 的名字之上。全部是纯函数。
+#
+# 写法约束（照 AGENT-ONE-PAGER）：分支只能出现在函数体最后，`let`/赋值在分支之前；
+# 于是「循环里要跟着变多个值」的地方用一个小枚举把状态打包（`TabState` 那套的推广）。
+
+# ---------------------------------------------------------------- 数字与文本
+
+fn digit_of(ch: Text) -> Int
+  intent "一个数字字符的数值；不是数字给 -1。"
+  example digit_of("7") => 7
+  example digit_of("x") => -1
+  otherwise → match text_to_int(ch)
+    Option.Some(v) → v
+    Option.None → -1
+
+fn is_digit(ch: Text) -> Bool
+  intent "是不是 0–9 的字符。"
+  example is_digit("5") => true
+  example is_digit("a") => false
+  otherwise → digit_of(ch) >= 0
+
+fn digits_to_int(text: Text) -> Int
+  intent "把一串数字字符读成整数（不处理正负号）。"
+  example digits_to_int("123") => 123
+  example digits_to_int("") => 0
+  let acc = 0
+  for ch in text_chars(text)
+    acc = acc * 10 + digit_of(ch)
+  otherwise → acc
+
+fn abs_int(value: Int) -> Int
+  intent "绝对值。"
+  example abs_int(-3) => 3
+  example abs_int(4) => 4
+  otherwise → when value < 0 → 0 - value otherwise → value
+
+fn pad2(value: Int) -> Text
+  intent "补到两位：0 变成 00。"
+  example pad2(0) => "00"
+  example pad2(7) => "07"
+  example pad2(42) => "42"
+  otherwise → pad_number(value, 2)
+
+fn pad4(value: Int) -> Text
+  intent "补到四位。"
+  example pad4(2026) => "2026"
+  example pad4(7) => "0007"
+  otherwise → pad_number(value, 4)
+
+fn hundredths(total: Int, count: Int) -> Int
+  intent "total/count 乘一百后四舍五入（一半远离零）；count 为 0 给 0。"
+  example hundredths(1, 2) => 50
+  example hundredths(1, 3) => 33
+  example hundredths(2, 3) => 67
+  when count == 0 → 0
+  otherwise → signed_hundredths(total, count)
+
+fn signed_hundredths(total: Int, count: Int) -> Int
+  intent "按 total 的符号定号的四舍五入百分数。"
+  example signed_hundredths(1, 2) => 50
+  example signed_hundredths(-1, 2) => -50
+  let scaled = abs_int(total) * 100
+  let rounded = (scaled * 2 + count) / (2 * count)
+  otherwise → when total < 0 → 0 - rounded otherwise → rounded
+
+fn fmt2(units: Int) -> Text
+  intent "把「百分之一」为单位的整数写成两位小数。"
+  example fmt2(150) => "1.50"
+  example fmt2(-150) => "-1.50"
+  example fmt2(7) => "0.07"
+  let value = abs_int(units)
+  let body = text_from_int(value / 100) + "." + pad2(value % 100)
+  otherwise → when units < 0 → "-" + body otherwise → body
+
+fn sum_int(xs: List<Int>) -> Int
+  intent "整数列表求和。"
+  example sum_int([]) => 0
+  example sum_int([1, 2, 3]) => 6
+  let total = 0
+  for value in xs
+    total = total + value
+  otherwise → total
+
+fn min_or(xs: List<Int>, fallback: Int) -> Int
+  intent "最小值；空列表给 fallback。"
+  example min_or([3, 1], 0) => 1
+  example min_or([], 5) => 5
+  let best = fallback
+  for value in xs
+    best = smaller(best, value)
+  otherwise → best
+
+fn max_or(xs: List<Int>, fallback: Int) -> Int
+  intent "最大值；空列表给 fallback。"
+  example max_or([3, 1], 0) => 3
+  example max_or([], 5) => 5
+  let best = fallback
+  for value in xs
+    best = bigger(best, value)
+  otherwise → best
+
+fn floor_div(a: Int, b: Int) -> Int
+  intent "整数除法向负无穷取整（Python 的 `//`）。"
+  example floor_div(7, 2) => 3
+  example floor_div(-1, 10) => -1
+  example floor_div(-11, 10) => -2
+  when a >= 0 → a / b
+  otherwise → 0 - ((0 - a + b - 1) / b)
+
+fn int_or_zero(raw: Text) -> Int
+  intent "能解析就取数值，否则 0。"
+  example int_or_zero("7") => 7
+  example int_or_zero("x") => 0
+  otherwise → match parse_number(raw)
+    Option.Some(v) → v
+    Option.None → 0
+
+fn text_head(text: Text, stop: Int) -> Text
+  intent "从开头取到 stop（不含）；越界夹紧。"
+  example text_head("abcdef", 2) => "ab"
+  example text_head("ab", 9) => "ab"
+  otherwise → text_slice(text, 0, stop)
+
+fn split_space(line: Text) -> List<Text>
+  intent "按空白切段（连续空白不算一段）。"
+  example split_space("a  b") => ["a", "b"]
+  otherwise → words_of(line)
+
+# ---------------------------------------------------------------- 计数与排名
+
+fn count_text(counts: Map<Text, Int>, key: Text) -> Int
+  intent "这个键的计数；没有算 0。"
+  example count_text(map_new("a", 2), "a") => 2
+  example count_text(map_new("a", 2), "b") => 0
+  otherwise → match map_get(counts, key)
+    Option.Some(v) → v
+    Option.None → 0
+
+fn bump_text(counts: Map<Text, Int>, key: Text) -> Map<Text, Int>
+  intent "计数加一（Map 是值，返回新 Map）。"
+  example bump_text(map_new("a", 1), "a") => map_new("a", 2)
+  otherwise → map_put(counts, key, count_text(counts, key) + 1)
+
+fn bump_int(counts: Map<Int, Int>, key: Int) -> Map<Int, Int>
+  intent "按整数键计数加一。"
+  example bump_int(map_new(1, 1), 1) => map_new(1, 2)
+  otherwise → map_put(counts, key, count_int(counts, key) + 1)
+
+fn count_int(counts: Map<Int, Int>, key: Int) -> Int
+  intent "整数键的计数；没有算 0。"
+  example count_int(map_new(1, 2), 1) => 2
+  example count_int(map_new(1, 2), 9) => 0
+  otherwise → match map_get(counts, key)
+    Option.Some(v) → v
+    Option.None → 0
+
+fn count_words_map(text: Text) -> Map<Text, Int>
+  intent "按词统计次数，键保持第一次出现的顺序。"
+  example count_words_map("a b a") => map_new("a", 2)
+  let counts: Map<Text, Int> = map_new()
+  for word in words_of(text)
+    counts = bump_text(counts, word)
+  otherwise → counts
+
+fn better_ranked(a: Text, b: Text, counts: Map<Text, Int>) -> Bool
+  intent "a 排在 b 前面吗：次数大的先，次数相同按字节序小的先。"
+  example better_ranked("a", "b", map_new("a", 2)) => true
+  let ca = count_text(counts, a)
+  let cb = count_text(counts, b)
+  when ca != cb → ca > cb
+  otherwise → a < b
+
+fn best_ranked(keys: List<Text>, counts: Map<Text, Int>, index: Int, best: Int) -> Int
+  intent "从 index 起找排最前的下标。"
+  example best_ranked(["a"], map_new("a", 1), 0, 0) => 0
+  when index >= len(keys) → best
+  otherwise → best_ranked(keys, counts, index + 1, pick_ranked(keys, counts, index, best))
+
+fn pick_ranked(keys: List<Text>, counts: Map<Text, Int>, index: Int, best: Int) -> Int
+  intent "index 比 best 排得前就换成 index。"
+  example pick_ranked(["a", "b"], map_new("a", 1), 1, 0) => 0
+  otherwise → when better_ranked(text_at(keys, index), text_at(keys, best), counts) → index otherwise → best
+
+fn remove_at(xs: List<Text>, at: Int) -> List<Text>
+  intent "去掉下标 at 的那一段。"
+  example remove_at(["a", "b", "c"], 1) => ["a", "c"]
+  example remove_at([], 0) => []
+  otherwise → remove_at_from(xs, at, 0, [])
+
+fn remove_at_from(xs: List<Text>, at: Int, index: Int, out: List<Text>) -> List<Text>
+  intent "从 index 起复制，跳过 at。"
+  example remove_at_from([], 0, 0, []) => []
+  when index >= len(xs) → out
+  otherwise → remove_at_from(xs, at, index + 1, keep_unless(out, index, at, xs))
+
+fn keep_unless(out: List<Text>, index: Int, at: Int, xs: List<Text>) -> List<Text>
+  intent "index 不等于 at 时就收下这一项。"
+  example keep_unless([], 0, 1, ["a"]) => ["a"]
+  when index == at → out
+  otherwise → append_line(out, text_at(xs, index))
+
+fn rank_ranked_keys(keys: List<Text>, counts: Map<Text, Int>) -> List<Text>
+  intent "按「次数降序、并列按字节序」排出全部键（选择排序，稳定）。"
+  example rank_ranked_keys(["a", "b"], map_new("a", 1)) => ["a", "b"]
+  let rest = keys
+  let out: List<Text> = []
+  while len(rest) > 0
+    let at = best_ranked(rest, counts, 0, 0)
+    out = append_line(out, text_at(rest, at))
+    rest = remove_at(rest, at)
+  otherwise → out
+
+# ---------------------------------------------------------------- 列 / CSV / 日志
+
+fn nth_field(line: Text, sep: Text, index: Int) -> Text
+  intent "按分隔符切，取第 index 段（0 起）；没有这一段给空串。"
+  example nth_field("a,b,c", ",", 2) => "c"
+  example nth_field("a,b", ",", 5) => ""
+  otherwise → text_at(text_split(line, sep), index)
+
+fn grow_columns(columns: List<Int>, want: Int) -> List<Int>
+  intent "把列计数器补到 want 个 0。"
+  example grow_columns([1], 3) => [1, 0, 0]
+  let out = columns
+  while len(out) < want
+    out = append_number(out, 0)
+  otherwise → out
+
+fn add_fields(line: Text, columns: List<Int>) -> List<Int>
+  intent "把一行里每个能解析的字段加到对应列上。"
+  example add_fields("1\t2", [0, 0]) => [1, 2]
+  let fields = text_split(line, "\t")
+  let out = grow_columns(columns, len(fields))
+  let index = 0
+  for field in fields
+    out = add_field(out, index, field)
+    index = index + 1
+  otherwise → out
+
+fn add_field(columns: List<Int>, index: Int, field: Text) -> List<Int>
+  intent "第 index 列加上这个字段的数值（不是数字就不动）。"
+  example add_field([0], 0, "3") => [3]
+  example add_field([0], 0, "x") => [0]
+  otherwise → match parse_number(field)
+    Option.Some(v) → list_set(columns, index, int_at(columns, index) + v)
+    Option.None → columns
+
+fn sum_columns(text: Text) -> List<Int>
+  intent "逐行按制表符分列求和；列数取最长的一行。"
+  example sum_columns("1\t2\n3\t4\n") => [4, 6]
+  example sum_columns("") => []
+  let columns: List<Int> = []
+  for line in lines_of(text)
+    columns = add_fields(line, columns)
+  otherwise → columns
+
+fn column_numbers(text: Text) -> List<Int>
+  intent "每行取一个十进制整数（空行/非数字忽略）。"
+  example column_numbers("1\n\n2\n") => [1, 2]
+  example column_numbers("x\n") => []
+  let out: List<Int> = []
+  for line in lines_of(text)
+    out = column_step(out, line)
+  otherwise → out
+
+fn column_step(out: List<Int>, line: Text) -> List<Int>
+  intent "能解析成整数就收下。"
+  example column_step([], "3") => [3]
+  example column_step([], "x") => []
+  otherwise → match parse_number(line)
+    Option.Some(v) → append_number(out, v)
+    Option.None → out
+
+fn csv_data_lines(text: Text) -> List<Text>
+  intent "CSV 的数据行（去掉表头）。"
+  example csv_data_lines("h\n1\n") => ["1"]
+  example csv_data_lines("") => []
+  otherwise → list_slice(lines_of(text), 1, len(lines_of(text)))
+
+fn csv_cell_int(line: Text, column: Int) -> Int
+  intent "第 column 列（1 起）的整数；不是数字算 0。"
+  example csv_cell_int("1,2", 2) => 2
+  example csv_cell_int("1,x", 2) => 0
+  otherwise → int_or_zero(nth_field(line, ",", column - 1))
+
+fn csv_column_sum(text: Text, column: Int) -> Int
+  intent "数据行第 column 列（1 起）的整数和。"
+  example csv_column_sum("h\n1,2\n3,4\n", 2) => 6
+  let total = 0
+  for line in csv_data_lines(text)
+    total = total + csv_cell_int(line, column)
+  otherwise → total
+
+fn csv_column_count(text: Text, column: Int) -> Int
+  intent "数据行里第 column 列能解析的行数。"
+  example csv_column_count("h\n1,2\nx,y\n", 2) => 1
+  let count = 0
+  for line in csv_data_lines(text)
+    count = count + csv_cell_count(line, column)
+  otherwise → count
+
+fn csv_cell_count(line: Text, column: Int) -> Int
+  intent "这一格是整数就给 1。"
+  example csv_cell_count("1,2", 2) => 1
+  example csv_cell_count("1,x", 2) => 0
+  otherwise → match parse_number(nth_field(line, ",", column - 1))
+    Option.Some(v) → 1
+    Option.None → 0
+
+fn csv_average_text(text: Text, column: Int) -> Text
+  intent "第 column 列平均值两位小数；没有可解析的数据行给 n/a。"
+  example csv_average_text("h\n1,2\n", 2) => "2.00"
+  example csv_average_text("h\n", 2) => "n/a"
+  let count = csv_column_count(text, column)
+  when count == 0 → "n/a"
+  otherwise → fmt2(hundredths(csv_column_sum(text, column), count))
+
+fn csv_max_by_key(text: Text) -> List[Text>
+  intent "按第 1 列分组取第 3 列最大值，组按第一次出现的顺序。"
+  example csv_max_by_key("h\n1,x,5\n") => ["1 5"]
+  let best: Map<Text, Int> = map_new()
+  for line in csv_data_lines(text)
+    best = csv_track(best, line)
+  otherwise → csv_report(best, map_keys(best), 0, [])
+
+fn csv_track(best: Map<Text, Int>, line: Text) -> Map<Text, Int>
+  intent "更新一行的分组最大值（列数不够、第三列不是数字就跳过）。"
+  example csv_track(map_new("a", 1), "a,x,2") => map_new("a", 2)
+  let fields = text_split(line, ",")
+  when len(fields) < 3 → best
+  otherwise → csv_track_value(best, text_at(fields, 0), text_at(fields, 2))
+
+fn csv_track_value(best: Map<Text, Int>, key: Text, raw: Text) -> Map<Text, Int>
+  intent "有值且比现在大就写回去。"
+  example csv_track_value(map_new("a", 1), "a", "2") => map_new("a", 2)
+  otherwise → match parse_number(raw)
+    Option.Some(v) → when map_has(best, key) → csv_put_max(best, key, v) otherwise → map_put(best, key, v)
+    Option.None → best
+
+fn csv_put_max(best: Map<Text, Int>, key: Text, value: Int) -> Map<Text, Int>
+  intent "已有值不小于新值就保持，否则替换。"
+  example csv_put_max(map_new("a", 5), "a", 2) => map_new("a", 5)
+  when count_text(best, key) >= value → best
+  otherwise → map_put(best, key, value)
+
+fn csv_report(best: Map<Text, Int>, keys: List<Text>, index: Int, out: List<Text>) -> List<Text>
+  intent "按组顺序拼出 `组 最大值`。"
+  example csv_report(map_new(), [], 0, []) => []
+  when index >= len(keys) → out
+  otherwise → csv_report(best, keys, index + 1, append_line(out, text_at(keys, index) + " " + text_from_int(count_text(best, text_at(keys, index)))))
+
+fn csv_filter(text: Text, column: Int, threshold: Int) -> List<Text>
+  intent "保留表头与第 column 列 >= threshold 的数据行。"
+  example csv_filter("h\n1,2\n3,4\n", 2, 4) => ["h", "3,4"]
+  let rows = lines_of(text)
+  when len(rows) == 0 → []
+  otherwise → csv_filter_rows(rows, column, threshold, 1, append_line([], text_at(rows, 0)))
+
+fn csv_filter_rows(rows: List<Text>, column: Int, threshold: Int, index: Int, out: List<Text>) -> List<Text>
+  intent "从 index 起逐行判断。"
+  example csv_filter_rows([], 1, 0, 1, []) => []
+  when index >= len(rows) → out
+  otherwise → csv_filter_rows(rows, column, threshold, index + 1, csv_keep_row(out, text_at(rows, index), column, threshold))
+
+fn csv_keep_row(out: List<Text>, line: Text, column: Int, threshold: Int) -> List<Text>
+  intent "这一列的数值够大就留下这一行。"
+  example csv_keep_row([], "a,9", 2, 5) => ["a,9"]
+  when csv_cell_int(line, column) >= threshold → append_line(out, line)
+  otherwise → out
+
+fn log_fields(line: Text) -> List<Text>
+  intent "日志行按空白切成 6 段。"
+  example log_fields("t c m p s b") => ["t", "c", "m", "p", "s", "b"]
+  otherwise → split_space(line)
+
+fn log_status_counts(text: Text) -> List[Text]
+  intent "按状态码计数，输出按状态码字节序。"
+  example log_status_counts("a b c /x 200 5\n") => ["200 1"]
+  let counts: Map<Text, Int> = map_new()
+  for line in lines_of(text)
+    counts = log_count(counts, line)
+  otherwise → log_count_report(counts, list_sort(map_keys(counts)), 0, [])
+
+fn log_count(counts: Map<Text, Int>, line: Text) -> Map<Text, Int>
+  intent "段数够 6 就按第 5 段计数。"
+  example log_count(map_new(), "a b c /x 200 5") => map_new("200", 1)
+  let fields = log_fields(line)
+  when len(fields) < 6 → counts
+  otherwise → bump_text(counts, text_at(fields, 4))
+
+fn log_count_report(counts: Map<Text, Int>, keys: List<Text>, index: Int, out: List<Text>) -> List<Text>
+  intent "拼出 `状态码 次数`。"
+  example log_count_report(map_new(), [], 0, []) => []
+  when index >= len(keys) → out
+  otherwise → log_count_report(counts, keys, index + 1, append_line(out, text_at(keys, index) + " " + text_from_int(count_text(counts, text_at(keys, index)))))
+
+fn log_path_totals(text: Text) -> Map<Text, Int>
+  intent "按第 4 段路径累加第 6 段字节数。"
+  example log_path_totals("a b c /x 200 5\n") => map_new("/x", 5)
+  let totals: Map<Text, Int> = map_new()
+  for line in lines_of(text)
+    totals = log_add(totals, line)
+  otherwise → totals
+
+fn log_add(totals: Map<Text, Int>, line: Text) -> Map<Text, Int>
+  intent "段数够 6 就累加；字节数不是整数算 0。"
+  example log_add(map_new(), "a b c /x 200 5") => map_new("/x", 5)
+  let fields = log_fields(line)
+  when len(fields) < 6 → totals
+  otherwise → log_add_value(totals, text_at(fields, 3), text_at(fields, 5))
+
+fn log_add_value(totals: Map<Text, Int>, path: Text, raw: Text) -> Map<Text, Int>
+  intent "把这一行的字节数加到路径上。"
+  example log_add_value(map_new(), "/x", "5") => map_new("/x", 5)
+  otherwise → map_put(totals, path, count_text(totals, path) + int_or_zero(raw))
+
+fn log_top_lines(text: Text, limit: Int) -> List<Text>
+  intent "字节总量最大的前 limit 条路径，每条 `路径 总量`；N<=0 或没日志给空列表。"
+  example log_top_lines("a b c /x 200 5\n", 1) => ["/x 5"]
+  when limit <= 0 → []
+  otherwise → log_top_from(rank_ranked_keys(map_keys(log_path_totals(text)), log_path_totals(text)), log_path_totals(text), limit, 0, [])
+
+fn log_top_from(keys: List<Text>, totals: Map<Text, Int>, limit: Int, index: Int, out: List<Text>) -> List<Text>
+  intent "取前 limit 条并拼成 `路径 总量`。"
+  example log_top_from([], map_new(), 1, 0, []) => []
+  when index >= len(keys) or index >= limit → out
+  otherwise → log_top_from(keys, totals, limit, index + 1, append_line(out, text_at(keys, index) + " " + text_from_int(count_text(totals, text_at(keys, index)))))
+
+# ---------------------------------------------------------------- 汇总 / 直方图
+
+fn summary_line(text: Text) -> Text
+  intent "一行输出 `个数 和 最小 最大 平均`；空输入给固定的零行。"
+  example summary_line("1\n2\n") => "2 3 1 2 1.50"
+  example summary_line("") => "0 0 0 0 0.00"
+  let values = column_numbers(text)
+  let count = len(values)
+  let total = sum_int(values)
+  when count == 0 → "0 0 0 0 0.00"
+  otherwise → text_from_int(count) + " " + text_from_int(total) + " " + text_from_int(min_or(values, 0)) + " " + text_from_int(max_or(values, 0)) + " " + fmt2(hundredths(total, count))
+
+fn histogram_lines(text: Text, width: Int) -> List[Text]
+  intent "按桶宽分桶，输出 `起点 个数 ###`，按桶号升序。"
+  example histogram_lines("1\n2\n11\n", 10) => ["0 2 ##", "10 1 #"]
+  example histogram_lines("-1\n", 10) => ["-10 1 #"]
+  let counts: Map<Int, Int> = map_new()
+  for value in column_numbers(text)
+    counts = bump_int(counts, floor_div(value, width))
+  otherwise → histogram_report(counts, list_sort(map_keys(counts)), width, 0, [])
+
+fn histogram_report(counts: Map<Int, Int>, keys: List<Int>, width: Int, index: Int, out: List<Text>) -> List<Text>
+  intent "拼出每个非空桶的一行。"
+  example histogram_report(map_new(), [], 10, 0, []) => []
+  when index >= len(keys) → out
+  otherwise → histogram_report(counts, keys, width, index + 1, histogram_line(counts, int_at(keys, index), width, out))
+
+fn histogram_line(counts: Map<Int, Int>, bucket: Int, width: Int, out: List[Text]) -> List[Text]
+  intent "一个桶的一行：起点、个数、条形。"
+  example histogram_line(map_new(), 0, 10, []) => ["0 0 "]
+  let count = count_int(counts, bucket)
+  otherwise → append_line(out, text_from_int(bucket * width) + " " + text_from_int(count) + " " + repeat_text("#", count))
+
+# ---------------------------------------------------------------- RLE
+
+fn encode_line(line: Text) -> Text
+  intent "游程编码一行：每个连续段写成「字符+次数」。"
+  example encode_line("aab") => "a2b1"
+  example encode_line("") => ""
+  otherwise → encode_from(text_chars(line), 0, "")
+
+fn encode_from(chars: List<Text>, index: Int, acc: Text) -> Text
+  intent "从 index 起编码。"
+  example encode_from([], 0, "") => ""
+  when index >= len(chars) → acc
+  otherwise → encode_run(chars, index, acc, text_at(chars, index), 0)
+
+fn encode_run(chars: List<Text>, index: Int, acc: Text, ch: Text, count: Int) -> Text
+  intent "数一段相同字符。"
+  example encode_run(["a"], 0, "", "a", 0) => "a1"
+  when index >= len(chars) → acc + ch + text_from_int(count)
+  otherwise → encode_step(chars, index, acc, ch, count, text_at(chars, index))
+
+fn encode_step(chars: List<Text>, index: Int, acc: Text, ch: Text, count: Int, next: Text) -> Text
+  intent "相同就继续数，不同就写完这一段再开下一段。"
+  example encode_step(["a", "b"], 1, "", "a", 1, "b") => "a1b1"
+  when next == ch → encode_run(chars, index + 1, acc, ch, count + 1)
+  otherwise → encode_run(chars, index, acc + ch + text_from_int(count), next, 0)
+
+fn encode_rle(text: Text) -> List<Text>
+  intent "逐行游程编码。"
+  example encode_rle("aab\n") => ["a2b1"]
+  otherwise → map_encode(lines_of(text), 0, [])
+
+fn map_encode(lines: List<Text>, index: Int, out: List[Text]) -> List[Text]
+  intent "从 index 起逐行编码。"
+  example map_encode([], 0, []) => []
+  when index >= len(lines) → out
+  otherwise → map_encode(lines, index + 1, append_line(out, encode_line(text_at(lines, index))))
+
+fn decode_line(line: Text) -> Option<Text>
+  intent "游程解码一行；格式不对给 None。"
+  example decode_line("a2b1") => Some("aab")
+  example decode_line("1") => None
+  otherwise → decode_from(text_chars(line), 0, "")
+
+fn decode_from(chars: List<Text>, index: Int, acc: Text) -> Option<Text>
+  intent "从 index 起解码。"
+  example decode_from([], 0, "") => Some("")
+  when index >= len(chars) → Some(acc)
+  otherwise → decode_run_at(chars, index, acc, text_at(chars, index))
+
+fn decode_run_at(chars: List<Text>, index: Int, acc: Text, ch: Text) -> Option<Text>
+  intent "处理一段：先是一个非数字字符，后面跟次数。"
+  example decode_run_at(["a", "2"], 0, "", "a") => Some("aa")
+  when is_digit(ch) → None
+  otherwise → decode_count(chars, index + 1, acc, ch, 0, false)
+
+fn decode_count(chars: List<Text>, index: Int, acc: Text, ch: Text, count: Int, seen: Bool) -> Option<Text>
+  intent "读一段的次数（可能是多位）。"
+  example decode_count(["a", "2"], 1, "", "a", 0, false) => Some("aa")
+  when index >= len(chars) → decode_finish(acc, ch, count, seen)
+  otherwise → decode_count_step(chars, index, acc, ch, count, seen, text_at(chars, index))
+
+fn decode_count_step(chars: List<Text>, index: Int, acc: Text, ch: Text, count: Int, seen: Bool, next: Text) -> Option[Text]
+  intent "数字就继续读；否则这一段结束、下一段从这里开始。"
+  example decode_count_step(["a", "2"], 1, "", "a", 0, false, "2") => Some("aa")
+  when is_digit(next) → decode_count(chars, index + 1, acc, ch, count * 10 + digit_of(next), true)
+  otherwise → decode_segment(chars, index, acc, ch, count, seen)
+
+fn decode_segment(chars: List<Text>, index: Int, acc: Text, ch: Text, count: Int, seen: Bool) -> Option[Text]
+  intent "这一段要有次数且大于 0，否则算格式错。"
+  example decode_segment([], 0, "", "a", 2, true) => Some("aa")
+  example decode_segment([], 0, "", "a", 0, false) => None
+  when not seen → None
+  when count == 0 → None
+  otherwise → decode_from(chars, index, acc + repeat_text(ch, count))
+
+fn decode_finish(acc: Text, ch: Text, count: Int, seen: Bool) -> Option[Text]
+  intent "末尾这一段：有次数就补上。"
+  example decode_finish("", "a", 2, true) => Some("aa")
+  when seen and count > 0 → Some(acc + repeat_text(ch, count))
+  otherwise → None
+
+# ---------------------------------------------------------------- 时间 / 日期
+
+fn format_seconds(total: Int) -> Text
+  intent "秒数写成 `HH:MM:SS`。"
+  example format_seconds(3661) => "01:01:01"
+  example format_seconds(0) => "00:00:00"
+  let rest = total % 3600
+  otherwise → pad2(total / 3600) + ":" + pad2(rest / 60) + ":" + pad2(rest % 60)
+
+fn is_leap(year: Int) -> Bool
+  intent "闰年。"
+  example is_leap(2024) => true
+  example is_leap(1900) => false
+  example is_leap(2000) => true
+  otherwise → year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
+
+fn month_days(year: Int, month: Int) -> Int
+  intent "某年某月有多少天。"
+  example month_days(2024, 2) => 29
+  example month_days(2023, 2) => 28
+  example month_days(2026, 12) => 31
+  when month == 2 → when is_leap(year) → 29 otherwise → 28
+  when month == 4 or month == 6 or month == 9 or month == 11 → 30
+  otherwise → 31
+
+enum DateParts
+  DateParts(year: Int, month: Int, day: Int)
+
+fn date_step_forward(date: DateParts) -> DateParts
+  intent "日期加一天。"
+  example date_step_forward(DateParts.DateParts(2024, 2, 28)) => DateParts.DateParts(2024, 2, 29)
+  otherwise → when date.day < month_days(date.year, date.month) → DateParts.DateParts(date.year, date.month, date.day + 1) otherwise → date_forward_month(date)
+
+fn date_forward_month(date: DateParts) -> DateParts
+  intent "跨月、可能跨年。"
+  example date_forward_month(DateParts.DateParts(2026, 1, 31)) => DateParts.DateParts(2026, 2, 1)
+  when date.month == 12 → DateParts.DateParts(date.year + 1, 1, 1)
+  otherwise → DateParts.DateParts(date.year, date.month + 1, 1)
+
+fn date_step_back(date: DateParts) -> DateParts
+  intent "日期减一天。"
+  example date_step_back(DateParts.DateParts(2026, 1, 1)) => DateParts.DateParts(2025, 12, 31)
+  otherwise → when date.day > 1 → DateParts.DateParts(date.year, date.month, date.day - 1) otherwise → date_back_month(date)
+
+fn date_back_month(date: DateParts) -> DateParts
+  intent "退一个月，必要时退一年。"
+  example date_back_month(DateParts.DateParts(2026, 1, 1)) => DateParts.DateParts(2025, 12, 31)
+  when date.month == 1 → DateParts.DateParts(date.year - 1, 12, month_days(date.year - 1, 12))
+  otherwise → DateParts.DateParts(date.year, date.month - 1, month_days(date.year, date.month - 1))
+
+fn date_shift(date: DateParts, shift: Int) -> DateParts
+  intent "把日期平移 shift 天（可为负）。"
+  example date_shift(DateParts.DateParts(2026, 1, 1), 1) => DateParts.DateParts(2026, 1, 2)
+  example date_shift(DateParts.DateParts(2026, 1, 1), -1) => DateParts.DateParts(2025, 12, 31)
+  let forward = when shift > 0 → shift otherwise → 0
+  let backward = when shift < 0 → 0 - shift otherwise → 0
+  let current = date
+  for step in 0..forward
+    current = date_step_forward(current)
+  for step in 0..backward
+    current = date_step_back(current)
+  otherwise → current
+
+fn render_date(date: DateParts) -> Text
+  intent "日期写成 `YYYY-MM-DD`（年月日都补零）。"
+  example render_date(DateParts.DateParts(2026, 1, 2)) => "2026-01-02"
+  otherwise → pad4(date.year) + "-" + pad2(date.month) + "-" + pad2(date.day)
+
+fn parse_date(line: Text) -> Option<DateParts>
+  intent "读 `YYYY-MM-DD`。"
+  example parse_date("2026-01-02") => Some(DateParts.DateParts(2026, 1, 2))
+  let parts = text_split(text_trim(line), "-")
+  otherwise → when len(parts) < 3 → None otherwise → parse_date_parts(parts)
+
+fn parse_date_parts(parts: List[Text]) -> Option[DateParts]
+  intent "三段都必须是整数。"
+  example parse_date_parts(["2026", "1", "2"]) => Some(DateParts.DateParts(2026, 1, 2))
+  otherwise → match parse_number(text_at(parts, 0))
+    Option.None → None
+    Option.Some(year) → match parse_number(text_at(parts, 1))
+      Option.None → None
+      Option.Some(month) → match parse_number(text_at(parts, 2))
+        Option.None → None
+        Option.Some(day) → Some(DateParts.DateParts(year, month, day))
+
+fn date_parse_line(line: Text) -> Text
+  intent "`YYYY-MM-DD` 或 `DD.MM.YYYY` 统一写成 `DD.MM.YYYY`。"
+  example date_parse_line("2026-01-02") => "02.01.2026"
+  example date_parse_line("2.1.2026") => "02.01.2026"
+  when text_contains(line, ".") → date_from_dotted(text_split(line, "."))
+  otherwise → date_from_dashed(text_split(line, "-"))
+
+fn date_from_dotted(parts: List[Text]) -> Text
+  intent "已经是 `日.月.年`，把日和月补零。"
+  example date_from_dotted(["2", "1", "2026"]) => "02.01.2026"
+  otherwise → pad2(digits_to_int(text_at(parts, 0))) + "." + pad2(digits_to_int(text_at(parts, 1))) + "." + text_at(parts, 2)
+
+fn date_from_dashed(parts: List[Text]) -> Text
+  intent "`年-月-日` 转成 `日.月.年`。"
+  example date_from_dashed(["2026", "1", "2"]) => "02.01.2026"
+  otherwise → pad2(digits_to_int(text_at(parts, 2))) + "." + pad2(digits_to_int(text_at(parts, 1))) + "." + text_at(parts, 0)
+
+# ---------------------------------------------------------------- GCD / Luhn / 折行 / INI
+
+fn gcd_two(a: Int, b: Int, x: Int, y: Int) -> Int
+  intent "欧几里得算法（内部递归）；结果取正。"
+  example gcd_two(12, 8, 3, 5) => 4
+  when y == 0 → abs_int(x)
+  otherwise → gcd_two(a, b, y, x % y)
+
+fn gcd_line(line: Text) -> Int
+  intent "一行两个整数，求最大公约数。"
+  example gcd_line("12 8") => 4
+  let parts = split_space(line)
+  otherwise → gcd_two(0, 0, digits_to_int(text_at(parts, 0)), digits_to_int(text_at(parts, 1)))
+
+fn luhn_line(line: Text) -> Bool
+  intent "Luhn 校验：从右往左，奇数位乘 2，总和能被 10 整除。"
+  example luhn_line("79927398713") => true
+  example luhn_line("79927398710") => false
+  let digits = text_chars(text_trim(line))
+  let total = 0
+  let index = 0
+  while index < len(digits)
+    total = total + luhn_digit(digits, index)
+    index = index + 1
+  otherwise → total % 10 == 0
+
+fn luhn_digit(digits: List<Text>, index: Int) -> Int
+  intent "从右往左数第 index 位（0 起）的贡献。"
+  example luhn_digit(["2", "1"], 0) => 1
+  otherwise → luhn_value(digit_of(text_at(digits, len(digits) - 1 - index)), index)
+
+fn luhn_value(digit: Int, index: Int) -> Int
+  intent "奇数位乘 2，超过 9 就减 9。"
+  example luhn_value(3, 1) => 6
+  example luhn_value(7, 1) => 5
+  when index % 2 == 1 → luhn_double(digit)
+  otherwise → digit
+
+fn luhn_double(digit: Int) -> Int
+  intent "乘 2；结果大于 9 时减 9。"
+  example luhn_double(3) => 6
+  example luhn_double(7) => 5
+  let doubled = digit * 2
+  otherwise → when doubled > 9 → doubled - 9 otherwise → doubled
+
+fn wrap_collect(out: List[Text], current: Text) -> List[Text]
+  intent "最后一段非空就收行。"
+  example wrap_collect([], "") => []
+  example wrap_collect([], "a") => ["a"]
+  when text_len(current) == 0 → out
+  otherwise → append_line(out, current)
+
+fn wrap_words(text: Text, width: Int) -> List[Text]
+  intent "按词折行（真正的实现：状态打包进一个枚举，避免循环里改两个名字）。"
+  example wrap_words("a b c", 3) => ["a b", "c"]
+  example wrap_words("", 3) => []
+  let state = WrapState.WrapState("", [])
+  for word in words_of(text)
+    state = wrap_step(state, word, width)
+  otherwise → wrap_collect(state.out, state.current)
+
+enum WrapState
+  WrapState(current: Text, out: List[Text])
+
+fn wrap_step(state: WrapState, word: Text, width: Int) -> WrapState
+  intent "放得下就拼当前行，放不下就先收行再开新行，开头的词直接放。"
+  example wrap_step(WrapState.WrapState("a", []), "b", 3) => WrapState.WrapState("a b", [])
+  example wrap_step(WrapState.WrapState("a b", []), "c", 3) => WrapState.WrapState("c", ["a b"])
+  when text_len(state.current) == 0 → WrapState.WrapState(word, state.out)
+  when text_len(state.current) + 1 + text_len(word) <= width → WrapState.WrapState(state.current + " " + word, state.out)
+  otherwise → WrapState.WrapState(word, append_line(state.out, state.current))
+
+fn ini_lookup(text: Text, section: Text, key: Text) -> Option<Text>
+  intent "在 `[section]` 里找 key=value 的 value；找不到给 None。"
+  example ini_lookup("[a]\nk=1\n", "a", "k") => Some("1")
+  example ini_lookup("[a]\nk=1\n", "b", "k") => None
+  otherwise → ini_scan(lines_of(text), section, key, "", 0)
+
+fn ini_scan(lines: List[Text], section: Text, key: Text, current: Text, index: Int) -> Option[Text]
+  intent "从 index 起逐行扫。"
+  example ini_scan([], "a", "k", "", 0) => None
+  when index >= len(lines) → None
+  otherwise → ini_scan_step(lines, section, key, current, index, text_trim(text_at(lines, index)))
+
+fn ini_scan_step(lines: List[Text], section: Text, key: Text, current: Text, index: Int, line: Text) -> Option[Text]
+  intent "空行与注释跳过；段头换段；其余能在当前段对上就取 value。"
+  example ini_scan_step([], "a", "k", "a", 0, "k=1") => Some("1")
+  when text_len(line) == 0 or text_starts_with(line, "#") → ini_scan(lines, section, key, current, index + 1)
+  when text_starts_with(line, "[") → ini_scan(lines, section, key, ini_section_name(line), index + 1)
+  when current != section → ini_scan(lines, section, key, current, index + 1)
+  otherwise → match ini_pair(line, key)
+    Option.Some(value) → Some(value)
+    Option.None → ini_scan(lines, section, key, current, index + 1)
+
+fn ini_section_name(line: Text) -> Text
+  intent "`[a]` 里的 a。"
+  example ini_section_name("[a]") => "a"
+  otherwise → text_slice(line, 1, text_len(line) - 1)
+
+fn ini_pair(line: Text, key: Text) -> Option[Text]
+  intent "这一行的 key 对上就给它等号右边的 value。"
+  example ini_pair("k=1", "k") => Some("1")
+  example ini_pair("k=1", "j") => None
+  otherwise → match text_find(line, "=")
+    Option.None → None
+    Option.Some(at) → ini_pair_at(line, key, at)
+
+fn ini_pair_at(line: Text, key: Text, at: Int) -> Option[Text]
+  intent "按等号的位置切名字和值。"
+  example ini_pair_at("k=1", "k", 1) => Some("1")
+  otherwise → when text_trim(text_head(line, at)) == key → Some(text_trim(text_slice(line, at + 1, text_len(line)))) otherwise → None
+
+fn trim_lines(text: Text) -> List[Text]
+  intent "逐行去掉两端空白，丢掉空行。"
+  example trim_lines(" a \n\n") => ["a"]
+  let out: List[Text] = []
+  for line in lines_of(text)
+    out = trim_step(out, line)
+  otherwise → out
+
+fn trim_step(out: List[Text], line: Text) -> List[Text]
+  intent "去掉两端空白后非空就留下。"
+  example trim_step([], " a ") => ["a"]
+  example trim_step([], "  ") => []
+  let trimmed = text_trim(line)
+  otherwise → when text_len(trimmed) == 0 → out otherwise → append_line(out, trimmed)
+
+fn top_numbers(text: Text, limit: Int) -> List[Int]
+  intent "去重后从大到小取前 limit 个；limit<=0 给空列表。"
+  example top_numbers("1\n3\n3\n2\n", 2) => [3, 2]
+  let unique: Map<Int, Int> = map_new()
+  for value in column_numbers(text)
+    unique = bump_int(unique, value)
+  otherwise → top_numbers_take(list_reverse(list_sort(map_keys(unique))), limit, 0, [])
+
+fn top_numbers_take(values: List[Int], limit: Int, index: Int, out: List[Int]) -> List[Int]
+  intent "取前 limit 个。"
+  example top_numbers_take([], 1, 0, []) => []
+  when index >= len(values) or index >= limit → out
+  otherwise → top_numbers_take(values, limit, index + 1, append_number(out, int_at(values, index)))
+
+fn dedupe_keep_order(text: Text) -> List[Text]
+  intent "去重且保持第一次出现的顺序。"
+  example dedupe_keep_order("a\nb\na\n") => ["a", "b"]
+  let seen: Map[Text, Int] = map_new()
+  let out: List[Text] = []
+  for line in lines_of(text)
+    out = dedupe_push(out, seen, line)
+    seen = map_put(seen, line, 1)
+  otherwise → out
+
+fn dedupe_push(out: List[Text], seen: Map[Text, Int], line: Text) -> List[Text]
+  intent "没见过就收下。"
+  example dedupe_push([], map_new(), "a") => ["a"]
+  when map_has(seen, line) → out
+  otherwise → append_line(out, line)
+
+fn diff_lines(first: Text, second: Text) -> List[Text]
+  intent "第一份里有、第二份里没有的行，去重保序。"
+  example diff_lines("a\nb\n", "b\n") => ["a"]
+  let excluded = text_seen_map(second)
+  let seen: Map[Text, Int] = map_new()
+  let out: List[Text] = []
+  for line in lines_of(first)
+    out = diff_step(out, line, excluded, seen)
+    seen = map_put(seen, line, 1)
+  otherwise → out
+
+fn text_seen_map(text: Text) -> Map[Text, Int]
+  intent "把一段文本的行做成「出现过」的表。"
+  example text_seen_map("a\n") => map_new("a", 1)
+  let seen: Map[Text, Int] = map_new()
+  for line in lines_of(text)
+    seen = map_put(seen, line, 1)
+  otherwise → seen
+
+fn diff_step(out: List[Text], line: Text, excluded: Map[Text, Int], seen: Map[Text, Int]) -> List[Text]
+  intent "不在排除表、也没输出过就收下。"
+  example diff_step([], "a", map_new(), map_new()) => ["a"]
+  when map_has(excluded, line) → out
+  when map_has(seen, line) → out
+  otherwise → append_line(out, line)

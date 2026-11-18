@@ -42,6 +42,7 @@ FRAGMENTS = [
     "paths.ths",
     "data.ths",
     "json.ths",
+    "tasks.ths",
 ]
 
 

@@ -1,0 +1,3 @@
+fn main(src: Console, out: Console) -> Unit
+  intent "按数值升序排（非数字行丢掉）。"
+  otherwise → emit_lines(out, number_lines(sort_numbers(read_all(src))))

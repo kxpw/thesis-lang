@@ -1,0 +1,3 @@
+fn main(src: Console, out: Console, args: List<Text>) -> Unit
+  intent "输出前 N 行。"
+  otherwise → emit_lines(out, take_first(lines_of(read_all(src)), arg_int(args, 0)))

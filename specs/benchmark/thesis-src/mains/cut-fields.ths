@@ -1,0 +1,3 @@
+fn main(src: Console, out: Console, args: List<Text>) -> Unit
+  intent "逐行取第 C 个制表符分隔的字段。"
+  otherwise → emit_lines(out, cut_fields(read_all(src), arg_int(args, 0)))

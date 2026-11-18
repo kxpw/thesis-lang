@@ -1,0 +1,148 @@
+# thesis 参考实现：路径
+#
+# `path_join` / `path_name` 是内建（运行时走 std::filesystem），但两个任务的语义
+# （去掉尾部斜杠、区分 `/` 与 `\`、`..` 越过根之后保留）和 std::filesystem 不完全一样，
+# 所以这里自己按字节算，只在内建够用的地方用它。
+#
+# 全部是纯函数。
+
+fn is_sep(ch: Text) -> Bool
+  intent "是不是路径分隔符（`/` 或 `\`）。"
+  example is_sep("/") => true
+  example is_sep("a") => false
+  otherwise → ch == "/" or ch == "\\"
+
+fn text_last_char(text: Text) -> Text
+  intent "最后一个字符；空串给空串。"
+  example text_last_char("ab") => "b"
+  example text_last_char("") => ""
+  otherwise → text_slice(text, text_len(text) - 1, text_len(text))
+
+fn text_without_last(text: Text) -> Text
+  intent "去掉最后一个字符；空串原样。"
+  example text_without_last("abc") => "ab"
+  example text_without_last("") => ""
+  otherwise → text_slice(text, 0, text_len(text) - 1)
+
+fn strip_trailing_seps(path: Text) -> Text
+  intent "去掉结尾的分隔符；全是分隔符时给空串（`/` 会留下一个）。"
+  example strip_trailing_seps("a/b/") => "a/b"
+  example strip_trailing_seps("a") => "a"
+  let current = path
+  while text_len(current) > 1 and is_sep(text_last_char(current))
+    current = text_without_last(current)
+  otherwise → current
+
+fn last_sep_index(path: Text) -> Int
+  intent "最后一个分隔符的下标；没有给 -1。"
+  example last_sep_index("a/b") => 1
+  example last_sep_index("ab") => -1
+  let found = -1
+  let index = 0
+  for ch in text_chars(path)
+    when is_sep(ch) → found = index
+    otherwise → ()
+    index = index + 1
+  otherwise → found
+
+fn base_name(path: Text) -> Text
+  intent "路径的最后一段；尾部分隔符先去掉。"
+  example base_name("a/b.txt") => "b.txt"
+  example base_name("a/b/") => "b"
+  example base_name("abc") => "abc"
+  let trimmed = strip_trailing_seps(path)
+  let at = last_sep_index(trimmed)
+  otherwise → when at < 0 → trimmed otherwise → text_slice(trimmed, at + 1, text_len(trimmed))
+
+fn dir_name(path: Text) -> Text
+  intent "路径的目录部分；没有分隔符给 `.`，根目录给 `/`。"
+  example dir_name("a/b.txt") => "a"
+  example dir_name("a/b/") => "a"
+  example dir_name("abc") => "."
+  example dir_name("/a") => "/"
+  let trimmed = strip_trailing_seps(path)
+  let at = last_sep_index(trimmed)
+  when at < 0 → "."
+  when at == 0 → "/"
+  otherwise → text_slice(trimmed, 0, at)
+
+fn drop_first_part(parts: List<Text>) -> List<Text>
+  intent "去掉列表的第一段。"
+  example drop_first_part(["a", "b"]) => ["b"]
+  example drop_first_part([]) => []
+  otherwise → list_slice(parts, 1, len(parts))
+
+fn push_part(parts: List<Text>, part: Text) -> List<Text>
+  intent "把一段拼到路径列表末尾。"
+  example push_part(["a"], "b") => ["a", "b"]
+  otherwise → list_append(parts, part)
+
+fn normalize_parts(parts: List<Text>, acc: List<Text>) -> List<Text>
+  intent "按 POSIX 规则吃路径段：`.` 与空段丢掉，`..` 消掉上一段（上一段也是 `..` 时保留）。"
+  example normalize_parts(["a", ".", "b"], []) => ["a", "b"]
+  example normalize_parts(["a", "..", "b"], []) => ["b"]
+  when len(parts) == 0 → acc
+  otherwise → normalize_step(parts, acc, text_at(parts, 0))
+
+fn normalize_step(parts: List<Text>, acc: List<Text>, part: Text) -> List<Text>
+  intent "吃一段：`.` 与空段跳过；`..` 试着消上一段；其余追加。"
+  example normalize_step(["b"], [], ".") => ["b"]
+  example normalize_step(["b"], ["a"], "..") => ["b"]
+  when part == "." or part == "" → normalize_parts(drop_first_part(parts), acc)
+  when part == ".." and len(acc) > 0 and text_at(acc, len(acc) - 1) != ".." →
+    normalize_parts(drop_first_part(parts), list_slice(acc, 0, len(acc) - 1))
+  otherwise → normalize_parts(drop_first_part(parts), push_part(acc, part))
+
+fn normalize_posix(path: Text) -> Text
+  intent "按 POSIX 规则规范化（合掉多余斜杠、删掉 `.`、消掉 `..`、越过根之后保留 `..`）。"
+  example normalize_posix("a//b/./c") => "a/b/c"
+  example normalize_posix("a/b/../c") => "a/c"
+  example normalize_posix("/a/../b") => "/b"
+  example normalize_posix("") => "."
+  let absolute = text_starts_with(path, "/")
+  let parts = normalize_parts(text_split(path, "/"), [])
+  let body = text_join(parts, "/")
+  when absolute → "/" + body
+  when len(parts) == 0 → "."
+  otherwise → body
+
+fn join_paths_normalized(directory: Text, relative: Text) -> Text
+  intent "拼两个路径并按 POSIX 规则规范化；相对路径是绝对路径时忽略目录。"
+  example join_paths_normalized("a", "b/c") => "a/b/c"
+  example join_paths_normalized("a/b", "../c") => "a/c"
+  example join_paths_normalized("a", "/x") => "/x"
+  when text_starts_with(relative, "/") → normalize_posix(relative)
+  when directory == "" → normalize_posix(relative)
+  otherwise → normalize_posix(directory + "/" + relative)
+
+fn suffix_of(name: Text) -> Text
+  intent "文件名里的扩展名（含点）；没有点给 `(none)`。"
+  example suffix_of("a.txt") => ".txt"
+  example suffix_of("a") => "(none)"
+  example suffix_of(".hidden") => "(none)"
+  let at = last_dot_index(name)
+  otherwise → when at <= 0 → "(none)" otherwise → text_slice(name, at, text_len(name))
+
+fn last_dot_index(name: Text) -> Int
+  intent "最后一个点的下标；没有给 -1。"
+  example last_dot_index("a.txt") => 1
+  example last_dot_index("ab") => -1
+  let found = -1
+  let index = 0
+  for ch in text_chars(name)
+    when ch == "." → found = index
+    otherwise → ()
+    index = index + 1
+  otherwise → found
+
+fn ends_with_suffix(name: Text, suffix: Text) -> Bool
+  intent "名字是不是以这段结尾（区分大小写）。"
+  example ends_with_suffix("a.txt", ".txt") => true
+  example ends_with_suffix("a.txt", ".md") => false
+  otherwise → text_ends_with(name, suffix)
+
+fn path_join_text(directory: Text, name: Text) -> Text
+  intent "把目录名和文件名拼起来；目录为空时就是名字。"
+  example path_join_text("a", "b") => "a/b"
+  example path_join_text("", "b") => "b"
+  otherwise → when directory == "" → name otherwise → directory + "/" + name

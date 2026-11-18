@@ -1,0 +1,3 @@
+fn main(src: Console, out: Console) -> Unit
+  intent "读标准输入，输出最长那一行的字节数。"
+  otherwise → emit_int(out, max_line_bytes(read_all(src)))

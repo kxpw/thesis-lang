@@ -1,0 +1,3 @@
+fn main(src: Console, out: Console) -> Unit
+  intent "把 JSON 的叶子展开成 路径=值，按路径排序。"
+  otherwise → emit_lines(out, flatten_document(read_all(src)))

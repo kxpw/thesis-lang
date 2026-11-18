@@ -1,0 +1,3 @@
+fn main(src: Console, out: Console) -> Unit
+  intent "每行一个号码，输出 valid / invalid。"
+  otherwise → emit_lines(out, map_lines(lines_of(read_all(src)), |line: Text| → luhn_text(line)))

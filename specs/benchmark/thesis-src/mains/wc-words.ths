@@ -1,0 +1,3 @@
+fn main(src: Console, out: Console) -> Unit
+  intent "读标准输入，输出词数。"
+  otherwise → emit_int(out, count_words(read_all(src)))

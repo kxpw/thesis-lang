@@ -1,0 +1,3 @@
+fn main(src: Console, out: Console) -> Unit
+  intent "按行倒序输出。"
+  otherwise → emit_lines(out, list_reverse(lines_of(read_all(src))))

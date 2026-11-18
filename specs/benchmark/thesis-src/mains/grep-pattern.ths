@@ -1,0 +1,3 @@
+fn main(src: Console, out: Console, args: List<Text>) -> Unit
+  intent "输出含给定子串的行。"
+  otherwise → emit_lines(out, select_lines(read_all(src), arg_text(args, 0), true))

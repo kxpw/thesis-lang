@@ -1,0 +1,3 @@
+fn main(src: Console, out: Console) -> Unit
+  intent "连续空行只留一行。"
+  otherwise → emit_lines(out, collapse_blanks(read_all(src)))

@@ -1,0 +1,5 @@
+fn main(fs: Fs, out: Console, args: List<Text>) -> Result<Unit, IoError>
+  intent "归并两个已排序文件。"
+  otherwise → match fs_read(fs, arg_text(args, 0))
+    Result.Err(e) → Err(e)
+    Result.Ok(left) → read_second_then_merge(fs, out, left, arg_text(args, 1))

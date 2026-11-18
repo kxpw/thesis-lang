@@ -1,0 +1,5 @@
+fn main(fs: Fs, out: Console, args: List<Text>) -> Result<Unit, IoError>
+  intent "第一份里有、第二份里没有的行。"
+  otherwise → match fs_read(fs, arg_text(args, 0))
+    Result.Err(e) → Err(e)
+    Result.Ok(first) → Ok(emit_lines(out, diff_lines(first, read_or_empty(fs, arg_text(args, 1)))))

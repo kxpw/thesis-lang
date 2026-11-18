@@ -1,0 +1,225 @@
+# thesis 参考实现：最小 JSON 解析
+#
+# 够 json-query / json-flatten-keys 用：对象、数组、字符串、整数、true/false/null。
+# 题目保证输入是合法 JSON、键里不含 `.`、字符串里不含需要转义的字符；所以这里只做
+# 「扫描 + 取值」，不做完整的 JSON 语义（浮点、\uXXXX、负数小数都不支持，也不需要）。
+#
+# 递归枚举：JsonObject 装 List<JsonField>，JsonField 装 JsonValue。终止分支是
+# JsonNull / JsonString / JsonNumber / JsonBool，所以构造基底有限。
+
+enum JsonValue
+  JsonObject(fields: List<JsonField>)
+  JsonArray
+  JsonString(value: Text)
+  JsonNumber(value: Int)
+  JsonBool(value: Bool)
+  JsonNull
+
+enum JsonField
+  JsonField(key: Text, value: JsonValue)
+
+enum ParseState
+  ParseState(value: JsonValue, next: Int)
+
+fn char_at(text: Text, index: Int) -> Text
+  intent "第 index 个字符；越界给空串。"
+  example char_at("ab", 1) => "b"
+  example char_at("ab", 9) => ""
+  otherwise → text_slice(text, index, index + 1)
+
+fn is_space_char(ch: Text) -> Bool
+  intent "是不是 JSON 允许的空白。"
+  example is_space_char(" ") => true
+  example is_space_char("\n") => true
+  example is_space_char("a") => false
+  otherwise → ch == " " or ch == "\t" or ch == "\n" or ch == "\r"
+
+fn skip_ws(text: Text, index: Int) -> Int
+  intent "跳过空白，返回第一个非空白下标。"
+  example skip_ws("  a", 0) => 2
+  example skip_ws("a", 0) => 0
+  let at = index
+  while at < text_len(text) and is_space_char(char_at(text, at))
+    at = at + 1
+  otherwise → at
+
+fn parse_value(text: Text, start: Int) -> ParseState
+  intent "从 start（自动跳空白）解析一个 JSON 值。"
+  example parse_value("7", 0) => ParseState.ParseState(JsonValue.JsonNumber(7), 1)
+  let at = skip_ws(text, start)
+  let ch = char_at(text, at)
+  when ch == "{" → parse_object(text, at + 1)
+  when ch == "[" → parse_array(text, at + 1)
+  when ch == "\"" → parse_string(text, at + 1, "")
+  when ch == "t" → ParseState.ParseState(JsonValue.JsonBool(true), at + 4)
+  when ch == "f" → ParseState.ParseState(JsonValue.JsonBool(false), at + 5)
+  when ch == "n" → ParseState.ParseState(JsonValue.JsonNull, at + 4)
+  otherwise → parse_number(text, at, 1, 0, false)
+
+fn parse_number(text: Text, index: Int, sign: Int, acc: Int, seen: Bool) -> ParseState
+  intent "读十进制整数；`-` 开头是负数。"
+  example parse_number("12", 0, 1, 0, false) => ParseState.ParseState(JsonValue.JsonNumber(12), 2)
+  when index < text_len(text) and is_digit(char_at(text, index)) →
+    parse_number(text, index + 1, sign, acc * 10 + digit_of(char_at(text, index)), true)
+  when index == 0 and char_at(text, index) == "-" → parse_number(text, 1, -1, 0, false)
+  otherwise → ParseState.ParseState(JsonValue.JsonNumber(sign * acc), index)
+
+fn parse_string(text: Text, index: Int, acc: Text) -> ParseState
+  intent "读一个字符串字面量（不含两端引号）。"
+  example parse_string("ab\"", 0, "") => ParseState.ParseState(JsonValue.JsonString("ab"), 3)
+  when index >= text_len(text) → ParseState.ParseState(JsonValue.JsonString(acc), index)
+  when char_at(text, index) == "\"" → ParseState.ParseState(JsonValue.JsonString(acc), index + 1)
+  when char_at(text, index) == "\\" → parse_string(text, index + 2, acc + char_at(text, index + 1))
+  otherwise → parse_string(text, index + 1, acc + char_at(text, index))
+
+fn parse_object(text: Text, index: Int) -> ParseState
+  intent "从 `{` 之后开始读对象。"
+  example parse_object("}", 0) => ParseState.ParseState(JsonValue.JsonObject([]), 1)
+  let at = skip_ws(text, index)
+  when char_at(text, at) == "}" → ParseState.ParseState(JsonValue.JsonObject([]), at + 1)
+  otherwise → parse_object_field(text, at, [])
+
+fn parse_object_field(text: Text, index: Int, fields: List<JsonField>) -> ParseState
+  intent "读一个 `键: 值`，然后看是逗号还是对象结束。"
+  example parse_object_field("}", 0, []) => ParseState.ParseState(JsonValue.JsonObject([]), 1)
+  let at = skip_ws(text, index)
+  let key_state = parse_string(text, at + 1, "")
+  let after_key = skip_ws(text, key_state.next)
+  let value_state = parse_value(text, after_key + 1)
+  let next_fields = list_append(fields, JsonField.JsonField(json_string_of(key_state.value), value_state.value))
+  let after_value = skip_ws(text, value_state.next)
+  when char_at(text, after_value) == "," → parse_object_field(text, after_value + 1, next_fields)
+  otherwise → ParseState.ParseState(JsonValue.JsonObject(next_fields), after_value + 1)
+
+fn json_string_of(value: JsonValue) -> Text
+  intent "取字符串载荷（键一定是字符串）。"
+  example json_string_of(JsonValue.JsonString("a")) => "a"
+  otherwise → match value
+    JsonValue.JsonString(text) → text
+    JsonValue.JsonObject(fields) → ""
+    JsonValue.JsonArray → ""
+    JsonValue.JsonNumber(n) → ""
+    JsonValue.JsonBool(flag) → ""
+    JsonValue.JsonNull → ""
+
+fn parse_array(text: Text, index: Int) -> ParseState
+  intent "从 `[` 之后开始读数组；内容不展开，只把位置推到配对的 `]` 之后。"
+  example parse_array("]", 0) => ParseState.ParseState(JsonValue.JsonArray, 1)
+  otherwise → ParseState.ParseState(JsonValue.JsonArray, scan_array(text, index, 0))
+
+fn scan_array(text: Text, index: Int, depth: Int) -> Int
+  intent "扫到配对的 `]` 之后；字符串里的括号不算结构。"
+  example scan_array("]", 0, 0) => 1
+  when index >= text_len(text) → index
+  when char_at(text, index) == "\"" → scan_array(text, skip_string(text, index + 1), depth)
+  when char_at(text, index) == "]" → when depth == 0 → index + 1 otherwise → scan_array(text, index + 1, depth - 1)
+  when char_at(text, index) == "[" → scan_array(text, index + 1, depth + 1)
+  otherwise → scan_array(text, index + 1, depth)
+
+fn skip_string(text: Text, index: Int) -> Int
+  intent "跳过字符串剩余部分，返回收尾引号之后的下标。"
+  example skip_string("ab\"", 0) => 3
+  when index >= text_len(text) → index
+  when char_at(text, index) == "\\" → skip_string(text, index + 2)
+  when char_at(text, index) == "\"" → index + 1
+  otherwise → skip_string(text, index + 1)
+
+fn render_json(value: JsonValue) -> Text
+  intent "JSON 值渲染成一行：字符串不带引号、整数十进制、true/false/null 原样、对象与数组是 `.`。"
+  example render_json(JsonValue.JsonString("a")) => "a"
+  example render_json(JsonValue.JsonNull) => "null"
+  example render_json(JsonValue.JsonArray) => "."
+  otherwise → match value
+    JsonValue.JsonString(text) → text
+    JsonValue.JsonNumber(n) → text_from_int(n)
+    JsonValue.JsonBool(flag) → when flag → "true" otherwise → "false"
+    JsonValue.JsonNull → "null"
+    JsonValue.JsonObject(fields) → "."
+    JsonValue.JsonArray → "."
+
+fn field_at(fields: List[JsonField], index: Int) -> Option[JsonField]
+  intent "按下标取字段；越界给 None。"
+  example field_at([], 0) => None
+  otherwise → match list_get(fields, index)
+    Option.Some(v) → Some(v)
+    Option.None → None
+
+fn json_query(text: Text, path: Text) -> Option[Text]
+  intent "按点路径取值并渲染；走不通给 None。"
+  example json_query("{\"a\": 1}", "a") => Some("1")
+  example json_query("{\"a\": 1}", "b") => None
+  let state = parse_value(text, 0)
+  otherwise → walk_path(state.value, text_split(path, "."), 0)
+
+fn walk_path(value: JsonValue, parts: List[Text], index: Int) -> Option[Text]
+  intent "逐段下钻；目标不是对象或没有这个键就是 None。"
+  example walk_path(JsonValue.JsonNumber(1), [], 0) => Some("1")
+  when index >= len(parts) → Some(render_json(value))
+  otherwise → match value
+    JsonValue.JsonObject(fields) → walk_field(fields, text_at(parts, index), parts, index)
+    JsonValue.JsonArray → None
+    JsonValue.JsonString(text) → None
+    JsonValue.JsonNumber(n) → None
+    JsonValue.JsonBool(flag) → None
+    JsonValue.JsonNull → None
+
+fn walk_field(fields: List[JsonField], key: Text, parts: List[Text], index: Int) -> Option[Text]
+  intent "在对象里找这一段，找到就继续下钻。"
+  example walk_field([], "a", [], 0) => None
+  otherwise → find_field_value(fields, key, parts, index, 0)
+
+fn find_field_value(fields: List[JsonField], key: Text, parts: List[Text], index: Int, at: Int) -> Option[Text]
+  intent "逐字段比对键；对上就往下走，否则继续。"
+  example find_field_value([], "a", [], 0, 0) => None
+  when at >= len(fields) → None
+  otherwise → match field_at(fields, at)
+    Option.None → None
+    Option.Some(field) → when field.key == key → walk_path(field.value, parts, index + 1) otherwise → find_field_value(fields, key, parts, index, at + 1)
+
+fn flatten_document(text: Text) -> List[Text]
+  intent "把 JSON 对象的叶子展开成 `路径=值`，按路径字节序排好。"
+  example flatten_document("{\"a\": 1}") => ["a=1"]
+  let state = parse_value(text, 0)
+  otherwise → flatten_sorted(flatten_value(state.value, "", []))
+
+fn flatten_value(value: JsonValue, prefix: Text, out: List[Text]) -> List[Text]
+  intent "递归展开；对象继续下钻，别的都是叶子。"
+  example flatten_value(JsonValue.JsonNull, "a", []) => ["a=null"]
+  otherwise → match value
+    JsonValue.JsonObject(fields) → flatten_fields(fields, prefix, out, 0)
+    JsonValue.JsonArray → append_line(out, prefix + "=" + ".")
+    JsonValue.JsonString(text) → append_line(out, prefix + "=" + text)
+    JsonValue.JsonNumber(n) → append_line(out, prefix + "=" + text_from_int(n))
+    JsonValue.JsonBool(flag) → append_line(out, prefix + "=" + json_bool_text(flag))
+    JsonValue.JsonNull → append_line(out, prefix + "=null")
+
+fn json_bool_text(flag: Bool) -> Text
+  intent "true / false。"
+  example json_bool_text(true) => "true"
+  otherwise → when flag → "true" otherwise → "false"
+
+fn flatten_fields(fields: List[JsonField], prefix: Text, out: List[Text], index: Int) -> List[Text]
+  intent "逐个字段展开。"
+  example flatten_fields([], "", [], 0) => []
+  when index >= len(fields) → out
+  otherwise → match field_at(fields, index)
+    Option.None → out
+    Option.Some(field) → flatten_fields(fields, prefix, flatten_value(field.value, join_key(prefix, field.key), out), index + 1)
+
+fn join_key(prefix: Text, key: Text) -> Text
+  intent "父路径 + `.` + 键；父路径为空就只用键。"
+  example join_key("", "a") => "a"
+  example join_key("a", "b") => "a.b"
+  otherwise → when text_len(prefix) == 0 → key otherwise → prefix + "." + key
+
+fn flatten_sorted(pairs: List[Text]) -> List[Text]
+  intent "按 `=` 左边的路径字节序排序。"
+  example flatten_sorted(["b=1", "a=2"]) => ["a=2", "b=1"]
+  otherwise → list_sort_by(pairs, |pair: Text| → pair_key(pair))
+
+fn pair_key(pair: Text) -> Text
+  intent "`路径=值` 里的路径部分。"
+  example pair_key("a=1") => "a"
+  otherwise → match text_find(pair, "=")
+    Option.Some(at) → text_head(pair, at)
+    Option.None → pair

@@ -1,0 +1,3 @@
+fn main(src: Console, out: Console) -> Unit
+  intent "相邻相同的行并成「次数 内容」。"
+  otherwise → emit_lines(out, run_length_pairs(lines_of(read_all(src))))

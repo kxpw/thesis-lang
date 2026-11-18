@@ -1,0 +1,3 @@
+fn main(src: Console, out: Console, args: List<Text>) -> Unit
+  intent "CSV 数据行某列平均值两位小数。"
+  otherwise → emit_text(out, csv_average_text(read_all(src), arg_int(args, 0)))

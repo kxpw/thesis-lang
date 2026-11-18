@@ -1,0 +1,3 @@
+fn main(src: Console, out: Console) -> Unit
+  intent "逐行游程编码。"
+  otherwise → emit_lines(out, encode_rle(read_all(src)))

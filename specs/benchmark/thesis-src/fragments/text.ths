@@ -76,11 +76,10 @@ fn paste_pairs(lines: List[Text]) -> List[Text]
   example paste_pairs(["a", "b", "c", "d"]) => ["a\tb", "c\td"]
   example paste_pairs(["a", "b", "c"]) => ["a\tb", "c"]
   example paste_pairs([]) => []
-  example paste_pairs([]) => []
   let out: List<Text> = []
   let index = 0
-  while index < len(items)
-    out = append_line(out, paste_one(items, index))
+  while index < len(lines)
+    out = append_line(out, paste_one(lines, index))
     index = index + 2
   otherwise → out
 
@@ -89,8 +88,8 @@ fn paste_one(lines: List[Text>, index: Int) -> Text
   example paste_one(["a", "b"], 0) => "a\tb"
   example paste_one(["a"], 0) => "a"
   otherwise → match list_get(lines, index + 1)
-    Option.Some(second) → text_at(items, index) + "\t" + second
-    Option.None → text_at(items, index)
+    Option.Some(second) → text_at(lines, index) + "\t" + second
+    Option.None → text_at(lines, index)
 
 fn reverse_chars(line: Text) -> Text
   intent "一行里的字符顺序倒过来（按码点）。"

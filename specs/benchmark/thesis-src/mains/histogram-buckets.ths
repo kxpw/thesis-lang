@@ -1,0 +1,3 @@
+fn main(src: Console, out: Console, args: List<Text>) -> Unit
+  intent "按桶宽做直方图。"
+  otherwise → emit_lines(out, histogram_lines(read_all(src), arg_int(args, 0)))

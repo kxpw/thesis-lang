@@ -1,0 +1,3 @@
+fn main(src: Console, out: Console) -> Unit
+  intent "按状态码计数，按状态码排序。"
+  otherwise → emit_lines(out, log_status_counts(read_all(src)))

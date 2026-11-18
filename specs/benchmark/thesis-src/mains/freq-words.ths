@@ -1,0 +1,4 @@
+fn main(src: Console, out: Console) -> Unit
+  intent "词频：次数降序、并列按字节序。"
+  let counts = count_words_map(read_all(src))
+  otherwise → emit_lines(out, ranked_count_lines(rank_ranked_keys(map_keys(counts), counts), counts))

@@ -1,0 +1,3 @@
+fn main(src: Console, out: Console) -> Unit
+  intent "按字节序升序排行。"
+  otherwise → emit_lines(out, sort_lines(read_all(src)))
