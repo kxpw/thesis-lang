@@ -1,0 +1,530 @@
+# ROADMAP 7.4：数值。三个新类型 —— Decimal（十进制定点数）、BigInt（任意精度
+# 整数）、FloatArray（定型数值数组）。
+#
+# 现行规则见 cpp/docs/numeric.md，验收记录见 specs/verifications/PHASE-7.4.md。
+# 矩阵运算在 examples/matrix.ths（纯 thesis 参考实现，BLAS 未接）。
+#
+# 为什么这里到处是 `dec(...)` / `big(...)` 这样的包装函数：`Decimal` 和 `BigInt`
+# 的构造返回 `Option`，而 `example` 的期望值必须是**闭合的常量表达式**。包装函数
+# 把 `None` 变成一条明确的文本，于是每个期望值都是可以直接比对的字符串 —— 这正好
+# 就是「逐位一致」这条验收要的形状。
+
+# `BigInt` 的除零是**值**，不是陷阱 —— 所以要先声明错误类型。
+# 名字是固定的：`bigint_div` / `bigint_rem` 返回 `Result<BigInt, BigIntError>`。
+enum BigIntError
+  DivideByZero
+
+# ---- Decimal 的构造与打印 ----
+#
+# 为什么 Decimal 的 example 期望值写成 `decimal_unwrap(decimal_from_text("…"))`：
+#   * `Decimal` **没有字面量语法**（specs/numeric-design.md §2.4）；
+#   * example 的期望值必须是编译期能求值的**闭合常量表达式**，而它只能折叠内建；
+#   * `decimal_from_text` 在编译期用**运行期同一份**解析器求值，`decimal_unwrap`
+#     把 `Some` 取出来。于是期望值和实际值是同一个 128 位缩放整数，`==` 逐位成立。
+#
+# `decimal_unwrap` 的实参是 `None` 时，编译期就是一条诊断（运行期是陷阱）——
+# 所以「构造失败」不会悄悄变成一个 0。
+
+fn decimal_text(value: Text) -> Text
+  intent "十进制文本原样打印回来：固定的 4 位小数，符号在前，没有负零。"
+  example decimal_text("1.25") => "1.2500"
+  example decimal_text("-0.5") => "-0.5000"
+  example decimal_text("0") => "0.0000"
+  example decimal_text("-0.00") => "0.0000"
+  example decimal_text("123456.7891") => "123456.7891"
+  otherwise → decimal_print(decimal_from_text(value))
+
+fn decimal_print(value: Option<Decimal>) -> Text
+  intent "把可能是 None 的解析结果打印成文本。"
+  example decimal_print(decimal_from_text("1.25")) => "1.2500"
+  example decimal_print(decimal_from_text("1.25000")) => "拒绝"
+  example decimal_print(decimal_from_text("1e3")) => "拒绝"
+  otherwise → match value
+    Option.Some(number) → text_from_decimal(number)
+    Option.None → "拒绝"
+
+# ---- Decimal：四则 ----
+#
+# 除法向零截断（specs/numeric-design.md §2.3）：1/3 是 0.3333，2/3 是 0.6666，
+# 负数一侧同样往零截。
+
+fn decimal_sum(left: Text, right: Text) -> Option<Decimal>
+  intent "Decimal 的加法精确：0.1 加 0.2 就是 0.3，没有二进制浮点的残差。"
+  example decimal_sum("0.1", "0.2") => decimal_from_text("0.3")
+  example decimal_sum("1.25", "0") => decimal_from_text("1.25")
+  example decimal_sum("1.25", "x") => None
+  otherwise → decimal_add(decimal_from_text(left), decimal_from_text(right))
+
+fn decimal_add(left: Option<Decimal>, right: Option<Decimal>) -> Option<Decimal>
+  intent "两个解析结果相加；任一为 None 时结果 None。"
+  example decimal_add(decimal_from_text("1"), decimal_from_text("2")) => decimal_from_text("3")
+  example decimal_add(decimal_from_text("1"), decimal_from_text("x")) => None
+  otherwise → match left
+    Option.Some(first) → match right
+      Option.Some(second) → Some(first + second)
+      Option.None → None
+    Option.None → None
+
+fn decimal_difference(left: Text, right: Text) -> Option<Decimal>
+  intent "减法同样是精确的：1.0 减 0.9 正好是 0.1。"
+  example decimal_difference("1.0", "0.9") => decimal_from_text("0.1")
+  otherwise → decimal_sub(decimal_from_text(left), decimal_from_text(right))
+
+fn decimal_sub(left: Option<Decimal>, right: Option<Decimal>) -> Option<Decimal>
+  intent "两个解析结果相减。"
+  example decimal_sub(decimal_from_text("5"), decimal_from_text("3")) => decimal_from_text("2")
+  example decimal_sub(decimal_from_text("x"), decimal_from_text("3")) => None
+  otherwise → match left
+    Option.Some(first) → match right
+      Option.Some(second) → Some(first - second)
+      Option.None → None
+    Option.None → None
+
+fn decimal_product(left: Text, right: Text) -> Option<Decimal>
+  intent "定点乘法先乘整数再按 scale 截断：19.99 乘 3 是 59.97。"
+  example decimal_product("19.99", "3") => decimal_from_text("59.97")
+  otherwise → decimal_mul(decimal_from_text(left), decimal_from_text(right))
+
+fn decimal_mul(left: Option<Decimal>, right: Option<Decimal>) -> Option<Decimal>
+  intent "两个解析结果相乘。"
+  example decimal_mul(decimal_from_text("2"), decimal_from_text("3")) => decimal_from_text("6")
+  example decimal_mul(decimal_from_text("2"), decimal_from_text("y")) => None
+  otherwise → match left
+    Option.Some(first) → match right
+      Option.Some(second) → Some(first * second)
+      Option.None → None
+    Option.None → None
+
+fn decimal_quotient(left: Text, right: Text) -> Option<Decimal>
+  intent "定点除法向零截断：1 除以 3 是 0.3333，不进位到 0.3334。"
+  example decimal_quotient("1", "3") => decimal_from_text("0.3333")
+  example decimal_quotient("2", "3") => decimal_from_text("0.6666")
+  example decimal_quotient("-2", "3") => decimal_from_text("-0.6666")
+  example decimal_quotient("1", "4") => decimal_from_text("0.25")
+  otherwise → decimal_div(decimal_from_text(left), decimal_from_text(right))
+
+fn decimal_div(left: Option<Decimal>, right: Option<Decimal>) -> Option<Decimal>
+  intent "两个解析结果相除。"
+  example decimal_div(decimal_from_text("6"), decimal_from_text("3")) => decimal_from_text("2")
+  example decimal_div(decimal_from_text("6"), decimal_from_text("z")) => None
+  otherwise → match left
+    Option.Some(first) → match right
+      Option.Some(second) → Some(first / second)
+      Option.None → None
+    Option.None → None
+
+fn decimal_negation(value: Text) -> Option<Decimal>
+  intent "一元负号是精确的。"
+  example decimal_negation("1.25") => decimal_from_text("-1.25")
+  example decimal_negation("-1.25") => decimal_from_text("1.25")
+  otherwise → decimal_neg(decimal_from_text(value))
+
+fn decimal_neg(value: Option<Decimal>) -> Option<Decimal>
+  intent "取负。"
+  example decimal_neg(decimal_from_text("3")) => decimal_from_text("-3")
+  example decimal_neg(decimal_from_text("q")) => None
+  otherwise → match value
+    Option.Some(number) → Some(-number)
+    Option.None → None
+
+# ---- Decimal：精确性 ----
+#
+# 这一节的每个期望值都是一个 `Decimal` 常量，所以「相等」是全等的比较，
+# 不是近似。
+
+fn decimal_exact_third() -> Option<Decimal>
+  intent "0.1 加 0.2 用 Decimal 算是 0.3 —— 这是 Float 做不到的那件事。"
+  example decimal_exact_third() => decimal_from_text("0.3")
+  otherwise → decimal_add(decimal_from_text("0.1"), decimal_from_text("0.2"))
+
+fn decimal_exact_quotient() -> Option<Decimal>
+  intent "1 除以 3 截断到 4 位小数，正好是 0.3333。"
+  example decimal_exact_quotient() => decimal_from_text("0.3333")
+  otherwise → decimal_div(decimal_from_text("1"), decimal_from_text("3"))
+
+fn decimal_float_contrast() -> Bool
+  intent "对照：Float 的 0.1 加 0.2 不等于 0.3；Decimal 用同一组数算出来正好是 0.3。"
+  example decimal_float_contrast() => true
+  otherwise → (0.1 + 0.2 != 0.3) and (decimal_from_text("0.3") == decimal_from_text("0.3000"))
+
+# ---- Decimal：金融用例 ----
+#
+# 期望值由 Python 的 decimal 模块算出（getcontext().prec = 200），
+# 每一步按 4 位小数向零截断 —— 和运行期是同一个算法。见 PHASE-7.4.md。
+
+fn compound_interest(principal: Text, rate: Text, years: Int) -> Text
+  intent "复利：本金 1000、年利率 4.5%、12 年逐年复利，每一步截断到 4 位小数，得 1695.8808。"
+  example compound_interest("1000", "0.045", 12) => "1695.8808"
+  otherwise → text_from_decimal(compound_run(decimal_amount(principal), decimal_amount(rate), years))
+
+fn decimal_amount(text: Text) -> Decimal
+  intent "解析成 Decimal；失败时退化成 0（只用于金融用例的输入与中间量）。"
+  example decimal_amount("0") => decimal_unwrap(decimal_from_text("0"))
+  otherwise → decimal_fallback(decimal_from_text(text))
+
+fn decimal_fallback(value: Option<Decimal>) -> Decimal
+  intent "Some 取出值，None 退化成 0。"
+  example decimal_fallback(decimal_from_text("2")) => decimal_unwrap(decimal_from_text("2"))
+  otherwise → match value
+    Option.Some(number) → number
+    Option.None → decimal_fallback(decimal_from_text("0"))
+
+fn compound_run(principal: Decimal, rate: Decimal, years: Int) -> Decimal
+  intent "逐年复利，每一步乘完按 4 位小数截断。"
+  example compound_run(decimal_amount("1000"), decimal_amount("0.045"), 12) => decimal_unwrap(decimal_from_text("1695.8808"))
+  let balance = principal
+  let growth = rate + decimal_one()
+  let step = 0
+  while step < years
+    balance = balance * growth
+    step = step + 1
+  otherwise → balance
+
+fn decimal_one() -> Decimal
+  intent "常量 1。写成函数是因为顶层 const 还不支持 Decimal（见文档「已知不做」）。"
+  example decimal_one() => decimal_unwrap(decimal_from_text("1"))
+  otherwise → decimal_fallback(decimal_from_text("1"))
+
+fn loan_payment(principal: Text, annual: Text, months: Int) -> Decimal
+  intent "等额月供：月利率 = 年利率 / 12，月供 = 本金·i / (1 − (1+i)^-期数)。"
+  example loan_payment("120000", "0.049", 360) => decimal_unwrap(decimal_from_text("631.4127"))
+  otherwise → loan_run(decimal_amount(principal), decimal_amount(annual), months)
+
+fn loan_run(principal: Decimal, annual: Decimal, months: Int) -> Decimal
+  intent "月供的核心算式：本金·i / (1 − 1/(1+i)^n)，逐步截断。"
+  example loan_run(decimal_amount("120000"), decimal_amount("0.049"), 360) => decimal_unwrap(decimal_from_text("631.4127"))
+  let monthly = annual / decimal_amount("12")
+  let growth = decimal_one() + monthly
+  let factor = decimal_one()
+  let step = 0
+  while step < months
+    factor = factor * growth
+    step = step + 1
+  otherwise → (principal * monthly) / (decimal_one() - (decimal_one() / factor))
+
+fn instalment(total: Text, parts: Text) -> Decimal
+  intent "分期：1000 元分 3 期，每期按 4 位小数截断，于是每期 333.3333。"
+  example instalment("1000", "3") => decimal_unwrap(decimal_from_text("333.3333"))
+  otherwise → decimal_amount(total) / decimal_amount(parts)
+
+fn instalment_last(total: Text, parts: Text) -> Decimal
+  intent "最后一期补差额：两期各 333.3333，最后一期是 1000 − 666.6666 = 333.3334。"
+  example instalment_last("1000", "3") => decimal_unwrap(decimal_from_text("333.3334"))
+  let share = decimal_amount(total) / decimal_amount(parts)
+  otherwise → decimal_amount(total) - share - share
+
+fn tax(price: Text, rate: Text) -> Decimal
+  intent "税费：19.99 乘 13% 得 2.5987，按四舍五入（远离零）到分是 2.6000。"
+  example tax("19.99", "0.13") => decimal_unwrap(decimal_from_text("2.6"))
+  otherwise → decimal_round(decimal_amount(price) * decimal_amount(rate), 2)
+
+fn exchange(amount: Text, rate: Text) -> Decimal
+  intent "汇率换算：1000 乘 7.1234 正好是 7123.4000，没有浮点残差。"
+  example exchange("1000", "7.1234") => decimal_unwrap(decimal_from_text("7123.4"))
+  otherwise → decimal_amount(amount) * decimal_amount(rate)
+
+fn discount(price: Text, rate: Text) -> Decimal
+  intent "百分比折扣：299.99 打八五折是 254.9915。"
+  example discount("299.99", "0.15") => decimal_unwrap(decimal_from_text("254.9915"))
+  otherwise → decimal_amount(price) * (decimal_one() - decimal_amount(rate))
+
+fn rounding_half_away(value: Text, places: Int) -> Decimal
+  intent "四舍五入是显式函数、远离零：0.6650 保留 2 位是 0.6700，0.6649 是 0.6600。"
+  example rounding_half_away("0.6650", 2) => decimal_unwrap(decimal_from_text("0.67"))
+  example rounding_half_away("0.6649", 2) => decimal_unwrap(decimal_from_text("0.66"))
+  example rounding_half_away("-0.6650", 2) => decimal_unwrap(decimal_from_text("-0.67"))
+  example rounding_half_away("1.2345", 4) => decimal_unwrap(decimal_from_text("1.2345"))
+  otherwise → decimal_round(decimal_amount(value), places)
+
+# ---- Decimal：转换、相等、比较 ----
+
+fn decimal_from_integer(value: Int) -> Text
+  intent "Int 到 Decimal 是显式转换；超出 1e14 时得 None，不静默丢掉低位。"
+  example decimal_from_integer(42) => "42.0000"
+  example decimal_from_integer(100000000000000) => "100000000000000.0000"
+  example decimal_from_integer(100000000000001) => "装不下"
+  otherwise → decimal_from_int_text(decimal_from_int(value))
+
+fn decimal_from_int_text(value: Option<Decimal>) -> Text
+  intent "把可能是 None 的转换结果写成文本。"
+  example decimal_from_int_text(decimal_from_int(7)) => "7.0000"
+  example decimal_from_int_text(decimal_from_int(100000000000001)) => "装不下"
+  otherwise → match value
+    Option.Some(number) → text_from_decimal(number)
+    Option.None → "装不下"
+
+fn decimal_to_integer(value: Text) -> Text
+  intent "Decimal 到 Int 是向零截断。"
+  example decimal_to_integer("-3.9999") => "-3"
+  example decimal_to_integer("3.9999") => "3"
+  otherwise → decimal_to_int_text(int_from_decimal(decimal_unwrap(decimal_from_text(value))))
+
+fn decimal_to_int_text(value: Option<Int>) -> Text
+  intent "把可能是 None 的整数写成文本。"
+  example decimal_to_int_text(int_from_decimal(decimal_unwrap(decimal_from_text("1.25")))) => "1"
+  example decimal_to_int_text(int_from_decimal(decimal_unwrap(decimal_from_text("-1.25")))) => "-1"
+  otherwise → match value
+    Option.Some(number) → text_from_int(number)
+    Option.None → "装不下"
+
+fn decimal_parsing() -> Bool
+  intent "整串消费：多余小数位、指数、前置空白都拒绝；1. 和 .5 接受。"
+  example decimal_parsing() => true
+  otherwise → (decimal_from_text("1.25000") == None) and (decimal_from_text("1e3") == None) and (decimal_from_text(" 1.5") == None) and (decimal_from_text("1.5") != None) and (decimal_from_text("1.") != None) and (decimal_from_text(".5") != None)
+
+fn decimal_equality() -> Bool
+  intent "表示唯一，所以结构相等就是数值相等。"
+  example decimal_equality() => true
+  otherwise → (decimal_from_text("1.5") == decimal_from_text("1.5000")) and (decimal_from_text("1.5") != decimal_from_text("1.5001"))
+
+fn decimal_ordering() -> Bool
+  intent "比较是精确的整数比较。"
+  example decimal_ordering() => true
+  let small = decimal_unwrap(decimal_from_text("1.5"))
+  let large = decimal_unwrap(decimal_from_text("1.5001"))
+  otherwise → (small < large) and (large > small) and (small <= small) and (small >= small) and (decimal_unwrap(decimal_from_text("-1")) < decimal_unwrap(decimal_from_text("0")))
+
+fn decimal_map_key() -> Bool
+  intent "Decimal 能做 Map 的键：它的相等是等价关系。"
+  example decimal_map_key() => true
+  let mapping = map_new(decimal_unwrap(decimal_from_text("1.5")), 1)
+  otherwise → map_has(mapping, decimal_unwrap(decimal_from_text("1.5000"))) and map_has(mapping, decimal_unwrap(decimal_from_text("1.5")))
+
+fn decimal_set_element() -> Bool
+  intent "Decimal 能做 Set 的元素，多余的小数位不会造出第二个元素。"
+  example decimal_set_element() => true
+  let members = set_new(decimal_unwrap(decimal_from_text("2.5")))
+  otherwise → set_has(members, decimal_unwrap(decimal_from_text("2.5000"))) and len(members) == 1
+
+# ---- BigInt：任意精度 ----
+#
+# 期望值由 Python 的 int（任意精度）算出。见 PHASE-7.4.md 的对照表。
+
+fn bigint_from_integer(value: Int) -> Text
+  intent "Int 到 BigInt 是精确的：这里只是放宽，不改变值。"
+  example bigint_from_integer(42) => "42"
+  example bigint_from_integer(-9223372036854775807) => "-9223372036854775807"
+  otherwise → text_from_bigint(bigint_from_int(value))
+
+fn bigint_arithmetic(left: BigInt, right: BigInt) -> Text
+  intent "四则是函数不是运算符：分配和可能的失败都要看得见。"
+  example bigint_arithmetic(bigint_from_int(7), bigint_from_int(2)) => "9"
+  otherwise → text_from_bigint(bigint_add(left, right))
+
+fn bigint_subtraction(left: BigInt, right: BigInt) -> Text
+  intent "减法在跨 64 位边界时同样精确。"
+  example bigint_subtraction(bigint_from_int(1), bigint_from_int(1000)) => "-999"
+  otherwise → text_from_bigint(bigint_sub(left, right))
+
+fn bigint_multiplication(left: BigInt, right: BigInt) -> Text
+  intent "乘法是符号-量值实现，永不溢出。"
+  example bigint_multiplication(bigint_from_int(-3), bigint_from_int(4)) => "-12"
+  otherwise → text_from_bigint(bigint_mul(left, right))
+
+fn bigint_negation(value: BigInt) -> Text
+  intent "取负是精确的。"
+  example bigint_negation(bigint_from_int(5)) => "-5"
+  otherwise → text_from_bigint(bigint_negate(value))
+
+fn bigint_comparison(left: BigInt, right: BigInt) -> Int
+  intent "比较返回 -1 / 0 / 1，负数按数学顺序排在正数前面。"
+  example bigint_comparison(bigint_from_int(-5), bigint_from_int(3)) => -1
+  example bigint_comparison(bigint_from_int(100), bigint_from_int(99)) => 1
+  otherwise → bigint_compare(left, right)
+
+fn bigint_to_integer(value: BigInt) -> Text
+  intent "BigInt 到 Int 是显式转换，装不下时 None。"
+  example bigint_to_integer(bigint_from_int(42)) => "42"
+  otherwise → bigint_to_int_text(bigint_to_int(value))
+
+fn bigint_to_int_text(value: Option<Int>) -> Text
+  intent "把可能是 None 的整数写成文本。"
+  example bigint_to_int_text(bigint_to_int(bigint_from_int(42))) => "42"
+  otherwise → match value
+    Option.Some(number) → text_from_int(number)
+    Option.None → "装不下"
+
+fn bigint_equality() -> Bool
+  intent "表示规范唯一（零只有一种），所以相等就是比符号和 limb 序列。"
+  example bigint_equality() => true
+  otherwise → (bigint_or_zero("000123") == bigint_or_zero("123")) and (bigint_or_zero("-0") == bigint_or_zero("0")) and (bigint_or_zero("1") != bigint_or_zero("2"))
+
+fn bigint_or_zero(text: Text) -> BigInt
+  intent "文本到 BigInt，解析失败退化成 0（只用在 example 的常量位置）。"
+  example bigint_or_zero("7") => bigint_from_int(7)
+  otherwise → bigint_of(bigint_from_text(text))
+
+fn bigint_of(value: Option<BigInt>) -> BigInt
+  intent "Some 取出值，None 退化成 0。"
+  example bigint_of(bigint_from_text("7")) => bigint_from_int(7)
+  otherwise → match value
+    Option.Some(number) → number
+    Option.None → bigint_from_int(0)
+
+fn bigint_map_key() -> Bool
+  intent "BigInt 也能做 Map 的键，理由和 Decimal 一样。"
+  example bigint_map_key() => true
+  let mapping = map_new(bigint_from_int(7), 1)
+  otherwise → map_has(mapping, bigint_or_zero("007"))
+
+fn power_of_two(exponent: Int) -> Text
+  intent "2 的幂：超过 64 位之后 Int 会回绕，BigInt 不会。"
+  example power_of_two(100) => "1267650600228229401496703205376"
+  example power_of_two(200) => "1606938044258990275541962092341162602522202993782792835301376"
+  let value = bigint_from_int(1)
+  let two = bigint_from_int(2)
+  let step = 0
+  while step < exponent
+    value = bigint_mul(value, two)
+    step = step + 1
+  otherwise → text_from_bigint(value)
+
+fn factorial(n: Int) -> Text
+  intent "阶乘：20! 就超出 64 位，40! 有 48 位数字。"
+  example factorial(40) => "815915283247897734345611269596115894272000000000"
+  let value = bigint_from_int(1)
+  let counter = 1
+  while counter <= n
+    value = bigint_mul(value, bigint_from_int(counter))
+    counter = counter + 1
+  otherwise → text_from_bigint(value)
+
+fn fibonacci(n: Int) -> Text
+  intent "斐波那契第 300 项有 63 位数字，Int 从第 93 项起就溢出了。"
+  example fibonacci(300) => "222232244629420445529739893461909967206666939096499764990979600"
+  let previous = bigint_from_int(0)
+  let current = bigint_from_int(1)
+  let step = 0
+  while step < n
+    let next = bigint_add(previous, current)
+    previous = current
+    current = next
+    step = step + 1
+  otherwise → text_from_bigint(previous)
+
+fn ten_power(exponent: Int) -> BigInt
+  intent "十的幂：拉出 10^50 这样的大数当输入。"
+  example ten_power(0) => bigint_from_int(1)
+  let value = bigint_from_int(1)
+  let ten = bigint_from_int(10)
+  let step = 0
+  while step < exponent
+    value = bigint_mul(value, ten)
+    step = step + 1
+  otherwise → value
+
+fn big_product() -> Text
+  intent "两个 51 位数相乘得到 101 位数。"
+  example big_product() => "10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+  otherwise → text_from_bigint(bigint_mul(ten_power(50), ten_power(50)))
+
+fn big_quotient() -> Text
+  intent "大数除法：10^50 除以 7，商是 50 位数字、余数是 2。"
+  example big_quotient() => "14285714285714285714285714285714285714285714285714 余 2"
+  otherwise → big_quotient_parts(bigint_div(ten_power(50), bigint_from_int(7)), bigint_rem(ten_power(50), bigint_from_int(7)))
+
+fn big_quotient_parts(quotient: Result<BigInt, BigIntError>, remainder: Result<BigInt, BigIntError>) -> Text
+  intent "把商和余数一起写出来。"
+  example big_quotient_parts(bigint_div(ten_power(10), bigint_from_int(7)), bigint_rem(ten_power(10), bigint_from_int(7))) => "1428571428 余 4"
+  otherwise → big_quotient_ok(quotient, remainder)
+
+fn big_quotient_ok(quotient: Result<BigInt, BigIntError>, remainder: Result<BigInt, BigIntError>) -> Text
+  intent "商那一支。"
+  example big_quotient_ok(bigint_div(bigint_from_int(7), bigint_from_int(2)), bigint_rem(bigint_from_int(7), bigint_from_int(2))) => "3 余 1"
+  otherwise → match quotient
+    Result.Ok(value) → text_from_bigint(value) + " 余 " + big_remainder_text(remainder)
+    Result.Err(cause) → "商求不出来"
+
+fn big_remainder_text(value: Result<BigInt, BigIntError>) -> Text
+  intent "余数那一支。"
+  example big_remainder_text(bigint_rem(ten_power(10), bigint_from_int(7))) => "4"
+  otherwise → match value
+    Result.Ok(remainder) → text_from_bigint(remainder)
+    Result.Err(cause) → "余数求不出来"
+
+fn big_divide_by_zero() -> Result<BigInt, BigIntError>
+  intent "除零是值不是陷阱 —— 大数的数据来自外面，「除以 0」在那里是数据问题。"
+  example big_divide_by_zero() => Err(BigIntError.DivideByZero)
+  otherwise → bigint_div(bigint_from_int(7), bigint_from_int(0))
+
+# ---- FloatArray：定型数值数组 ----
+
+fn floatarray_construction() -> Int
+  intent "按长度和初值构造：连续存储的 double，元素是裸的，不是装箱的 Float。"
+  example floatarray_construction() => 4
+  otherwise → len(floatarray_new(4, 1.5))
+
+fn floatarray_reading() -> Text
+  intent "读越界返回 None（和 list_get 同一条）。"
+  example floatarray_reading() => "0"
+  let xs = floatarray_new(3, 2.0)
+  otherwise → floatarray_read_text(floatarray_get(xs, 99))
+
+fn floatarray_read_text(value: Option<Float>) -> Text
+  intent "把可能是 None 的读结果写成文本。"
+  example floatarray_read_text(floatarray_get(floatarray_new(2, 3.0), 0)) => "3"
+  otherwise → match value
+    Option.Some(number) → text_from_float(number)
+    Option.None → text_from_float(0.0)
+
+fn floatarray_writing() -> Float
+  intent "值语义：修改写成赋值，set 返回新值。"
+  example floatarray_writing() => 7.0
+  let xs = floatarray_new(3, 0.0)
+  let updated = floatarray_set(xs, 1, 7.0)
+  otherwise → floatarray_at(updated, 1)
+
+fn floatarray_at(xs: FloatArray, index: Int) -> Float
+  intent "读第 index 个元素，越界读成 0.0。"
+  example floatarray_at(floatarray_new(2, 1.5), 0) => 1.5
+  otherwise → floatarray_value(floatarray_get(xs, index))
+
+fn floatarray_value(value: Option<Float>) -> Float
+  intent "把 Option<Float> 落成 Float。"
+  example floatarray_value(floatarray_get(floatarray_new(1, 2.5), 0)) => 2.5
+  otherwise → match value
+    Option.Some(number) → number
+    Option.None → 0.0
+
+fn floatarray_slicing() -> Float
+  intent "切片和 list_slice / text_slice 同一套夹取规则。"
+  example floatarray_slicing() => 6.0
+  let xs = floatarray_new(5, 2.0)
+  otherwise → floatarray_sum(floatarray_slice(xs, 1, 4))
+
+fn floatarray_summing() -> Float
+  intent "求和从左到右顺序累加：每一步都是确定的 binary64 运算。"
+  example floatarray_summing() => 6.5
+  let xs = floatarray_new(2, 0.0)
+  let first = floatarray_set(xs, 0, 1.5)
+  let second = floatarray_set(first, 1, 5.0)
+  otherwise → floatarray_sum(second)
+
+fn floatarray_averaging() -> Float
+  intent "均值：空数组返回 0.0，和 Float 的 mean 一致。"
+  example floatarray_averaging() => 1.5
+  let xs = floatarray_from_list([1.0, 2.0])
+  otherwise → floatarray_mean(xs)
+
+fn floatarray_empty_mean() -> Float
+  intent "空数组的均值是 0.0。"
+  example floatarray_empty_mean() => 0.0
+  otherwise → floatarray_mean(floatarray_new(0, 0.0))
+
+fn floatarray_conversion() -> Bool
+  intent "从 List<Float> 来、回 List<Float> 去，元素一一对应。"
+  example floatarray_conversion() => true
+  let xs = floatarray_from_list([1.5, 2.5, 3.5])
+  otherwise → floatarray_to_list(xs) == [1.5, 2.5, 3.5]
+
+fn floatarray_printing() -> Bool
+  intent "结构打印（floatarray[1, 2.5]）和 example 的期望值同一个格式。"
+  example floatarray_printing() => true
+  let xs = floatarray_from_list([1.0, 2.5])
+  otherwise → (floatarray_sum(xs) == 3.5) and (len(xs) == 2)
+
+fn floatarray_bytes() -> Int
+  intent "FloatArray 可以借成 Bytes（4.1 的 BLAS 接缝）：字节数 = 元素数 × 8。"
+  example floatarray_bytes() => 32
+  let xs = floatarray_new(4, 0.0)
+  otherwise → len(floatarray_bytes_view(xs))

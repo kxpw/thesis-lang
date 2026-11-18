@@ -48,6 +48,8 @@ set(THESIS_FRONTEND_SOURCES
   src/thesis/emit_recursive.cpp
   src/thesis/emit_collections.cpp
   src/thesis/emit_float.cpp
+  src/thesis/emit_numeric.cpp
+  src/thesis/emit_numeric_const.cpp
   src/thesis/emit_text.cpp
   src/thesis/emit_list_ops.cpp
   src/thesis/examples.cpp
@@ -77,6 +79,7 @@ set(THESIS_FRONTEND_SOURCES
   src/thesis/types_examples.cpp
   src/thesis/types_example_constants.cpp
   src/thesis/types_collections.cpp
+  src/thesis/types_numeric.cpp
   src/thesis/types_recursive.cpp
   src/thesis/generics.cpp
   src/thesis/utf8.cpp)
@@ -105,7 +108,7 @@ if(MSVC)
 endif()
 
 # AOT runtime deliberately excludes compiler TLS providers and native test resolvers.
-add_library(thesis_collections STATIC runtime/memory.cpp runtime/text.cpp runtime/text_ops.cpp runtime/list_ops.cpp runtime/bytes.cpp runtime/float.cpp runtime/collections.cpp runtime/test_report.cpp runtime/trap.cpp runtime/capability.cpp)
+add_library(thesis_collections STATIC runtime/memory.cpp runtime/text.cpp runtime/text_ops.cpp runtime/list_ops.cpp runtime/bytes.cpp runtime/float.cpp runtime/collections.cpp runtime/test_report.cpp runtime/trap.cpp runtime/capability.cpp runtime/numeric.cpp)
 add_executable(collections_runtime_tests tests/collections_runtime.cpp tests/value_collections_runtime.cpp
   tests/collection_semantics.cpp tests/runtime_type_resolver.cpp tests/memory_runtime.cpp tests/float_runtime.cpp
   tests/text_runtime.cpp tests/list_runtime.cpp)
@@ -260,3 +263,41 @@ add_test(NAME lsp COMMAND lsp_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR
 add_test(NAME docs_blocks COMMAND docs_block_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME docs_codes COMMAND docs_codes_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME grammar COMMAND grammar_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
+# ROADMAP 7.4：数值。三个新类型（Decimal / BigInt / FloatArray）。
+#
+# 两个目标，测的不是一回事：
+#   * numeric_ops_tests   —— 纯算法层（`runtime/numeric_ops.h`）。只依赖标准库，
+#     不碰运行期堆、不碰编译器。它先钉死十进制定点运算和 Knuth 除法，再接进
+#     别处 —— 这两块是「写错了就悄悄错」的地方。
+#   * numeric_runtime_tests —— 运行期原语（`runtime/numeric.cpp`）。上堆、边缘
+#     检查、引用计数回基线、值语义的拷贝规则。
+#   * numeric —— 端到端的验收（`tests/numeric.cpp`）：example 全过、逐例 leak、
+#     反例夹具的三种格式都带预期的诊断码。
+add_executable(numeric_ops_tests tests/numeric_ops.cpp)
+# 算法层不需要任何运行期符号，单独成目标是为了能在一秒内跑完、并且证明它
+# **没有**依赖运行时（这是「编译期和运行期共用同一份实现」的前提）。
+add_test(NAME numeric_ops COMMAND numeric_ops_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
+add_executable(numeric_runtime_tests tests/numeric_runtime.cpp tests/runtime_type_resolver.cpp)
+target_link_libraries(numeric_runtime_tests PRIVATE thesis_collections)
+add_test(NAME numeric_runtime COMMAND numeric_runtime_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
+# 端到端：跟 cli/phase3 同一形状（跑真可执行文件）。
+add_executable(numeric_tests tests/numeric.cpp)
+target_link_libraries(numeric_tests PRIVATE thesis_lib)
+add_dependencies(numeric_tests thesis)
+add_test(NAME numeric COMMAND numeric_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(numeric PROPERTIES TIMEOUT 600)
+
+
+
+
+
+
+
+
+
+
+
+
