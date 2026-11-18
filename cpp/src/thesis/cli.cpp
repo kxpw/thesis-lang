@@ -1,6 +1,8 @@
 #include "thesis/cli.h"
 
 #include <algorithm>
+#include <charconv>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -9,6 +11,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #ifdef _WIN32
@@ -34,6 +37,7 @@
 #include "thesis/toolchain.h"
 #include "thesis/types.h"
 #include "thesis/utf8.h"
+#include "thesis/workbench.h"
 
 namespace fs = std::filesystem;
 
@@ -412,6 +416,285 @@ int cmdTest(const std::vector<std::string> &targets, const Style &st, std::ostre
   }
   out << st.red(std::to_string(failed) + " 个失败") << " / " << total << " 个例子\n";
   return 1;
+}
+
+/* ---------- example workbench（ROADMAP 7.3） ---------- */
+
+/// 整个文件读进内存。workbench 每一轮都要重新读 —— 用户可能刚从编辑器里保存。
+std::string readWholeFile(const fs::path &path) {
+  std::ifstream input(path, std::ios::binary);
+  if (!input) throw ThesisError("读不了 " + path.string()).withFile(path.string());
+  std::string text;
+  input.seekg(0, std::ios::end);
+  const std::streamoff size = input.tellg();
+  if (size > 0) {
+    text.resize(static_cast<size_t>(size));
+    input.seekg(0, std::ios::beg);
+    if (!input.read(text.data(), static_cast<std::streamsize>(size)))
+      throw ThesisError("读不了 " + path.string()).withFile(path.string());
+  }
+  return text;
+}
+
+/// 原子替换：先写同目录的临时文件，再整体改名。
+void replaceFileAtomically(const fs::path &path, const std::string &text) {
+  fs::path temporary = path;
+  temporary += ".workbench.tmp";
+  {
+    std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
+    if (!output) throw ThesisError("写不了 " + temporary.string());
+    output.write(text.data(), static_cast<std::streamsize>(text.size()));
+    if (!output) throw ThesisError("写不了 " + temporary.string());
+  }
+#ifdef _WIN32
+  if (!MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+    std::error_code ignored;
+    fs::remove(temporary, ignored);
+    throw ThesisError("替换不了 " + path.string());
+  }
+#else
+  std::error_code ec;
+  fs::rename(temporary, path, ec);
+  if (ec) {
+    fs::remove(temporary, ec);
+    throw ThesisError("替换不了 " + path.string());
+  }
+#endif
+}
+
+/// 函数在报告和源码里的名字（`sourceName` 是源码拼写，泛型特化用 `name`）。
+std::string exampleOwnerName(const FnDecl &owner) {
+  return owner.sourceName.empty() ? owner.name : owner.sourceName;
+}
+
+/// 摘要和「受影响集合」里的函数名口径必须**同一处**，否则 example 选不出来。
+std::string planKey(const FnDecl &owner) {
+  return owner.canonicalIdentity.empty() ? owner.name : owner.canonicalIdentity;
+}
+
+/// `thesis workbench <文件> [--poll=<毫秒>] [--once] [--json]`
+///
+/// 常驻进程：改文件 → 只重跑受影响的 example → 打印增量结果。
+/// 不写 `.obj`、不起链接器（`runExamplesInProcess`）。
+int cmdWorkbench(const std::vector<std::string> &args, const Style &st, std::ostream &out) {
+  std::string file;
+  long long pollMs = 20;
+  bool once = false;
+  bool json = false;
+  for (const std::string &argument : args) {
+    if (argument.rfind("--poll=", 0) == 0) {
+      const std::string value = argument.substr(7);
+      long long parsed = 0;
+      const auto result = std::from_chars(value.data(), value.data() + value.size(), parsed);
+      if (result.ec != std::errc{} || result.ptr != value.data() + value.size() || parsed < 1 ||
+          parsed > 10000)
+        throw ThesisError("--poll 要 1..10000 的毫秒数，给的是 " + value)
+            .withHint("例子：thesis workbench examples/greet.ths --poll=50");
+      pollMs = parsed;
+      continue;
+    }
+    if (argument == "--once") {
+      once = true;
+      continue;
+    }
+    if (argument == "--json") {
+      json = true;
+      continue;
+    }
+    if (file.empty()) {
+      file = argument;
+      continue;
+    }
+    throw ThesisError("workbench 只跟一个文件，多出来的是 " + argument);
+  }
+  if (file.empty())
+    throw ThesisError("workbench 要一个文件").withHint("例子：thesis workbench examples/greet.ths");
+
+  const fs::path target = normalizedPath(fs::path(file));
+  std::error_code ec;
+  if (!fs::is_regular_file(target, ec))
+    throw ThesisError("不是一个文件: " + file).withFile(file);
+
+  std::string previousSource;
+  std::vector<WorkbenchFunction> previousFunctions;
+  std::string failedSource;  // 编译不过的那份：不再重复报同一个错
+  size_t cycle = 0;
+  for (;;) {
+    // 便宜的闸门：修改时间 + 大小都没变就不读文件。
+    const auto stamp = fs::last_write_time(target, ec);
+    const auto bytes = fs::file_size(target, ec);
+    (void)stamp;
+    (void)bytes;
+
+    const std::string source = readWholeFile(target);
+    if (source == previousSource && !failedSource.empty() && source == failedSource) {
+      if (once) break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(pollMs));
+      continue;
+    }
+    if (source == previousSource) {
+      if (once) break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(pollMs));
+      continue;
+    }
+
+    // 「发现改动」的时间点就是起点：验收量的就是这一段到「新结果就绪」。
+    const auto started = std::chrono::steady_clock::now();
+    cycle += 1;
+    Compiled compiled;
+    std::vector<WorkbenchFunction> functions;
+    AffectedPlan plan;
+    std::vector<ExampleSpec> specs;
+    InProcessRun run;
+    try {
+      compiled = compileFrontend(source, file);
+      functions = workbenchFunctions(compiled);
+      plan = affectedExamples(previousFunctions, functions, previousSource, source);
+      for (const ExampleSpec &spec : collectExampleSpecs(compiled.program)) {
+        if (plan.reruns(exampleOwnerName(*spec.owner))) specs.push_back(spec);
+      }
+      if (!specs.empty()) run = runExamplesInProcess(compiled, specs);
+      else checkBackend(compiled, specs);
+    } catch (ThesisError &error) {
+      // 打了一半的源码不该把 workbench 打死：报诊断，继续等下一次保存。
+      failedSource = source;
+      out.flush();
+      std::cerr << render(error, ErrorFormat::Human) << "\n";
+      if (once) return 1;
+      std::this_thread::sleep_for(std::chrono::milliseconds(pollMs));
+      continue;
+    }
+    failedSource.clear();
+    const double latencyMs = std::chrono::duration<double, std::milli>(
+                                 std::chrono::steady_clock::now() - started).count();
+
+    if (json) {
+      std::string changed;
+      for (const std::string &name : plan.changed) {
+        if (!changed.empty()) changed += ",";
+        changed += jsonQuote(name);
+      }
+      std::string ran;
+      for (const ExampleSpec &spec : specs) {
+        if (!ran.empty()) ran += ",";
+        ran += "{\"fn\":" + jsonQuote(exampleOwnerName(*spec.owner)) +
+               ",\"call\":" + jsonQuote(formatExpr(*spec.call)) + "}";
+      }
+      out << "{\"schema_version\":1,\"kind\":\"workbench\",\"cycle\":" << cycle
+          << ",\"first\":" << (plan.first ? "true" : "false")
+          << ",\"global_changed\":" << (plan.globalChanged ? "true" : "false")
+          << ",\"changed\":[" << changed << "],\"examples\":[" << ran << "]"
+          << ",\"latency_ms\":" << latencyMs << "}\n";
+      out.flush();
+    } else {
+      std::string scope;
+      if (plan.first) scope = "首次，全跑";
+      else if (plan.globalChanged) scope = "函数之外的字节变了，全跑";
+      else if (plan.empty()) scope = "没有受影响的 example";
+      else scope = "只跑受影响的";
+      out << st.bold("[workbench] 第 " + std::to_string(cycle) + " 轮") << "  " << st.dim(scope)
+          << "  " << specs.size() << " 个 example  " << st.dim(std::to_string(static_cast<long long>(latencyMs)) + " ms")
+          << "\n";
+      std::string lastFn;
+      bool hasLast = false;
+      for (size_t index = 0; index < specs.size(); ++index) {
+        const std::string owner = exampleOwnerName(*specs[index].owner);
+        if (!hasLast || owner != lastFn) {
+          out << "  " << st.dim("fn") << " " << owner << "\n";
+          lastFn = owner;
+          hasLast = true;
+        }
+        const auto &result = run.results.at(index);
+        const std::string callText = formatExpr(*specs[index].call);
+        if (result.passed && result.memoryBalanced()) {
+          out << "    " << st.green("ok") << "    " << callText << " => " << result.expected << "\n";
+        } else {
+          out << "    " << st.red("FAIL") << "  " << callText << "\n";
+          out << "          " << st.dim("期望") << " " << result.expected << "\n";
+          out << "          " << st.dim("实际") << " " << result.actual << "\n";
+        }
+      }
+      out.flush();
+    }
+
+    previousSource = source;
+    previousFunctions = std::move(functions);
+    if (once) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(pollMs));
+  }
+  return 0;
+}
+
+/// `thesis example add <文件> <函数> "<调用>" [<期望值>] [--dry-run]`
+///
+/// 试一次调用 → 拿到返回值 → 插到函数 intent 之后 → 写完即验（不过就不落盘）。
+int cmdExampleAdd(const std::vector<std::string> &args, const Style &st, std::ostream &out) {
+  std::vector<std::string> positional;
+  bool dryRun = false;
+  for (const std::string &argument : args) {
+    if (argument == "--dry-run") {
+      dryRun = true;
+      continue;
+    }
+    if (argument.rfind("--", 0) == 0) throw ThesisError("未知选项 " + argument);
+    positional.push_back(argument);
+  }
+  if (positional.size() < 3 || positional.size() > 4)
+    throw ThesisError("用法：thesis example add <文件> <函数> \"<调用>\" [<期望值>]")
+        .withHint("例：thesis example add examples/greet.ths greet \"greet(\\\"Ada\\\")\"");
+  const std::string file = positional[0];
+  const std::string functionName = positional[1];
+  const std::string callText = positional[2];
+  std::string expected = positional.size() == 4 ? positional[3] : std::string();
+
+  const fs::path target = normalizedPath(fs::path(file));
+  std::error_code ec;
+  if (!fs::is_regular_file(target, ec)) throw ThesisError("不是一个文件: " + file).withFile(file);
+  const std::string source = readWholeFile(target);
+
+  Compiled compiled = compileFrontend(source, file);
+  if (expected.empty()) {
+    // §4.1：跑一次拿到返回值，显示文本就是写进源码的期望值。
+    const ProbeResult probe = probeCall(compiled, functionName, callText);
+    expected = probe.display;
+    out << st.dim("试出来的调用") << " " << callText << " => " << expected << "\n";
+    out << st.dim("返回类型") << " " << probe.typeName << "\n";
+  }
+
+  size_t line = 0;
+  const std::string updated = insertExample(source, compiled, functionName, callText, expected, &line);
+
+  // 写完即验：不过就**不落盘**，把诊断原样透出。
+  Compiled verified = compileFrontend(updated, file);
+  checkBackend(verified, collectExampleSpecs(verified.program));
+
+  if (dryRun) {
+    out << st.dim("（--dry-run，没有写文件）") << " 第 " << line << " 行会是：" << "\n";
+    out << "  example " << callText << " => " << expected << "\n";
+    return 0;
+  }
+  replaceFileAtomically(target, updated);
+
+  // 落盘之后再确认一次：这条新 example 真的进了集合，并且真的通过。
+  std::vector<ExampleSpec> specs = collectExampleSpecs(verified.program);
+  const ExampleSpec *added = nullptr;
+  for (const ExampleSpec &spec : specs) {
+    if (exampleOwnerName(*spec.owner) != functionName) continue;
+    if (formatExpr(*spec.call) != callText) continue;
+    added = &spec;
+    break;
+  }
+  if (added == nullptr)
+    throw ThesisError("新 example 没有进到程序里（这是 bug，不是你的程序的问题）");
+  const ExampleSpec only = *added;
+  const InProcessRun check = runExamplesInProcess(verified, {only});
+  if (check.results.size() != 1 || !check.results.front().passed)
+    throw ThesisError("新 example 没有通过").withHint(
+        check.results.empty() ? std::string() : "实际值: " + check.results.front().actual);
+
+  out << st.green("added") << "  " << label(target) << " 第 " << line << " 行："
+      << "example " << callText << " => " << expected << "\n";
+  return 0;
 }
 
 int cmdBuild(const std::string &target, const Style &st, std::ostream &out) {
@@ -1613,6 +1896,16 @@ std::vector<std::string> stripFlags(const std::vector<std::string> &argv, ErrorF
       rest.push_back(a);
       continue;
     }
+    // 7.3 的 workbench / example add 自己的选项，同样只是**放行**：真解析在
+    // cmdWorkbench / cmdExampleAdd 里。
+    if (a.rfind("--poll=", 0) == 0) {
+      rest.push_back(a);
+      continue;
+    }
+    if (a == "--once" || a == "--json" || a == "--dry-run") {
+      rest.push_back(a);
+      continue;
+    }
     // `--rev <提交>` 同理（只有 `thesis add` 认）。
     // 只能按 `--rev=` 写：`stripFlags` 是**先**把所有 `--` 开头的都过一遍的，
     // 那时还看不出谁是 `--rev` 的值 —— 放行裸 `--rev` 会让下一个位置参数
@@ -1678,6 +1971,12 @@ const char *const kUsage =
     "  codes    列出全部诊断码\n"
     "  explain  讲清一条诊断码（thesis explain T0101）\n"
     "\n"
+    "交互（ROADMAP 7.3，见 cpp/docs/workbench.md）:\n"
+    "  workbench 监听一个文件：改了函数体就只重跑**受影响的** example，打印增量结果\n"
+    "           thesis workbench <文件> [--poll=<毫秒>] [--once] [--json]\n"
+    "  example add  试出来的调用一键存成 example（跑一次拿到返回值，插到 intent 之后）\n"
+    "           thesis example add <文件> <函数> \"<调用>\" [<期望值>] [--dry-run]\n"
+    "\n"
     "包（thesis.toml / thesis.lock，见 cpp/docs/packages.md）:\n"
     "  add      加一个 git 依赖：解析到提交、算内容哈希、写进 thesis.toml 和锁文件\n"
     "           thesis add <git 地址> [--rev <提交>]\n"
@@ -1732,6 +2031,15 @@ int runCli(const std::vector<std::string> &argv, std::ostream &out, ErrorFormat 
   if (cmd == "format") return cmdFormat(args, out);
   if (cmd == "check") return cmdCheck(args, st, out, errorFormat);
   if (cmd == "test") return cmdTest(args, st, out, errorFormat, leakCheck);
+  // 7.3：交互。两条都是「批处理」，不读表达式、不维持求值状态。
+  if (cmd == "workbench") return cmdWorkbench(args, st, out);
+  if (cmd == "example") {
+    // 7.3 目前只有 `add` 一个子命令；形状留在这里，后面的子命令往这条路上加。
+    if (args.empty() || args[0] != "add")
+      throw ThesisError("example 只有 add 一个子命令")
+          .withHint("例子：thesis example add <文件> <函数> \"<调用>\"");
+    return cmdExampleAdd(std::vector<std::string>(args.begin() + 1, args.end()), st, out);
+  }
   if (cmd == "build") return cmdBuild(args[0], st, out);
   if (cmd == "run")
     return cmdRun(args[0], std::vector<std::string>(args.begin() + 1, args.end()), st, out, arg0);
