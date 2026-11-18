@@ -1,22 +1,20 @@
 #!/usr/bin/env python3
-"""打包 thesis 参考实现：把 `_frag/*.ths` 里的片段拼进每个任务的 `solution.ths`。
+"""打包 thesis 参考实现：把片段与任务入口拼成每个任务的 `solution.ths`。
 
 **为什么用片段而不是一整个大文件**：thesis 的 `thesis build <目录>` 只编译**一个**
-入口文件（`thesis.toml` 的 `entry`，默认 `src/main.ths`），跨文件要用 `import`；
-而 63 道题的公共部分（读标准输入、切行、切词、取列表元素）远远超过「一个入口文件
-该有的样子」。所以公共部分抽成 `_frag/*.ths` 的片段，打包时按顺序拼进入口，
-**只保留这次用到的片段** —— 一边是语言里没有宏也没有 include，另一边是判分器
-永远只看到一个 `main.ths`。
+入口文件（`thesis.toml` 的 `entry`，默认 `src/main.ths`），跨文件要用 `import`；而 63 道题
+的公共部分（读标准输入、切行、切词、取列表元素）远远超过「一个入口文件该有的样子」。
+所以公共部分抽成 `thesis-src/fragments/*.ths`，任务自己的入口写成
+`thesis-src/mains/<task>.ths`，打包时按顺序拼起来（**去重**：同名声明只留第一次出现的）。
 
-拼接规则：
+产物是 `reference/thesis/<task>/solution.ths`，也提交进仓库，方便人直接打开看某道题。
+`harness/selftest.py` 跑 `--check`，保证「片段改了但没重新打包」这类漂移会被抓出来。
 
-1. 片段按下面的 `FRAGMENTS` 顺序拼；每段都带一行注释标题；
-2. 函数定义（`^fn 名字`）与枚举（`^enum 名字`）按**名字**去重：先出现的留下，
-   后来的整块跳过（连同它的 intent/example 行）；
-3. 最后接上任务自己的 `_main/<task>.ths`（那里面只有一个 `main`）。
+**写不出实现的任务**：在 `reference/thesis/<task>/BLOCKED.md` 里写明缺哪个语言特性，
+打包时跳过它（不生成 `solution.ths`），`--check` 也不把它算作漂移。
 
-`solution.ths` 就是这四段拼起来的**产物**，也在仓库里提交，方便人直接打开看某道题。
-`selftest.py` 会跑 `--check` 保证「片段改了但没重新打包」这类漂移会被抓出来。
+    python pack_thesis_refs.py            # 写出全部 solution.ths
+    python pack_thesis_refs.py --check    # 只校验（CI）
 """
 
 from __future__ import annotations
@@ -29,11 +27,22 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 BENCH = HERE.parent
 TASKS = BENCH / "tasks"
-FRAG_DIR = HERE / "_frag"
-MAIN_DIR = HERE / "_main"
+SRC = BENCH / "thesis-src"
+FRAG_DIR = SRC / "fragments"
+MAIN_DIR = SRC / "mains"
+THESIS_REF = BENCH / "reference" / "thesis"
 
-# 片段顺序：后面的片段可以用前面的名字。
-FRAGMENTS = ["wc.ths", "grep.ths", "common.ths", "text.ths", "paths.ths", "data.ths", "json.ths", "io.ths"]
+# 片段顺序：后面的片段可以用前面的名字（去重按名字，重复的后者整块丢弃）。
+FRAGMENTS = [
+    "common.ths",
+    "io.ths",
+    "wc.ths",
+    "grep.ths",
+    "text.ths",
+    "paths.ths",
+    "data.ths",
+    "json.ths",
+]
 
 
 def blocks(text: str) -> list[list[str]]:
@@ -63,6 +72,10 @@ DECL_NAME = re.compile(r"^(fn|enum|const|trait|impl|import)\s+([A-Za-z_][A-Za-z0
 def decl_of(block: list[str]) -> str | None:
     match = DECL_NAME.match(block[0])
     return match.group(2) if match else None
+
+
+def blocked_tasks() -> list[str]:
+    return sorted(p.parent.name for p in THESIS_REF.glob("*/BLOCKED.md"))
 
 
 def pack(task_id: str) -> str:
@@ -103,12 +116,18 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--only", default="")
     args = parser.parse_args(argv)
 
+    blocked = set(blocked_tasks())
     problems = []
-    count = 0
+    written = 0
     for task_id in task_ids():
         if args.only and not task_id.startswith(args.only):
             continue
-        target = HERE / task_id / "solution.ths"
+        target = THESIS_REF / task_id / "solution.ths"
+        if task_id in blocked:
+            # 写不出来的任务不该有 solution.ths；有就是漂移。
+            if target.is_file():
+                problems.append("%s: 有 BLOCKED.md 却还有 solution.ths" % task_id)
+            continue
         try:
             text = pack(task_id)
         except SystemExit as exc:
@@ -118,17 +137,18 @@ def main(argv: list[str]) -> int:
             if not target.is_file():
                 problems.append("%s: 缺 solution.ths" % task_id)
             elif target.read_text(encoding="utf-8") != text:
-                problems.append("%s: solution.ths 与片段不一致（跑一次 pack_thesis.py）" % task_id)
+                problems.append("%s: solution.ths 与片段不一致（跑一次 pack_thesis_refs.py）" % task_id)
         else:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(text, encoding="utf-8", newline="\n")
-        count += 1
+        written += 1
 
     if problems:
         for line in problems:
             print("DRIFT " + line)
         return 1
-    print("%s %d 个 thesis 参考实现" % ("校验" if args.check else "写出", count))
+    print("%s %d 个 thesis 参考实现（另有 %d 个 BLOCKED）"
+          % ("校验" if args.check else "写出", written, len(blocked)))
     return 0
 
 

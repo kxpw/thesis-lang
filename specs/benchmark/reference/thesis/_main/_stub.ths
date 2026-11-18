@@ -1,3 +1,0 @@
-fn main(out: Console) -> Unit
-  intent "n/a"
-  otherwise → println(out, "x")
