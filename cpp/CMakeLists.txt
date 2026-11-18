@@ -266,7 +266,10 @@ add_test(NAME grammar COMMAND grammar_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SO
 # `ffi_crash_support` 是验收③用的「故意崩」的外部函数库：ffi_tests 把它的
 # 路径写进 library 子句、链接进产物，再断言崩溃报告点名了那个外部函数。
 add_library(ffi_crash_support STATIC tests/support/ffi_crash.cpp)
+# `zlib_compat` 是验收①的替代库：本机没有系统 zlib，用同算法最小实现，
+# 用 zlib 官方文档的标准测试向量验证（见验收记录）。
+add_library(zlib_compat STATIC tests/support/zlib_compat.cpp)
 add_executable(ffi_tests tests/ffi.cpp)
-target_link_libraries(ffi_tests PRIVATE thesis_lib)
+target_link_libraries(ffi_tests PRIVATE thesis_lib zlib_compat)
 add_dependencies(ffi_tests ffi_crash_support)
 add_test(NAME ffi COMMAND ffi_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})

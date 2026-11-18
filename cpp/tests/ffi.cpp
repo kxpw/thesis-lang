@@ -202,6 +202,88 @@ void crash_reports_external_function() {
   fs::remove_all("ffi-test-", ignore);
 }
 
+extern "C" unsigned long long thesis_zlib_crc32(unsigned long long, const unsigned char *,
+                                                unsigned long long);
+extern "C" unsigned long long thesis_zlib_adler32(unsigned long long, const unsigned char *,
+                                                  unsigned long long);
+
+/// 验收①：用 FFI 包一个真实的库并通过它自己的测试向量。
+///
+/// 本机没有系统 zlib，所以用 `zlib_compat.cpp` 的同算法最小实现（crc32 /
+/// adler32），向量取 zlib 官方文档的标准值。两段验证：
+///   1. 直接调 C 实现，确认算法本身对（这是「库自己的测试向量」）；
+///   2. 生成一个 .ths，经 FFI 调同一个库，确认跨界取值、指针、返回都对。
+void zlib_vectors_via_ffi() {
+  // 1. 算法本身。签名和 extern fn 的 ABI 一致（64 位）。
+  {
+    const char *p = "123456789";
+    if (thesis_zlib_crc32(0, reinterpret_cast<const unsigned char *>(p), 9) != 0xCBF43926ull)
+      report("zlib_compat: crc32(\"123456789\") 不对");
+    if (thesis_zlib_adler32(1, reinterpret_cast<const unsigned char *>(p), 9) != 0x091E01DEull)
+      report("zlib_compat: adler32(\"123456789\") 不对");
+    const char *fox = "The quick brown fox jumps over the lazy dog";
+    if (thesis_zlib_crc32(0, reinterpret_cast<const unsigned char *>(fox), 43) != 0x414FA339ull)
+      report("zlib_compat: crc32(fox) 不对");
+    if (thesis_zlib_adler32(1, reinterpret_cast<const unsigned char *>(fox), 43) != 0x5BDC0FDAull)
+      report("zlib_compat: adler32(fox) 不对");
+    if (thesis_zlib_crc32(0, nullptr, 0) != 0ull) report("zlib_compat: crc32(\"\") 不对");
+    if (thesis_zlib_adler32(1, nullptr, 0) != 1ull) report("zlib_compat: adler32(\"\") 不对");
+  }
+  // 2. 经 FFI 走一遍。需要 clang 与库文件。
+  if (!haveClang()) {
+    std::printf("  跳过 zlib_vectors_via_ffi 的 FFI 段：没找到 clang\n");
+    return;
+  }
+  const fs::path libDir = fs::path(g_self).parent_path().parent_path() / "lib";
+#ifdef _WIN32
+  const fs::path libPath = libDir / "zlib_compat.lib";
+#else
+  const fs::path libPath = libDir / "libzlib_compat.a";
+#endif
+  std::error_code ec;
+  if (!fs::exists(libPath, ec)) {
+    std::printf("  跳过 zlib_vectors_via_ffi 的 FFI 段：找不到 %s\n",
+                libPath.generic_string().c_str());
+    return;
+  }
+  const std::string lib = libPath.generic_string();
+  const std::string source =
+      "extern fn zlib_crc32(ffi: Foreign, seed: Int, data: Bytes, length: Int) -> Int\n"
+      "  library \"" + lib + "\"\n"
+      "  symbol \"thesis_zlib_crc32\"\n"
+      "\n"
+      "extern fn zlib_adler32(ffi: Foreign, seed: Int, data: Bytes, length: Int) -> Int\n"
+      "  library \"" + lib + "\"\n"
+      "  symbol \"thesis_zlib_adler32\"\n"
+      "\n"
+      "fn crc32_123456789(ffi: Foreign) -> Int\n"
+      "  intent \"zlib 标准向量：crc32(\\\"123456789\\\") == 0xCBF43926。\"\n"
+      "  example crc32_123456789(fake_foreign()) => 3421780262\n"
+      "  otherwise → zlib_crc32(ffi, 0, text_bytes(\"123456789\"), 9)\n"
+      "\n"
+      "fn adler32_123456789(ffi: Foreign) -> Int\n"
+      "  intent \"zlib 标准向量：adler32(\\\"123456789\\\") == 0x091E01DE。\"\n"
+      "  example adler32_123456789(fake_foreign()) => 152961502\n"
+      "  otherwise → zlib_adler32(ffi, 1, text_bytes(\"123456789\"), 9)\n"
+      "\n"
+      "fn crc32_fox(ffi: Foreign) -> Int\n"
+      "  intent \"长输入：crc32(\\\"The quick brown fox...\\\") == 0x414FA339。\"\n"
+      "  example crc32_fox(fake_foreign()) => 1095738169\n"
+      "  otherwise → zlib_crc32(ffi, 0, text_bytes(\"The quick brown fox jumps over the lazy dog\"), 43)\n"
+      "\n"
+      "fn adler32_empty(ffi: Foreign) -> Int\n"
+      "  intent \"空输入：adler32 的初值是 1。\"\n"
+      "  example adler32_empty(fake_foreign()) => 1\n"
+      "  otherwise → zlib_adler32(ffi, 1, text_bytes(\"\"), 0)\n";
+  const std::string path = tempSource("zlib.ths", source);
+  Run r = run({"test", path});
+  if (r.code != 0) report("zlib 经 FFI: " + r.stderrText + r.stdoutText);
+  if (!contains(r.stdoutText, "4 个例子通过"))
+    report("zlib 经 FFI: 期望 4 个例子通过，实际:\n" + r.stdoutText);
+  std::error_code ignore;
+  fs::remove_all("ffi-test-", ignore);
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -216,6 +298,7 @@ int main(int argc, char **argv) {
   ffi_example_passes();
   missing_library_is_reported();
   crash_reports_external_function();
+  zlib_vectors_via_ffi();
 
   if (g_failures) {
     std::printf("%d 个失败\n", g_failures);

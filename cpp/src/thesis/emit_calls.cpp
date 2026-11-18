@@ -458,7 +458,9 @@ llvm::Value *Emitter::emitExternalCall(const Expr &e, const ExternalFn &ext) {
     } else if (t.kind == Ty::Text) {
       args.push_back(textData(v));
     } else if (t.kind == Ty::Bytes) {
-      args.push_back(builder_.CreateCall(mod_.getFunction("thesis_bytes_data"), {v}, "bytes.data"));
+      args.push_back(builder_.CreateCall(
+          runtimeFn("thesis_bytes_data", llvm::FunctionType::get(ptr_, {ptr_}, false)), {v},
+          "bytes.data"));
     } else {
       args.push_back(v);
     }
