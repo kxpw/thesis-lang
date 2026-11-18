@@ -1,0 +1,5 @@
+fn fetch() -> Int
+  intent "没有 Net 形参的函数是纯的，碰网络要 T0462。"
+  otherwise → match net_connect(fake_net(), "127.0.0.1", 80)
+    Result.Ok(conn) → 1
+    Result.Err(e) → 0

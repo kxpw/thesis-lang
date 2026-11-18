@@ -22,7 +22,9 @@ const std::vector<std::string> &builtinTypeNames() {
       "Unit",   "Int",   "Float", "Bool",     "Text",  "Path",    "Bytes",
       "Result", "Option", "List", "Map",      "Set",   "Fn",      "Decimal",
       "BigInt", "FloatArray",     "Console",  "Fs",    "Env",     "Clock",
-      "Net",    "Process",        "Foreign"};
+      "Net",    "Process",        "Foreign",
+      // ROADMAP 6.2：两个资源句柄类型（specs/net-design.md §1）。
+      "Listener", "Connection"};
   return names;
 }
 
@@ -102,7 +104,12 @@ const std::set<std::string> &builtinNameSet() {
       "path_match", "fake_env_var",
       // ROADMAP 6.7：磁带重放构造器。它们**是** I/O（读磁带），所以也出现在
       // `isIoBuiltinName` 那张表里；这里只负责「名字是内建，不是用户函数」。
-      "replay_fs", "replay_console"};
+      "replay_fs", "replay_console",
+      // ROADMAP 6.2：网络。七个要 `Net` 能力的内建，加上四个假 `Net` 构造器
+      // （名字的语义在 specs/net-design.md §2/§4）。
+      "net_listen", "net_local_port", "net_accept", "net_connect", "net_send",
+      "net_recv", "net_close",
+      "fake_net", "fake_net_incoming", "fake_net_listener", "fake_net_connection"};
   return names;
 }
 

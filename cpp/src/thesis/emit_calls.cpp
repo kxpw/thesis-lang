@@ -184,6 +184,12 @@ llvm::Value *Emitter::emitCallRaw(const Expr &e) {
           builder_.CreateCall(printfFn, {fmt, v});
         }
       }
+      // 这一行推出去：`println` 是服务端唯一的反馈通道（`net_local_port` 之后
+      // 就要让人连上来），而被管道接住时 stdout 是块缓冲的，不 flush 就要等到
+      // 进程退出才看得见（`eprintln` 对 stderr 早就这么做）。`fflush(NULL)`
+      // 清所有输出流，不依赖 Windows 的 `stdout` 怎么取。
+      builder_.CreateCall(runtimeFn("fflush", llvm::FunctionType::get(i32_, {ptr_}, false)),
+                          {llvm::ConstantPointerNull::get(llvm::cast<llvm::PointerType>(ptr_))});
       if (console != nullptr) {
         builder_.CreateBr(done);
         builder_.SetInsertPoint(done);
@@ -297,6 +303,8 @@ llvm::Value *Emitter::emitCallRaw(const Expr &e) {
       builder_.SetInsertPoint(done);
       return nullptr;
     }
+    if (!fns_.count(name) && isNetBuiltinName(name)) return emitNetBuiltin(e, name);
+    if (!fns_.count(name) && isFakeNetBuiltin(name)) return emitFakeNet(e, name);
     if (!fns_.count(name) && name == "run_process") return emitProcessResult(e);
     if (!fns_.count(name) && (name == "fake_process" || name == "fake_process_result"))
       return emitFakeProcess(e, name);

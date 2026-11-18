@@ -18,6 +18,9 @@ bool maybeRc(const Ty &type) {
   switch (type.kind) {
     case Ty::Unit: case Ty::Int: case Ty::Float: case Ty::Bool: return false;
     case Ty::Capability: return false;
+    // 资源句柄不参与引用计数：`net_close` 才是它的释放点，转移分析这里
+    // 保守地「不转移」只会少优化，不会提前释放 —— 和能力的理由一样。
+    case Ty::Resource: return false;
     default: return true;
   }
 }

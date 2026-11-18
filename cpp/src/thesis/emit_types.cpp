@@ -154,6 +154,10 @@ llvm::Type *Emitter::llvmType(const Ty &t) {
       // 能力就是一个机器字：null = 真的 OS 能力，非 null = 假能力句柄。
       // 不能像 Unit 一样丢掉 —— 真假是动态的，丢了就无从区分。
       return ptr_;
+    case Ty::Resource:
+      // 资源句柄也是一个不透明机器字：指向运行期句柄表里的一项。
+      // 和能力的区别只在「谁释放」——资源由 `net_close` 释放，能力不归程序。
+      return ptr_;
     case Ty::Decimal:
       // `Decimal` 是两个机器字（`{ i64 lo, i64 hi }`），**不是**指针。
       // 和运行期的 `ThesisDecimal` 布局一字不差，所以原语之间直接传值。

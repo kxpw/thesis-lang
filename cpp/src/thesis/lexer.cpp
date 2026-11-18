@@ -257,6 +257,9 @@ std::vector<Token> tokenize(const std::string &source, const Source &src) {
         if (i + 1 < len) {
           switch (chars[i + 1]) {
             case 'n': raw.push_back('\n'); break;
+            // `\r` 是 6.2 加的：HTTP/1.1 的每一行都以 CRLF 结尾，而原样写一个
+            // CR 字节会让源码的行尾变得不可读。只在字符串字面量里生效。
+            case 'r': raw.push_back('\r'); break;
             case 't': raw.push_back('\t'); break;
             case '"': raw.push_back('"'); break;
             case '\\': raw.push_back('\\'); break;
@@ -516,6 +519,7 @@ std::vector<Token> tokenize(const std::string &source, const Source &src) {
           if (chars[q] == '\\' && q + 1 < to) {
             switch (chars[q + 1]) {
               case 'n': raw.push_back('\n'); break;
+              case 'r': raw.push_back('\r'); break;
               case 't': raw.push_back('\t'); break;
               case '"': raw.push_back('"'); break;
               case '\\': raw.push_back('\\'); break;

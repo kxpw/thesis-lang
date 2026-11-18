@@ -22,7 +22,7 @@
 | 真关键字 | **28** | `lexer.cpp` 的 `kKeywords` |
 | 为报错保留的外来写法 | **14** | `kForeignAdvice` |
 | 为将来保留 | **4** | `kReservedWords` |
-| 内建类型名与能力名 | 16 + 7 | `imports.cpp` 的 `builtins`、`ty.cpp` 的 `isCapabilityName` |
+| 内建类型名与能力名 | 18 + 7 | `imports.cpp` 的 `builtins`、`ty.cpp` 的 `isCapabilityName` |
 | 构造名（不是关键字） | 4 | `imports.cpp` 的 `builtin()` |
 
 ROADMAP-DETAIL §9 还有两处同类陈旧，一并记在这里：它把 `Map` / `Set` 写在
@@ -211,7 +211,7 @@ ROADMAP-DETAIL §9 还有两处同类陈旧，一并记在这里：它把 `Map` 
 
 ### 5.1 当前清单
 
-**内建类型名（16 个）**
+**内建类型名（18 个）**
 
 | # | 名字 | 引入 | 说明 |
 |---:|---|---|---|
@@ -231,6 +231,8 @@ ROADMAP-DETAIL §9 还有两处同类陈旧，一并记在这里：它把 `Map` 
 | 14 | `Decimal` | 7.4 | 十进制定点，scale 固定 4 |
 | 15 | `BigInt` | 7.4 | 任意精度整数 |
 | 16 | `FloatArray` | 7.4 | 连续 `double` 数组 |
+| 17 | `Listener` | 6.2 | 已 bind + listen 的套接字（资源，不参与引用计数） |
+| 18 | `Connection` | 6.2 | 已连接的套接字（资源，不参与引用计数） |
 
 **能力名（7 个）**
 
@@ -240,7 +242,7 @@ ROADMAP-DETAIL §9 还有两处同类陈旧，一并记在这里：它把 `Map` 
 | 2 | `Fs` | 2.1 | 文件与目录 |
 | 3 | `Env` | 2.1 | 环境变量 |
 | 4 | `Clock` | 2.1（4.5 可用） | 时间 |
-| 5 | `Net` | 2.1（**未实现**，6.2） | 网络；今天只能当形参类型出现 |
+| 5 | `Net` | 2.1（6.2 可用） | 阻塞 IPv4 TCP；`net_*` 七个内建 + 四个假构造器 |
 | 6 | `Process` | 2.1（4.5 可用） | 子进程 |
 | 7 | `Foreign` | 4.1 | 调 C 库的授权标记 |
 

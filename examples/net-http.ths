@@ -1,0 +1,159 @@
+# 6.2 的最小 HTTP/1.1 服务端（设计见 specs/net-design.md §5）。
+#
+# 两段，边界清楚：
+#   * `http_respond` 是**纯函数**（请求文本 → 响应文本），它决定了「一致性」这件事：
+#     同一个函数在假 `Net`、真套接字、以及 cpp/tests/net.cpp 的真连接上跑的是同一份代码；
+#   * `serve_once` 是唯一碰 `Net` 的地方：recv → http_respond → send → close。
+#
+# 这个程序能连的主机、监听的端口，从下面两行常量和 `main` 里**唯一一处**
+# `net_listen` 读出来就是全部（ROADMAP 6.2 标准③）。服务端例子不往外连：
+# `net_connect` 在这里没有调用点。
+const HOST = "127.0.0.1"
+const PORT = 8080
+
+# 响应体固定：`Content-Length` 是**字节**数，中文正文也算得对。
+const HOME_BODY = "hello from thesis\n"
+const HEALTH_BODY = "ok\n"
+const NOT_FOUND_BODY = "not found\n"
+const BAD_BODY = "bad request\n"
+
+# 读请求的上限：一个不关写端的对端不能把内存吃光（设计稿 §5）。
+const MAX_REQUEST = 65536
+
+fn response_text(status: Text, body: Text) -> Text
+  intent "拼一个完整的响应：状态行、两个头、空行、正文。每一行都以 CRLF 结尾。"
+  example response_text("200 OK", "hi") => "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi"
+  example response_text("404 Not Found", "") => "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+  otherwise → "HTTP/1.1 " + status + "\r\nContent-Type: text/plain\r\nContent-Length: " + text_from_int(len(text_bytes(body))) + "\r\nConnection: close\r\n\r\n" + body
+
+fn first_line(request: Text) -> Text
+  intent "请求行是第一个 CRLF 之前的那一段；没有 CRLF 就不是一个完整请求，给空串。"
+  example first_line("GET / HTTP/1.1\r\nHost: x\r\n\r\n") => "GET / HTTP/1.1"
+  example first_line("GET / HTTP/1.1") => ""
+  example first_line("") => ""
+  otherwise → match text_find(request, "\r\n")
+    Option.Some(at) → text_slice(request, 0, at)
+    Option.None → ""
+
+fn request_method(request: Text) -> Text
+  intent "请求行里的第一个词；行不完整给空串。"
+  example request_method("GET / HTTP/1.1\r\n\r\n") => "GET"
+  example request_method("POST / HTTP/1.1\r\n\r\n") => "POST"
+  example request_method("garbage") => ""
+  otherwise → match list_get(text_split(first_line(request), " "), 0)
+    Option.Some(method) → method
+    Option.None → ""
+
+fn request_target(request: Text) -> Text
+  intent "请求行里的第二个词（路径，不含查询串的处理：6.2 只认整串）。"
+  example request_target("GET /health HTTP/1.1\r\n\r\n") => "/health"
+  example request_target("GET / HTTP/1.1\r\n\r\n") => "/"
+  example request_target("garbage") => ""
+  otherwise → match list_get(text_split(first_line(request), " "), 1)
+    Option.Some(target) → target
+    Option.None → ""
+
+fn request_words(request: Text) -> Int
+  intent "请求行有几段：HTTP/1.1 要求正好三段（方法、路径、版本）。"
+  example request_words("GET / HTTP/1.1\r\n\r\n") => 3
+  example request_words("GET /\r\n\r\n") => 2
+  example request_words("") => 1
+  otherwise → len(text_split(first_line(request), " "))
+
+fn http_respond(request: Text) -> Text
+  intent "请求全文 → 响应全文。只认 GET / 与 GET /health；其余给 404 或 400。"
+  example http_respond("GET / HTTP/1.1\r\nHost: example\r\n\r\n") => "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 18\r\nConnection: close\r\n\r\nhello from thesis\n"
+  example http_respond("GET /health HTTP/1.1\r\n\r\n") => "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 3\r\nConnection: close\r\n\r\nok\n"
+  example http_respond("GET /nope HTTP/1.1\r\n\r\n") => "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nContent-Length: 10\r\nConnection: close\r\n\r\nnot found\n"
+  example http_respond("POST / HTTP/1.1\r\n\r\n") => "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain\r\nContent-Length: 12\r\nConnection: close\r\n\r\nbad request\n"
+  example http_respond("") => "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain\r\nContent-Length: 12\r\nConnection: close\r\n\r\nbad request\n"
+  when text_contains(request, "\r\n\r\n") == false → response_text("400 Bad Request", BAD_BODY)
+  when request_words(request) != 3                 → response_text("400 Bad Request", BAD_BODY)
+  when request_method(request) != "GET"            → response_text("400 Bad Request", BAD_BODY)
+  when request_target(request) == "/"              → response_text("200 OK", HOME_BODY)
+  when request_target(request) == "/health"        → response_text("200 OK", HEALTH_BODY)
+  otherwise                                        → response_text("404 Not Found", NOT_FOUND_BODY)
+
+fn read_until_headers(net: Net, conn: Connection, acc: Text) -> Result<Text, NetError>
+  intent "把字节累加到 CRLFCRLF 为止；EOF 也停。上限 MAX_REQUEST，超了原样交给解析（会按 400 回）。"
+  when len(text_bytes(acc)) >= MAX_REQUEST → Ok(acc)
+  otherwise                                → match net_recv(net, conn, 4096)
+    Result.Err(e) → Err(e)
+    Result.Ok(raw) → read_chunk(net, conn, acc, raw)
+
+fn read_chunk(net: Net, conn: Connection, acc: Text, raw: Bytes) -> Result<Text, NetError>
+  intent "读到 0 字节是对端关了写端（EOF），不是错误；否则解成文本再拼。"
+  when len(raw) == 0 → Ok(acc)
+  otherwise          → match text_from_bytes(raw)
+    Result.Err(_) → Err(NetError.RecvFailed)
+    Result.Ok(chunk) → continue_read(net, conn, acc, chunk)
+
+fn continue_read(net: Net, conn: Connection, acc: Text, chunk: Text) -> Result<Text, NetError>
+  intent "拼上这一块；见到空行就停，否则继续读。"
+  let next = acc + chunk
+  when text_contains(next, "\r\n\r\n") → Ok(next)
+  otherwise                            → read_until_headers(net, conn, next)
+
+fn send_then_close(net: Net, conn: Connection, response: Text) -> Result<Text, NetError>
+  intent "写出响应，然后关连接；返回发出去的文本，example 才能钉住它。"
+  otherwise → match net_send(net, conn, text_bytes(response))
+    Result.Err(e) → Err(e)
+    Result.Ok(_) → close_then(net, conn, response)
+
+fn close_then(net: Net, conn: Connection, response: Text) -> Result<Text, NetError>
+  intent "关闭是 Unit、且幂等，所以成功分支的形状由调用点定。"
+  net_close(net, conn)
+  otherwise → Ok(response)
+
+fn serve_once(net: Net, conn: Connection) -> Result<Text, NetError>
+  intent "一条连接的一生：读请求 → 决定响应 → 写出去 → 关掉。"
+  example serve_once(fake_net(), fake_net_connection("GET /health HTTP/1.1\r\nHost: x\r\n\r\n")) => Ok("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 3\r\nConnection: close\r\n\r\nok\n")
+  example serve_once(fake_net(), fake_net_connection("")) => Ok("HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain\r\nContent-Length: 12\r\nConnection: close\r\n\r\nbad request\n")
+  otherwise → match read_until_headers(net, conn, "")
+    Result.Err(e) → Err(e)
+    Result.Ok(request) → send_then_close(net, conn, http_respond(request))
+
+fn serve_loop(out: Console, net: Net, listener: Listener, once: Bool) -> Result<Unit, NetError>
+  intent "一次一条连接。`once` 处理完一条就返回，只给集成测试用；假网络队列空了也算正常结束。"
+  otherwise → match net_accept(net, listener)
+    Result.Err(e) → when e == NetError.Closed → Ok(()) otherwise → Err(e)
+    Result.Ok(conn) → match serve_once(net, conn)
+      Result.Err(e) → Err(e)
+      Result.Ok(response) → report_served(out, net, listener, once, response)
+
+fn report_served(out: Console, net: Net, listener: Listener, once: Bool, response: Text) -> Result<Unit, NetError>
+  intent "告诉读者服务了什么；`once` 就停，否则回到 accept。"
+  println(out, "served " + text_from_int(len(text_bytes(response))) + " bytes")
+  otherwise → when once → Ok(()) otherwise → serve_loop(out, net, listener, once)
+
+fn run_server(out: Console, net: Net, listener: Listener, once: Bool) -> Result<Unit, NetError>
+  intent "先把端口打出来（管道里也要立刻可见），再进循环。"
+  otherwise → match net_local_port(net, listener)
+    Result.Err(e) → Err(e)
+    Result.Ok(port) → listen_and_serve(out, net, listener, once, port)
+
+fn listen_and_serve(out: Console, net: Net, listener: Listener, once: Bool, port: Int) -> Result<Unit, NetError>
+  intent "端口是测试唯一需要知道的地址；打印之后阻塞在 accept 上。"
+  println(out, "listening " + HOST + ":" + text_from_int(port))
+  otherwise → serve_loop(out, net, listener, once)
+
+fn main(out: Console, net: Net, args: List<Text>) -> Result<Unit, NetError>
+  intent "监听 HOST:PORT；args[0] 可以覆盖端口（0 = 内核挑），args[1] 是 `--once` 时只服务一条。"
+  let port = match list_get(args, 0)
+    Option.Some(given) → text_or_int(given, PORT)
+    Option.None → PORT
+  let once = match list_get(args, 1)
+    Option.Some(flag) → flag == "--once"
+    Option.None → false
+  otherwise → match net_listen(net, HOST, port)
+    Result.Err(e) → Err(e)
+    Result.Ok(listener) → run_server(out, net, listener, once)
+
+fn text_or_int(given: Text, fallback: Int) -> Int
+  intent "命令行里的端口是文本；不是数字就退回默认值，不把 `main` 卡在一个解析错误上。"
+  example text_or_int("8081", 8080) => 8081
+  example text_or_int("0", 8080) => 0
+  example text_or_int("http", 8080) => 8080
+  otherwise → match text_to_int(given)
+    Option.Some(port) → port
+    Option.None → fallback

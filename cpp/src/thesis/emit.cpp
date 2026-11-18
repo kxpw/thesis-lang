@@ -293,6 +293,9 @@ void Emitter::emitGlobalConsts() {
       // 能力不是常量：它只能从形参来，常量折叠这里没有它的事。
       case Ty::Capability:
         return std::nullopt;
+      // 资源句柄同理：只在运行期由 net_* 造出来，没有源码常量。
+      case Ty::Resource:
+        return std::nullopt;
       // ROADMAP 7.4：`Decimal` 的相等就是比缩放整数。`BigInt` 的顶层常量需要
       // 堆分配（它的载荷大小不定），而顶层 `const` 只能放 LLVM 的不可变全局，
       // 所以 `BigInt` 的常量走「不支持」这一支 —— 和 `List` 的非空常量同一条路。

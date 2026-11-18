@@ -124,7 +124,17 @@ void registerEnumShape(Impl &impl, size_t index) {
     VariantInfo info;
     info.hasFields = !variant.params.empty();
     for (const auto &parameter : variant.params) {
-      info.fields.push_back(impl.resolve(parameter.ty));
+      Ty field = impl.resolve(parameter.ty);
+      // 资源句柄不能当枚举字段（specs/net-design.md §1）：枚举值可以活过
+      // 句柄的作用域，而那正是 T0475 要拦的「谁在什么时候关它」说不清。
+      if (field.isResource())
+        throw impl.err(DiagCode::ResourceEscapes,
+                       "资源句柄 " + field.displayName() + " 不能作为枚举 " +
+                           declaration.name + " 的字段",
+                       parameter.ty.line)
+            .withHint("句柄只能出现在 let、形参、实参和 match 绑定位置；"
+                      "需要留下「连接过」这件事时，记一个端口号或服务结果");
+      info.fields.push_back(std::move(field));
       info.fieldNames.push_back(parameter.name);
     }
     impl.variantInfo[{declaration.name, variant.name}] = std::move(info);

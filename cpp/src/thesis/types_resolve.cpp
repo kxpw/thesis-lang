@@ -62,6 +62,16 @@ Ty Impl::resolve(const TypeRef &t) {
   if (!t.args.empty() && (t.name == "Int" || t.name == "Float" || t.name == "Bool" || t.name == "Text" || t.name == "Unit" || t.name == "Path" || t.name == "Bytes" || t.name == "Decimal" || t.name == "BigInt" || t.name == "FloatArray"))
     throw genericErr(DiagCode::ArgTypeMismatch, "基础类型 " + t.name + " 不能带类型实参", t.line,
                      "Int / Bool / Text / Unit / Float / Path / Decimal / BigInt / FloatArray 都是单个类型，没有参数");
+  // ROADMAP 6.2：两个资源句柄类型（specs/net-design.md §1.1）。它们和枚举一样是
+  // 具名类型，但**只能裸露地出现**：`Listener` / `Connection` 就是它本身，
+  // 没有类型实参；装进容器、闭包签名或 `Option` 由下面各分支报 T0475。
+  if (Ty::isResourceName(t.name)) {
+    if (!t.args.empty())
+      throw genericErr(DiagCode::ResourceEscapes,
+                       "资源句柄类型 " + t.name + " 不能带类型实参", t.line,
+                       "句柄没有参数：`" + t.name + "` 就是它本身");
+    return Ty::resource(t.name);
+  }
   if (Ty::isCapabilityName(t.name)) {
     if (!t.args.empty())
       throw genericErr(DiagCode::ArgTypeMismatch, "能力类型 " + t.name + " 不能带类型实参", t.line,
@@ -90,7 +100,15 @@ Ty Impl::resolve(const TypeRef &t) {
 
   if (t.name == "Option") {
     if (t.args.size() != 1) throw err(DiagCode::ArgTypeMismatch, "Option 需要一个类型参数", t.line);
-    return Ty::option(resolve(t.args[0]));
+    Ty inner = resolve(t.args[0]);
+    // 资源句柄不能装进 Option：`Option<Listener>` 让「有没有句柄」和「句柄什么时候关」
+    // 分成两个问题，而语言只有一条开/关路径（specs/net-design.md §1）。
+    if (inner.isResource())
+      throw err(DiagCode::ResourceEscapes,
+                "资源句柄 " + inner.displayName() + " 不能放进 Option", t.line)
+          .withHint("句柄只能出现在 let、形参、实参和 match 绑定位置；"
+                    "要表达「可能没有」，用 net_* 的 Result 或一个普通数据值");
+    return Ty::option(std::move(inner));
   }
   if (t.name == "Result") {
     if (t.args.size() != 2) {
@@ -110,7 +128,13 @@ Ty Impl::resolve(const TypeRef &t) {
     if (t.args.size() != 1) {
       throw err(DiagCode::ListArity, "List 需要一个元素类型：List<Int>", t.line);
     }
-    Ty value = Ty::list(resolve(t.args[0]));
+    Ty element = resolve(t.args[0]);
+    if (element.isResource())
+      throw err(DiagCode::ResourceEscapes,
+                "资源句柄 " + element.displayName() + " 不能放进 List", t.line)
+          .withHint("句柄只能出现在 let、形参、实参和 match 绑定位置；"
+                    "`List<Listener>` 会让「谁在什么时候关它」失去唯一的答案");
+    Ty value = Ty::list(std::move(element));
     collectionInputs.emplace_back(value, t.line);
     validateCollectionType(*this, value, t.line, true);
     return value;
@@ -124,6 +148,11 @@ Ty Impl::resolve(const TypeRef &t) {
     std::vector<Ty> args;
     for (const auto &a : t.args) {
       Ty value = resolve(a);
+      if (value.isResource())
+        throw err(DiagCode::ResourceEscapes,
+                  "资源句柄 " + value.displayName() + " 不能放进 " + t.name, t.line)
+            .withHint("句柄只能出现在 let、形参、实参和 match 绑定位置；"
+                      "集合会活得比句柄的作用域长");
       if (t.name != "Map" && t.name != "Set" && value.kind != Ty::Int &&
           value.kind != Ty::Bool && value.kind != Ty::Text && value.kind != Ty::Path)
         throw err(DiagCode::ArgTypeMismatch, "这个集合目前仅支持 Int、Bool、Text", t.line);
@@ -146,7 +175,19 @@ Ty Impl::resolve(const TypeRef &t) {
     }
     std::vector<Ty> ps;
     for (const TypeRef &a : t.args) ps.push_back(resolve(a));
-    return Ty::closure(std::move(ps), resolve(t.ret[0]));
+    Ty closureRet = resolve(t.ret[0]);
+    // 闭包是一类会活过函数返回的值：句柄进了它的签名，就等于让「谁在什么时候关它」
+    // 没有答案（specs/net-design.md §1）。
+    for (const Ty &parameter : ps)
+      if (parameter.isResource())
+        throw err(DiagCode::ResourceEscapes,
+                  "资源句柄 " + parameter.displayName() + " 不能出现在闭包形参里", t.line)
+            .withHint("句柄只能往下传给普通函数：`fn serve(net: Net, conn: Connection)`");
+    if (closureRet.isResource())
+      throw err(DiagCode::ResourceEscapes,
+                "资源句柄 " + closureRet.displayName() + " 不能作为闭包返回值", t.line)
+          .withHint("在这一层把句柄用完（net_close），闭包只交出普通数据值");
+    return Ty::closure(std::move(ps), std::move(closureRet));
   }
   throw err(DiagCode::UnknownType, "不认识的类型 " + t.name, t.line)
       .withHint("v0.4 的类型是 Unit / Int / Bool / Text / List<T> / Result<,> / Fn<…> -> … / 已声明的枚举名");

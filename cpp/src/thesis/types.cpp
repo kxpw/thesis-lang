@@ -192,6 +192,14 @@ Typed thesis::inferTypes(Program &program, bool requireExhaustive, const Constra
                      "const " + c.name + " 的初值没有类型（Unit），绑不住", c.line)
           .withHint("绑一个有值的表达式，比如一个数字、一段文本或者一次调用");
     }
+    // 顶层 `const` 活到整个文件结束，比任何函数都长 —— 句柄放进去就没有关它的地方
+    // （specs/net-design.md §1）。
+    if (containsResourceType(vt)) {
+      throw impl.err(DiagCode::ResourceEscapes,
+                     "顶层 const " + c.name + " 不能是资源句柄 " + vt.displayName(), c.line)
+          .withHint("句柄只在函数里活：`let conn = net_accept(net, listener)`，"
+                    "用完 `net_close`；顶层只放地址、端口这类普通数据");
+    }
     if (c.hasAnno) {
       const Ty at = impl.resolve(c.anno);
       if (!resultCompatible(vt, at)) {

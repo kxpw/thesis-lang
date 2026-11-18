@@ -192,6 +192,24 @@ Ty Ty::capability(std::string name) {
   return t;
 }
 
+const std::vector<std::string> &Ty::resourceNames() {
+  static const std::vector<std::string> names = {"Listener", "Connection"};
+  return names;
+}
+
+bool Ty::isResourceName(const std::string &name) {
+  for (const std::string &resource : resourceNames()) {
+    if (name == resource) return true;
+  }
+  return false;
+}
+
+Ty Ty::resource(std::string name) {
+  Ty t(Resource);
+  t.enumName = std::move(name);
+  return t;
+}
+
 Ty Ty::collection(std::string name, std::vector<Ty> args) {
   Ty t(Collection);
   t.enumName = std::move(name);
@@ -219,6 +237,7 @@ const char *Ty::llvmName() const {
     case Closure: return "{ ptr, ptr }";
     case List: return "ptr";
     case Capability: return "ptr";
+    case Resource: return "ptr";
     case Option: return "{ i8, typed payload }";
     case Decimal: return "{ i64, i64 }";
     case BigInt: return "ptr";
@@ -273,6 +292,7 @@ std::string Ty::displayName() const {
                                                    : element->displayName()) +
              ">";
     case Capability: return enumName;
+    case Resource: return enumName;
     case Decimal: return "Decimal";
     case BigInt: return "BigInt";
     case FloatArray: return "FloatArray";
@@ -309,6 +329,7 @@ bool Ty::operator==(const Ty &o) const {
     return *element == *o.element;
   }
   if (kind == Capability) return enumName == o.enumName;
+  if (kind == Resource) return enumName == o.enumName;
   return enumName == o.enumName && variantName == o.variantName;
 }
 

@@ -116,6 +116,13 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
                        e.line)
             .withHint("Unit 表示「什么也没有」，一串「什么也没有」不能当值用");
       }
+      // 资源句柄不能当列表元素（specs/net-design.md §1）：列表会活得比句柄长。
+      if (elem.isResource()) {
+        throw impl.err(DiagCode::ResourceEscapes,
+                       "资源句柄 " + elem.displayName() + " 不能放进列表", e.line)
+            .withHint("句柄只能出现在 let、形参、实参和 match 绑定位置；"
+                      "列表会活得比句柄的作用域长，`net_close` 就找不到唯一的调用点");
+      }
       for (size_t i = 1; i < e.children.size(); ++i) {
         const Ty at = implInfer(impl, e.childAt(i), scope, itemExpected);
         // 先出现的那一个说了算 —— 但只在不矛盾的时候。空列表元素
@@ -304,6 +311,15 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
                          "闭包不能捕获能力 " + captured.displayName(), e.line)
               .withHint("能力只能往下传：把 " + captured.displayName() +
                         " 作为形参直接传给需要的函数，不要拿进闭包；这样闭包保持纯");
+        }
+        // 6.2：资源句柄同理。闭包可以活过函数返回，捕获句柄等于让
+        // 「谁在什么时候关它」失去唯一的答案（specs/net-design.md §1）。
+        if (captured.isResource()) {
+          throw impl.err(DiagCode::ResourceEscapes,
+                         "闭包不能捕获资源句柄 " + captured.displayName(), e.line)
+              .withHint("句柄只能出现在 let、形参、实参和 match 绑定位置："
+                        "把 " + captured.displayName() +
+                        " 作为形参直接传给需要的函数，用完 net_close");
         }
       }
       e.captures = std::move(caps);

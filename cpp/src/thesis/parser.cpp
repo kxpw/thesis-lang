@@ -243,6 +243,26 @@ Decl makeTimeErrorDecl() {
   return d;
 }
 
+/// `NetError`：六个 `net_*` 内建的失败类型（ROADMAP 6.2，specs/net-design.md §3）。
+///
+/// 十个变体都不带字段：原因由函数名 + 变体说清，地址不进错误值。运行期只回报
+/// **原因码**（0–9，顺序与本表一致；`-1` = 成功），`Result` 与枚举的布局仍归发射器。
+/// 和 `IoError` / `ProcessError` 同一套做法：按需注入（见到 `NetError` 或任何一个
+/// `net_*` / `fake_net*` 名字才合成），用户自己写了同名枚举就不注入。
+Decl makeNetErrorDecl() {
+  Decl d;
+  d.kind = Decl::Enum;
+  d.en.name = "NetError";
+  for (const char *name : {"BindFailed", "ConnectFailed", "ResolveFailed", "AcceptFailed",
+                           "SendFailed", "RecvFailed", "Closed", "InvalidHandle",
+                           "PermissionDenied", "Cancelled"}) {
+    VariantDecl v;
+    v.name = name;
+    d.en.variants.push_back(std::move(v));
+  }
+  return d;
+}
+
 }  // namespace
 
 Program Parser::parseProgram() {
@@ -415,6 +435,28 @@ Program Parser::parseProgram() {
       break;
     }
   if (needsTimeError && !hasTimeError) program.decls.push_back(makeTimeErrorDecl());
+  // ROADMAP 6.2：`NetError` 与七个 `net_*` / 四个 `fake_net*` 内建。判据同上：
+  // 任何一个名字出现就注入；用户自己声明了 `NetError` 就不覆盖他的类型。
+  static const char *const kNetNames[] = {"net_listen",  "net_local_port",   "net_accept",
+                                          "net_connect", "net_send",         "net_recv",
+                                          "net_close",   "fake_net",         "fake_net_incoming",
+                                          "fake_net_listener", "fake_net_connection", "NetError"};
+  bool needsNetError = false;
+  for (const Token &t : toks_) {
+    for (const char *name : kNetNames)
+      if (t.text() == name) {
+        needsNetError = true;
+        break;
+      }
+    if (needsNetError) break;
+  }
+  bool hasNetError = false;
+  for (const Decl &d : program.decls)
+    if (d.kind == Decl::Enum && d.en.name == "NetError") {
+      hasNetError = true;
+      break;
+    }
+  if (needsNetError && !hasNetError) program.decls.push_back(makeNetErrorDecl());
   return program;
 }
 

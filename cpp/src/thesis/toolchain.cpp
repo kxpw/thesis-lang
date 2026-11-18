@@ -193,6 +193,9 @@ void Toolchain::linkObjects(const std::vector<std::string> &objPaths, const std:
 #ifdef _WIN32
   // 陷阱需要栈预算；默认 1 MiB 的栈太紧，先把可执行文件的栈固定下来。
   args.push_back("-Wl,/STACK:16777216");
+  // ROADMAP 6.2：`runtime/net.cpp` 用 Winsock2，产物要链接 `ws2_32`。
+  // 它和 C 运行时一样是平台自带的，不算引入第三方依赖。
+  args.push_back("-lws2_32");
 #endif
   if (mode == LinkMode::Static) {
 #if defined(_WIN32)

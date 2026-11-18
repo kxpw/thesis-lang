@@ -859,6 +859,112 @@
       ]
     },
     {
+      "name": "net_listen",
+      "signature": "net_listen(net: Net, host: Text, port: Int) -> Result<Listener, NetError>",
+      "intent": "绑定并监听一个 IPv4 TCP 端口；host 为空串或 0.0.0.0 表示所有网卡，port 为 0 时让内核挑一个临时端口（用 net_local_port 读回来）。返回的监听句柄由 net_close 释放。",
+      "capability": "Net",
+      "examples": [
+        {
+          "call": "net_listen(net, \"127.0.0.1\", 0)",
+          "expected": "Ok(<Listener>)",
+          "probe": {
+            "type": "Bool",
+            "body": "match net_listen(net, \"127.0.0.1\", 0)\nResult.Ok(_) → true\nResult.Err(_) → false",
+            "expected": "true"
+          }
+        }
+      ]
+    },
+    {
+      "name": "net_local_port",
+      "signature": "net_local_port(net: Net, listener: Listener) -> Result<Int, NetError>",
+      "intent": "监听套接字 bind 之后的真实端口；port 传 0 时这是唯一知道内核挑了哪个端口的办法。假网络上的监听固定回报 40000。",
+      "capability": "Net",
+      "example_type": "Result<Int, NetError>",
+      "examples": [
+        {
+          "call": "net_local_port(net, fake_net_listener(8080))",
+          "expected": "Ok(8080)"
+        }
+      ]
+    },
+    {
+      "name": "net_accept",
+      "signature": "net_accept(net: Net, listener: Listener) -> Result<Connection, NetError>",
+      "intent": "阻塞地等一条进来的连接，返回的 Connection 由调用者 net_close。假网络的 accept 队列空了给 Err(Closed)——这就是服务器循环的确定性终止条件。",
+      "capability": "Net",
+      "examples": [
+        {
+          "call": "net_accept(net, fake_net_listener(0))",
+          "expected": "Err(NetError.Closed)",
+          "probe": {
+            "type": "Bool",
+            "body": "match net_accept(net, fake_net_listener(0))\nResult.Ok(_) → true\nResult.Err(_) → false",
+            "expected": "false"
+          }
+        }
+      ]
+    },
+    {
+      "name": "net_connect",
+      "signature": "net_connect(net: Net, host: Text, port: Int) -> Result<Connection, NetError>",
+      "intent": "阻塞地连一个 IPv4 TCP 主机（host 走 getaddrinfo）；连不上是 ConnectFailed，解析不了是 ResolveFailed。假网络上总是成功，且返回的连接读起来立刻是 EOF。",
+      "capability": "Net",
+      "examples": [
+        {
+          "call": "net_connect(net, \"example.com\", 80)",
+          "expected": "Ok(<Connection>)",
+          "probe": {
+            "type": "Bool",
+            "body": "match net_connect(net, \"example.com\", 80)\nResult.Ok(_) → true\nResult.Err(_) → false",
+            "expected": "true"
+          }
+        }
+      ]
+    },
+    {
+      "name": "net_send",
+      "signature": "net_send(net: Net, conn: Connection, bytes: Bytes) -> Result<Int, NetError>",
+      "intent": "阻塞地把整段字节写完，返回写出的字节数；文本先过 text_bytes。",
+      "capability": "Net",
+      "example_type": "Result<Int, NetError>",
+      "examples": [
+        {
+          "call": "net_send(net, fake_net_connection(\"hello\"), text_bytes(\"pong\"))",
+          "expected": "Ok(4)"
+        }
+      ]
+    },
+    {
+      "name": "net_recv",
+      "signature": "net_recv(net: Net, conn: Connection, max_bytes: Int) -> Result<Bytes, NetError>",
+      "intent": "阻塞地读最多 max_bytes 字节。读到 0 字节不是错误：Ok(b\"\") 表示对端关了写端；max_bytes <= 0 才是 Err(RecvFailed)。",
+      "capability": "Net",
+      "examples": [
+        {
+          "call": "net_recv(net, fake_net_connection(\"ping\"), 4)",
+          "expected": "Ok(<Bytes>)",
+          "probe": {
+            "type": "Result<Text, TextError>",
+            "body": "match net_recv(net, fake_net_connection(\"ping\"), 4)\nResult.Ok(chunk) → text_from_bytes(chunk)\nResult.Err(_) → Ok(\"<err>\")",
+            "expected": "Ok(\"ping\")"
+          }
+        }
+      ]
+    },
+    {
+      "name": "net_close",
+      "signature": "net_close(net: Net, handle: Listener) -> Unit",
+      "intent": "关闭监听或连接句柄（第二个形参接受 Listener 或 Connection），幂等：关一个已经关掉的句柄是空操作。不返回 Result——关不掉只发生在操作系统层面，那时程序也快没了。",
+      "capability": "Net",
+      "examples": [
+        {
+          "call": "net_close(net, fake_net_listener(0))",
+          "expected": "()"
+        }
+      ]
+    },
+    {
       "name": "decimal_from_text",
       "signature": "decimal_from_text(text: Text) -> Option<Decimal>",
       "intent": "解析十进制文本；整串消费，超过 4 位小数是 None。",
@@ -1273,6 +1379,22 @@
     {
       "name": "replay_console",
       "reason": "录制重放构造器：参数是磁盘上的磁带文件，不能像 fake_* 那样合成输入；格式与用法在 specs/record-replay-design.md 讲。"
+    },
+    {
+      "name": "fake_net",
+      "reason": "假能力构造器：只用于 example 的输入（脚本化的假网络，specs/net-design.md §4）。"
+    },
+    {
+      "name": "fake_net_incoming",
+      "reason": "假能力构造器：只用于 example 的输入，往假网络里排一条进来的连接。"
+    },
+    {
+      "name": "fake_net_listener",
+      "reason": "假能力构造器：只用于 example 的输入，造一个假监听句柄（记住给定的端口）。"
+    },
+    {
+      "name": "fake_net_connection",
+      "reason": "假能力构造器：只用于 example 的输入，造一条带待读字节的假连接。"
     }
   ]
 }
