@@ -201,7 +201,7 @@ $ thesis check --static examples/main.ths
 
 | 项 | 结果 |
 |---|---|
-| `ctest -R "^cli$"` | 通过（76.43 s），其中新增 `build --static` 用例 |
+| `ctest -R "^cli$"` | 通过（最终一次 215.04 s，包含一次静态构建），其中新增 `build --static` 用例 |
 | `ctest -R "^unit$"` | 通过（7.07 s） |
 | `thesis test examples` | **1025 个例子通过**（与基线一致） |
 
