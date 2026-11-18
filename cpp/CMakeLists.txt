@@ -65,6 +65,7 @@ set(THESIS_FRONTEND_SOURCES
   src/thesis/parser.cpp
   src/thesis/parser_expr.cpp
   src/thesis/package.cpp
+  src/thesis/supply.cpp
   src/thesis/run.cpp
   src/thesis/toolchain.cpp
   src/thesis/ty.cpp
@@ -287,6 +288,19 @@ add_executable(package_tests tests/package.cpp)
 target_link_libraries(package_tests PRIVATE thesis_lib)
 add_test(NAME package COMMAND package_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 set_tests_properties(package PROPERTIES TIMEOUT 300)
+
+# 5.5 供应链：`thesis audit` 的能力汇总，以及 `add` 升级时的新增能力提示。
+#
+# 和 `package_tests` 同形状：
+#   * 进程内调 `supply.cpp`（公开签名 → 能力集合、path 依赖图）—— 不需要 git，
+#     每次都跑；
+#   * 起真 `thesis`：path 依赖的 audit 不用 git；git 依赖的升级提示用本地
+#     `git init` 的临时仓库（v1 只有 Fs、v2 新增 Net）。git 不在 PATH 上时跳过
+#     需要 git 的用例，环境问题不该让测试失败。
+add_executable(supply_tests tests/supply.cpp)
+target_link_libraries(supply_tests PRIVATE thesis_lib)
+add_test(NAME supply COMMAND supply_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(supply PROPERTIES TIMEOUT 300)
 
 # ROADMAP 7.4：数值。三个新类型（Decimal / BigInt / FloatArray）。
 #

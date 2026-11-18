@@ -34,6 +34,7 @@
 #include "thesis/package.h"
 #include "thesis/run.h"
 #include "thesis/source_format.h"
+#include "thesis/supply.h"
 #include "thesis/toolchain.h"
 #include "thesis/types.h"
 #include "thesis/utf8.h"
@@ -1399,6 +1400,41 @@ int cmdScripts(const std::vector<std::string> &targets, const Style &st, std::os
   return 0;
 }
 
+/// 从一份**磁盘上的包目录**读公开能力。失败不抛：升级提示是附加信息，
+/// 旧版本编译不过 / 缺 manifest 时应该说「无法比较」，而不是让 `add` 失败。
+struct ScannedCapabilities {
+  bool ok = false;
+  std::string problem;
+  CapabilitySet caps;
+};
+
+ScannedCapabilities scanPackageCapabilities(const fs::path &root) {
+  ScannedCapabilities result;
+  try {
+    const Manifest manifest = parseManifest(root / "thesis.toml");
+    const std::string text = readTextFile(manifest.entry);
+    Compiled compiled = compileFrontend(text, manifest.entry.generic_string());
+    result.caps = collectCapabilities(compiled.program);
+    result.ok = true;
+  } catch (const ThesisError &e) {
+    result.problem = e.message;
+    if (!e.file.empty() && e.file != "<input>") result.problem += "（" + e.file + "）";
+  } catch (const std::exception &e) {
+    result.problem = e.what();
+  }
+  return result;
+}
+
+std::string joinedCapabilities(const CapabilitySet &caps) {
+  const std::vector<std::string> names = capabilityNames(caps);
+  std::string out;
+  for (size_t i = 0; i < names.size(); ++i) {
+    if (i) out += ", ";
+    out += names[i];
+  }
+  return out.empty() ? std::string("没有") : out;
+}
+
 /// `thesis add <git 地址> [--rev=<提交>]`
 ///
 /// 解析到一个提交 → 算内容哈希 → 写进 `thesis.toml` 和 `thesis.lock`。
@@ -1430,13 +1466,17 @@ int cmdAdd(const std::vector<std::string> &argvIn, const Style &st, std::ostream
   const fs::path root = projectRoot("");
   Manifest manifest = parseManifest(root / "thesis.toml");
   const std::string key = dependencyKey(url);
-  if (manifest.find(key) != nullptr) {
-    const Dependency *existing = manifest.find(key);
+  const Dependency *existing = manifest.find(key);
+  if (existing != nullptr) {
     if (existing->source != DependencySource::Git || existing->git != url)
       throw ThesisError("依赖名 " + key + " 已经被另一个依赖占了")
           .withCode(DiagCode::ManifestField)
           .withHint("两个依赖不能同名；换一个仓库名，或者手动改 " + (root / "thesis.toml").string() + " 里的键");
   }
+  // 升级同一依赖时要比较能力。旧 hash 必须在覆盖缓存 / 写文件**之前**记下来：
+  // 后面 `manifest.deps` 会被改写，指针不再指向旧值。
+  const bool upgrade = existing != nullptr;
+  const std::string oldHash = upgrade ? existing->hash : std::string();
 
   const fs::path scratchTarget = root / ".thesis" / "packages" / ".incoming";
   std::error_code ec;
@@ -1445,6 +1485,34 @@ int cmdAdd(const std::vector<std::string> &argvIn, const Style &st, std::ostream
   // 否则写进锁文件的是会动的东西，「钉死」就不成立（设计稿 §2.2）。
   const std::string resolvedRev = resolveGitRev(url, rev);
   const FetchedDependency fetched = fetchGitVerifyOnly(url, resolvedRev, scratchTarget);
+
+  // ---- 5.5 升级提示：在覆盖缓存 / 写文件之前比一次能力 ----
+  //
+  // 比较范围是被更新的**这个依赖自己**的公开面（设计稿 §6.4）；旧版本从内容寻址
+  // 缓存里读，旧版本不在缓存里就明确说「无法比较」，不静默当成「没有新增」。
+  const bool sameVersion = upgrade && oldHash == fetched.hash;
+  ScannedCapabilities oldScan, newScan;
+  bool oldMissing = false;
+  std::string oldCompareProblem;
+  if (upgrade && !sameVersion) {
+    newScan = scanPackageCapabilities(scratchTarget);
+    const fs::path oldDir = cacheDir(root, oldHash);
+    if (!fs::is_directory(oldDir, ec)) {
+      oldMissing = true;
+    } else {
+      try {
+        // 缓存目录被人动过时，里面的签名不是旧版本那一份 —— 宁可说无法比较。
+        const std::string actual = contentHashOfTree(oldDir);
+        if (actual != oldHash)
+          oldCompareProblem = "缓存内容和旧哈希不符（磁盘上是 " + actual + "）";
+        else
+          oldScan = scanPackageCapabilities(oldDir);
+      } catch (const ThesisError &e) {
+        oldCompareProblem = e.message;
+      }
+    }
+  }
+
   const fs::path finalDir = cacheDir(root, fetched.hash);
   fs::remove_all(finalDir, ec);
   ec.clear();
@@ -1504,6 +1572,45 @@ int cmdAdd(const std::vector<std::string> &argvIn, const Style &st, std::ostream
   out << "  " << st.dim("rev") << "  " << fetched.rev << "\n";
   out << "  " << st.dim("hash") << " " << fetched.hash << "\n";
   out << "  写进 thesis.toml 和 thesis.lock；源码在 " << fs::relative(finalDir, root).generic_string() << "\n";
+
+  if (upgrade && !sameVersion) {
+    if (oldMissing) {
+      // 「旧版本不在缓存里」是一个真实的空白，不能当成「能力没有新增」。
+      out << "\n" << st.red("无法比较旧版本能力") << "：缓存里没有旧版本 " << oldHash.substr(0, 16)
+          << "…（不阻断）\n";
+      out << "  " << st.dim("先取到旧版本再 add，或者直接跑 thesis audit 看当前这张图。") << "\n";
+    } else if (!oldCompareProblem.empty() || !oldScan.ok) {
+      out << "\n" << st.red("无法比较旧版本能力") << "："
+          << (oldCompareProblem.empty() ? oldScan.problem : oldCompareProblem) << "（不阻断）\n";
+    } else if (!newScan.ok) {
+      out << "\n" << st.red("无法比较能力") << "：新版本读不出公开签名："
+          << newScan.problem << "（不阻断）\n";
+    } else {
+      const std::vector<std::string> oldNames = capabilityNames(oldScan.caps);
+      const std::vector<std::string> newNames = capabilityNames(newScan.caps);
+      std::vector<std::string> added;
+      for (const std::string &name : newNames) {
+        if (std::find(oldNames.begin(), oldNames.end(), name) == oldNames.end()) added.push_back(name);
+      }
+      if (added.empty()) {
+        out << "\n能力集合：没有新增（旧：" << joinedCapabilities(oldScan.caps) << "；新："
+            << joinedCapabilities(newScan.caps) << "）\n";
+      } else {
+        // 不阻断：供应链审阅是人的决定，工具只把新增的授权和证据摆出来。
+        out << "\n" << st.bold("能力变化") << "  " << key << "：" << st.red("新增能力")
+            << "（提示，不阻断）\n";
+        for (const std::string &name : added) {
+          bool first = true;
+          for (const CapabilityUse &use : newScan.caps.uses) {
+            if (use.capability != name) continue;
+            out << "  " << (first ? st.bold(name) : std::string(name.size(), ' ')) << "  ← "
+                << use.signature << "\n";
+            first = false;
+          }
+        }
+      }
+    }
+  }
   return 0;
 }
 
@@ -1609,64 +1716,8 @@ struct PublicApi {
   std::vector<std::string> order;  ///< 源码顺序，只给输出用
 };
 
-std::string typeRefText(const TypeRef &t) {
-  std::string out = t.name;
-  if (!t.args.empty()) {
-    out += "<";
-    for (size_t i = 0; i < t.args.size(); ++i) {
-      if (i) out += ", ";
-      out += typeRefText(t.args[i]);
-    }
-    out += ">";
-  }
-  if (!t.ret.empty()) {
-    out += " -> ";
-    for (size_t i = 0; i < t.ret.size(); ++i) {
-      if (i) out += ", ";
-      out += typeRefText(t.ret[i]);
-    }
-  }
-  return out;
-}
-
-/// `pub fn name<T: Trait>(参数名: 类型, …) -> 返回类型`
-///
-/// 形参**名字**不进签名：调用点是位置实参，改名不影响任何调用（设计稿 §6.1）。
-/// 默认值只记「有没有」，不记值。
-std::string functionSignature(const FnDecl &fn, bool isPublic) {
-  std::string out = isPublic ? "pub fn " : "fn ";
-  out += fn.name;
-  if (!fn.typeParams.empty()) {
-    out += "<";
-    for (size_t i = 0; i < fn.typeParams.size(); ++i) {
-      if (i) out += ", ";
-      out += fn.typeParams[i].name;
-      for (size_t k = 0; k < fn.typeParams[i].constraints.size(); ++k) {
-        out += (k == 0 ? ": " : " + ");
-        out += typeRefText(fn.typeParams[i].constraints[k]);
-      }
-    }
-    out += ">";
-  }
-  out += "(";
-  for (size_t i = 0; i < fn.params.size(); ++i) {
-    if (i) out += ", ";
-    out += fn.params[i].name + ": " + typeRefText(fn.params[i].ty);
-    if (fn.params[i].hasDefault) out += " = …";
-  }
-  out += ")";
-  if (fn.hasRet) out += " -> " + typeRefText(fn.ret);
-  return out;
-}
-
 /// 读一份包入口的公开面。`pub` 一个都没有时，按旧模块的约定**全部导出**
 /// （LANGUAGE.md §3.5「可见性按文件确定」）。
-bool hasAnyPublic(const Program &program) {
-  for (const Decl &d : program.decls) {
-    if (d.isPublic && (d.kind == Decl::Fn || d.kind == Decl::Enum || d.kind == Decl::Const)) return true;
-  }
-  return false;
-}
 
 PublicApi readPublicApi(const Program &program) {
   PublicApi api;
@@ -2200,6 +2251,133 @@ int cmdDocs(const std::vector<std::string> &argvIn, const Style &st, std::ostrea
   return 0;
 }
 
+/* ---------- 供应链（5.5） ---------- */
+
+/// 一个能力集合的 JSON 数组：`[{"name":"Fs","required_by":[{…}]}]`。
+/// 顺序走 `capabilityNames`（固定能力顺序），证据按源码出现顺序。
+std::string capabilitySetJson(const CapabilitySet &caps) {
+  std::string out = "[";
+  bool firstCap = true;
+  for (const std::string &name : capabilityNames(caps)) {
+    if (!firstCap) out += ",";
+    firstCap = false;
+    out += "{\"name\":" + jsonQuote(name) + ",\"required_by\":[";
+    bool firstUse = true;
+    for (const CapabilityUse &use : caps.uses) {
+      if (use.capability != name) continue;
+      if (!firstUse) out += ",";
+      firstUse = false;
+      out += "{\"symbol\":" + jsonQuote(use.symbol) + ",\"signature\":" + jsonQuote(use.signature) + "}";
+    }
+    out += "]}";
+  }
+  out += "]";
+  return out;
+}
+
+/// 人读的能力块：每个能力一行，同一能力的后续证据对齐在下面。
+void printCapabilityBlock(const CapabilitySet &caps, const Style &st, std::ostream &out) {
+  if (caps.empty()) {
+    out << "  " << st.dim("（没有公开能力）") << "\n";
+    return;
+  }
+  for (const std::string &name : capabilityNames(caps)) {
+    bool first = true;
+    for (const CapabilityUse &use : caps.uses) {
+      if (use.capability != name) continue;
+      out << "  " << (first ? st.bold(name) : std::string(name.size(), ' ')) << "  ← " << use.signature
+          << "\n";
+      first = false;
+    }
+  }
+}
+
+/// `thesis audit [<包路径>] [--format=json]`
+///
+/// 只回答一个问题：**这张包图里的每个包，从公开签名上能拿到哪些能力。**
+/// 能力是形参类型（specs/capability-design.md §1），所以公开签名里的能力形参
+/// 就是「这个包能从外部拿到什么」；没有能力形参的函数由编译器保证是纯的。
+int cmdAudit(const std::vector<std::string> &args, const Style &st, std::ostream &out,
+             ErrorFormat format) {
+  if (args.size() > 1)
+    throw ThesisError("用法: thesis audit [<包路径>] [--format=json]")
+        .withHint("例子：thesis audit . 或 thesis audit ../lib --format=json");
+  const bool machine = format == ErrorFormat::Json;
+  const fs::path root = projectRoot(args.empty() ? "" : args[0]);
+  const std::vector<AuditNode> nodes = resolveAuditGraph(root, root);
+  std::vector<CapabilitySet> capabilities;
+  capabilities.reserve(nodes.size());
+  for (const AuditNode &node : nodes) {
+    const std::string text = readTextFile(node.entry);
+    Compiled compiled = compileFrontend(text, node.entry.generic_string());
+    capabilities.push_back(collectCapabilities(compiled.program));
+  }
+
+  // 整张图的并集：能力名走固定顺序，去重。
+  CapabilitySet total;
+  for (const CapabilitySet &caps : capabilities) {
+    for (const CapabilityUse &use : caps.uses) {
+      const bool seen = std::any_of(total.uses.begin(), total.uses.end(), [&](const CapabilityUse &u) {
+        return u.capability == use.capability;
+      });
+      if (!seen) total.uses.push_back(use);
+    }
+  }
+  const std::vector<std::string> totalNames = capabilityNames(total);
+
+  if (machine) {
+    const AuditNode &rootNode = nodes.front();
+    out << "{\"schema_version\":1,\"root\":{\"name\":" << jsonQuote(rootNode.name)
+        << ",\"edition\":" << jsonQuote(rootNode.edition)
+        << ",\"entry\":"
+        << jsonQuote(fs::relative(rootNode.entry, rootNode.rootPath).generic_string())
+        << ",\"location\":" << jsonQuote(rootNode.location)
+        << ",\"capabilities\":" << capabilitySetJson(capabilities.front()) << "},\"dependencies\":[";
+    for (size_t i = 1; i < nodes.size(); ++i) {
+      if (i > 1) out << ",";
+      const AuditNode &node = nodes[i];
+      out << "{\"key\":" << jsonQuote(node.key) << ",\"name\":" << jsonQuote(node.name)
+          << ",\"source\":" << jsonQuote(node.source)
+          << ",\"direct\":" << (node.direct ? "true" : "false")
+          << ",\"location\":" << jsonQuote(node.location);
+      if (node.source == "git")
+        out << ",\"rev\":" << jsonQuote(node.rev) << ",\"hash\":" << jsonQuote(node.hash);
+      out << ",\"capabilities\":" << capabilitySetJson(capabilities[i]) << "}";
+    }
+    out << "],\"total_capabilities\":[";
+    for (size_t i = 0; i < totalNames.size(); ++i) {
+      if (i) out << ",";
+      out << jsonQuote(totalNames[i]);
+    }
+    out << "]}\n";
+    return 0;
+  }
+
+  const AuditNode &rootNode = nodes.front();
+  out << st.bold("root") << "  " << rootNode.name << "  " << st.dim(rootNode.location) << "\n";
+  printCapabilityBlock(capabilities.front(), st, out);
+  for (size_t i = 1; i < nodes.size(); ++i) {
+    const AuditNode &node = nodes[i];
+    std::string detail = node.name + " · " + node.source;
+    if (node.source == "git") detail += " · rev " + node.rev.substr(0, 12) + "…";
+    detail += " · " + node.location;
+    out << "\n" << (node.direct ? "直接依赖" : "传递依赖") << "  " << node.key << "  ("
+        << st.dim(detail) << ")\n";
+    printCapabilityBlock(capabilities[i], st, out);
+  }
+  out << "\n合计 " << totalNames.size() << " 项能力：";
+  if (totalNames.empty()) {
+    out << "没有\n";
+  } else {
+    for (size_t i = 0; i < totalNames.size(); ++i) {
+      if (i) out << ", ";
+      out << totalNames[i];
+    }
+    out << "\n";
+  }
+  return 0;
+}
+
 /* ---------- 诊断输出格式 ---------- */
 
 /// 从 argv 里摘掉选项，返回剩下的位置参数。
@@ -2337,6 +2515,8 @@ const char *const kUsage =
     "           thesis api-diff <旧> <新>\n"
     "  docs     由公开函数的 intent 和 example 生成包页面（不需要另写文档）\n"
     "           thesis docs [<包路径>] [--output-format=markdown|html] [--out <文件>]\n"
+    "  audit    列出每个包从公开签名里能拿到的能力（直接 + 传递依赖）\n"
+    "           thesis audit [<包路径>] [--format=json]\n"
     "\n"
     "单文件脚本（依赖写在文件头 #!dep，见 cpp/docs/scripts.md）:\n"
     "  run      文件头的 #!dep 里的依赖按内容哈希取用/命中缓存，再跑 main\n"
@@ -2363,7 +2543,8 @@ const char *const kUsage =
     "  thesis add https://github.com/kxpw/thesis-json\n"
     "  thesis fetch --offline\n"
     "  thesis api-diff ../v1 ../v2\n"
-    "  thesis docs --output-format=markdown --out API.md";
+    "  thesis docs --output-format=markdown --out API.md\n"
+    "  thesis audit --format=json";
 
 int runCli(const std::vector<std::string> &argv, std::ostream &out, ErrorFormat errorFormat,
            bool leakCheck) {
@@ -2385,7 +2566,7 @@ int runCli(const std::vector<std::string> &argv, std::ostream &out, ErrorFormat 
   std::vector<std::string> args(argv.begin() + 1, argv.end());
   // 4.2 的 `fetch` / `docs` 没有位置参数也能跑（用当前目录的 thesis.toml），
   // 所以「没有参数就打印用法」这条只管别的命令。
-  const bool acceptsNoArgs = cmd == "fetch" || cmd == "docs";
+  const bool acceptsNoArgs = cmd == "fetch" || cmd == "docs" || cmd == "audit";
   if (args.empty() && !acceptsNoArgs) {
     std::cerr << kUsage << "\n";
     return 1;
@@ -2470,6 +2651,7 @@ int runCli(const std::vector<std::string> &argv, std::ostream &out, ErrorFormat 
   if (cmd == "fetch") return cmdFetch(args, st, out);
   if (cmd == "api-diff") return cmdApiDiff(args, st, out, errorFormat);
   if (cmd == "docs") return cmdDocs(args, st, out);
+  if (cmd == "audit") return cmdAudit(args, st, out, errorFormat);
 
   std::cerr << "未知命令 " << cmd << "\n\n" << kUsage << "\n";
   return 1;
