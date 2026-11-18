@@ -115,10 +115,14 @@ externalClause := 'library' STRING NEWLINE | 'symbol' STRING NEWLINE
 `Toolchain::link`（`cpp/src/thesis/toolchain.cpp`）在现有的 clang 调用上追加这些参数。
 程序里所有 `extern fn` 的 `library` 子句汇总成一组 `-l` 参数，去重后追加。
 
-**找不到库时的诊断**：链接失败时 clang 会给出它自己的错误。为了给一条带码的、能照着改的诊断，
-链接前先按库名在标准搜索路径里找一遍（`THESIS_LLVM_BIN`、PATH 里的库目录、`.lib` / `.a` 后缀）；
-找不到就抛 `T0467 ForeignLibraryNotFound`，hint 里写明库名和搜索过的位置。
-（实现时若搜索路径难以穷举，退一步：链接失败时把 clang 的 stderr 原样带出，并在文档里写明。）
+**找不到库时的诊断**：链接失败时 clang 会给出它自己的错误。**落地后回填**：没有做
+「链接前按库名在标准搜索路径里找一遍」——那要穷举各平台的搜索路径，不值得。改成：
+链接失败且报错里**点名了某个 `library`** 时，报 `T0467 ForeignLibraryNotFound`、点名缺的
+是哪个库；没点名就沿用原来那条通用的「链接失败」（未定义符号之类是别的问题）。
+
+**`library` 也接受路径。** 名字里含 `/` 或 `\`，或者以 `.lib` / `.a` / `.so` / `.dylib` /
+`.obj` / `.o` 结尾时，原样交给链接器而不是走 `-l`。这是测试需要的口子：验收③的
+「故意崩」库和验收①的 zlib 兼容库都是刚编出来的，不在任何标准搜索路径里。
 
 ## 6. 已知不做
 
@@ -155,7 +159,9 @@ externalClause := 'library' STRING NEWLINE | 'symbol' STRING NEWLINE
 4. **链接**：`library` 子句汇总成 `-l` 参数。
 5. **诊断**：`T0464` / `T0465` / `T0466` / `T0467` 追加到 `codes.h` 末尾，各写 `thesis explain` 正文。
 6. **崩溃归属**（验收③）：发射器在每次外部调用前把「当前外部函数名 + 源码位置」写进运行时槽，
-   `thesis_trap` 读它。实现时若超出本包范围，写进「未完成」清单。
+   `thesis_trap` 读它。**落地后回填**：`thesis_trap` 只接 thesis 自己的陷阱，接不住 C 侧的
+   访问违例；改成 `runtime/trap.cpp` 的线程局部槽 + Windows `AddVectoredExceptionHandler`
+   捕获访问违例并读槽。没有 `extern fn` 的程序不安装处理器。
 
 ## 9. 验收对照（ROADMAP-DETAIL §4.1）
 
