@@ -284,6 +284,91 @@ void zlib_vectors_via_ffi() {
   fs::remove_all("ffi-test-", ignore);
 }
 
+/// 验收②：在 ASan 下跑外部调用的测试。
+///
+/// 可行路径（本机是 MSVC，没有 gcc ASan）：用 `.llvm` 里的 `clang.exe
+/// -fsanitize=address` 编 **C 侧**（zlib_compat）和一个行使同一 ABI 的驱动程序，
+/// 跑一遍标准向量，再用一个越界的 canary 证明 ASan 确实在工作。
+///
+/// **仪器化的范围要写清楚**：LLVM 发射出来的 thesis 目标码本身没有 ASan 插桩
+/// （那需要在 LLVM 里跑一个 ASan pass，不在 4.1 范围内）。ASan 在 FFI 边界上
+/// 真正能抓的是 **C 侧的内存错误**——缓冲区越界、释放后使用——所以这一条测的是
+/// C 库 + 同一个 ABI 的调用方都受检查。这只覆盖了验收②能覆盖的那一半，
+/// 验收记录里如实记下。
+void asan_checks_c_side() {
+  const char *bin = std::getenv("THESIS_LLVM_BIN");
+  if (bin == nullptr || !haveClang()) {
+    std::printf("  跳过 asan_checks_c_side：没找到 clang（设 THESIS_LLVM_BIN）\n");
+    return;
+  }
+  const fs::path clangBin = fs::path(bin) / "clang.exe";
+  // ASan 运行时 DLL 在 <LLVM_ROOT>/lib/clang/<ver>/lib/windows/。
+  std::error_code ec;
+  fs::path asanDir;
+  for (const auto &entry : fs::recursive_directory_iterator(fs::path(bin).parent_path(), ec)) {
+    if (ec) break;
+    if (entry.path().filename() == "clang_rt.asan_dynamic-x86_64.dll") {
+      asanDir = entry.path().parent_path();
+      break;
+    }
+  }
+  if (asanDir.empty()) {
+    std::printf("  跳过 asan_checks_c_side：没找到 ASan 运行时 DLL\n");
+    return;
+  }
+
+  // 驱动程序：先验标准向量，再做一次越界读当 canary。
+  const std::string driver =
+      "#include <cstdio>\n"
+      "#include <cstdlib>\n"
+      "extern \"C\" unsigned long long thesis_zlib_crc32(unsigned long long, const unsigned char*, unsigned long long);\n"
+      "extern \"C\" unsigned long long thesis_zlib_adler32(unsigned long long, const unsigned char*, unsigned long long);\n"
+      "int main() {\n"
+      "  const char* p = \"123456789\";\n"
+      "  if (thesis_zlib_crc32(0, (const unsigned char*)p, 9) != 0xCBF43926ull) return 1;\n"
+      "  if (thesis_zlib_adler32(1, (const unsigned char*)p, 9) != 0x091E01DEull) return 1;\n"
+      "  std::printf(\"vectors ok\\n\");\n"
+      "  std::fflush(stdout);\n"
+      "  unsigned char* buf = (unsigned char*)std::malloc(8);\n"
+      "  volatile unsigned long long sink = 0;\n"
+      "  for (int i = 0; i < 16; ++i) sink += buf[i];\n"
+      "  std::printf(\"canary not caught: %llu\\n\", (unsigned long long)sink);\n"
+      "  return 0;\n"
+      "}\n";
+  const std::string driverPath = tempSource("asan_driver.cpp", driver);
+  const fs::path outDir = fs::path("ffi-test-") / "asan";
+  fs::create_directories(outDir, ec);
+  const fs::path exePath = outDir / "asan_driver.exe";
+  const fs::path libSource = fs::path("tests/support/zlib_compat.cpp");
+  if (!fs::exists(libSource, ec)) {
+    std::printf("  跳过 asan_checks_c_side：找不到 %s\n", libSource.generic_string().c_str());
+    return;
+  }
+  ProcResult build = captureProcess(clangBin.generic_string(),
+      {"-fsanitize=address", "-g", "-O0", driverPath, libSource.generic_string(), "-o",
+       exePath.generic_string()});
+  if (build.code != 0 || !fs::exists(exePath, ec)) {
+    report("ASan 驱动编译失败:\n" + build.stderrText);
+    fs::remove_all("ffi-test-", ec);
+    return;
+  }
+  // 运行：PATH 里要有 ASan 运行时 DLL。
+  const char *oldPath = std::getenv("PATH");
+  const std::string newPath = asanDir.generic_string() + ";" + (oldPath ? oldPath : "");
+#ifdef _WIN32
+  _putenv_s("PATH", newPath.c_str());
+#else
+  setenv("PATH", newPath.c_str(), 1);
+#endif
+  ProcResult ran = captureProcess(exePath.generic_string(), {});
+  if (!contains(ran.stdoutText, "vectors ok"))
+    report("ASan 下标准向量不对，stdout:\n" + ran.stdoutText + "\nstderr:\n" + ran.stderrText);
+  if (!contains(ran.stderrText, "AddressSanitizer"))
+    report("ASan 没有抓到越界 canary（ASan 可能没生效），stderr:\n" + ran.stderrText);
+  if (ran.code == 0) report("ASan 抓到越界后应当非 0 退出，实际 0");
+  fs::remove_all("ffi-test-", ec);
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -299,6 +384,7 @@ int main(int argc, char **argv) {
   missing_library_is_reported();
   crash_reports_external_function();
   zlib_vectors_via_ffi();
+  asan_checks_c_side();
 
   if (g_failures) {
     std::printf("%d 个失败\n", g_failures);
