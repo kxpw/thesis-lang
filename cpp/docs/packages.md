@@ -1,4 +1,4 @@
-# 包：`thesis.toml`、`thesis.lock`、四条命令
+# 包：`thesis.toml`、`thesis.lock`、五条命令
 
 > 设计决定与理由在 [specs/package-manager-design.md](../specs/package-manager-design.md)；
 > 验收记录在 [specs/verifications/PHASE-4.2.md](../specs/verifications/PHASE-4.2.md)。
@@ -59,7 +59,7 @@ json   = { git = "…", rev = "…", hash = "sha256:…" }  # ③ git + 钉死�
 依赖钉在提交上，没有 `^1.2` 这种写法，也没有版本求解。一个包在两个地方被要求
 两个版本时，现在没有自动裁决 —— 那是下一包的事（设计稿 §8）。
 
-## 3. 四条命令
+## 3. 四条取件与查询命令
 
 ### `thesis add <git 地址> [--rev=<提交>]`
 
@@ -271,7 +271,66 @@ cd ../app
 thesis api-diff <旧提交> <新提交>   # 退出码 1 = 有破坏性变更
 ```
 
-## 8. 已知不做
+## 8. 供应链审计：`thesis audit`
+
+```text
+$ thesis audit
+root  github.com/you/app  .
+  Console  ← fn main(out: Console) -> Unit
+
+直接依赖  jsonkit  (github.com/you/jsonkit · git · .thesis/packages/9c1e…)
+  Fs  ← pub fn read_all(fs: Fs) -> Option<Text>
+
+传递依赖  shared  (github.com/you/shared · path · ../shared)
+  （没有公开能力）
+
+合计 2 项能力：Console, Fs
+```
+
+能力是**形参类型**（[capability-design.md](../specs/capability-design.md) §1），所以一个包的
+公开签名里出现了哪些能力形参，就是它**能从外部拿到**的授权。`audit` 从根包出发，把
+直接与传递依赖（path 与缓存里的 git 依赖）都列出来；没有能力形参的函数由编译器保证是
+纯的，不需要读函数体。
+
+- `<包路径>` 省略时是当前目录；给目录、`thesis.toml` 或 `.ths` 文件都行。
+- git 依赖必须已经在 `.thesis/packages/<hash>/` 里（先 `thesis fetch`）；不在缓存里
+  就报错，**不会**静默写成「没有能力」。
+- 能力顺序固定：`Console`、`Fs`、`Env`、`Clock`、`Net`、`Process`、`Foreign`。
+- 退出码：`0` = 审计完成；`1` = 有包读不到 / 编译不过 / 依赖循环。**不因为「有危险
+  能力」返回 1** —— 它是一张表，不是门禁。
+
+机器读用 `--format=json`（和 `api-diff` 同一个全局开关）：
+
+```json
+{"schema_version":1,"root":{"name":"…","edition":"2027","entry":"src/main.ths","location":".","capabilities":[{"name":"Console","required_by":[{"symbol":"main","signature":"fn main(out: Console) -> Unit"}]}]},"dependencies":[{"key":"jsonkit","name":"…","source":"git","direct":true,"location":".thesis/packages/9c1e…","rev":"3f2a…","hash":"sha256:9c1e…","capabilities":[{"name":"Fs","required_by":[{"symbol":"read_all","signature":"pub fn read_all(fs: Fs) -> Option<Text>"}]}]}],"total_capabilities":["Console","Fs"]}
+```
+
+### 升级时的新增能力提示
+
+`thesis add` 更新**同一个依赖**（同一个键、同一个 git 地址）时，会在覆盖缓存之前从
+旧 hash 的缓存目录重算旧版本能力，再把新版本和它比一下：
+
+```text
+添加  dep
+  git  …
+  rev  …
+  hash …
+  写进 thesis.toml 和 thesis.lock；源码在 .thesis/packages/…
+
+能力变化  dep：新增能力（提示，不阻断）
+  Net  ← pub fn fetch(net: Net) -> Result<Text, Text>
+```
+
+- **不阻断**：`add` 仍然成功，退出码 `0`。看不看新增的授权是人的决定。
+- 没有新增时写「能力集合：没有新增（旧：…；新：…）」，不出现「新增能力」。
+- 旧版本不在缓存里（或缓存被改过、旧版本编译不过）时写
+  「无法比较旧版本能力：…（不阻断）」——**明确说无法比较**，不静默当成没有变化。
+- 只比较被更新的那个依赖**自己的**公开面；整张图用 `thesis audit` 看。
+- 本地 path 依赖不经 `add`，没有这个提示。
+
+设计决定与理由在 [specs/supply-chain-design.md](../specs/supply-chain-design.md)。
+
+## 9. 已知不做
 
 版本求解、注册表索引、私有认证、镜像/代理、`edition` 的多取值迁移、
 用户级全局缓存。每一条的理由在
