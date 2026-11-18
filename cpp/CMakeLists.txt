@@ -462,3 +462,34 @@ add_test(NAME corpus COMMAND corpus_tests $<TARGET_FILE:thesis> WORKING_DIRECTOR
 set_tests_properties(corpus PROPERTIES TIMEOUT 600)
 
 add_test(NAME ir_scalar COMMAND ir_scalar_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
+# ---- 工作包 6.3：B 期里不依赖 6.1 内部结构的内存切片 ----
+#
+# 两个门，共用一个可执行文件（第二个参数选模式）：
+#   * live_baseline —— 代表性 examples 的逐例活对象基线。全量 1025 例留给
+#     `memory` 目标（约 24 秒）；这里按闭包/递归/集合/列表/文本/所有权/
+#     十万节点链分组采样约一百多例，几秒内跑完，适合每次提交。
+#   * release_scale —— 十万节点链、十万元素大列表、十万层闭包链的释放：
+#     逐例 leak-check + THESIS_MEMORY_PROFILE 的 RSS 走平（预热后 ±10%）。
+#     标签 `memory` / `release` 让 `ctest -L release` 单独跑这条。
+add_executable(live_baseline_tests tests/live_baseline.cpp)
+target_link_libraries(live_baseline_tests PRIVATE thesis_lib)
+add_dependencies(live_baseline_tests thesis)
+add_test(NAME live_baseline COMMAND live_baseline_tests $<TARGET_FILE:thesis> baseline
+         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(live_baseline PROPERTIES TIMEOUT 300 LABELS "memory;leak")
+add_test(NAME release_scale COMMAND live_baseline_tests $<TARGET_FILE:thesis> release
+         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(release_scale PROPERTIES TIMEOUT 300 LABELS "memory;release")
+# 原生运行时目标里也有十万级释放与 RSS 复查（`collections_runtime_tests`），
+# 它不需要起编译器子进程；两个标签让内存类目标能按名字筛出来。
+set_tests_properties(collections_runtime memory PROPERTIES LABELS "memory")
+
+# ---- 6.3 设计证据：固定工作线程池（不改语言语法） ----
+#
+# 只验证 B 期调度器的队列形状（本地双端队列 + 批量窃取 + 全局队列）与
+# 1/2/4/8/16 个 worker 的吞吐趋势；不链接编译器、不碰运行时。
+# 吞吐只打印、不设门槛：CI 机器的核数和负载不可控，硬门槛会变成无关失败。
+add_executable(scheduler_proto_tests tests/scheduler_proto.cpp)
+add_test(NAME scheduler_proto COMMAND scheduler_proto_tests)
+set_tests_properties(scheduler_proto PROPERTIES TIMEOUT 120 LABELS "design")

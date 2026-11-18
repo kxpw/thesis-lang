@@ -8,6 +8,8 @@
 namespace runtime_test {
 namespace {
 thread_local uint64_t visits = 0, depth = 0, maxDepth = 0;
+thread_local uint64_t envVisitCount = 0, envVisitDepth = 0, envVisitMax = 0;
+thread_local uint64_t listVisitCount = 0, listVisitDepth = 0, listVisitMax = 0;
 
 uint64_t listSize(const void *payload, uint64_t stride) {
   const auto &list = *static_cast<const ThesisListPayload *>(payload);
@@ -21,7 +23,10 @@ uint64_t pointerListSize(const void *p) { return listSize(p, sizeof(void *)); }
 uint64_t optionListSize(const void *p) { return listSize(p, sizeof(OptionText)); }
 void pointerListVisit(const void *payload, ThesisVisitFn visitor, void *context) {
   const auto &list = *static_cast<const ThesisListPayload *>(payload);
+  ++listVisitCount;
+  listVisitMax = std::max(listVisitMax, ++listVisitDepth);
   for (int64_t i = 0; i < list.count; ++i) visitor(data<void *>(payload)[i], context);
+  --listVisitDepth;
 }
 void optionListVisit(const void *payload, ThesisVisitFn visitor, void *context) {
   const auto &list = *static_cast<const ThesisListPayload *>(payload);
@@ -41,8 +46,12 @@ void pairVisit(const void *payload, ThesisVisitFn visitor, void *context) {
 }
 void envVisit(const void *payload, ThesisVisitFn visitor, void *context) {
   const auto &env = *static_cast<const Env *>(payload);
+  ++envVisitCount;
+  envVisitMax = std::max(envVisitMax, ++envVisitDepth);
   visitor(env.text, context);
   visitor(env.list, context);
+  thesis_drain();  // reentrant drain stays a no-op while the core visits
+  --envVisitDepth;
 }
 uint64_t variableSize(const void *payload) { return static_cast<const Variable *>(payload)->bytes; }
 void variableDrop(void *payload) { static_cast<Variable *>(payload)->bytes = 1; }
@@ -59,6 +68,14 @@ const ThesisHeapTypeInfo *const table[]{&listInt, &listPointer, &listOption, &no
 void resetNodeVisits() { visits = depth = maxDepth = 0; }
 uint64_t nodeVisits() { return visits; }
 uint64_t nodeMaxDepth() { return maxDepth; }
+void resetReleaseVisits() {
+  envVisitCount = envVisitDepth = envVisitMax = 0;
+  listVisitCount = listVisitDepth = listVisitMax = 0;
+}
+uint64_t envVisits() { return envVisitCount; }
+uint64_t envMaxDepth() { return envVisitMax; }
+uint64_t listVisits() { return listVisitCount; }
+uint64_t listMaxDepth() { return listVisitMax; }
 }  // namespace runtime_test
 
 // This provider is linked only into native runtime tests, never the AOT archive

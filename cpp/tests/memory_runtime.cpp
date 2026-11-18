@@ -3,13 +3,47 @@
 #endif
 #include "runtime_test_types.h"
 
+#include <algorithm>
 #include <cassert>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <string>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <psapi.h>
+#elif defined(__linux__)
+#include <unistd.h>
+#endif
+
 namespace runtime_test {
+namespace {
+// 进程当前常驻内存。负数表示这个平台没有采样器（与 THESIS_MEMORY_PROFILE 的
+// rss_bytes 同一个约定），调用方据此跳过 RSS 断言而不是伪造 0。
+int64_t currentRss() {
+#ifdef _WIN32
+  PROCESS_MEMORY_COUNTERS counters{};
+  if (!K32GetProcessMemoryInfo(GetCurrentProcess(), &counters, sizeof(counters))) return -1;
+  return static_cast<int64_t>(counters.WorkingSetSize);
+#elif defined(__linux__)
+  std::FILE *file = std::fopen("/proc/self/statm", "rb");
+  if (!file) return -1;
+  unsigned long long virtualPages = 0, residentPages = 0;
+  const int read = std::fscanf(file, "%llu %llu", &virtualPages, &residentPages);
+  std::fclose(file);
+  const long page = sysconf(_SC_PAGESIZE);
+  if (read != 2 || page <= 0) return -1;
+  return static_cast<int64_t>(residentPages * static_cast<unsigned long long>(page));
+#else
+  return -1;
+#endif
+}
+}
 
 bool memoryDeathMode(const char *mode) {
   if (std::strcmp(mode, "profile-only") == 0) {
@@ -62,6 +96,8 @@ void testMemoryRuntime(const char *executable) {
     assert(header(empty).refs == 0 && header(empty).type_index == THESIS_HEAP_EMPTY_LIST);
     assert(static_cast<ThesisListPayload *>(empty)->count == 0);
     thesis_retain(empty); thesis_release(empty);
+    // 永久对象：加减都是 no-op，计数仍是 0，活对象统计不变。
+    assert(header(empty).refs == 0);
     assert(thesis_live_objects() == baseline && thesis_live_bytes() == bytes);
   }
   {
@@ -112,6 +148,77 @@ void testMemoryRuntime(const char *executable) {
   thesis_drain();
   assert(nodeVisits() == 100000 && nodeMaxDepth() == 1);
   assert(thesis_live_objects() == baseline && thesis_live_bytes() == bytes);
+  // 大集合：十万个独立拥有的 Text 元素。列表的 visit 只跑一次，元素全部入队，
+  // 所以访问深度恒为 1 —— 这是「释放队列是迭代的」在宽对象上的证据。
+  resetReleaseVisits();
+  {
+    Owner list(thesis_list_alloc(LIST_POINTER, 100000, sizeof(void *)));
+    auto *items = static_cast<ThesisListPayload *>(list.get());
+    for (int i = 0; i < 100000; ++i) {
+      data<void *>(list)[i] = thesis_text_from_utf8("item", 4);
+      items->count = i + 1;
+    }
+    assert(thesis_live_objects() == baseline + 100001);
+    thesis_release(list.take());
+    thesis_drain();
+    assert(listVisits() == 1 && listMaxDepth() == 1);
+    assert(thesis_live_objects() == baseline && thesis_live_bytes() == bytes);
+  }
+  // 闭包链：每层环境捕获上一层的闭包环境。环境访问深度恒为 1 表示释放没有递归。
+  resetReleaseVisits();
+  {
+    void *environment = nullptr;
+    for (int i = 0; i < 100000; ++i) {
+      auto *next = static_cast<Env *>(thesis_alloc(ENV, sizeof(Env)));
+      next->text = environment;  // the previous closure environment is an owned edge
+      next->list = nullptr;
+      environment = next;
+    }
+    assert(thesis_live_objects() == baseline + 100000);
+    thesis_release(environment);
+    thesis_drain();
+    assert(envVisits() == 100000 && envMaxDepth() == 1);
+    assert(thesis_live_objects() == baseline && thesis_live_bytes() == bytes);
+  }
+  // 反复构造并丢弃十万节点链：第一次循环之后 RSS 不再随轮次增长。
+  // 分配器保留空闲页是允许的（释放时机不可观察），所以门限是「不再增长」
+  // 而不是「回到分配前的值」。
+  const int64_t rssWarm = [&] {
+    void *head = nullptr;
+    for (int i = 0; i < 100000; ++i) {
+      auto *node = static_cast<Node *>(thesis_alloc(NODE, sizeof(Node)));
+      node->next = head;
+      head = node;
+    }
+    thesis_release(head);
+    thesis_drain();
+    assert(thesis_live_objects() == baseline);
+    return currentRss();
+  }();
+  int64_t rssMax = rssWarm;
+  for (int round = 0; round < 16; ++round) {
+    void *head = nullptr;
+    for (int i = 0; i < 100000; ++i) {
+      auto *node = static_cast<Node *>(thesis_alloc(NODE, sizeof(Node)));
+      node->next = head;
+      head = node;
+    }
+    thesis_release(head);
+    thesis_drain();
+    assert(thesis_live_objects() == baseline && thesis_live_bytes() == bytes);
+    rssMax = std::max(rssMax, currentRss());
+  }
+  if (rssWarm > 0) {
+    // 16 MiB 或 10%（取大者）：覆盖 Windows 工作集在采样间隙里的抖动，
+    // 同时仍能抓住「每轮泄漏一个 100000 节点链」这种量级的增长。
+    const int64_t allowance = std::max<int64_t>(16 * 1024 * 1024, rssWarm / 10);
+    std::printf("release-scale: 17 x 100000 nodes, RSS warm=%lld max=%lld allowance=%lld\n",
+                static_cast<long long>(rssWarm), static_cast<long long>(rssMax),
+                static_cast<long long>(allowance));
+    assert(rssMax <= rssWarm + allowance);
+  } else {
+    std::printf("release-scale: no RSS sampler on this platform; live-object baseline still checked\n");
+  }
   for (const char *mode : {"negative-retain", "negative-release", "negative-unique", "invalid-heap", "invalid-size"}) {
     std::string command = std::string("\"") + executable + "\" " + mode;
 #ifdef _WIN32

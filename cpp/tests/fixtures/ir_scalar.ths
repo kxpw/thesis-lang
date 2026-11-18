@@ -35,6 +35,17 @@ fn classify(n: Int) -> Int
   when n == 0 → 0
   otherwise → 1
 
+# 6.3：只读借用形参。签名里带 Text / List，但函数体只读、不保存、不返回，
+# 所以计数调用必须为 0 —— 这是「把共享配置一路传下去读不产生缓存行争用」的
+# 编译期证据（concurrency-memory-design.md §5.3）。
+fn borrow_text_len(word: Text) -> Int
+  intent "只借用 Text 读长度，不保存也不返回它。"
+  otherwise → text_len(word)
+
+fn borrow_list_len(items: List<Text>) -> Int
+  intent "只借用 List 读长度，不保存也不返回它。"
+  otherwise → len(items)
+
 fn keep(s: Text) -> Text
   intent "原样返回形参：当前实现会经包装 retain 一次。"
   otherwise → s
