@@ -214,4 +214,57 @@ llvm::Value *Emitter::textData(llvm::Value *text) {
   return builder_.CreateCall(mod_.getFunction("thesis_text_data"), {text}, "text.bytes");
 }
 
+/* ==================================================================== */
+/* 最后使用转移                                                         */
+/* ==================================================================== */
+
+TempId Emitter::donorRoot(const std::string &name) const {
+  // 可写绑定：槽的 root 就是它那一份引用。形参没有槽，只有收养时登记的 root。
+  // 闭包捕获两者都没有 —— 环境里那一份归闭包所有，本帧不能替它交出去。
+  auto slot = slots_.find(name);
+  if (slot != slots_.end()) {
+    auto *storage = llvm::dyn_cast<llvm::AllocaInst>(slot->second);
+    if (!storage) return 0;
+    auto owner = ownedSlots_.find(storage);
+    return owner == ownedSlots_.end() ? 0 : owner->second;
+  }
+  auto param = paramRoots_.find(name);
+  return param == paramRoots_.end() ? 0 : param->second;
+}
+
+TempId Emitter::movableDonor(const Expr &e) const {
+  if (e.kind != ExprKind::Ident) return 0;
+  if (movableReads_.find(&e) == movableReads_.end()) return 0;
+  return donorRoot(e.text);
+}
+
+void Emitter::takeDonor(TempId root) {
+  const auto &donor = roots_.at(root);
+  // 三元组的第三项，两处一起做：
+  //   - `cleanupRoots` 靠 `active` 决定要不要释放 —— 清零即跳过；
+  //   - `emitAssign` 的 `dropValue(old)` 在右值求值之后重新 load 槽 —— 槽清空
+  //     之后它读到 null，释放 null 是无操作（`assignmentTransfer_` 早就这么做）。
+  // 只做前一项而槽里留着旧指针，下一次赋值的释放就是双重释放；只做后一项而
+  // `active` 仍为真，帧退出时照样释放已经交出去的那一份。
+  builder_.CreateStore(llvm::Constant::getNullValue(llvmType(donor.type)), donor.slot);
+  builder_.CreateStore(llvm::ConstantInt::getFalse(ctx_), donor.active);
+}
+
+llvm::Value *Emitter::handOverArgument(const Expr &e) {
+  EmitValue value = emitValue(e);
+  if (!needsRc(value.type)) return value.ir;
+  if (const TempId donor = movableDonor(e)) {
+    // 这次读就是捐赠者的最后一次使用：把捐赠者手里的那一份原样交给被调方，
+    // 不 retain。被调方的形参 root 会接住它（帧退出释放，除非再被转出去），
+    // 所以调用方与本帧都不再拥有任何一份。
+    takeDonor(donor);
+    return value.ir;
+  }
+  if (value.ownership == Ownership::OwnedTemp) return take(value);
+  // 其余（借来的形参/捕获、全局常量、临时值之外的读）：被调方会把形参当作
+  // 自己的一份在帧退出时释放，所以这里必须真的 retain 一份。全局常量的
+  // refs 可能是 0（永久），retain 对它是无操作，正好。
+  return copyValue(value.ir, value.type);
+}
+
 }  // namespace thesis::emit_detail

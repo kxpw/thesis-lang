@@ -60,6 +60,7 @@ set(THESIS_FRONTEND_SOURCES
   src/thesis/jit.cpp
   src/thesis/runtime_types_host.cpp
   src/thesis/imports.cpp
+  src/thesis/last_use.cpp
   src/thesis/lexer.cpp
   src/thesis/out.cpp
   src/thesis/parser.cpp
@@ -208,6 +209,13 @@ target_link_libraries(memory_tests PRIVATE thesis_lib)
 add_executable(memory_jit_tests tests/memory_jit.cpp)
 target_link_libraries(memory_jit_tests PRIVATE thesis_lib)
 
+# 2.10：最后使用转移的判据（单测）与端到端拷贝计数（JIT）。
+add_executable(last_use_tests tests/last_use.cpp)
+target_link_libraries(last_use_tests PRIVATE thesis_lib)
+
+add_executable(last_use_transfer_tests tests/last_use_transfer.cpp)
+target_link_libraries(last_use_transfer_tests PRIVATE thesis_lib)
+
 # 模糊测试：随机字节/改写现有 .ths，进程内跑 check 与 format（1.11 标准⑥）。
 # 默认迭代数很小，100 万次由 `--iters` 手动指定。
 add_executable(fuzz_tests tests/fuzz.cpp)
@@ -259,6 +267,10 @@ add_test(NAME memory COMMAND memory_tests $<TARGET_FILE:thesis> WORKING_DIRECTOR
 set_tests_properties(memory PROPERTIES TIMEOUT 600)
 add_test(NAME memory_jit COMMAND memory_jit_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 set_tests_properties(memory_jit PROPERTIES TIMEOUT 120)
+add_test(NAME last_use COMMAND last_use_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(last_use PROPERTIES TIMEOUT 120)
+add_test(NAME last_use_transfer COMMAND last_use_transfer_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(last_use_transfer PROPERTIES TIMEOUT 300)
 add_test(NAME fuzz COMMAND fuzz_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 set_tests_properties(fuzz PROPERTIES TIMEOUT 300)
 add_test(NAME explain COMMAND explain_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})

@@ -47,6 +47,7 @@
 
 #include "thesis/collections.h"
 #include "thesis/error.h"
+#include "thesis/last_use.h"
 
 namespace thesis {
 
@@ -464,6 +465,9 @@ void Emitter::run(const std::vector<ExampleSpec> &examples, const std::string &t
   emitRuntime();
   collectEnums();
   collectFunctions();
+  // 最后使用转移的形参收养是**全程序**性质（调用点决定被调方形参要不要接过
+  // 一份所有权），必须在发函数体之前一次算好。发射期只查集合。
+  adoptedParams_ = ownedParams(program_);
   // 顶层 const 要在函数体之前发:引用它们的地方可能在任何函数里。
   emitGlobalConsts();
   for (const Decl &d : program_.decls) {
