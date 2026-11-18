@@ -1,0 +1,8 @@
+THESIS-EXAMPLES 1 3
+R 0 1 10 10
+"negative""negative"
+R 1 1 6 6
+"zero""zero"
+R 2 1 10 10
+"positive""positive"
+END 3

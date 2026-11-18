@@ -1,0 +1,8 @@
+THESIS-EXAMPLES 1 3
+R 0 1 5 5
+Ok(2)Ok(2)
+R 1 1 20 20
+Err(DivideError.Odd)Err(DivideError.Odd)
+R 2 1 5 5
+Ok(5)Ok(5)
+END 3

@@ -1,0 +1,48 @@
+THESIS-EXAMPLES 1 23
+R 0 1 11 11
+"bad limit""bad limit"
+R 1 1 16 16
+"suspended: bob""suspended: bob"
+R 2 1 7 7
+"empty""empty"
+R 3 1 18 18
+Ok("hello, world")Ok("hello, world")
+R 4 1 26 26
+Ok(["alice-1", "alice-2"])Ok(["alice-1", "alice-2"])
+R 5 1 15 15
+Ok(["alice-1"])Ok(["alice-1"])
+R 6 1 12 12
+"2 sessions""2 sessions"
+R 7 1 11 11
+"bad limit""bad limit"
+R 8 1 16 16
+"suspended: bob""suspended: bob"
+R 9 1 13 13
+Ok("alice-1")Ok("alice-1")
+R 10 1 7 7
+Ok("a")Ok("a")
+R 11 1 21 21
+Err(QueryError.Empty)Err(QueryError.Empty)
+R 12 1 9 9
+"alice-1""alice-1"
+R 13 1 6 6
+"none""none"
+R 14 1 11 11
+Ok(Some(5))Ok(Some(5))
+R 15 1 8 8
+Ok(None)Ok(None)
+R 16 1 1 1
+55
+R 17 1 1 1
+00
+R 18 1 2 2
+-3-3
+R 19 1 4 4
+truetrue
+R 20 1 5 5
+falsefalse
+R 21 1 1 1
+44
+R 22 1 9 9
+Ok("one")Ok("one")
+END 23

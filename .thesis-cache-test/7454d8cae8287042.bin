@@ -1,0 +1,20 @@
+THESIS-EXAMPLES 1 9
+R 0 1 18 18
+ExampleShape.EmptyExampleShape.Empty
+R 1 1 22 22
+ExampleShape.Circle(2)ExampleShape.Circle(2)
+R 2 1 8 8
+Ok(None)Ok(None)
+R 3 1 51 51
+Ok(Some(["你好", "line\nnext\t\"quoted\"\\end"]))Ok(Some(["你好", "line\nnext\t\"quoted\"\\end"]))
+R 4 1 29 29
+Err(ExampleError.Invalid(-1))Err(ExampleError.Invalid(-1))
+R 5 1 29 29
+Map{"items": [None, Some(3)]}Map{"items": [None, Some(3)]}
+R 6 1 11 11
+Set{[1, 2]}Set{[1, 2]}
+R 7 1 1 1
+77
+R 8 1 2 2
+()()
+END 9

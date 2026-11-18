@@ -1,0 +1,148 @@
+THESIS-EXAMPLES 1 73
+R 0 1 4 4
+[""][""]
+R 1 1 5 5
+["a"]["a"]
+R 2 1 15 15
+["a", "b", "c"]["a", "b", "c"]
+R 3 1 13 13
+["", "a", ""]["", "a", ""]
+R 4 1 20 20
+["你好", "世界"]["你好", "世界"]
+R 5 1 15 15
+["a", "b", "c"]["a", "b", "c"]
+R 6 1 9 9
+["", "a"]["", "a"]
+R 7 1 9 9
+["a", ""]["a", ""]
+R 8 1 5 5
+["a"]["a"]
+R 9 1 4 4
+[""][""]
+R 10 1 7 7
+["abc"]["abc"]
+R 11 1 4 4
+[""][""]
+R 12 1 2 2
+""""
+R 13 1 3 3
+"a""a"
+R 14 1 7 7
+"a,b,c""a,b,c"
+R 15 1 3 3
+","","
+R 16 1 15 15
+"你好,世界""你好,世界"
+R 17 1 4 4
+truetrue
+R 18 1 4 4
+truetrue
+R 19 1 4 4
+truetrue
+R 20 1 4 4
+truetrue
+R 21 1 4 4
+truetrue
+R 22 1 4 4
+"hi""hi"
+R 23 1 2 2
+""""
+R 24 1 2 2
+""""
+R 25 1 4 4
+"hi""hi"
+R 26 1 10 10
+"hi there""hi there"
+R 27 1 4 4
+truetrue
+R 28 1 4 4
+truetrue
+R 29 1 5 5
+falsefalse
+R 30 1 5 5
+falsefalse
+R 31 1 4 4
+truetrue
+R 32 1 4 4
+truetrue
+R 33 1 4 4
+truetrue
+R 34 1 5 5
+falsefalse
+R 35 1 5 5
+falsefalse
+R 36 1 4 4
+truetrue
+R 37 1 1 1
+22
+R 38 1 1 1
+00
+R 39 1 1 1
+00
+R 40 1 2 2
+-1-1
+R 41 1 1 1
+22
+R 42 1 7 7
+"a.b.c""a.b.c"
+R 43 1 5 5
+"bbb""bbb"
+R 44 1 5 5
+"abc""abc"
+R 45 1 4 4
+"ac""ac"
+R 46 1 8 8
+"你！""你！"
+R 47 1 7 7
+"HELLO""HELLO"
+R 48 1 2 2
+""""
+R 49 1 8 8
+"HÉLLO""HÉLLO"
+R 50 1 8 8
+"ΑΒΓ""ΑΒΓ"
+R 51 1 14 14
+"ПРИВЕТ""ПРИВЕТ"
+R 52 1 7 7
+"hello""hello"
+R 53 1 2 2
+""""
+R 54 1 8 8
+"héllo""héllo"
+R 55 1 8 8
+"αβγ""αβγ"
+R 56 1 14 14
+"привет""привет"
+R 57 1 2 2
+[][]
+R 58 1 10 10
+["a", "b"]["a", "b"]
+R 59 1 14 14
+["你", "好"]["你", "好"]
+R 60 1 12 12
+["a", "你"]["a", "你"]
+R 61 1 26 26
+["h", "é", "l", "l", "o"]["h", "é", "l", "l", "o"]
+R 62 1 4 4
+truetrue
+R 63 1 4 4
+truetrue
+R 64 1 4 4
+truetrue
+R 65 1 4 4
+truetrue
+R 66 1 4 4
+truetrue
+R 67 1 4 4
+truetrue
+R 68 1 4 4
+truetrue
+R 69 1 4 4
+truetrue
+R 70 1 2 2
+""""
+R 71 1 3 3
+"x""x"
+R 72 1 6 6
+"xxxx""xxxx"
+END 73

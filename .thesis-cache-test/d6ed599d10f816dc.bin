@@ -1,0 +1,18 @@
+THESIS-EXAMPLES 1 8
+R 0 1 1 1
+33
+R 1 1 2 2
+4242
+R 2 1 14 14
+"hello, world""hello, world"
+R 3 1 1 1
+11
+R 4 1 1 1
+11
+R 5 1 1 1
+66
+R 6 1 1 1
+11
+R 7 1 1 1
+33
+END 8

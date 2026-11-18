@@ -1,0 +1,286 @@
+THESIS-EXAMPLES 1 142
+R 0 1 2 2
+6565
+R 1 1 2 2
+-1-1
+R 2 1 4 4
+truetrue
+R 3 1 4 4
+truetrue
+R 4 1 5 5
+falsefalse
+R 5 1 4 4
+truetrue
+R 6 1 4 4
+truetrue
+R 7 1 5 5
+falsefalse
+R 8 1 4 4
+truetrue
+R 9 1 4 4
+truetrue
+R 10 1 5 5
+falsefalse
+R 11 1 1 1
+00
+R 12 1 2 2
+1515
+R 13 1 2 2
+-1-1
+R 14 1 1 1
+22
+R 15 1 1 1
+33
+R 16 1 1 1
+00
+R 17 1 3 3
+"x""x"
+R 18 1 3 3
+"?""?"
+R 19 1 8 8
+Ok("ab")Ok("ab")
+R 20 1 8 8
+Ok("ab")Ok("ab")
+R 21 1 13 13
+Ok(Json.Null)Ok(Json.Null)
+R 22 1 22 22
+Ok(Json.Boolean(true))Ok(Json.Boolean(true))
+R 23 1 18 18
+Ok(Json.Number(1))Ok(Json.Number(1))
+R 24 1 21 21
+Ok(Json.String("hi"))Ok(Json.String("hi"))
+R 25 1 48 48
+Ok(Json.Array([Json.Number(1), Json.Number(2)]))Ok(Json.Array([Json.Number(1), Json.Number(2)]))
+R 26 1 22 22
+Ok(Json.Object(Map{}))Ok(Json.Object(Map{}))
+R 27 1 28 28
+Err(JsonError.UnexpectedEnd)Err(JsonError.UnexpectedEnd)
+R 28 1 37 37
+Err(JsonError.UnexpectedChar(2, "2"))Err(JsonError.UnexpectedChar(2, "2"))
+R 29 1 18 18
+Ok(Json.Number(1))Ok(Json.Number(1))
+R 30 1 37 37
+Err(JsonError.UnexpectedChar(2, "x"))Err(JsonError.UnexpectedChar(2, "x"))
+R 31 1 13 13
+Ok(Json.Null)Ok(Json.Null)
+R 32 1 37 37
+Err(JsonError.UnexpectedChar(0, "x"))Err(JsonError.UnexpectedChar(0, "x"))
+R 33 1 25 25
+Ok(Step.At(Json.Null, 4))Ok(Step.At(Json.Null, 4))
+R 34 1 44 44
+Ok(Step.At(Json.Array([Json.Number(1)]), 3))Ok(Step.At(Json.Array([Json.Number(1)]), 3))
+R 35 1 28 28
+Err(JsonError.TooDeep(1000))Err(JsonError.TooDeep(1000))
+R 36 1 34 34
+Ok(Step.At(Json.Boolean(true), 4))Ok(Step.At(Json.Boolean(true), 4))
+R 37 1 28 28
+Err(JsonError.UnexpectedEnd)Err(JsonError.UnexpectedEnd)
+R 38 1 1 1
+44
+R 39 1 2 2
+-1-1
+R 40 1 34 34
+Ok(Step.At(Json.Boolean(true), 4))Ok(Step.At(Json.Boolean(true), 4))
+R 41 1 37 37
+Err(JsonError.UnexpectedChar(0, "t"))Err(JsonError.UnexpectedChar(0, "t"))
+R 42 1 1 1
+22
+R 43 1 1 1
+22
+R 44 1 1 1
+11
+R 45 1 1 1
+22
+R 46 1 1 1
+00
+R 47 1 4 4
+truetrue
+R 48 1 5 5
+falsefalse
+R 49 1 5 5
+falsefalse
+R 50 1 30 30
+Ok(Step.At(Json.Number(1), 1))Ok(Step.At(Json.Number(1), 1))
+R 51 1 34 34
+Ok(Step.At(Json.Number(-2500), 6))Ok(Step.At(Json.Number(-2500), 6))
+R 52 1 27 27
+Err(JsonError.BadNumber(0))Err(JsonError.BadNumber(0))
+R 53 1 27 27
+Err(JsonError.BadNumber(0))Err(JsonError.BadNumber(0))
+R 54 1 27 27
+Err(JsonError.BadNumber(0))Err(JsonError.BadNumber(0))
+R 55 1 30 30
+Ok(Step.At(Json.Number(1), 1))Ok(Step.At(Json.Number(1), 1))
+R 56 1 27 27
+Err(JsonError.BadNumber(0))Err(JsonError.BadNumber(0))
+R 57 1 30 30
+Ok(Step.At(Json.Number(1), 1))Ok(Step.At(Json.Number(1), 1))
+R 58 1 27 27
+Err(JsonError.BadNumber(0))Err(JsonError.BadNumber(0))
+R 59 1 30 30
+Ok(Step.At(Json.Number(1), 1))Ok(Step.At(Json.Number(1), 1))
+R 60 1 27 27
+Err(JsonError.BadNumber(0))Err(JsonError.BadNumber(0))
+R 61 1 1 1
+11
+R 62 1 2 2
+-1-1
+R 63 1 1 1
+22
+R 64 1 2 2
+-1-1
+R 65 1 32 32
+Ok(Step.At(Json.String("a"), 3))Ok(Step.At(Json.String("a"), 3))
+R 66 1 28 28
+Err(JsonError.UnexpectedEnd)Err(JsonError.UnexpectedEnd)
+R 67 1 35 35
+Ok(Step.At(Json.String("a\nb"), 6))Ok(Step.At(Json.String("a\nb"), 6))
+R 68 1 33 33
+Ok(Step.At(Json.String("ab"), 4))Ok(Step.At(Json.String("ab"), 4))
+R 69 1 8 8
+Ok("ab")Ok("ab")
+R 70 1 10 10
+Ok("a\nb")Ok("a\nb")
+R 71 1 4 4
+"\n""\n"
+R 72 1 4 4
+"\t""\t"
+R 73 1 4 4
+"\"""\""
+R 74 1 2 2
+""""
+R 75 1 2 2
+1010
+R 76 1 1 1
+99
+R 77 1 2 2
+-1-1
+R 78 1 10 10
+Ok("a\nb")Ok("a\nb")
+R 79 1 27 27
+Err(JsonError.BadEscape(1))Err(JsonError.BadEscape(1))
+R 80 1 10 10
+Ok("a\nb")Ok("a\nb")
+R 81 1 2 2
+6565
+R 82 1 2 2
+-1-1
+R 83 1 2 2
+-1-1
+R 84 1 7 7
+Ok("A")Ok("A")
+R 85 1 27 27
+Err(JsonError.BadEscape(0))Err(JsonError.BadEscape(0))
+R 86 1 30 30
+Ok(Step.At(Json.Array([]), 2))Ok(Step.At(Json.Array([]), 2))
+R 87 1 60 60
+Ok(Step.At(Json.Array([Json.Number(1), Json.Number(2)]), 5))Ok(Step.At(Json.Array([Json.Number(1), Json.Number(2)]), 5))
+R 88 1 37 37
+Err(JsonError.UnexpectedChar(3, "]"))Err(JsonError.UnexpectedChar(3, "]"))
+R 89 1 28 28
+Err(JsonError.UnexpectedEnd)Err(JsonError.UnexpectedEnd)
+R 90 1 39 39
+Ok(Step.At(Json.Array([Json.Null]), 1))Ok(Step.At(Json.Array([Json.Null]), 1))
+R 91 1 55 55
+Ok(Step.At(Json.Array([Json.Null, Json.Number(1)]), 3))Ok(Step.At(Json.Array([Json.Null, Json.Number(1)]), 3))
+R 92 1 37 37
+Err(JsonError.UnexpectedChar(0, "x"))Err(JsonError.UnexpectedChar(0, "x"))
+R 93 1 4 4
+truetrue
+R 94 1 5 5
+falsefalse
+R 95 1 28 28
+Err(JsonError.UnexpectedEnd)Err(JsonError.UnexpectedEnd)
+R 96 1 28 28
+Err(JsonError.UnexpectedEnd)Err(JsonError.UnexpectedEnd)
+R 97 1 37 37
+Err(JsonError.UnexpectedChar(0, "x"))Err(JsonError.UnexpectedChar(0, "x"))
+R 98 1 28 28
+Err(JsonError.UnexpectedEnd)Err(JsonError.UnexpectedEnd)
+R 99 1 37 37
+Err(JsonError.UnexpectedChar(0, "x"))Err(JsonError.UnexpectedChar(0, "x"))
+R 100 1 6 6
+"null""null"
+R 101 1 7 7
+"false""false"
+R 102 1 5 5
+"1.5""1.5"
+R 103 1 8 8
+"\"hi\"""\"hi\""
+R 104 1 10 10
+"[null,2]""[null,2]"
+R 105 1 6 6
+"null""null"
+R 106 1 7 7
+"\"a\"""\"a\""
+R 107 1 6 6
+"\"\"""\"\""
+R 108 1 8 8
+"\"hi\"""\"hi\""
+R 109 1 12 12
+"\"a\\\"b\"""\"a\\\"b\""
+R 110 1 4 4
+"[]""[]"
+R 111 1 8 8
+"[null]""[null]"
+R 112 1 4 4
+"{}""{}"
+R 113 1 3 3
+"}""}"
+R 114 1 4 4
+truetrue
+R 115 1 4 4
+truetrue
+R 116 1 4 4
+truetrue
+R 117 1 4 4
+truetrue
+R 118 1 4 4
+truetrue
+R 119 1 4 4
+truetrue
+R 120 1 4 4
+truetrue
+R 121 1 2 2
+""""
+R 122 1 4 4
+"[[""[["
+R 123 1 4 4
+truetrue
+R 124 1 5 5
+falsefalse
+R 125 1 4 4
+truetrue
+R 126 1 4 4
+truetrue
+R 127 1 4 4
+truetrue
+R 128 1 4 4
+truetrue
+R 129 1 4 4
+truetrue
+R 130 1 4 4
+truetrue
+R 131 1 4 4
+truetrue
+R 132 1 4 4
+truetrue
+R 133 1 4 4
+truetrue
+R 134 1 4 4
+truetrue
+R 135 1 4 4
+truetrue
+R 136 1 4 4
+truetrue
+R 137 1 4 4
+truetrue
+R 138 1 4 4
+truetrue
+R 139 1 4 4
+truetrue
+R 140 1 5 5
+falsefalse
+R 141 1 4 4
+truetrue
+END 142

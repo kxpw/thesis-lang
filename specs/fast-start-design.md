@@ -147,12 +147,16 @@ if (cmd == kJitHostCommand) throw ThesisError("JIT host disabled pending IPC aut
 | 成分 | 来源 | 为什么进键 |
 |---|---|---|
 | 缓存格式版本 | 常量 `kCacheVersion` | 缓存布局变了，旧条目作废 |
-| 编译器版本 | `LLVM_VERSION_STRING` | 换 LLVM 版本，IR 可能不同 |
+| 编译器版本 | `LLVM_VERSION_STRING` + `thesis.exe` 自身的大小/mtime | 换 LLVM 或重建 thesis 本身，IR 可能不同 |
 | 目标平台 | `_WIN32` / `__APPLE__` / Linux | 平台不同，产物不同 |
-| 命令模式 | `run` / `test` / `build` | 三种命令的产物用途不同 |
+| 产物种类 | `exe`（`run`/`build` 共用）或 `test` | 测试驱动的 IR 和普通程序不同 |
 | `leakCheck` | `test --leak-check` | 改变测试驱动的 IR |
 | 链接参数 | `-Wl,/STACK:...` + 运行时库路径 | 链接参数变了，产物不同 |
+| 缓存目录（仅 `test`） | `cacheDirectory()` | `test` 的报告路径烘焙在 IR 里，目录变了必须换键 |
 | 每个输入文件 | `collectInputFiles()` 的清单 | 源文件字节（含 import）变了，产物不同 |
+
+**`run` 和 `build` 共用一个键**：两者产物是同一个 exe，没必要分开缓存。`test` 单独一个键，
+因为它的 exe 里多了测试驱动，而且把报告路径烘焙进了 IR。
 
 ### 3.2 输入文件清单
 
@@ -176,6 +180,26 @@ if (cmd == kJitHostCommand) throw ThesisError("JIT host disabled pending IPC aut
 
 缓存里存的是**链接后的 exe**（不是 IR 或 obj）。理由：`run`/`test`/`build` 最终要的都是
 可执行文件，缓存 exe 命中后可以直接起进程，省掉 IR 生成 + 对象文件生成 + 链接三步。
+
+`test` 的 exe 把报告路径当字面量烘焙进了 IR（`emit_test_driver` 的 `thesis_test_open(path, …)`），
+所以缓存模式下报告路径必须**按 key 固定**：放在 `<cacheDir>/<key>.bin`。同一个 key 的 exe
+每次写同一个位置，才能跨进程复用；代价是**同一个缓存目录里并发跑同一个文件不受支持**
+（顺序跑、以及 ctest 默认串行都正常）。这条限制写在这里，不假装支持。
+
+### 3.6 实测（本机，Release）
+
+| 场景 | 耗时 |
+|---|---|
+| `thesis run examples/greet.ths`，`THESIS_CACHE=off` | 2.13 s（首次冷盘）/ 0.57 s（热盘） |
+| 同上，缓存冷（改了一行） | 0.46 s |
+| 同上，缓存热 | **0.075 s** |
+| `thesis test examples/half.ths`，缓存冷 / 热 / 关 | 均 3 例通过；冷热输出逐字节相同 |
+| `thesis test examples/`，`THESIS_CACHE=off` | 20.8 s（585 例） |
+| 同上，缓存冷 | 18.6 s（585 例） |
+| 同上，缓存热 | **0.76 s**（585 例） |
+
+**结论**：缓存把「没改源码的重复运行」压到 0.08 秒量级，`test examples/` 从 20.8 s 降到
+0.76 s。但**改一行会换 key**，所以缓存救不了「改一行到看见结果」这条验收——那要靠进程内 JIT。
 
 ---
 
