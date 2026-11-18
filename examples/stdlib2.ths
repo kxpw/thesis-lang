@@ -79,6 +79,27 @@ fn build_two_steps(proc: Process) -> Text
   when text_len(message) > 0 → message
   otherwise                  → link_step(proc, collected_text(compile))
 
+fn now_read(clock: Clock) -> Int
+  intent "假时钟从一个固定时刻开始，读它不依赖这台机器的墙上时钟。"
+  example now_read(fake_clock(1000)) => 1000
+  example now_read(fake_clock(0)) => 0
+  otherwise → now_seconds(clock)
+
+fn now_millis_read(clock: Clock) -> Int
+  intent "毫秒是秒的一千倍。"
+  example now_millis_read(fake_clock(1000)) => 1000000
+  otherwise → now_millis(clock)
+
+fn tick(clock: Clock) -> Int
+  intent "睡一秒，返回睡醒之后的读数（不是 Unit：语言没有语句位置的 Unit 调用）。"
+  example tick(fake_clock(5)) => 6
+  otherwise → sleep_seconds(clock, 1)
+
+fn stamp(clock: Clock) -> Result<Text, TimeError>
+  intent "按格式打印一个 Unix 秒；假时钟让结果与机器时区无关。"
+  example stamp(fake_clock(0)) => Ok("1970-01-01")
+  otherwise → format_time(clock, 0, "%Y-%m-%d")
+
 fn main(out: Console) -> Unit
   intent "只打印一句话：入口刻意不带 Process，所以这个文件跑起来也起不了进程。"
   otherwise → println(out, "stdlib2: 子进程的 example 全部走假 Process")
