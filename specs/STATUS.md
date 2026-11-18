@@ -4,8 +4,8 @@
 > 汇到一处，每条都指到它的验收记录。**ROADMAP 仍是顺序与出口的权威**；这一页只回答
 > 「哪一条做完了、做到什么程度、没做完的是什么」。
 >
-> 主分支实测（2026-11-19）：`ctest` **31/31**（5.4 新增 `stdlib_docs`） · `thesis test examples` **1025 条** ·
-> `thesis run examples/main.ths` **75–88 ms**（基线 3.96 s）。
+> 主分支实测（2026-11-19，阶段 5 全部合入后）：`ctest` **37/37**（208.66 s） ·
+> `thesis test examples` **1025 条** · `thesis run examples/main.ths` **75–88 ms**（基线 3.96 s）。
 
 ## 一眼看完
 
@@ -13,7 +13,7 @@
 |---|---|---|
 | 3 验证卖点 | 5/6（3.5 设计完成、**无模型数字**） | **未过**——「公开一个数字」需要真跑模型 |
 | 4 生态 | 4/6 完成 + 1 部分（4.5） | **未过**——出口是「有外人发布了一个包」 |
-| 5 1.0 | 2/5 完成（5.4）+ 1 部分（5.1） | **未过** |
+| 5 1.0 | **5/5 完成（5.1–5.5）** | **未过**——出口要阶段 2 的三个 CLI 工具（2.7 部分 / 2.8 未开始），且条文要打 `1.0` 标签才生效 |
 | 6 网络服务 | 0/8 | **未开始** |
 | 7 脚本与数据 | **6/6** | **未过**——出口要外部人实测与采用 |
 
@@ -45,11 +45,11 @@
 
 | # | 工作包 | 状态 | 证据 / 缺口 |
 |---|---|---|---|
-| 5.1 | 规格冻结 | ⚠️ **部分** | [specs/compatibility.md](compatibility.md) 已合入（306 行 / 8 节）：语法 / 语义 / 诊断码 / 标准库各算什么是破坏，**实现细节清单**（不算破坏的边界），工具能判到什么程度，1.0 前的破坏台账。**没做**：保留字表定稿、§10 十二条各一个决定、**回归语料** |
-| 5.2 | 提案流程 | ❌ 未做 | 模板 + 走完一个真实提案 |
-| 5.3 | 性能基线 | ❌ 未做 | 与 Go / Python 并排公布 + 5% 回归规则；「唯一所有者免计」归 2.10（未做） |
-| 5.4 | 文档 | ✅ 完成 | [验收](verifications/PHASE-5.4.md)。教程 465 行 / 从 Python 352 行 / 从 Go 578 行；仓库 **92** 个 `thesis` 代码块全部过 L7（`docs_blocks`）。标准库：编译器枚举 **106** 个内建名 = **91** 条正文 + **15** 条显式排除，**106** 条 example 过 `check` 与 `test`；五个库页面由 `thesis docs` 从 `intent` + `example` 生成，`gen_stdlib_docs.py --check` 逐字节比对 6 个页面。**缺口**：官网例子搜索未做（没有站点）；按库页面只覆盖 json / tabular / matrix / traits / math；`fs_read_bytes` 的 example 因 `Result<Bytes, E>` 会让 `check` 段错误而用 `probe` 绕行（缺陷已记在验收记录 §5） |
-| 5.5 | 供应链 | ❌ 未做 | `thesis audit`（从签名列出每个依赖用到的能力）+ 升级提示 |
+| 5.1 | 规格冻结 | ✅ 完成 | [验收](verifications/PHASE-5.1.md)。[compatibility.md](compatibility.md)（306 行 / 58 条）+ [reserved-words.md](reserved-words.md)（27 + 14 + 5，与 `lexer.cpp` 双向断言）+ [freeze-decisions.md](freeze-decisions.md)（§10 十二条）+ [regression-corpus/](regression-corpus/)（**47 份**，`ctest -R corpus`）。**边界**：条文打 `1.0` 标签才生效；语料只保证还编译 |
+| 5.2 | 提案流程 | ✅ 完成 | [验收](verifications/PHASE-5.2.md)。[proposal-process.md](proposal-process.md)（触发条件指向 compatibility.md 的 I 清单）+ [TEMPLATE.md](proposals/TEMPLATE.md) + 真实提案 [0001](proposals/0001-move-keyword.md)（`move x`，**拒绝**） |
+| 5.3 | 性能基线 | ✅ 完成 | [验收](verifications/PHASE-5.3.md)。**8 组**三语言同算法基准 + 首份基线 [baseline-2026-11-19.json](perf/baseline-2026-11-19.json) + [并排表](perf/README.md)；thesis 快于 Python 7 项，`map_set` **慢 2.76×**；5% 回归门 `--compare/--threshold/--explain`；`ir_scalar` 钉住纯标量 0 计数，2.10 给出 **0.00 次/追加**。**边界**：只在本机 Windows；同提交重测 17/24 项超 5%（三语言同向漂移） |
+| 5.4 | 文档 | ✅ 完成 | [验收](verifications/PHASE-5.4.md)。教程 465 行 / 从 Python 352 行 / 从 Go 578 行；仓库 **92** 个 `thesis` 代码块全部过 L7（`docs_blocks`）。标准库：编译器枚举 **106** 个内建名 = **91** 条正文 + **15** 条显式排除，**106** 条 example 过 `check` 与 `test`；五个库页面由 `thesis docs` 从 `intent` + `example` 生成，`gen_stdlib_docs.py --check` 逐字节比对 6 个页面。**缺口**：官网例子搜索未做（没有站点）；按库页面只覆盖 json / tabular / matrix / traits / math；`fs_read_bytes` 的 example 因 `Result<Bytes, E>` 会让 `check` 段错误而用 `probe` 绕行；该缺陷已在合流时修掉（`0b08675`，emit_runtime 缺 `thesis_format_bytes` 声明 + JIT 符号 + 正夹具） |
+| 5.5 | 供应链 | ✅ 完成 | [验收](verifications/PHASE-5.5.md)。`thesis audit [<包>] [--format=json]` 按包图列出签名里的能力；`thesis add` 升级同一 git 依赖时读旧版本能力，新增能力**提示不阻断**。**边界**：签名级上界；只读包入口；path 依赖无升级提示 |
 
 ## 阶段 6：网络服务
 
@@ -94,7 +94,7 @@
 | **4.1 的 zlib 与 ASan** | 本机没有系统 zlib；MSVC 没有 gcc ASan | 换一台机器就补上 |
 | **7.6 / 4.2 的三平台** | 本机只有 Windows，也没有 CI runner | 远端 CI |
 | **3.5 / 3.6 的数字** | 没有外部模型 API key | 3.6 |
-| **2.10 last-use** | 设计稿与验收表已定，`last_use.cpp` 有半成品但**没接进发射器**（分支 `feat/2.10-last-use`） | 2.10 |
+| **5.3 的秒数噪声** | 同提交重测 17/24 项超 5%；三语言同向漂移说明是机器噪声，不是回归 | 远端 CI / 固定机器 |
 
 ## 怎么读「完成」
 

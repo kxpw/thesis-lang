@@ -205,6 +205,14 @@ fn read_missing(fs: Fs) -> Result<Bytes, IoError>
 `intent` 非空、调用真的跑过。没有在 5.4 里修的原因：改 example 的常量折叠属于
 类型检查器的语义改动，要单独的工作包和全量回归，不该混在文档提交里。
 
+**后续（阶段 5 合流时修掉）**：根因不在常量折叠，而在发射层——`emit_runtime.cpp`
+从未声明 `thesis_format_bytes`，而 `valuePrinterFor` 在发射 example 驱动时按名字
+取它，`mod_.getFunction` 返回 null、`CreateCall(nullptr)` 直接段错误（与 7.4 三个
+数值格式化文档里记的是同一类 bug）。修复提交 `0b08675`：补声明、JIT 符号表补
+`thesis_bytes_equal` / `thesis_format_bytes`，并新增 positive 夹具
+`cpp/fixtures/phase1/ok-example-bytes.ths`。上面的 `probe` 绕行暂时保留；
+下一次重生成标准库参考时可以改回直接写 expected。
+
 ## 6. 没做的
 
 - **官网与例子搜索**（ROADMAP.md 那一句）：没有站点，也没有索引。生成器只产

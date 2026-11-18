@@ -1,6 +1,7 @@
 # 最后使用转移：设计稿（ROADMAP 2.10）
 
-状态：**设计稿**。先于实现合入，照 2.1 §7.1 的先例。前置：[values 值语义](ROADMAP.md) §2、
+状态：**已实现（2026-11-19，提交 `86b5b0c`）**。设计稿先于实现合入，照 2.1 §7.1 的先例；
+验收见 [PHASE-2.10.md](verifications/PHASE-2.10.md)。前置：[values 值语义](ROADMAP.md) §2、
 [memory-design.md](memory-design.md)、[capability-design.md](capability-design.md)（形参不可写的先例）。
 
 ## 0. 要解决的问题（实测）
