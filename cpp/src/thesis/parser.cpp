@@ -217,6 +217,32 @@ Decl makeProcessErrorDecl() {
   return d;
 }
 
+/// `TimeError`：`format_time` 的失败类型（ROADMAP 4.5）。
+///
+/// 两支各自带自己的原因：时刻表示不了带**那个时刻**，格式串不合法带**那个格式串**。
+/// 和 `IoError` / `ProcessError` 同一套做法：合成声明注入（按需），用户自己写了
+/// 同名的枚举就不注入。
+Decl makeTimeErrorDecl() {
+  Decl d;
+  d.kind = Decl::Enum;
+  d.en.name = "TimeError";
+  VariantDecl instant;
+  instant.name = "InvalidInstant";
+  Param seconds;
+  seconds.name = "seconds";
+  seconds.ty.name = "Int";
+  instant.params.push_back(std::move(seconds));
+  d.en.variants.push_back(std::move(instant));
+  VariantDecl format;
+  format.name = "InvalidFormat";
+  Param pattern;
+  pattern.name = "format";
+  pattern.ty.name = "Text";
+  format.params.push_back(std::move(pattern));
+  d.en.variants.push_back(std::move(format));
+  return d;
+}
+
 }  // namespace
 
 Program Parser::parseProgram() {
@@ -373,6 +399,22 @@ Program Parser::parseProgram() {
   }
   if (needsProcess && !hasProcessOutput) program.decls.push_back(makeProcessOutputDecl());
   if (needsProcess && !hasProcessError) program.decls.push_back(makeProcessErrorDecl());
+  // ROADMAP 4.5：`format_time` 的失败类型。判据同上一组：出现 `format_time`
+  // 或 `TimeError` 才注入（调用点不一定写出类型名，所以名字表要两头都扫）。
+  bool needsTimeError = false;
+  for (const Token &t : toks_) {
+    if (t.text() == "format_time" || t.text() == "TimeError") {
+      needsTimeError = true;
+      break;
+    }
+  }
+  bool hasTimeError = false;
+  for (const Decl &d : program.decls)
+    if (d.kind == Decl::Enum && d.en.name == "TimeError") {
+      hasTimeError = true;
+      break;
+    }
+  if (needsTimeError && !hasTimeError) program.decls.push_back(makeTimeErrorDecl());
   return program;
 }
 

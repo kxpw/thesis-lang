@@ -226,6 +226,13 @@ class Emitter {
   /// `Result<ProcessOutput, ProcessError>` 组装，以及假 `Process` 的两个构造器。
   llvm::Value *emitProcessResult(const Expr &e);
   llvm::Value *emitFakeProcess(const Expr &e, const std::string &name);
+  /// ROADMAP 4.5：时钟的四个内建（`now_seconds` / `now_millis` / `sleep_seconds` /
+  /// `format_time`）与假时钟的构造器。
+  llvm::Value *emitClockBuiltin(const Expr &e, const std::string &name);
+  llvm::Value *emitClockFormat(const Expr &e);
+  /// 装一个单字段变体（`emit_stdlib2.cpp`）：`{ i64 编号, 负载槽 }`。
+  llvm::Value *variantFor(const std::string &enumName, const std::string &variant,
+                          llvm::Value *value, unsigned lane);
   /// `fprintf(stderr, fmt, 一个参数)`：给 `eprintln` 用。
   void emitFprintfStderr(const std::string &format, llvm::Value *argument);
   llvm::Value *emitCtor(const Expr &e, bool isOk);

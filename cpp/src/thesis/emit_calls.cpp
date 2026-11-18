@@ -298,6 +298,11 @@ llvm::Value *Emitter::emitCallRaw(const Expr &e) {
     if (!fns_.count(name) && name == "run_process") return emitProcessResult(e);
     if (!fns_.count(name) && (name == "fake_process" || name == "fake_process_result"))
       return emitFakeProcess(e, name);
+    if (!fns_.count(name) && name == "format_time") return emitClockFormat(e);
+    if (!fns_.count(name) &&
+        (name == "now_seconds" || name == "now_millis" || name == "sleep_seconds" ||
+         name == "fake_clock"))
+      return emitClockBuiltin(e, name);
     if (!fns_.count(name) && name == "fake_console") {
       return builder_.CreateCall(
           runtimeFn("thesis_fake_console_new", llvm::FunctionType::get(ptr_, {}, false)), {},

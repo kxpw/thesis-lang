@@ -71,7 +71,9 @@ bool builtin(const std::string &name) {
       "fake_console", "fake_console_input", "fake_fs", "fake_fs_file", "fake_env", "fake_clock",
       "fake_foreign", "fake_process", "fake_process_result",
       // ROADMAP 4.5：子进程（要 `Process` 能力，名字由 `isIoBuiltinName` 那张表管）。
-      "run_process"};
+      "run_process",
+      // ROADMAP 4.5：时钟（要 `Clock` 能力）。`fake_clock` 上面已经有了。
+      "now_seconds", "now_millis", "sleep_seconds", "format_time"};
   return names.count(name) || collectionBuiltin(name) || isNumericBuiltinName(name);
 }
 

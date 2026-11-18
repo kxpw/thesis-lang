@@ -320,3 +320,4 @@ set_tests_properties(numeric PROPERTIES TIMEOUT 600)
 # 追加一个新文件不该让那两行变长，也不该为了插一行而重排整份 CMakeLists。
 target_sources(thesis_lib PRIVATE src/thesis/emit_stdlib2.cpp)
 target_sources(thesis_collections PRIVATE runtime/process.cpp)
+target_sources(thesis_collections PRIVATE runtime/clock.cpp)

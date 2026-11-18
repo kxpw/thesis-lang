@@ -141,4 +141,123 @@ llvm::Value *Emitter::emitFakeProcess(const Expr &e, const std::string &name) {
       {proc, command, code, out, err}, "fake.process.result");
 }
 
+/// 装一个**单字段**变体：`{ i64 编号, 负载槽 }`。`format_time` 的两支失败各带一个
+/// 不同类型的字段（`Int` / `Text`），槽的构造完全一样、只有编号与车道不同，
+/// 所以归一处 —— 写两遍就是给自己两次让它们漂移的机会。
+llvm::Value *Emitter::variantFor(const std::string &enumName, const std::string &variant,
+                                 llvm::Value *value, unsigned lane) {
+  const EnumLayout &layout = layoutOf(enumName);
+  const auto tag = llvm::ConstantInt::get(i64_, layout.tags.at(variant));
+  llvm::Value *slot = llvm::Constant::getNullValue(slotType(enumName));
+  slot = builder_.CreateInsertValue(slot, tag, 0, "variant.tag");
+  slot = builder_.CreateInsertValue(slot, value, lane, "variant.field");
+  llvm::Value *out = llvm::Constant::getNullValue(layout.type);
+  out = builder_.CreateInsertValue(out, tag, 0, "variant.outer.tag");
+  return builder_.CreateInsertValue(out, slot, 1, "variant.payload");
+}
+
+/// 时钟的四个内建里除 `format_time` 之外的那三个（外加 `fake_clock`）。
+///
+/// 三个都是「一次调用、一个标量」：秒、毫秒、睡一觉。向下取整的除法
+/// （1970 年之前要把 -1 ns 算成第 -1 秒）留在运行期算，IR 里不手搓。
+llvm::Value *Emitter::emitClockBuiltin(const Expr &e, const std::string &name) {
+  if (name == "fake_clock") {
+    // `fake_clock(起始秒)`：4.5 之前它走的是「假能力 = 哨兵 1」那个通用分支，
+    // 4.5 起它要**装住起点**（虚拟时钟），所以必须真的分配一个句柄。
+    // 真假仍然只看「是不是 null」，这一点没变。
+    llvm::Value *start = emitArgument(e.argAt(0)).ir;
+    return builder_.CreateCall(
+        runtimeFn("thesis_fake_clock_new", llvm::FunctionType::get(ptr_, {i64_}, false)), {start},
+        "fake.clock");
+  }
+  if (name == "sleep_seconds") {
+    // 返回**睡醒之后的读数**（不是 Unit）：见 runtime/clock.h 的那段理由——
+    // 这门语言没有「语句位置上的 Unit 调用」，返回 Unit 会把它变成只能收尾。
+    llvm::Value *clock = emitArgument(e.argAt(0)).ir;
+    llvm::Value *seconds = emitArgument(e.argAt(1)).ir;
+    return builder_.CreateCall(
+        runtimeFn("thesis_clock_sleep_seconds",
+                  llvm::FunctionType::get(i64_, {ptr_, i64_}, false)),
+        {clock, seconds}, "clock.slept");
+  }
+  llvm::Value *clock = emitArgument(e.argAt(0)).ir;
+  const char *entry =
+      name == "now_seconds" ? "thesis_clock_now_seconds" : "thesis_clock_now_millis";
+  return builder_.CreateCall(
+      runtimeFn(entry, llvm::FunctionType::get(i64_, {ptr_}, false)), {clock}, "clock.now");
+}
+
+/// `format_time(clock, epoch_seconds, format) -> Result<Text, TimeError>`。
+///
+/// 失败有两支，负载类型不同（`Int` / `Text`），所以槽要在两条支路上分别装：
+/// 运行期给一个原因码，这里按码分流到两个基本块，各自装自己的负载。
+/// 格式串那一份引用只在 `InvalidFormat` 支被用掉，另外两条路径都要释放。
+llvm::Value *Emitter::emitClockFormat(const Expr &e) {
+  llvm::Value *clock = emitArgument(e.argAt(0)).ir;
+  llvm::Value *seconds = emitArgument(e.argAt(1)).ir;
+  llvm::Value *pattern = take(emitArgument(e.argAt(2)));
+
+  auto *reasonSlot = createEntryAlloca(i64_, "time.reason");
+  builder_.CreateStore(llvm::ConstantInt::get(i64_, -1), reasonSlot);
+  llvm::Value *payload = builder_.CreateCall(
+      runtimeFn("thesis_clock_format_raw",
+                llvm::FunctionType::get(ptr_, {ptr_, i64_, ptr_, ptr_}, false)),
+      {clock, seconds, pattern, reasonSlot}, "time.text");
+
+  const Ty &resultTy = e.ty;
+  llvm::StructType *st = resultStruct(resultTy);
+  const EnumLayout &layout = layoutOf("TimeError");
+  const unsigned instantLane = layout.indices.at("InvalidInstant").front();
+  const unsigned formatLane = layout.indices.at("InvalidFormat").front();
+
+  llvm::Function *fn = builder_.GetInsertBlock()->getParent();
+  auto *okBlock = llvm::BasicBlock::Create(ctx_, "time.ok", fn);
+  auto *errBlock = llvm::BasicBlock::Create(ctx_, "time.err", fn);
+  auto *formatBlock = llvm::BasicBlock::Create(ctx_, "time.format", fn);
+  auto *instantBlock = llvm::BasicBlock::Create(ctx_, "time.instant", fn);
+  auto *done = llvm::BasicBlock::Create(ctx_, "time.done", fn);
+  builder_.CreateCondBr(builder_.CreateIsNull(payload, "time.failed?"), errBlock, okBlock);
+
+  // 成功支：`Ok(Text)`。负载持有一份引用，直接装进去。
+  builder_.SetInsertPoint(okBlock);
+  llvm::Value *ok = llvm::Constant::getNullValue(st);
+  ok = builder_.CreateInsertValue(ok, llvm::ConstantInt::get(i8_, 1), 0, "ok.tag");
+  ok = builder_.CreateInsertValue(ok, payload, 1, "ok.value");
+  dropValue(pattern, Ty(Ty::Text));
+  builder_.CreateBr(done);
+  llvm::BasicBlock *okEnd = builder_.GetInsertBlock();
+
+  // 失败支：原因码 1 = InvalidFormat，其余（0 = InvalidInstant）归另一支。
+  builder_.SetInsertPoint(errBlock);
+  llvm::Value *reason = builder_.CreateLoad(i64_, reasonSlot, "time.reason.read");
+  builder_.CreateCondBr(
+      builder_.CreateICmpEQ(reason, llvm::ConstantInt::get(i64_, 1), "time.is-format"),
+      formatBlock, instantBlock);
+
+  builder_.SetInsertPoint(formatBlock);
+  llvm::Value *formatVariant = variantFor("TimeError", "InvalidFormat", pattern, formatLane);
+  llvm::Value *formatErr = llvm::Constant::getNullValue(st);
+  formatErr = builder_.CreateInsertValue(formatErr, llvm::ConstantInt::get(i8_, 0), 0, "err.tag");
+  formatErr = builder_.CreateInsertValue(formatErr, formatVariant, 2, "err.value");
+  builder_.CreateBr(done);
+  llvm::BasicBlock *formatEnd = builder_.GetInsertBlock();
+
+  builder_.SetInsertPoint(instantBlock);
+  llvm::Value *instantVariant = variantFor("TimeError", "InvalidInstant", seconds, instantLane);
+  llvm::Value *instantErr = llvm::Constant::getNullValue(st);
+  instantErr =
+      builder_.CreateInsertValue(instantErr, llvm::ConstantInt::get(i8_, 0), 0, "err.tag");
+  instantErr = builder_.CreateInsertValue(instantErr, instantVariant, 2, "err.value");
+  dropValue(pattern, Ty(Ty::Text));  // 这一支用不上格式串
+  builder_.CreateBr(done);
+  llvm::BasicBlock *instantEnd = builder_.GetInsertBlock();
+
+  builder_.SetInsertPoint(done);
+  auto *phi = builder_.CreatePHI(st, 3, "time.result");
+  phi->addIncoming(ok, okEnd);
+  phi->addIncoming(formatErr, formatEnd);
+  phi->addIncoming(instantErr, instantEnd);
+  return ownedResult(phi, resultTy);
+}
+
 }  // namespace thesis::emit_detail

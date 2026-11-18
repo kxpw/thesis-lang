@@ -102,7 +102,11 @@ inline bool isIoBuiltinName(const std::string &name) {
       name == "read_line" || name == "eprintln" ||
       // ROADMAP 4.5：子进程（`Process`）。名字早就占在能力表里
       // （capability-design.md §1、ROADMAP-DETAIL §9），这里把它接上真实现。
-      name == "run_process";
+      name == "run_process" ||
+      // ROADMAP 4.5：时钟（`Clock`）。读时间和睡觉都是碰外部世界，
+      // 所以和 `fs_*` 一样要能力形参。
+      name == "now_seconds" || name == "now_millis" || name == "sleep_seconds" ||
+      name == "format_time";
 }
 
 /// 假能力的构造器（只能用在 example 的输入里）。
@@ -133,6 +137,9 @@ inline std::string capabilityOfIoBuiltin(const std::string &name) {
   // ROADMAP 4.5：子进程要 `Process` 能力，理由和 `fs_*` 要 `Fs` 一样——
   // 「这个函数会不会起进程」必须在签名上看得见。
   if (name == "run_process") return "Process";
+  if (name == "now_seconds" || name == "now_millis" || name == "sleep_seconds" ||
+      name == "format_time")
+    return "Clock";
   return "Console";
 }
 

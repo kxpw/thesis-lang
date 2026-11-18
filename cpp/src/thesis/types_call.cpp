@@ -550,6 +550,41 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
       result = Ty::result(Ty::variant("ProcessOutput", ""), Ty::variant("ProcessError", ""));
       return result;
     }
+    if (name == "now_seconds" || name == "now_millis" || name == "sleep_seconds" ||
+        name == "format_time") {
+      // ROADMAP 4.5 的时钟：第一个形参一律是 `Clock` 能力（specs/stdlib2-design.md §3）。
+      const size_t want = name == "sleep_seconds" ? 2 : (name == "format_time" ? 3 : 1);
+      if (argc != want)
+        throw impl.err(DiagCode::WrongArgCount,
+                       name + " 需要 " + std::to_string(want) + " 个参数，给了 " +
+                           std::to_string(argc) + " 个",
+                       e.line);
+      const Ty clockType = implInfer(impl, e.argAt(0), scope);
+      if (!clockType.isCapability() || clockType.displayName() != "Clock")
+        throw impl.err(DiagCode::ArgTypeMismatch,
+                       name + " 的第一个参数需要 Clock 能力，给的是 " +
+                           clockType.displayName(),
+                       e.line);
+      for (size_t i = 1; i < argc; ++i) implInfer(impl, e.argAt(i), scope);
+      if (name == "sleep_seconds") {
+        if (implInfer(impl, e.argAt(1), scope).kind != Ty::Int)
+          throw impl.err(DiagCode::ArgTypeMismatch, "sleep_seconds 的秒数需要 Int", e.line);
+        // 返回睡醒之后的读数（Unix 秒），不是 Unit：语言没有语句位置的 Unit 调用，
+        // 返回 Unit 的话 `sleep` 只能当尾部表达式用（runtime/clock.h 有完整理由）。
+        result = Ty(Ty::Int);
+      } else if (name == "format_time") {
+        if (implInfer(impl, e.argAt(1), scope).kind != Ty::Int)
+          throw impl.err(DiagCode::ArgTypeMismatch, "format_time 的时刻需要 Int（Unix 秒）",
+                         e.line);
+        const Ty textType(Ty::Text);
+        if (implInfer(impl, e.argAt(2), scope, &textType).kind != Ty::Text)
+          throw impl.err(DiagCode::ArgTypeMismatch, "format_time 的格式串需要 Text", e.line);
+        result = Ty::result(Ty(Ty::Text), Ty::variant("TimeError", ""));
+      } else {
+        result = Ty(Ty::Int);
+      }
+      return result;
+    }
     if (name == "read_line") {
       // `read_line(in: Console) -> Option<Text>`：输入结束是 `None`，
       // 空行是 `Some("")` —— 这两个必须分开。
