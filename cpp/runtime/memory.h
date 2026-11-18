@@ -61,6 +61,25 @@ void *thesis_retain(void *payload) noexcept;
 void thesis_release(void *payload) noexcept;
 int64_t thesis_is_unique(const void *payload) noexcept;
 void thesis_drain() noexcept;
+
+// ---- 6.3：分批释放（specs/mn-scheduler-design.md §3.3）----
+//
+// 释放时机不是程序可观察的行为（concurrency-memory-design.md §5.5），所以
+// 一次丢弃一条十万节点的大链时，运行时不必一口气做完：处理一批、把剩下的留在
+// 线程本地队列里，下一轮再继续。这样单次停顿有上界。
+//
+// `thesis_drain_step(max_objects, max_bytes)` 按预算处理队列，返回「是否还有
+// 剩余」。预算 <= 0 表示用默认值（256 个对象 / 64 KiB 释放字节，§3.3），先到
+// 先停；单个对象就超过字节预算时也会前进一个，否则大对象会让队列永远排不空。
+//
+// `thesis_drain()` 仍是「排空」语义（循环调用分批直到空）：作用域出口、
+// `--leak-check` 与泄漏基线依赖它，观测量不变。
+bool thesis_drain_step(int64_t max_objects, int64_t max_bytes) noexcept;
+/// 队列里还有没有待释放的对象（调度器/测试用）。嵌套 release 期间也是真值。
+bool thesis_drain_pending() noexcept;
+/// 队列里待释放对象的确切个数（诊断/测试用）。
+int64_t thesis_release_queue_length() noexcept;
+
 int64_t thesis_live_objects() noexcept;
 uint64_t thesis_live_bytes() noexcept;
 
