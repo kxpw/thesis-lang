@@ -123,14 +123,28 @@ fn main(out: Console) -> Unit
 
 ```
 $ ctest --test-dir build
-100% tests passed, 0 tests failed out of 26
+100% tests passed, 0 tests failed out of 26        （main 基线 25，本包新增 script）
 
 $ ./build/bin/thesis.exe test examples
-737 个例子通过
+737 个例子通过                                      （main 基线 737，一条没变）
 
 $ ./build/bin/script_tests.exe ./build/bin/thesis.exe
 script 自证：27 个用例全部通过
+
+$ ./build/bin/thesis.exe codes
+94 条诊断码；thesis explain T0101 看某一条的说明      （main 基线 92，本包 +2）
+
+$ ./build/bin/thesis.exe explain T0473
+T0473  脚本头的 #!dep 写得不对
+…
+
+$ ./build/bin/thesis.exe explain T0474
+T0474  脚本声明的依赖取不到或不是包
+…
 ```
+
+`thesis test examples` 一条没变，是因为脚本头是**注释**：`examples/` 里的 737 条
+一个字节都没改，而 `loadTarget` 对没有 `#!dep` 的文件直接走老的 `load`。
 
 一次真实的手跑（依赖是本地仓库，全程不联网）：
 
