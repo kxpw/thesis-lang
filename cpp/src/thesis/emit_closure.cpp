@@ -48,6 +48,13 @@ llvm::Function *Emitter::thunkFor(const Expr &closure) {
   // 形参也不是收养来的。所以 thunk 里不转移，两个集合清空更省得推理。
   movableReads_.clear(); paramRoots_.clear();
   builder_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", function)); beginLifetime();
+  // 调用链（4.6 / 6.5）：闭包体也是函数，崩在里面时链上要看得见它。
+  // 它是编译器造出来的，没有自己的源码名，所以挂到外层函数名下加「的闭包」。
+  // 例子里的闭包（`list_sort_by` 之类）落在驱动器里，没有外层可挂。
+  const std::string frameName =
+      emittingFunctionBody_ && !currentFunction_.empty() ? currentFunction_ + " 的闭包" : "闭包";
+  builder_.CreateCall(mod_.getFunction("thesis_frame_push"),
+                      {rawStringConstant(program_.file), rawStringConstant(frameName)});
   std::vector<llvm::Type *> fields;
   for (const Ty &type : closure.captureTypes) fields.push_back(type.isUnit() ? i8_ : llvmType(type));
   auto *envTy = llvm::StructType::get(ctx_, fields);
@@ -68,7 +75,9 @@ llvm::Function *Emitter::thunkFor(const Expr &closure) {
   if (!builder_.GetInsertBlock()->getTerminatorOrNull() && !result.isUnit()) out = prepareReturn(body, result);
   endLifetime();
   if (!builder_.GetInsertBlock()->getTerminatorOrNull()) {
-    unwindLifetimes(0); if (result.isUnit()) builder_.CreateRetVoid(); else builder_.CreateRet(out);
+    unwindLifetimes(0);
+    builder_.CreateCall(mod_.getFunction("thesis_frame_pop"), {});
+    if (result.isUnit()) builder_.CreateRetVoid(); else builder_.CreateRet(out);
   }
   scope_ = std::move(savedScope); slots_ = std::move(savedSlots); slotTy_ = std::move(savedTypes);
   writable_ = std::move(savedWritable); scopeStack_ = std::move(savedScopes);

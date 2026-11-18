@@ -11,6 +11,18 @@
 // 「调用」那一行要调试信息，推迟到 4.6。
 #pragma once
 
+// 调用链（ROADMAP 4.6 / 6.5）。
+//
+// 每个 thesis 函数在入口登记一帧、在出口注销；每次调用用户函数之前把**本帧**
+// 的行号更新成那条调用语句的行号。陷阱发生时按「由内到外」把帧表打出来，
+// 所以「位置」行是缺陷本身的位置，「调用」行是它怎么走到这里的。
+//
+// 为什么是运行期的一张固定表而不是 LLVM 调试信息：Release 构建默认丢弃行号表，
+// 而这两行输出是**程序行为**的一部分（1.12/6.5 的验收），不能随构建配置漂移。
+// 帧表只有三种操作（push / pop / set-line），每个都是几条机器指令。
+//
+// 帧表是线程局部的：并发落地（6.1）后每个线程各有一份，陷阱只打印本线程的。
+
 #include <cstdint>
 
 extern "C" {
@@ -33,5 +45,25 @@ int thesis_test_protect(void (*body)(void *), void *ctx);
 
 /// 最近一次被恢复的陷阱消息（没有则空串）。
 const char *thesis_trap_last_message(void);
+
+// ---- 调用链（4.6 / 6.5）----
+
+/// 函数入口：登记一帧。`file` / `fn` 指向模块里的常量，生命周期是整条进程。
+void thesis_frame_push(const char *file, const char *fn);
+
+/// 函数出口：注销最近的一帧（`push` / `pop` 严格配对）。
+void thesis_frame_pop(void);
+
+/// 调用之前：把**当前帧**的行号记成这条调用语句的行号。没有帧时什么都不做。
+void thesis_frame_line(int64_t line);
+
+/// 返回 `Result` 的函数在出口调用：`tag == 0`（`Err`）时把当前帧表记成
+/// 「最近一次错误的调用链」。更深的记录不会被更浅的覆盖，所以最先出错的那层
+/// 留下来的是完整链，外层只是转手。
+void thesis_err_note(int32_t tag);
+
+/// `main` 把 `Err(e)` 渲染到 stderr 之后调用：打印最近一次错误的调用链。
+/// 没有记录（例如错误由运行期直接构造）时什么都不打。
+void thesis_err_chain_print(void);
 
 }  // extern "C"

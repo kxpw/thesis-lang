@@ -1,0 +1,79 @@
+# 可观测（ROADMAP 6.5）：日志、指标、追踪不新增能力。
+#
+# 三者都长在已经冻结的七个能力上：日志写 Console 或 Fs，时间读 Clock，
+# 指标和追踪是**纯值**（聚合与格式化），所以 example 能用假能力把每一行都钉住。
+# 设计见 specs/observability-design.md。
+
+enum Level
+  Debug
+  Info
+  Warn
+  Error
+
+fn level_label(level: Level) -> Text
+  intent "日志级别的固定标签；输出的每一行都以它开头。"
+  example level_label(Level.Debug) => "debug"
+  example level_label(Level.Info) => "info"
+  example level_label(Level.Warn) => "warn"
+  example level_label(Level.Error) => "error"
+  otherwise → match level
+    Level.Debug → "debug"
+    Level.Info → "info"
+    Level.Warn → "warn"
+    Level.Error → "error"
+
+fn log_line(clock: Clock, level: Level, message: Text) -> Text
+  intent "一行日志：`<Unix 秒> <级别> <消息>`；时间来自 Clock，格式固定，便于断言。"
+  example log_line(fake_clock(7), Level.Info, "ready") => "7 info ready"
+  otherwise → text_from_int(now_seconds(clock)) + " " + level_label(level) + " " + message
+
+fn log_console(out: Console, clock: Clock, level: Level, message: Text) -> Unit
+  intent "写到控制台；main 给真的 Console，example 给假的。"
+  example log_console(fake_console(), fake_clock(7), Level.Warn, "disk nearly full") => ()
+  otherwise → println(out, log_line(clock, level, message))
+
+fn log_append(fs: Fs, clock: Clock, path: Text, level: Level, message: Text) -> Result<Unit, IoError>
+  intent "把一行日志追加到文件；写不进去时把底层 IoError 原样交给调用方。"
+  example log_append(fake_fs(), fake_clock(7), "app.log", Level.Info, "started") => Ok(())
+  otherwise → fs_append(fs, path, log_line(clock, level, message) + "\n")
+
+enum Metric
+  Metric(name: Text, count: Int, sum: Int)
+
+fn metric_add(metric: Metric, delta: Int) -> Metric
+  intent "累加一个指标：次数加一、和加 delta；没有全局状态，聚合是显式的值。"
+  example metric_add(Metric.Metric("hits", 2, 10), 5) => Metric.Metric("hits", 3, 15)
+  otherwise → Metric.Metric(metric.name, metric.count + 1, metric.sum + delta)
+
+fn metric_text(metric: Metric) -> Text
+  intent "指标的一行文本形式：`<名字> count=<次数> sum=<和>`。"
+  example metric_text(Metric.Metric("hits", 3, 15)) => "hits count=3 sum=15"
+  otherwise → "{metric.name} count={text_from_int(metric.count)} sum={text_from_int(metric.sum)}"
+
+enum Span
+  Span(name: Text, start: Int, end: Int)
+
+fn trace_span(clock: Clock, name: Text) -> Span
+  intent "记一个已完成的时间段：起点读表，终点是同一台时钟上睡一秒之后。"
+  example trace_span(fake_clock(100), "fetch") => Span.Span("fetch", 100, 101)
+  let start = now_seconds(clock)
+  let end = sleep_seconds(clock, 1)
+  otherwise → Span.Span(name, start, end)
+
+fn trace_text(span: Span) -> Text
+  intent "追踪的一行文本形式：`<名字> <起点>..<终点> (<秒>s)`。"
+  example trace_text(Span.Span("fetch", 100, 101)) => "fetch 100..101 (1s)"
+  otherwise → "{span.name} {text_from_int(span.start)}..{text_from_int(span.end)} ({text_from_int(span.end - span.start)}s)"
+
+fn fake_observation_demo(fs: Fs, clock: Clock) -> Bool
+  intent "假能力上的端到端验收：日志、指标、追踪各写一行进假文件，再读回来逐字比对。"
+  example fake_observation_demo(fake_fs(), fake_clock(41)) => true
+  let line1 = log_line(clock, Level.Info, "started")
+  let metric = metric_add(Metric.Metric("requests", 0, 0), 7)
+  let span = trace_span(clock, "fetch")
+  let payload = line1 + "\n" + metric_text(metric) + "\n" + trace_text(span) + "\n"
+  otherwise → match fs_write(fs, "obs.txt", payload)
+    Result.Err(e) → false
+    Result.Ok(written) → match fs_read(fs, "obs.txt")
+      Result.Err(e2) → false
+      Result.Ok(text) → text == payload and payload == "41 info started\nrequests count=1 sum=7\nfetch 41..42 (1s)\n"

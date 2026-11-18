@@ -202,6 +202,18 @@ std::string functionBody(const std::string &ir, const std::string &name) {
   }
   return {};
 }
+// 6.5 之后每个函数入口/出口都会调用 thesis_frame_push/pop（运行期函数栈），
+// 这些调用与 RC/粘合代码无关，统计「有没有多余 RC 调用」时必须先排除掉。
+bool frameBookkeepingCall(const std::string &line) {
+  return contains(line, "@thesis_frame_push(") || contains(line, "@thesis_frame_pop(") ||
+         contains(line, "@thesis_frame_line(");
+}
+bool hasNonFrameCall(const std::string &body) {
+  std::istringstream lines(body);
+  for (std::string line; std::getline(lines, line);)
+    if (contains(line, "call ") && !frameBookkeepingCall(line)) return true;
+  return false;
+}
 void scalar_ir_checks() {
   const auto greet = run({"emit", "../examples/greet.ths"});
   const auto body = functionBody(greet.stdoutText, "greet");
@@ -209,7 +221,7 @@ void scalar_ir_checks() {
   size_t calls = 0;
   std::istringstream lines(body);
   for (std::string line; std::getline(lines, line);) {
-    if (!contains(line, "call ")) continue;
+    if (!contains(line, "call ") || frameBookkeepingCall(line)) continue;
     ++calls;
     require(contains(line, "@thesis_concat("), "fresh Text return does not add RC/glue calls\n" + line);
   }
@@ -218,12 +230,12 @@ void scalar_ir_checks() {
   const auto file = temp.write("scalar.ths", "fn memory_scalar(n: Int) -> Int\n  intent \"Pure scalar arithmetic has no RC.\"\n  example memory_scalar(3) => 15\n  let value = n + 2\n  otherwise → value * 3\n");
   const auto scalar = run({"emit", file.string()});
   const auto scalarBody = functionBody(scalar.stdoutText, "memory_scalar");
-  require(scalar.code == 0 && !scalarBody.empty() && !contains(scalarBody, "call "),
+  require(scalar.code == 0 && !scalarBody.empty() && !hasNonFrameCall(scalarBody),
           "pure scalar locals and result emit no RC or noop glue calls\n" + scalar.stderrText + scalarBody);
   const auto floatFile = temp.write("scalar-float.ths", "fn memory_float(n: Float) -> Float\n  intent \"Pure Float arithmetic has no RC.\"\n  example memory_float(1.5) => 7.0\n  let value = n + 2.0\n  otherwise → value * 2.0\n");
   const auto real = run({"emit", floatFile.string()});
   const auto realBody = functionBody(real.stdoutText, "memory_float");
-  require(real.code == 0 && !realBody.empty() && !contains(realBody, "call ") &&
+  require(real.code == 0 && !realBody.empty() && !hasNonFrameCall(realBody) &&
           contains(realBody, "fadd double") && contains(realBody, "fmul double"),
           "Float locals are trivial and generate IEEE double arithmetic without RC\n" + real.stderrText + realBody);
   const auto sign = run({"emit", "../examples/sign.ths"});

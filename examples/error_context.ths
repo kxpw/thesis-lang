@@ -1,0 +1,50 @@
+# 错误的上下文（ROADMAP §10 第 9 条、6.5）：错误是枚举，没有异常。
+#
+# 每一层把自己的原因装进外层变体的字段里（`Config.Read(cause: IoError)`），
+# 一路带到 `main`。调用链**不进类型**：运行时在 `main` 返回 `Err` 时把 thesis
+# 函数栈打印到 stderr（消息、位置、调用），这条文件只钉错误值本身的形状。
+
+enum ConfigError
+  Missing(path: Text)
+  Read(cause: IoError)
+
+enum AppError
+  Usage
+  Config(cause: ConfigError)
+
+fn read_config(fs: Fs, path: Text) -> Result<Text, ConfigError>
+  intent "读配置；底层文件错误装进 Read 的 cause，不再压成一句文本。"
+  example read_config(fake_fs(), "app.toml") => Err(ConfigError.Read(IoError.NotFound("app.toml")))
+  otherwise → match fs_read(fs, path)
+    Result.Err(e) → Err(ConfigError.Read(e))
+    Result.Ok(text) → Ok(text)
+
+fn config_lines(fs: Fs, path: Text) -> Result<Int, ConfigError>
+  intent "在 read_config 之上再加一层：返回行数，失败原样上抛。"
+  example config_lines(fake_fs_file(fake_fs(), "app.toml", "a\nb\n"), "app.toml") => Ok(2)
+  otherwise → match read_config(fs, path)
+    Result.Err(e) → Err(e)
+    Result.Ok(text) → Ok(len(text_lines(text)))
+
+fn describe(error: AppError) -> Text
+  intent "把三层错误说成一句话；每一支都保留自己的原因。"
+  example describe(AppError.Usage) => "usage"
+  example describe(AppError.Config(ConfigError.Missing("app.toml"))) => "missing app.toml"
+  example describe(AppError.Config(ConfigError.Read(IoError.NotFound("app.toml")))) => "read: NotFound(app.toml)"
+  otherwise → match error
+    AppError.Usage → "usage"
+    AppError.Config(cause) → match cause
+      ConfigError.Missing(path) → "missing {path}"
+      ConfigError.Read(inner) → match inner
+        IoError.NotFound(path) → "read: NotFound({path})"
+        IoError.Denied(path) → "read: Denied({path})"
+        IoError.Invalid(path) → "read: Invalid({path})"
+        IoError.Other(message) → "read: {message}"
+
+fn main(out: Console, fs: Fs, args: List<Text>) -> Result<Unit, AppError>
+  intent "打印参数里那个配置文件的行数；错误带上每一层的原因。"
+  otherwise → match list_get(args, 0)
+    Option.None → Err(AppError.Usage)
+    Option.Some(path) → match config_lines(fs, path)
+      Result.Err(e) → Err(AppError.Config(e))
+      Result.Ok(n) → Ok(println(out, text_from_int(n)))

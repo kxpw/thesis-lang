@@ -389,6 +389,8 @@ class Emitter {
   size_t labelCounter_ = 0;
   size_t closureCounter_ = 0;
   size_t stringCounter_ = 0;
+  /// 正在发的是不是一个用户函数的函数体（闭包 thunk 用它判断要不要挂到外层名下）。
+  bool emittingFunctionBody_ = false;
   Ty returnType_;
 };
 

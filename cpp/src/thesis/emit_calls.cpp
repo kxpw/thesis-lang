@@ -37,6 +37,11 @@ llvm::Value *Emitter::emitCtor(const Expr &e, bool isOk) {
   // The checker resolves constructor context before emission, including call arguments.
   const Ty &target = e.ty;
   if (target.kind != Ty::Result) bug("Ok / Err 的类型不是 Result");
+  // 调用链（4.6 / 6.5）：`Err(...)` 所在的行号记到本帧上。出口记录错误链时
+  // 最内层那一帧因此指向「错误是在哪里造出来的」，而不是函数的首行。
+  if (!isOk)
+    builder_.CreateCall(mod_.getFunction("thesis_frame_line"),
+                        {llvm::ConstantInt::get(i64_, static_cast<long long>(e.line))});
   llvm::StructType *st = resultStruct(target);  // 半成品在这里报错
   const Ty branch = isOk ? *target.ok : *target.err;
   // 存进去的那一份自己占一份引用(R2):Result 会被返回、被存进别处。
@@ -447,6 +452,10 @@ llvm::Value *Emitter::emitFunctionCall(const Expr &e, llvm::Function *fn) {
          llvm::ConstantInt::get(i64_, static_cast<long long>(e.line)),
          rawStringConstant(currentFunction_)});
   }
+  // 调用链（4.6 / 6.5）：本帧的行号是**这条调用语句**的行号。被调方陷进去时，
+  // 链上这一层因此指回「从哪里调过去的」，而不只是函数名。
+  builder_.CreateCall(mod_.getFunction("thesis_frame_line"),
+                      {llvm::ConstantInt::get(i64_, static_cast<long long>(e.line))});
   if (fn->getReturnType() == voidTy_) {
     builder_.CreateCall(fn, args);
     return nullptr;

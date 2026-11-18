@@ -25,6 +25,58 @@ bool g_can_recover = false;
 std::jmp_buf g_recover;
 char g_last_message[512] = {0};
 
+// ---- 调用链（4.6 / 6.5）----
+//
+// 一帧只记三样：文件（模块里的常量）、函数名（同上）、行号（调用语句或陷阱
+// 语句）。线性的数组就够——链的长度用来定位缺陷，不需要无限增长：
+// 栈溢出时最内层 64 帧全是同一个函数，外层省略的层数如实写出来。
+//
+// 用**环形**而不是「满了就丢」：深递归时最内层才是现场，外层的 main 早已无关。
+struct Frame {
+  const char *file;
+  const char *fn;
+  long long line;
+};
+
+constexpr int64_t kMaxFrames = 64;
+thread_local Frame t_frames[kMaxFrames];
+/// 绝对的 push 次数（不是下标）。`pop` 减一，`t_frames` 里的旧值由下一次 push 覆盖。
+thread_local int64_t t_depth = 0;
+/// 最近一次 `Err` 的帧表快照（由内到外，最后一个是外层）。
+thread_local Frame t_err_frames[kMaxFrames];
+thread_local int64_t t_err_count = 0;
+thread_local int64_t t_err_hidden = 0;
+thread_local int64_t t_err_depth = -1;
+
+/// 把绝对深度 `depth` 对应的最后 min(depth, kMaxFrames) 帧按由外到内填进 `out`。
+void collectFrames(int64_t depth, Frame *out, int64_t &count, int64_t &hidden) {
+  count = depth < kMaxFrames ? depth : kMaxFrames;
+  if (count < 0) count = 0;
+  hidden = depth - count;
+  for (int64_t i = 0; i < count; ++i)
+    out[i] = t_frames[(depth - count + i) % kMaxFrames];
+}
+
+/// 打印调用链：先一行名字（最内层在前，和 1.12 的形状一致），再逐帧的文件:行。
+void writeChain(std::FILE *stream, const Frame *frames, int64_t count, int64_t hidden) {
+  if (count <= 0) return;
+  std::fputs("  调用  ", stream);
+  for (int64_t i = count - 1; i >= 0; --i) {
+    std::fputs(frames[i].fn != nullptr ? frames[i].fn : "?", stream);
+    if (i > 0) std::fputs(" ← ", stream);
+  }
+  std::fputc('\n', stream);
+  for (int64_t i = count - 1; i >= 0; --i) {
+    const char *file = frames[i].file != nullptr ? frames[i].file : "运行时";
+    const char *fn = frames[i].fn != nullptr ? frames[i].fn : "?";
+    if (frames[i].line > 0)
+      std::fprintf(stream, "    在 %s:%lld，函数 %s\n", file, frames[i].line, fn);
+    else
+      std::fprintf(stream, "    在 %s，函数 %s\n", file, fn);
+  }
+  if (hidden > 0) std::fprintf(stream, "    ……外层还有 %lld 层未显示\n", hidden);
+}
+
 // ---- 外部调用的崩溃归属（4.1 验收③）----
 //
 // 发射器在每次外部调用前把「当前外部函数名 + 源码位置 + 当前 thesis 函数名」
@@ -65,6 +117,12 @@ LONG CALLBACK ffiCrashHandler(EXCEPTION_POINTERS *info) {
   std::fprintf(stderr, "thesis: 外部函数 %s 崩溃（异常 0x%08lX）\n", t_ffi_symbol, code);
   write_location(g_last_message, sizeof g_last_message, t_ffi_file, t_ffi_line, t_ffi_caller);
   std::fprintf(stderr, "%s", g_last_message);
+  if (t_depth > 0) {
+    Frame frames[kMaxFrames];
+    int64_t count = 0, hidden = 0;
+    collectFrames(t_depth, frames, count, hidden);
+    writeChain(stderr, frames, count, hidden);
+  }
   std::fflush(stderr);
   return EXCEPTION_CONTINUE_SEARCH;
 }
@@ -75,9 +133,17 @@ LONG CALLBACK ffiCrashHandler(EXCEPTION_POINTERS *info) {
 extern "C" void thesis_trap(const char *reason, const char *file, int64_t line, const char *fn) {
   // 先把标准输出推出去，陷阱消息才不会被程序自己的缓冲吞在后面。
   std::fflush(stdout);
+  // 缺陷本身的行号就是最内层那一帧的行号（「位置」行用的也是它）。
+  if (t_depth > 0 && line > 0) t_frames[(t_depth - 1) % kMaxFrames].line = line;
   char location[512];
   write_location(location, sizeof location, file, line, fn);
   std::fprintf(stderr, "thesis: %s\n%s", reason != nullptr ? reason : "运行时内部错误", location);
+  if (t_depth > 0) {
+    Frame frames[kMaxFrames];
+    int64_t count = 0, hidden = 0;
+    collectFrames(t_depth, frames, count, hidden);
+    writeChain(stderr, frames, count, hidden);
+  }
   std::fflush(stderr);
 
   if (g_can_recover) {
@@ -120,14 +186,55 @@ extern "C" void thesis_ffi_guard_install() {
 }
 
 extern "C" int thesis_test_protect(void (*body)(void *), void *ctx) {
+  // `longjmp` 把栈拉回这里，帧表却还停在陷阱深度上——不恢复的话下一个 example
+  // 的调用链会带着上一个 example 的死帧。两个值都要存/恢复。
+  volatile int64_t savedDepth = 0;
+  volatile int64_t savedErrDepth = -1;
+  volatile int64_t savedErrCount = 0;
+  volatile int64_t savedErrHidden = 0;
   if (setjmp(g_recover) == 0) {
+    savedDepth = t_depth;
+    savedErrDepth = t_err_depth;
+    savedErrCount = t_err_count;
+    savedErrHidden = t_err_hidden;
     g_can_recover = true;
     body(ctx);
     g_can_recover = false;
     return 0;
   }
   g_can_recover = false;
+  t_depth = savedDepth;
+  t_err_depth = savedErrDepth;
+  t_err_count = savedErrCount;
+  t_err_hidden = savedErrHidden;
   return 1;
 }
 
 extern "C" const char *thesis_trap_last_message(void) { return g_last_message; }
+
+// ---- 调用链（4.6 / 6.5）----
+
+extern "C" void thesis_frame_push(const char *file, const char *fn) {
+  t_frames[t_depth % kMaxFrames] = Frame{file, fn, 0};
+  ++t_depth;
+}
+
+extern "C" void thesis_frame_pop(void) {
+  if (t_depth > 0) --t_depth;
+}
+
+extern "C" void thesis_frame_line(int64_t line) {
+  if (t_depth > 0) t_frames[(t_depth - 1) % kMaxFrames].line = line;
+}
+
+extern "C" void thesis_err_note(int32_t tag) {
+  if (tag != 0) return;              // 只有 Err 才记
+  if (t_depth < t_err_depth) return; // 更浅的外层只是转手，保留最先出错那一层
+  collectFrames(t_depth, t_err_frames, t_err_count, t_err_hidden);
+  t_err_depth = t_depth;
+}
+
+extern "C" void thesis_err_chain_print(void) {
+  writeChain(stderr, t_err_frames, t_err_count, t_err_hidden);
+  std::fflush(stderr);
+}

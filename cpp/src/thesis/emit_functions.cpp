@@ -157,11 +157,17 @@ void Emitter::emitFunction(const FnDecl &fn) {
   loopOwned_.clear(); breakOwned_.clear(); paramRoots_.clear();
   // 判据只依赖推断层写好的类型，所以在这里一次算完；发射期只查集合。
   movableReads_ = movableReads(fn);
+  const bool savedEmittingBody = emittingFunctionBody_;
+  emittingFunctionBody_ = true;
   auto *function = found->second;
   builder_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", function)); beginLifetime();
   currentFunction_ = fn.sourceName.empty() ? fn.name : fn.sourceName;
   currentFnKey_ = fn.name;
   currentLlvmFn_ = function;
+  // 调用链（4.6 / 6.5）：入口登记一帧。文件是 `Program.file`，和陷阱的「位置」
+  // 行同一个来源；函数名用**源码名**（泛型实例显示用户写的那个名字）。
+  builder_.CreateCall(mod_.getFunction("thesis_frame_push"),
+                      {rawStringConstant(program_.file), rawStringConstant(currentFunction_)});
   const size_t declaration = functionIndex(fn.name);
   const Ty result = typed_.fnRet.count(declaration) ? typed_.fnRet.at(declaration) : Ty(Ty::Unit);
   returnType_ = result; auto argument = function->arg_begin();
@@ -209,8 +215,22 @@ void Emitter::emitFunction(const FnDecl &fn) {
     if (next) builder_.SetInsertPoint(next); else break;
   }
   closeTo(exit); builder_.SetInsertPoint(exit); unwindLifetimes(0);
-  if (result.isUnit()) builder_.CreateRetVoid();
-  else builder_.CreateRet(builder_.CreateLoad(llvmType(result), resultSlot));
+  if (result.isUnit()) {
+    builder_.CreateCall(mod_.getFunction("thesis_frame_pop"), {});
+    builder_.CreateRetVoid();
+  } else {
+    auto *value = builder_.CreateLoad(llvmType(result), resultSlot);
+    // `Result` 函数的出口：Err 时把当前帧表记成「最近一次错误的调用链」。
+    // 记在这里而不是构造 `Err` 时，是因为「返回 Err」才是错误往上走的时刻；
+    // 内层的记录更深，`thesis_err_note` 只让更深的赢，外层转手不会覆盖它。
+    if (result.kind == Ty::Result && result.ok && result.err && !result.resultPartial) {
+      auto *tag = builder_.CreateExtractValue(value, 0, "result.tag");
+      builder_.CreateCall(mod_.getFunction("thesis_err_note"),
+                          {builder_.CreateZExt(tag, i32_, "result.tag.i32")});
+    }
+    builder_.CreateCall(mod_.getFunction("thesis_frame_pop"), {});
+    builder_.CreateRet(value);
+  }
   lifetimeFrames_.clear();
   scope_ = std::move(savedScope); slots_ = std::move(savedSlots); slotTy_ = std::move(savedTypes);
   writable_ = std::move(savedWritable); scopeStack_ = std::move(savedScopes);
@@ -218,5 +238,6 @@ void Emitter::emitFunction(const FnDecl &fn) {
   breakStack_ = std::move(savedBreaks); continueStack_ = std::move(savedContinues);
   loopOwned_ = std::move(savedLoop); breakOwned_ = std::move(savedBreakOwned); returnType_ = savedReturn;
   movableReads_ = std::move(savedMovable); paramRoots_ = std::move(savedParamRoots);
+  emittingFunctionBody_ = savedEmittingBody;
 }
 }  // namespace thesis::emit_detail

@@ -329,6 +329,10 @@ void Emitter::emitCFunctions() {
           runtimeFn("thesis_print_value_stderr",
                     llvm::FunctionType::get(voidTy_, {ptr_, ptr_}, false)),
           {valueDescriptor(*ret.err), builder_.CreateStructGEP(llvmType(ret), slot, 2)});
+      // 未处理的 `Err` 也要有调用链（ROADMAP 6.5）：错误值那一行是 1.12 的
+      // 「消息」，这里补上「调用」——顺序和陷阱一致（消息、位置、调用）。
+      // 位置由错误值渲染不到的地方补齐：链上每一帧都带文件:行。
+      builder_.CreateCall(mod_.getFunction("thesis_err_chain_print"), {});
       // 打印只**借用**这个值；所有权仍归这里，所以先释放再返回（和下面 Ok 一支同一个顺序）。
       if (needsRc(ret)) {
         dropValue(result, ret);

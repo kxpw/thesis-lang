@@ -621,8 +621,20 @@ void emit_command_prints_ir_without_needing_llvm() {
   // `emitCFunctions` 自己 `setName`，所以这里可以钉全名。
   if (!contains(r.stdoutText, "define i32 @main(i32 %argc, ptr %argv)")) report("stdout:\n" + r.stdoutText);
   // 语言Text常量携带8字节0永久头和字节长度，不与raw CString池混用。
-  if (!contains(r.stdoutText, "@.text.0") || !contains(r.stdoutText, "i32 0, i32 1, i64 7"))
-    report("stdout 缺少canonical永久Text布局:\n" + r.stdoutText);
+  // 6.5 起函数入口会先为函数栈登记 file/函数名两个 raw 常量，所以 Text 常量的
+  // 编号不再是 0；编号不是语义，这里钉的是「这条 canonical 布局属于 `.text.` 池」。
+  bool canonicalText = false;
+  const size_t layoutAt = r.stdoutText.find("i32 0, i32 1, i64 7");
+  if (layoutAt != std::string::npos) {
+    const size_t lineStart = r.stdoutText.rfind('\n', layoutAt);
+    const size_t begin = lineStart == std::string::npos ? 0 : lineStart + 1;
+    const size_t lineEnd = r.stdoutText.find('\n', layoutAt);
+    const std::string line = r.stdoutText.substr(begin, lineEnd - begin);
+    canonicalText = line.rfind("@.text.", 0) == 0 &&
+                    contains(line, "= private constant { i32, i32, i64, [8 x i8] }") &&
+                    contains(line, "[8 x i8] c\"hello, \\00\"");
+  }
+  if (!canonicalText) report("stdout 缺少canonical永久Text布局:\n" + r.stdoutText);
 }
 
 void integers_beyond_32_bits_print_exactly() {
