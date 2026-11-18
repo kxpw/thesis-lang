@@ -222,6 +222,10 @@ class Emitter {
   /// `fs_*` 的 `Result<…, IoError>` 发射：五个函数只用参数表和目标类型区分，
   /// 所以归一到一个地方 —— 否则就是五份不可能一致的 PHI 拼装。
   llvm::Value *emitFsResult(const Expr &e, const std::string &name);
+  /// ROADMAP 4.5（`emit_stdlib2.cpp`）：`run_process` 的
+  /// `Result<ProcessOutput, ProcessError>` 组装，以及假 `Process` 的两个构造器。
+  llvm::Value *emitProcessResult(const Expr &e);
+  llvm::Value *emitFakeProcess(const Expr &e, const std::string &name);
   /// `fprintf(stderr, fmt, 一个参数)`：给 `eprintln` 用。
   void emitFprintfStderr(const std::string &format, llvm::Value *argument);
   llvm::Value *emitCtor(const Expr &e, bool isOk);

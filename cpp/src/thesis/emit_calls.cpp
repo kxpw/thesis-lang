@@ -295,6 +295,9 @@ llvm::Value *Emitter::emitCallRaw(const Expr &e) {
       builder_.SetInsertPoint(done);
       return nullptr;
     }
+    if (!fns_.count(name) && name == "run_process") return emitProcessResult(e);
+    if (!fns_.count(name) && (name == "fake_process" || name == "fake_process_result"))
+      return emitFakeProcess(e, name);
     if (!fns_.count(name) && name == "fake_console") {
       return builder_.CreateCall(
           runtimeFn("thesis_fake_console_new", llvm::FunctionType::get(ptr_, {}, false)), {},

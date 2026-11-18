@@ -313,3 +313,10 @@ target_link_libraries(numeric_tests PRIVATE thesis_lib)
 add_dependencies(numeric_tests thesis)
 add_test(NAME numeric COMMAND numeric_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 set_tests_properties(numeric PROPERTIES TIMEOUT 600)
+
+# ---- ROADMAP 4.5：标准库第二层（子进程、时间）----
+#
+# 两个新文件按 `target_sources` 追加，而不是去改上面那两张源文件清单：
+# 追加一个新文件不该让那两行变长，也不该为了插一行而重排整份 CMakeLists。
+target_sources(thesis_lib PRIVATE src/thesis/emit_stdlib2.cpp)
+target_sources(thesis_collections PRIVATE runtime/process.cpp)

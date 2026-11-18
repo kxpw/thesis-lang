@@ -173,6 +173,50 @@ Decl makeTextErrorDecl() {
   return d;
 }
 
+/// `ProcessOutput` / `ProcessError`：`run_process` 的两个结果类型（ROADMAP 4.5）。
+///
+/// `ProcessOutput` 是一个**单变体枚举**，也就是这门语言里的「记录」（1.5）：
+/// 命令、退出码、两个流。退出码在字段里而不在 `Err` 里，理由见
+/// specs/stdlib2-design.md §2.2：非零退出码是被调用程序的正常回答，不是这一侧失败。
+/// `ProcessError` 的三支都带命令（ROADMAP §10 第 9 条：错误要指出是哪一层出的错）。
+///
+/// 用户自己声明了同名的枚举就不注入 —— 那是他的类型，不是我们的。
+Decl makeProcessOutputDecl() {
+  Decl d;
+  d.kind = Decl::Enum;
+  d.en.name = "ProcessOutput";
+  VariantDecl v;
+  v.name = "ProcessOutput";
+  auto field = [](const char *name, const char *ty) {
+    Param p;
+    p.name = name;
+    p.ty.name = ty;
+    return p;
+  };
+  v.params.push_back(field("command", "Text"));
+  v.params.push_back(field("code", "Int"));
+  v.params.push_back(field("stdout", "Text"));
+  v.params.push_back(field("stderr", "Text"));
+  d.en.variants.push_back(std::move(v));
+  return d;
+}
+
+Decl makeProcessErrorDecl() {
+  Decl d;
+  d.kind = Decl::Enum;
+  d.en.name = "ProcessError";
+  for (const char *name : {"Denied", "SpawnFailed", "InvalidOutput"}) {
+    VariantDecl v;
+    v.name = name;
+    Param p;
+    p.name = "command";
+    p.ty.name = "Text";
+    v.params.push_back(std::move(p));
+    d.en.variants.push_back(std::move(v));
+  }
+  return d;
+}
+
 }  // namespace
 
 Program Parser::parseProgram() {
@@ -306,6 +350,29 @@ Program Parser::parseProgram() {
       break;
     }
   if (needsTextError && !hasTextError) program.decls.push_back(makeTextErrorDecl());
+  // ROADMAP 4.5：`run_process` 的成功与失败类型。和上面两个同一套做法 ——
+  // 合成声明注入，复用现成的枚举机制（变体、`match`、发射布局），不特判。
+  // 判据同样按需：只有程序里出现 `run_process` / 两个类型名 / 两个假构造器时才注入。
+  static const char *const kProcessNames[] = {"run_process", "ProcessOutput", "ProcessError",
+                                              "fake_process", "fake_process_result"};
+  bool needsProcess = false;
+  for (const Token &t : toks_) {
+    for (const char *name : kProcessNames)
+      if (t.text() == name) {
+        needsProcess = true;
+        break;
+      }
+    if (needsProcess) break;
+  }
+  bool hasProcessOutput = false;
+  bool hasProcessError = false;
+  for (const Decl &d : program.decls) {
+    if (d.kind != Decl::Enum) continue;
+    if (d.en.name == "ProcessOutput") hasProcessOutput = true;
+    if (d.en.name == "ProcessError") hasProcessError = true;
+  }
+  if (needsProcess && !hasProcessOutput) program.decls.push_back(makeProcessOutputDecl());
+  if (needsProcess && !hasProcessError) program.decls.push_back(makeProcessErrorDecl());
   return program;
 }
 
