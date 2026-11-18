@@ -1,0 +1,65 @@
+# ROADMAP 7.6「自动化」：路径匹配与环境变量。设计见 specs/automation-design.md。
+#
+# 这个文件是**纯例子**：`path_match` 是纯内建（不需要任何能力形参），
+# `env_get` 用假 `Env`（`fake_env()` / `fake_env_var(...)` 预置），
+# 所以一个真进程、一次真读环境都不会发生。
+# 真路径的对照在 cpp/tests/automation.cpp 与 tools/build.ths 里。
+
+fn hit(pattern: Text, path: Text) -> Bool
+  intent "路径匹配：全串匹配，不是「包含」。"
+  example hit("a*", "abc") => true
+  example hit("a*", "xay") => false
+  otherwise → path_match(pattern, path)
+
+fn one_char(pattern: Text, path: Text) -> Bool
+  intent "`?` 正好一个码点，且不跨分隔符。"
+  example one_char("a?c", "abc") => true
+  example one_char("a?c", "ac") => false
+  example one_char("?", "汉") => true
+  example one_char("a?c", "a/c") => false
+  otherwise → path_match(pattern, path)
+
+fn one_level(pattern: Text, path: Text) -> Bool
+  intent "`*` 不跨分隔符：一层就是一层。"
+  example one_level("*/b", "a/b") => true
+  example one_level("*/b", "a/x/b") => false
+  example one_level("*", "a/b") => false
+  otherwise → path_match(pattern, path)
+
+fn any_level(pattern: Text, path: Text) -> Bool
+  intent "`**` 跨分隔符；它是「任意多个字符」，不是「零层或多层目录」。"
+  example any_level("a/**/b", "a/x/b") => true
+  example any_level("a/**/b", "a/x/y/b") => true
+  example any_level("a/**/b", "a/b") => false
+  otherwise → path_match(pattern, path)
+
+fn same_on_both_separators(path: Text) -> Bool
+  intent "两个分隔符一视同仁：模式写 \\ 也能匹配 /，所以例子与平台无关。"
+  example same_on_both_separators("a/b") => true
+  example same_on_both_separators("a\\b") => true
+  otherwise → path_match("a\\*", path)
+
+fn llvm_package(name: Text) -> Bool
+  intent "7.6 真正需要的那个模式：仓库 .llvm 下的 clang+llvm-*。"
+  example llvm_package("clang+llvm-23.1.5-x86_64-pc-windows-msvc") => true
+  example llvm_package("probe") => false
+  otherwise → path_match("clang+llvm-*", name)
+
+fn var_of(env: Env, name: Text) -> Option<Text>
+  intent "环境变量：未设置是 None，设为空串是 Some(\"\")。"
+  example var_of(fake_env(), "thesis-76") => None
+  example var_of(fake_env_var(fake_env(), "thesis-76", "v"), "thesis-76") => Some("v")
+  example var_of(fake_env_var(fake_env(), "thesis-76", ""), "thesis-76") => Some("")
+  otherwise → env_get(env, name)
+
+fn named(env: Env, name: Text) -> Text
+  intent "未设置就给默认值——这就是 1.9 去掉 fallback 形参之后的写法。"
+  example named(fake_env(), "thesis-76") => "fallback"
+  example named(fake_env_var(fake_env(), "thesis-76", "v"), "thesis-76") => "v"
+  otherwise → match env_get(env, name)
+    Option.Some(v) → v
+    Option.None → "fallback"
+
+fn main(out: Console) -> Unit
+  intent "只打印一句话：入口刻意不带 Env，所以这个文件跑起来也读不了真环境。"
+  otherwise → println(out, "automation: 全部 example 走假 Env 与纯 path_match")

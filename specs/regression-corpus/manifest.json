@@ -1,0 +1,195 @@
+{
+  "frozen_at": "2026-11-20",
+  "work_package": "5.1 ④ 回归语料",
+  "policy": "冻结快照：只增不改。新增文件只能追加；已有文件的字节与这里的 sha256 必须一致。改动任何已有文件都会让 ctest -R corpus 失败。",
+  "files": [
+    {
+      "path": "files/benchmark/wc-lines-solution.ths",
+      "sha256": "7f8164bc917cd009a11f81be4192c167620311bf304126ea0840ffd129eb033b"
+    },
+    {
+      "path": "files/examples/automation.ths",
+      "sha256": "f3407cd5e89d2b9b4fefd5f2cf69c20bd5a98709cecd169251488b1b991072c9"
+    },
+    {
+      "path": "files/examples/bytes.ths",
+      "sha256": "1e68d215f6f59f374255a00f16a129cc7942a85d315c268c24db8e98e9ca652a"
+    },
+    {
+      "path": "files/examples/capabilities.ths",
+      "sha256": "6340d19a84b9c2d5c8233a285153faea7eddeb8594a77fe22ff014710ab1f1b2"
+    },
+    {
+      "path": "files/examples/closure.ths",
+      "sha256": "b2f4eb8c140b9c7f0af9032bf43127c9e8068941bf9bb22238c49d7806c9e2f3"
+    },
+    {
+      "path": "files/examples/collections.ths",
+      "sha256": "fa970c4b8f5bfca1969f32231d737848fdee9c1946d1c4f6da11d14061fff39e"
+    },
+    {
+      "path": "files/examples/const.ths",
+      "sha256": "bfe2143635e3c784f54adf9020f67b6c048ccfb2c277ae68ed3ff0cffd795bee"
+    },
+    {
+      "path": "files/examples/equality.ths",
+      "sha256": "50e7110e6ce81e7b84e4e1f7fa12cee5a6dc222c1379a7409660e25392413842"
+    },
+    {
+      "path": "files/examples/escape.ths",
+      "sha256": "4d9fd9848422d45c440480d9e48ae143cfa638b1e3aaf861dca83e4391c01c8b"
+    },
+    {
+      "path": "files/examples/ffi.ths",
+      "sha256": "bf4656078ba9e94b9aac9e5a2f44993fb0e422186acd1856217028961f182fd1"
+    },
+    {
+      "path": "files/examples/files.ths",
+      "sha256": "bf3508287dbfee02c0ff44e4c0a658d7a3eadf0228e8bb5bf19b0894936e9967"
+    },
+    {
+      "path": "files/examples/floats.ths",
+      "sha256": "101d79bb0a859f5aa57a78a12a3494636650e080642a11ef61c36d7f18f22298"
+    },
+    {
+      "path": "files/examples/for_list.ths",
+      "sha256": "e404efb73b46a54f87ed42d21b9509ecca0ed25d731da151ffb751ff9e089702"
+    },
+    {
+      "path": "files/examples/generics.ths",
+      "sha256": "b40a29ab3711cbae85f6db5999be4b659c21620a661cfa5c85e52a988b989d6e"
+    },
+    {
+      "path": "files/examples/greet.ths",
+      "sha256": "2556fda1f5e1f2396aed0dd0b5e0feb702e032e2ced174fdaa33f8d0975859ec"
+    },
+    {
+      "path": "files/examples/half.ths",
+      "sha256": "39142060c8d5635dd8969d72d5a3e14aacb46b54753c40c107107ab6e2dbb807"
+    },
+    {
+      "path": "files/examples/import.ths",
+      "sha256": "75327296312770adb4a773176d95d815932ba6285af795718f095ba1374dc197"
+    },
+    {
+      "path": "files/examples/interp.ths",
+      "sha256": "6c856123dccdc1a5aeff9deee0b0c0e3fbff370e88b7ac9ebd31820b7969293f"
+    },
+    {
+      "path": "files/examples/json.ths",
+      "sha256": "1b4346e3b62639f2eaaf03dc4be996587e83a438338a2942989a2f9da4be7de8"
+    },
+    {
+      "path": "files/examples/let.ths",
+      "sha256": "21c65e8efd25476d150bca5b47f2ca0a90341e6da6d0025cb554152ef7518e6f"
+    },
+    {
+      "path": "files/examples/lib/math.ths",
+      "sha256": "cefb777c8946052ffbd7ebfccd009087759f0e87fb175509f8082c43b461052b"
+    },
+    {
+      "path": "files/examples/list.ths",
+      "sha256": "5d3c849adba520d8944ea78ff4e9bd791cf205bf0a09a3b74042bf2b628e3e51"
+    },
+    {
+      "path": "files/examples/list_ops.ths",
+      "sha256": "e9de9b66e4c987bd8403a44fcb0503beec53043a487c91a90553676cc44cbe22"
+    },
+    {
+      "path": "files/examples/loop.ths",
+      "sha256": "86ddf7c5e9b269b29c2cf070536e826576da62f45f97b1a848ca550e0dc93d25"
+    },
+    {
+      "path": "files/examples/main.ths",
+      "sha256": "96dd5a4aaa09f761c19504031b5652c5a6493dd46c146bf7298430123bd99d15"
+    },
+    {
+      "path": "files/examples/match.ths",
+      "sha256": "a85b3365815565a6880fc49ff4ba28831a8563739b73c53553e5d12f5d3d8565"
+    },
+    {
+      "path": "files/examples/matrix.ths",
+      "sha256": "da2a197f2d055fb5784c193f78a054dbe4fd2a260e9bbef66979e329fcdaa2ed"
+    },
+    {
+      "path": "files/examples/mut.ths",
+      "sha256": "2a33a997e11f384939a1bb19097ae31d7d35d2905061c8b91e56858cd91d828f"
+    },
+    {
+      "path": "files/examples/numeric.ths",
+      "sha256": "6712b5f1a9ef1b6676474df15449dd1bb5c4dbad6c6f5a987faa4dfeb2d28f12"
+    },
+    {
+      "path": "files/examples/option.ths",
+      "sha256": "3839762f7625c3ea13ac3b6fefbcdf0ebbdf0c5c9381568406c938c92ac563a4"
+    },
+    {
+      "path": "files/examples/phase3.ths",
+      "sha256": "a8db4255e8a5af50f589b812dd082c7c98cb045c1af7d2d80f0cc1ae982a40ee"
+    },
+    {
+      "path": "files/examples/records.ths",
+      "sha256": "dbbf9c0efb71e502672f3e0a17db0866aa8a4de986e2223b1ed007fdaea9d99f"
+    },
+    {
+      "path": "files/examples/recursive.ths",
+      "sha256": "9c967bd6b9c44d8e108bd7683a2e67811d3418beb6efa0a6dd2eab9a21dffa34"
+    },
+    {
+      "path": "files/examples/result.ths",
+      "sha256": "ae572724756c55c27e155672867b0c7088fcf1e278b9ff805722df53b019b16f"
+    },
+    {
+      "path": "files/examples/result_payloads.ths",
+      "sha256": "418ab855eb238fbdbbf0cc48bbb7c6439cc66a57f9c4bfdba26d7c852dd51a91"
+    },
+    {
+      "path": "files/examples/sign.ths",
+      "sha256": "3946d3df2175258c810cff1ed4834491eca1360acb888f8ec28926297c7a6911"
+    },
+    {
+      "path": "files/examples/stdlib.ths",
+      "sha256": "05c41e79f0774265cf1f5f6eab5edead9ce315c90e68b1a4cc739a9bcf1240e5"
+    },
+    {
+      "path": "files/examples/stdlib2.ths",
+      "sha256": "cfa18a5ef1d655df4ca8d1e6f6cfebcee9adf5973af22bdf53ff55d3c4253379"
+    },
+    {
+      "path": "files/examples/tabular.ths",
+      "sha256": "e139e25f6332d29dcf37175c560e049fca9c5fe21f12819c33398a8ef98a9678"
+    },
+    {
+      "path": "files/examples/text.ths",
+      "sha256": "d6185f55492fa7dcf981840e18c77afaa5672636a54e5a211a1f60eb246e97fb"
+    },
+    {
+      "path": "files/examples/text_ops.ths",
+      "sha256": "5e7e050e778b9e923befb1c1def01614002eca93eeb839b42de91c58b8a3ea25"
+    },
+    {
+      "path": "files/examples/text_rc.ths",
+      "sha256": "186a046b146e3bf253406b654ceee41f27f2a9802da1be5897b3f935a0ae0410"
+    },
+    {
+      "path": "files/examples/traits.ths",
+      "sha256": "a1b7c6c7bcab980bb924f508959081836ef289edf72761ed23db4a2b10d54f16"
+    },
+    {
+      "path": "files/examples/typed_examples.ths",
+      "sha256": "e9654730f6f9d921259c2fb276849e9803849513570568d989d05da92903198b"
+    },
+    {
+      "path": "files/examples/variants.ths",
+      "sha256": "97621308476a168246a6bf16067cc0929d5787679f6f630665e6e688728112bd"
+    },
+    {
+      "path": "files/examples/when.ths",
+      "sha256": "ad9d21ad79397ae70ce5deee2a9106ce255abbef68454147a2d6b3428b74eb31"
+    },
+    {
+      "path": "files/tools/build.ths",
+      "sha256": "c9c57926e14b53164c99cbbeadefe9f740efb110b6eeda873e5f0f0ab3dea857"
+    }
+  ]
+}

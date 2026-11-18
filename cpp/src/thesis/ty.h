@@ -100,7 +100,9 @@ struct Ty {
   static Ty collection(std::string name, std::vector<Ty> args);
   static bool isCollectionName(const std::string &name);
 
-  /// 六种能力的名字。`Net` / `Process` 先占住名字（6.2 / 7.6 才实现）。
+  /// 七种能力的名字。`Net` 先占住名字（6.2 才实现）。
+  /// 这张表是 specs/reserved-words.md §5 的机器镜像：测试会拿它和文档逐词核对。
+  static const std::vector<std::string> &capabilityNames();
   static bool isCapabilityName(const std::string &name);
   /// 能力类型。名字存在 `enumName` 里（和 Collection 同一处）。
   static Ty capability(std::string name);

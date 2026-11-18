@@ -403,3 +403,21 @@ target_link_libraries(automation_tests PRIVATE thesis_lib)
 add_dependencies(automation_tests thesis)
 add_test(NAME automation COMMAND automation_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 set_tests_properties(automation PROPERTIES TIMEOUT 300)
+
+# ---- 工作包 5.1：规格冻结 ----
+#
+# 两个目标，测的是两件事：
+#   * `reserved` —— specs/reserved-words.md 与 lexer.cpp 的词表**逐词双向一致**。
+#     纯进程内（不跑 thesis），所以能在一秒内跑完；文档表格被改坏时它先红。
+#   * `corpus`   —— specs/regression-corpus/ 的每个 .ths 都能 `thesis check` 通过，
+#     且 sha256 与 manifest.json 一致（compatibility.md T4）。
+#     只编译、不执行：行为变化归 `thesis test` 与 `api-diff`。
+add_executable(reserved_word_tests tests/reserved_words.cpp)
+target_link_libraries(reserved_word_tests PRIVATE thesis_lib)
+add_test(NAME reserved_words COMMAND reserved_word_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
+add_executable(corpus_tests tests/corpus.cpp)
+target_link_libraries(corpus_tests PRIVATE thesis_lib)
+add_dependencies(corpus_tests thesis)
+add_test(NAME corpus COMMAND corpus_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(corpus PROPERTIES TIMEOUT 600)

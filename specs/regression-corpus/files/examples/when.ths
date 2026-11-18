@@ -1,0 +1,10 @@
+fn label(n: Int) -> Text
+  intent "when 是一条条问下去：第一个成立的分支就是答案。"
+  example label(3) => "positive"
+  example label(0) => "zero"
+  example label(1 - 5) => "negative"
+  otherwise → when n > 0 → "positive" when n == 0 → "zero" otherwise → "negative"
+
+fn main() -> Unit
+  intent "演示 when 表达式"
+  otherwise → ()

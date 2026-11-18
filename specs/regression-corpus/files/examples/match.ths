@@ -1,0 +1,23 @@
+enum Shape
+  Circle(radius: Int)
+  Rect(w: Int, h: Int)
+
+fn area(s: Shape) -> Int
+  intent "带字段的变体只能造、不能猜：要取字段就得在 match 里解构。"
+  example area(Shape.Circle(2)) => 12
+  example area(Shape.Rect(3, 4)) => 12
+  otherwise → match s
+    Shape.Circle(radius) → radius * radius * 3
+    Shape.Rect(w, h) → w * h
+
+fn describe(s: Shape) -> Text
+  intent "otherwise 可以省略 —— 只要每一条变体都被点名。"
+  example describe(Shape.Circle(1)) => "circle"
+  example describe(Shape.Rect(1, 1)) => "rect"
+  otherwise → match s
+    Shape.Circle(radius) → "circle"
+    Shape.Rect(w, h) → "rect"
+
+fn main() -> Unit
+  intent "演示 match"
+  otherwise → ()

@@ -1,0 +1,13 @@
+fn shout(name: Text) -> Text
+  intent "把名字塞进一句话里 —— 插值让'拼接'不再是一次函数调用。"
+  example shout("world") => "hello, world!"
+  otherwise → "hello, {name}!"
+
+fn braces() -> Text
+  intent "花括号本身用 \{ \} 转义，别的什么都不用转。"
+  example braces() => "\{literal\} braces"
+  otherwise → "\{literal\} braces"
+
+fn main() -> Unit
+  intent "演示插值与跨行表达式"
+  otherwise → ()

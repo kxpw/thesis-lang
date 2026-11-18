@@ -1,0 +1,8 @@
+fn sum_items(xs: List<Int>) -> Int
+  intent "遍历列表并累加元素。"
+  example sum_items([2, 3, 5]) => 10
+  example sum_items([]) => 0
+  let total = 0
+  for item in xs
+    total = total + item
+  otherwise → total

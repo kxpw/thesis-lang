@@ -1,0 +1,7 @@
+fn greet(name: Text) -> Text
+
+  intent "返回一行问候。"
+  example greet("world") => "hello, world"
+  example greet("thesis") => "hello, thesis"
+
+  otherwise → "hello, " + name

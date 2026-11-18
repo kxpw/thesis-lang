@@ -13,7 +13,30 @@
 
 namespace thesis {
 namespace fs = std::filesystem;
+
+const std::vector<std::string> &builtinTypeNames() {
+  // 内建具名类型 + 能力名。`Map` / `Set` 也在这里，但它们在 `type()` 里由
+  // `Ty::isCollectionName` 单独判（两者都要类型实参，不能走「基础类型」那条分支）。
+  // 这张表同时是 specs/reserved-words.md §5 的机器镜像。
+  static const std::vector<std::string> names = {
+      "Unit",   "Int",   "Float", "Bool",     "Text",  "Path",    "Bytes",
+      "Result", "Option", "List", "Map",      "Set",   "Fn",      "Decimal",
+      "BigInt", "FloatArray",     "Console",  "Fs",    "Env",     "Clock",
+      "Net",    "Process",        "Foreign"};
+  return names;
+}
+
 namespace {
+
+/// `type()` 里的「基础类型」判定：除 `Map` / `Set` 之外的具名类型（含能力名）。
+/// 和 `builtinTypeNames()` 同源，所以加一个内建类型只改一处。
+bool isBuiltinType(const std::string &name) {
+  for (const std::string &builtin : builtinTypeNames()) {
+    if (builtin == name && builtin != "Map" && builtin != "Set") return true;
+  }
+  return false;
+}
+
 struct Symbol { std::string name; Decl::Kind kind; size_t module; };
 using Names = std::map<std::string, Symbol>;
 using Aliases = std::map<std::string, Names>;
@@ -119,13 +142,9 @@ struct Resolver {
     if (t.name == "Iterator" && !names.count(t.name))
       throw error(DiagCode::UnknownType, "Iterator 已删除", t.line, file)
           .withHint("1.9 删除了迭代器和组合子；遍历用 for");
-    static const std::set<std::string> builtins = {"Unit", "Int", "Float", "Bool", "Text",
-        "Path", "Bytes", "Result", "Option", "List", "Fn",
-        // ROADMAP 7.4 的三个数值类型。它们是内建具名类型，不带类型参数。
-        "Decimal", "BigInt", "FloatArray",
-        // 能力类型也是内建的：它们只作为形参类型出现（能力名在其它位置是标签，
-        // 见 specs/capability-design.md §1）。`Foreign` 是 4.1 调 C 库的能力。
-        "Console", "Fs", "Env", "Clock", "Net", "Process", "Foreign"};
+    // 内建类型名的唯一来源是 `builtinTypeNames()`（见文件头）：它同时是
+    // specs/reserved-words.md §5 的机器镜像。`Map` / `Set` 不参与这条分支，
+    // 它们由 `Ty::isCollectionName` 单独判。
     // List 的类型参数个数有自己的一条码（T0444）：它说的是「`List` 只收一个元素
     // 类型」这件事，而不是「这个位置的实参类型不对」。两者混用会让读者以为
     // 元素类型写对了、只是位置不对。Option 没有这条码，仍然报 T0414。
@@ -136,11 +155,11 @@ struct Resolver {
       throw error(DiagCode::ArgTypeMismatch, "Option 需要一个类型参数", t.line, file);
     if (t.name == "Result" && t.args.size() != 2) throw error(DiagCode::ResultArity, "Result 需要两个类型参数", t.line, file);
     if (t.name == "Fn" && t.ret.size() != 1) throw error(DiagCode::FnTypeArity, "Fn 需要返回类型", t.line, file);
-    if (builtins.count(t.name) && t.name != "List" && t.name != "Option" &&
+    if (isBuiltinType(t.name) && t.name != "List" && t.name != "Option" &&
         t.name != "Result" && t.name != "Fn" && !t.args.empty())
       throw error(DiagCode::ArgTypeMismatch, "基础类型 " + t.name + " 不能带类型实参", t.line, file)
           .withHint("Int / Bool / Text / Unit / Float / Path 都是单个类型，没有参数");
-    if (names.count(t.name) || (!builtins.count(t.name) && !Ty::isCollectionName(t.name))) {
+    if (names.count(t.name) || (!isBuiltinType(t.name) && !Ty::isCollectionName(t.name))) {
       Symbol s = lookup(t.name, t.line, DiagCode::UnknownType);
       if (s.kind == Decl::Trait)
         throw error(DiagCode::UnknownType, "不支持动态 trait 对象：" + t.name, t.line, file)

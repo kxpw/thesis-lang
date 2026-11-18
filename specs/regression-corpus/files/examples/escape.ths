@@ -1,0 +1,104 @@
+# 值逃出造它的函数之后还得是好的。
+#
+# 闭包、列表、Option 都能把一个局部的东西带出函数：闭包捕获它，列表和 Option 装着它。
+# 造它们的函数一返回，那些局部名字的作用域就结束了——所以带出去的那一份必须自己
+# 占着一份引用，闭包的环境也不能放在已经没了的栈上（ROADMAP.md 阶段 0 第 2 项）。
+# 每个例子都在取回值之前先分配一点别的东西，让「读到已释放的内存」更容易露出来。
+
+fn adder(n: Int) -> Fn<Int> -> Int
+  intent "返回一个只捕获整数的闭包。"
+  otherwise → |k: Int| → n + k
+
+fn closure_outlives_frame(n: Int) -> Int
+  intent "造闭包的函数返回之后再调用它。"
+  example closure_outlives_frame(1) => 3
+  example closure_outlives_frame(40) => 42
+  let add = adder(n)
+  otherwise → add(2)
+
+fn greeter(name: Text) -> Fn<Int> -> Text
+  intent "返回一个捕获了局部文本的闭包。"
+  let greeting = "hello, " + name
+  otherwise → |k: Int| → greeting
+
+fn closure_keeps_text(n: Int) -> Text
+  intent "闭包捕获的文本在函数返回后仍然可读。"
+  example closure_keeps_text(1) => "hello, world"
+  let greet = greeter("world")
+  let junk = "XXXXXXXXXXXX" + "YYYYYYYYYYYY"
+  otherwise → greet(n)
+
+fn sizer(n: Int) -> Fn<Int> -> Int
+  intent "返回一个捕获了局部集合的闭包。"
+  let s = set_new(n)
+  otherwise → |k: Int| → len(s) + k
+
+fn closure_keeps_set(n: Int) -> Int
+  intent "闭包捕获的集合在函数返回后仍然可读。"
+  example closure_keeps_set(1) => 1
+  let size = sizer(n)
+  otherwise → size(0)
+
+fn closure_survives_reassign(n: Int) -> Int
+  intent "捕获之后原名字换了一个集合，闭包手里的那个不受影响。"
+  example closure_survives_reassign(1) => 1
+  let s = set_new(n)
+  let size = |k: Int| → len(s) + k
+  s = set_add(s, n + 1)
+  otherwise → size(0)
+
+fn pick_at(items: List<Int>, k: Int) -> Int
+  intent "读取列表的第 k 项；越界是 None，归到 0。"
+  otherwise → match list_get(items, k)
+    Option.Some(value) → value
+    Option.None → 0
+
+fn picker(n: Int) -> Fn<Int> -> Int
+  intent "返回一个捕获了局部列表的闭包。"
+  let items = [n, n + 1]
+  otherwise → |k: Int| → pick_at(items, k)
+
+fn closure_keeps_list(n: Int) -> Int
+  intent "闭包捕获的列表在函数返回后仍然可读。"
+  example closure_keeps_list(5) => 6
+  let pick = picker(n)
+  let junk = [7, 8, 9, 10]
+  otherwise → pick(1)
+
+fn boxed_sets(n: Int) -> List<Set<Int>>
+  intent "把局部集合装进列表返回。"
+  let s = set_new(n)
+  otherwise → [s]
+
+fn list_keeps_set(n: Int) -> Int
+  intent "列表里的集合在函数返回后仍然可读。"
+  example list_keeps_set(1) => 1
+  let boxes = boxed_sets(n)
+  let total = 0
+  for box in boxes
+    total = total + len(box)
+  otherwise → total
+
+fn maybe_pair(n: Int) -> Option<List<Int>>
+  intent "把局部列表装进 Option 返回。"
+  let items = [n, n + 1]
+  otherwise → Some(items)
+
+fn pair_sum(xs: List<Int>) -> Int
+  intent "列表前两项相加；缺项是 None，归到 0。"
+  let first = match list_get(xs, 0)
+    Option.Some(value) → value
+    Option.None → 0
+  let second = match list_get(xs, 1)
+    Option.Some(value) → value
+    Option.None → 0
+  otherwise → first + second
+
+fn option_keeps_list(n: Int) -> Int
+  intent "Option 里的列表在函数返回后仍然可读。"
+  example option_keeps_list(1) => 3
+  let pair = maybe_pair(n)
+  let junk = [7, 8, 9, 10]
+  otherwise → match pair
+    Option.Some(xs) → pair_sum(xs)
+    Option.None → 0

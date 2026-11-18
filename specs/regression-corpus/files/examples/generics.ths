@@ -1,0 +1,38 @@
+enum Box<T>
+  Value(value: T)
+  Empty
+
+fn identity<T>(value: T) -> T
+  intent "Return a value without changing its type."
+  example identity(7) => 7
+  example identity::<Text>("kept") => "kept"
+  example identity(false) => false
+  otherwise → value
+
+fn unwrap_or<T>(box: Box<T>, fallback: T) -> T
+  intent "Read a typed box or use its fallback."
+  otherwise → match box
+    Box.Value(value) → value
+    Box.Empty → fallback
+
+fn generic_text() -> Text
+  intent "Keep Text through a generic enum and private specialization."
+  example generic_text() => "boxed"
+  otherwise → unwrap_or(Box::<Text>.Value(identity("boxed")), "missing")
+
+fn generic_empty() -> Int
+  intent "Use an explicit type for a payload-free variant."
+  example generic_empty() => 9
+  otherwise → unwrap_or(Box::<Int>.Empty, 9)
+
+fn generic_nested() -> Int
+  intent "Retain nested Option and List payload types."
+  example generic_nested() => 5
+  let values = identity([Some([5])])
+  otherwise → match list_get(values, 0)
+    Option.Some(items) → match items
+      Option.Some(xs) → match list_get(xs, 0)
+        Option.Some(value) → value
+        Option.None → 0
+      Option.None → 0
+    Option.None → 0

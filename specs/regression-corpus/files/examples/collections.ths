@@ -1,0 +1,90 @@
+fn lists() -> Int
+  intent "列表索引返回 Option：越界是 None，用 match 给默认值。"
+  example lists() => 43
+  let xs = list_append([10, 20], 30)
+  let second = match list_get(xs, 1)
+    Option.Some(value) → value
+    Option.None → 0
+  let negative = match list_get(xs, -1)
+    Option.Some(value) → value
+    Option.None → 20
+  otherwise → len(xs) + second + negative
+
+fn maps() -> Int
+  intent "字典更新显式重新赋值，按键读取返回 Option。"
+  example maps() => 22
+  let m: Map<Text, Int> = map_new()
+  m = map_put(m, "answer", 10)
+  m = map_put(m, "answer", 21)
+  m = map_put(m, "gone", 5)
+  m = map_remove(m, "gone")
+  let answer = match map_get(m, "answer")
+    Option.Some(value) → value
+    Option.None → 0
+  otherwise → answer + len(m)
+
+fn sets() -> Int
+  intent "集合更新返回新值，重复元素只保留一份。"
+  example sets() => 2
+  let s = set_new(3)
+  s = set_add(s, 3)
+  s = set_add(s, 4)
+  otherwise → len(s)
+
+fn text_values() -> Text
+  intent "字典和列表按值保留文本内容。"
+  example text_values() => "hello"
+  let m = map_new("key", "hello")
+  let word = match map_get(m, "key")
+    Option.Some(value) → value
+    Option.None → "missing"
+  let words = [word]
+  otherwise → match list_get(words, 0)
+    Option.Some(value) → value
+    Option.None → "empty"
+
+fn empty_list() -> Int
+  intent "空列表读取是 None，元素类型由注解给出。"
+  example empty_list() => 7
+  let xs: List<Int> = []
+  otherwise → match list_get(xs, 0)
+    Option.Some(value) → value
+    Option.None → 7
+
+fn boolean_values() -> Bool
+  intent "集合别名保留原值，更新一个名字不改变另一个名字。"
+  example boolean_values() => true
+  let s: Set<Bool> = set_new()
+  let alias = s
+  alias = set_add(alias, true)
+  otherwise → set_has(alias, true) and not set_has(s, true)
+
+fn list_boundaries() -> Bool
+  intent "追加保留旧列表；命中是 Some，越界是 None，可直接比较。"
+  example list_boundaries() => true
+  let original = [true]
+  let updated = list_append(original, false)
+  let texts = list_append([], "hello")
+  let empty: List<Bool> = []
+  otherwise → (len(empty) == 0 and len(original) == 1 and len(updated) == 2
+    and list_get(original, 0) == Some(true) and list_get(updated, 1) == Some(false)
+    and list_get(texts, 0) == Some("hello") and list_get(texts, 1) == None)
+
+fn collection_loop() -> Int
+  intent "循环中显式追加本地列表，再按进入遍历时的顺序累计。"
+  example collection_loop() => 6
+  let values: List<Int> = []
+  for i in 1..4
+    let value = i
+    values = list_append(values, value)
+  let total = 0
+  for value in values
+    total = total + value
+  otherwise → total
+
+fn typed_map(m: Map<Text, Int>) -> Int
+  intent "字典可作为带类型参数的借用值传递。"
+  example typed_map(map_new("x", 8)) => 8
+  otherwise → match map_get(m, "x")
+    Option.Some(value) → value
+    Option.None → -1

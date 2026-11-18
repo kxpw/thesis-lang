@@ -1,0 +1,368 @@
+# ROADMAP 7.6「自动化」的验收：把仓库自己的 cpp/build.cmd 用 thesis 重写。
+#
+# 用法（在仓库里跑）：
+#   thesis run tools/build.ths                # 配好并编译（默认 cpp/build）
+#   thesis run tools/build.ths --dry-run      # 只打印将要执行的命令行
+#   thesis run tools/build.ths thesis         # 额外参数原样交给 ninja（目标名）
+#   THESIS_BUILD_DIR=/tmp/b thesis run tools/build.ths   # 换构建目录
+#
+# 设计见 specs/automation-design.md。三条要在这里看出来的决定：
+#   1. **main + 函数，没有顶层语句**（7.2）。所以全部逻辑都能被 `thesis test` 跑。
+#   2. **能纯的部分全纯**（拼命令行、挑 LLVM 目录、解析 `set` 的输出）——
+#      它们带 example，改一条命令行而例子没跟着改就编译失败。
+#   3. **失败是值**：main 返回 Result，Err 带上「哪一步、那条命令、退出码、详情」。
+#      运行期把它打到 stderr、退出码 1（2.2），脚本自己不 exit。
+#
+# 平台差异只有一个地方：is_windows(env) 读 OS=Windows_NT。Windows 的每一步都用
+# `call vcvars64.bat >nul 2>&1 && <命令>` 包一层 —— 因为 vcvars 改的是它**自己**
+# 那个 cmd 进程的环境，而 run_process 每次都起新的 shell（设计稿 §4.2 裁定 ③）。
+# POSIX 走 `bash -lc '<命令>'`，拿登录 shell 的 PATH。
+
+const SVWHERE_REQUIRES = "Microsoft.VisualStudio.Component.VC.Tools.x86.x64"
+
+enum BuildError
+  Usage
+  MissingTool(tool: Text, hint: Text)
+  Step(step: Text, command: Text, code: Int, detail: Text)
+
+fn combine(base: Text, child: Text) -> Text
+  intent "拼路径；base 为空就是 child 自己（不产生前导斜杠）。"
+  example combine("", "cpp") => "cpp"
+  example combine("..", "cpp") => "../cpp"
+  example combine("cpp", "build") => "cpp/build"
+  when base == "" → child
+  otherwise → base + "/" + child
+
+fn text_at(xs: List<Text>, i: Int) -> Text
+  intent "第 i 个元素；越界给空串（只用在确定存在的下标上）。"
+  example text_at(["a", "b"], 1) => "b"
+  example text_at(["a"], 5) => ""
+  otherwise → match list_get(xs, i)
+    Option.Some(v) → v
+    Option.None → ""
+
+fn first_line(s: Text) -> Text
+  intent "第一行并去掉两端空白：`llvm-config` 与 `vswhere` 的输出都带换行。"
+  example first_line("C:/llvm") => "C:/llvm"
+  example first_line("C:/vs\r\nC:/other\r\n") => "C:/vs"
+  example first_line("   ") => ""
+  otherwise → text_trim(text_at(text_lines(s), 0))
+
+fn brief(s: Text) -> Text
+  intent "错误详情只留开头一段：构建的 stderr 可能是几十行。"
+  example brief("  short  ") => "short"
+  otherwise → text_slice(text_trim(s), 0, 400)
+
+fn has_text(xs: List<Text>, want: Text, i: Int) -> Bool
+  intent "列表里有没有某个文本。"
+  example has_text(["--dry-run"], "--dry-run", 0) => true
+  example has_text([], "--dry-run", 0) => false
+  when i >= len(xs) → false
+  otherwise → match list_get(xs, i)
+    Option.None → false
+    Option.Some(v) → has_named(xs, want, v, i)
+
+fn has_named(xs: List<Text>, want: Text, got: Text, i: Int) -> Bool
+  intent "这一项是不是要找的；不是就往后看。"
+  example has_named([], "a", "a", 0) => true
+  when got == want → true
+  otherwise → has_text(xs, want, i + 1)
+
+fn dry_run(args: List<Text>) -> Bool
+  intent "参数里有 --dry-run 就只打命令行、不执行。"
+  example dry_run(["--dry-run"]) => true
+  example dry_run([]) => false
+  otherwise → has_text(args, "--dry-run", 0)
+
+fn targets(args: List<Text>, i: Int, kept: List<Text>) -> List<Text>
+  intent "除 --dry-run 之外的位置参数：原样交给 ninja（和 build.cmd 的 %* 一样）。"
+  example targets(["--dry-run"], 0, []) => []
+  example targets(["thesis"], 0, []) => ["thesis"]
+  when i >= len(args) → kept
+  otherwise → match list_get(args, i)
+    Option.None → kept
+    Option.Some(a) → targets(args, i + 1, keep_target(a, kept))
+
+fn keep_target(a: Text, kept: List<Text>) -> List<Text>
+  intent "--dry-run 不进目标列表，其余都进。"
+  example keep_target("thesis", []) => ["thesis"]
+  example keep_target("--dry-run", []) => []
+  when a == "--dry-run" → kept
+  otherwise → list_append(kept, a)
+
+fn env_value_at(lines: List<Text>, name: Text, i: Int) -> Option<Text>
+  intent "从 `set` 的输出里找 NAME=VALUE，取等号右边的部分。"
+  example env_value_at(["PATH=C:/x"], "PATH", 0) => Some("C:/x")
+  example env_value_at(["PATH=C:/x"], "LIB", 0) => None
+  when i >= len(lines) → None
+  otherwise → match list_get(lines, i)
+    Option.None → None
+    Option.Some(line) → env_value_step(lines, name, line, i)
+
+fn env_value_step(lines: List<Text>, name: Text, line: Text, i: Int) -> Option<Text>
+  intent "这一行是不是那个变量；不是就往后看。"
+  example env_value_step([], "K", "K=V", 0) => Some("V")
+  example env_value_step([], "K", "OTHER=V", 0) => None
+  when text_starts_with(line, name + "=") → Some(text_slice(line, text_len(name) + 1, text_len(line)))
+  otherwise → env_value_at(lines, name, i + 1)
+
+fn has_var_at(lines: List<Text>, name: Text, i: Int) -> Bool
+  intent "`set` 的输出里有没有这个变量（有 `NAME=` 就算，值可以是空的）。"
+  example has_var_at(["INCLUDE=C:/i"], "INCLUDE", 0) => true
+  example has_var_at(["PATH=C:/p"], "INCLUDE", 0) => false
+  when i >= len(lines) → false
+  otherwise → match list_get(lines, i)
+    Option.None → false
+    Option.Some(line) → has_var_step(lines, name, line, i)
+
+fn has_var_step(lines: List<Text>, name: Text, line: Text, i: Int) -> Bool
+  intent "这一行是不是那个变量；不是就往后看。"
+  example has_var_step([], "K", "K=", 0) => true
+  example has_var_step([], "K", "OTHER=1", 0) => false
+  when text_starts_with(line, name + "=") → true
+  otherwise → has_var_at(lines, name, i + 1)
+
+fn msvc_ready(set_output: Text) -> Bool
+  intent "vcvars64.bat 真的起作用了吗：`set` 的输出里必须有 INCLUDE 和 LIB。"
+  example msvc_ready("INCLUDE=C:/i\nLIB=C:/l") => true
+  example msvc_ready("PATH=C:/p") => false
+  otherwise → has_var_at(text_lines(set_output), "INCLUDE", 0) and has_var_at(text_lines(set_output), "LIB", 0)
+
+fn pick_llvm_at(names: List<Text>, i: Int) -> Option<Text>
+  intent "`.llvm` 里第一个 `clang+llvm-*` 目录名（fs_list 已按字节序，所以确定）。"
+  example pick_llvm_at(["probe", "clang+llvm-23.1.5"], 0) => Some("clang+llvm-23.1.5")
+  example pick_llvm_at(["probe"], 0) => None
+  when i >= len(names) → None
+  otherwise → match list_get(names, i)
+    Option.None → None
+    Option.Some(name) → pick_llvm_name(names, name, i)
+
+fn pick_llvm_name(names: List<Text>, name: Text, i: Int) -> Option<Text>
+  intent "匹配 clang+llvm-* 就是它；不是就往后看。"
+  example pick_llvm_name(["probe"], "clang+llvm-1", 0) => Some("clang+llvm-1")
+  example pick_llvm_name(["probe"], "probe", 0) => None
+  when path_match("clang+llvm-*", name) → Some(name)
+  otherwise → pick_llvm_at(names, i + 1)
+
+fn os_name(env: Env) -> Text
+  intent "OS 环境变量的值；没有就是空串（POSIX 上一般没有这个变量）。"
+  example os_name(fake_env_var(fake_env(), "OS", "Windows_NT")) => "Windows_NT"
+  example os_name(fake_env()) => ""
+  otherwise → match env_get(env, "OS")
+    Option.Some(v) → v
+    Option.None → ""
+
+fn is_windows(env: Env) -> Bool
+  intent "运行时判平台：Windows 自己设了 OS=Windows_NT。判错了会立刻在找不到 vcvars / bash 上暴露。"
+  example is_windows(fake_env_var(fake_env(), "OS", "Windows_NT")) => true
+  example is_windows(fake_env()) => false
+  otherwise → text_contains(os_name(env), "Windows")
+
+fn vswhere_command(vswhere: Text) -> Text
+  intent "和 build.cmd 同一个 vswhere 查询：最新的、带 x64 C++ 工具集的 VS。"
+  example vswhere_command("C:/vswhere.exe") => "call \"C:/vswhere.exe\" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath"
+  otherwise → "call \"" + vswhere + "\" -latest -products * -requires " + SVWHERE_REQUIRES + " -property installationPath"
+
+fn vcvars_path(vs: Text) -> Text
+  intent "vcvars64.bat 的位置（build.cmd 也是这一条）。"
+  example vcvars_path("C:/VS") => "C:/VS/VC/Auxiliary/Build/vcvars64.bat"
+  otherwise → combine(vs, "VC/Auxiliary/Build/vcvars64.bat")
+
+fn msvc_prefix(vs: Text) -> Text
+  intent "Windows 每一步的前缀：先 call 一次 vcvars，再跑真正的命令。"
+  example msvc_prefix("C:/VS") => "call \"C:/VS/VC/Auxiliary/Build/vcvars64.bat\" >nul 2>&1 && "
+  otherwise → "call \"" + vcvars_path(vs) + "\" >nul 2>&1 && "
+
+fn posix_prefix() -> Text
+  intent "POSIX 的前缀：bash -lc 拿登录 shell 的 PATH（命令里没有单引号）。"
+  example posix_prefix() => "bash -lc '"
+  otherwise → "bash -lc '"
+
+fn posix_step(command: Text) -> Text
+  intent "POSIX 的一步：把命令交给 bash -lc 并关上单引号。"
+  example posix_step("ninja -C build") => "bash -lc 'ninja -C build'"
+  otherwise → posix_prefix() + command + "'"
+
+fn configure_command(cmake: Text, source: Text, build: Text, llvm_dir: Text) -> Text
+  intent "配置那一步：和 build.cmd 同一条（Ninja、Release、LLVM_DIR）。-S/-B 显式写。"
+  example configure_command("cmake", "cpp", "cpp/build", "C:/llvm/lib/cmake/llvm") => "cmake -G Ninja -S cpp -B cpp/build -DCMAKE_BUILD_TYPE=Release -DLLVM_DIR=C:/llvm/lib/cmake/llvm"
+  otherwise → cmake + " -G Ninja -S " + source + " -B " + build + " -DCMAKE_BUILD_TYPE=Release -DLLVM_DIR=" + llvm_dir
+
+fn build_command(ninja: Text, build: Text, extra: List<Text>) -> Text
+  intent "编译那一步：和 build.cmd 的 ninja -C build %* 一样。"
+  example build_command("ninja", "cpp/build", []) => "ninja -C cpp/build"
+  example build_command("ninja", "cpp/build", ["thesis"]) => "ninja -C cpp/build thesis"
+  when len(extra) == 0 → ninja + " -C " + build
+  otherwise → ninja + " -C " + build + " " + text_join(extra, " ")
+
+fn find_repo_root(fs: Fs) -> Option<Text>
+  intent "从当前目录往上找仓库根：认 cpp/CMakeLists.txt 这个标记文件。"
+  example find_repo_root(fake_fs_file(fake_fs(), "cpp/CMakeLists.txt", "")) => Some("")
+  example find_repo_root(fake_fs()) => None
+  otherwise → root_at(fs, ["", "..", "../.."], 0)
+
+fn root_at(fs: Fs, dirs: List<Text>, i: Int) -> Option<Text>
+  intent "按候选顺序看哪一层有标记文件；最多往上三级。"
+  when i >= len(dirs) → None
+  otherwise → match list_get(dirs, i)
+    Option.None → None
+    Option.Some(dir) → root_candidate(fs, dirs, dir, i)
+
+fn root_candidate(fs: Fs, dirs: List<Text>, dir: Text, i: Int) -> Option<Text>
+  intent "这一层是不是仓库根；不是就试下一层。"
+  when fs_exists(fs, combine(dir, "cpp/CMakeLists.txt")) → Some(dir)
+  otherwise → root_at(fs, dirs, i + 1)
+
+fn build_dir(env: Env, root: Text) -> Text
+  intent "构建目录：默认 <root>/cpp/build；THESIS_BUILD_DIR 可以覆盖。"
+  example build_dir(fake_env(), "") => "cpp/build"
+  example build_dir(fake_env_var(fake_env(), "THESIS_BUILD_DIR", "D:/b"), "") => "D:/b"
+  otherwise → match env_get(env, "THESIS_BUILD_DIR")
+    Option.Some(v) → v
+    Option.None → combine(root, "cpp/build")
+
+fn llvm_cmake_dir(llvm_root: Text, fs: Fs) -> Text
+  intent "LLVM_DIR：<root>/lib/cmake/llvm 里有 LLVMConfig.cmake 就用它，否则用 root 自己（build.cmd 的 :have_llvm）。"
+  let candidate = combine(llvm_root, "lib/cmake/llvm")
+  when fs_exists(fs, combine(candidate, "LLVMConfig.cmake")) → candidate
+  otherwise → llvm_root
+
+fn process_error(e: ProcessError) -> Text
+  intent "命令根本没跑起来时的一句话：三种失败各说各的。"
+  example process_error(ProcessError.Denied("cmake")) => "cmake denied"
+  example process_error(ProcessError.SpawnFailed("cmake")) => "cmake spawn failed"
+  example process_error(ProcessError.InvalidOutput("cmake")) => "cmake output is not UTF-8"
+  otherwise → match e
+    ProcessError.Denied(c) → c + " denied"
+    ProcessError.SpawnFailed(c) → c + " spawn failed"
+    ProcessError.InvalidOutput(c) → c + " output is not UTF-8"
+
+fn vs_install(output: ProcessOutput) -> Result<Text, BuildError>
+  intent "vswhere 的回答：退出码 0 且第一行非空才算找到了 VS。"
+  when output.code == 0 and text_len(first_line(output.stdout)) > 0 → Ok(first_line(output.stdout))
+  otherwise → Err(BuildError.MissingTool("VS", "装 Visual Studio Build Tools 的 C++ 工作负载；vswhere 找不到带工具集的安装"))
+
+fn vs_from_vswhere(proc: Process, vswhere: Text) -> Result<Text, BuildError>
+  intent "问 vswhere 要安装路径（它自己不会失败，失败是「没找到」）。"
+  otherwise → match run_process(proc, vswhere_command(vswhere))
+    Result.Err(e) → Err(BuildError.MissingTool("vswhere", process_error(e)))
+    Result.Ok(output) → vs_install(output)
+
+fn find_vs(proc: Process, env: Env, fs: Fs) -> Result<Text, BuildError>
+  intent "找 VS：vswhere 在 ProgramFiles(x86) 下的固定位置（和 build.cmd 一样，不硬编码本机路径）。"
+  otherwise → match env_get(env, "ProgramFiles(x86)")
+    Option.None → Err(BuildError.MissingTool("vswhere",
+      "ProgramFiles(x86) 没设置：这不是一台装了 VS 的 Windows"))
+    Option.Some(base) → vs_candidate(proc, fs,
+      combine(base, "Microsoft Visual Studio/Installer/vswhere.exe"))
+
+fn vs_candidate(proc: Process, fs: Fs, vswhere: Text) -> Result<Text, BuildError>
+  intent "vswhere.exe 在不在；在就交给它去查。"
+  when fs_exists(fs, vswhere) → vs_from_vswhere(proc, vswhere)
+  otherwise → Err(BuildError.MissingTool("vswhere",
+    "装 Visual Studio Build Tools（它带 vswhere）；或者把 vswhere 加进 PATH 后手动调 cmake"))
+
+fn llvm_prefix(output: ProcessOutput) -> Result<Text, BuildError>
+  intent "llvm-config --prefix 的回答：退出码 0 且非空。"
+  when output.code == 0 and text_len(first_line(output.stdout)) > 0 → Ok(first_line(output.stdout))
+  otherwise → Err(BuildError.MissingTool("LLVM", "设置 LLVM_ROOT，或把 LLVM 的 bin 放进 PATH（要有 llvm-config）；仓库自带的在 .llvm/"))
+
+fn llvm_from_config(proc: Process) -> Result<Text, BuildError>
+  intent "PATH 上的 llvm-config 自报前缀（build.cmd 的第三条兜底）。"
+  otherwise → match run_process(proc, "llvm-config --prefix")
+    Result.Err(e) → Err(BuildError.MissingTool("LLVM", process_error(e)))
+    Result.Ok(output) → llvm_prefix(output)
+
+fn llvm_from_repo(proc: Process, fs: Fs, root: Text) -> Result<Text, BuildError>
+  intent "仓库里 .llvm/clang+llvm-* 那一包；没有就退回 llvm-config。"
+  let dir = combine(root, ".llvm")
+  let names = match fs_list(fs, dir)
+    Result.Err(_) → []
+    Result.Ok(xs) → xs
+  otherwise → match pick_llvm_at(names, 0)
+    Option.Some(name) → Ok(combine(dir, name))
+    Option.None → llvm_from_config(proc)
+
+fn find_llvm(proc: Process, env: Env, fs: Fs, root: Text) -> Result<Text, BuildError>
+  intent "LLVM_ROOT 环境变量 -> 仓库 .llvm/clang+llvm-* -> PATH 上的 llvm-config（和 build.cmd 同一顺序）。"
+  otherwise → match env_get(env, "LLVM_ROOT")
+    Option.Some(v) → Ok(v)
+    Option.None → llvm_from_repo(proc, fs, root)
+
+fn run_step(proc: Process, out: Console, dry: Bool, step: Text, command: Text) -> Result<Unit, BuildError>
+  intent "跑一步：dry-run 只报命令行；否则先报出来再真的跑，非零退出码就是这一步失败。"
+  when dry → Ok(println(out, "[" + step + "] (dry-run) " + command))
+  otherwise → step_result(proc, out, step, command)
+
+fn step_result(proc: Process, out: Console, step: Text, command: Text) -> Result<Unit, BuildError>
+  intent "把命令行报出来，再交给 run_process；起不来也是这一步的失败。"
+  println(out, "[" + step + "] " + command)
+  otherwise → match run_process(proc, command)
+    Result.Err(e) → Err(BuildError.Step(step, command, -1, process_error(e)))
+    Result.Ok(output) → step_output(out, step, command, output)
+
+fn step_output(out: Console, step: Text, command: Text, output: ProcessOutput) -> Result<Unit, BuildError>
+  intent "退出码 0 就报一声「过了」；非零把这一步、命令行、退出码和 stderr 一起带回。"
+  when output.code == 0 → Ok(println(out, "[" + step + "] ok"))
+  otherwise → Err(BuildError.Step(step, command, output.code, brief(output.stderr)))
+
+fn configure_and_build(proc: Process, env: Env, fs: Fs, out: Console, root: Text, dry: Bool,
+                       extra: List<Text>, prefix: Text, llvm: Text) -> Result<Unit, BuildError>
+  intent "两条命令拼好后一步一步跑：配置失败就不进编译（和 build.cmd 的 errorlevel 检查一致）。"
+  let build = build_dir(env, root)
+  let source = combine(root, "cpp")
+  let configure = prefix + configure_command("cmake", source, build, llvm_cmake_dir(llvm, fs))
+  let compile = prefix + build_command("ninja", build, extra)
+  otherwise → match run_step(proc, out, dry, "cmake", configure)
+    Result.Err(e) → Err(e)
+    Result.Ok(_) → run_step(proc, out, dry, "ninja", compile)
+
+fn windows_toolchain(proc: Process, env: Env, fs: Fs, out: Console, root: Text, dry: Bool,
+                     extra: List<Text>, vs: Text) -> Result<Unit, BuildError>
+  intent "确认 vcvars64.bat 真的把 INCLUDE/LIB 设起来了，再往下走。"
+  let prefix = msvc_prefix(vs)
+  otherwise → match run_process(proc, prefix + "set")
+    Result.Err(e) → Err(BuildError.MissingTool("vcvars64.bat", process_error(e)))
+    Result.Ok(probe) → vcvars_check(proc, env, fs, out, root, dry, extra, prefix, probe.stdout)
+
+fn vcvars_check(proc: Process, env: Env, fs: Fs, out: Console, root: Text, dry: Bool,
+                extra: List<Text>, prefix: Text, set_output: Text) -> Result<Unit, BuildError>
+  intent "`set` 的输出里没有 INCLUDE/LIB 就说清楚是哪一环坏了，不往下猜。"
+  when msvc_ready(set_output) → windows_llvm(proc, env, fs, out, root, dry, extra, prefix)
+  otherwise → Err(BuildError.MissingTool("vcvars64.bat", "它跑完了但没给出 INCLUDE/LIB：C++ 工作负载没装全，或者 vcvars64.bat 自己失败了"))
+
+fn windows_llvm(proc: Process, env: Env, fs: Fs, out: Console, root: Text, dry: Bool,
+                extra: List<Text>, prefix: Text) -> Result<Unit, BuildError>
+  intent "找 LLVM，然后配置 + 编译。"
+  otherwise → match find_llvm(proc, env, fs, root)
+    Result.Err(e) → Err(e)
+    Result.Ok(llvm) → configure_and_build(proc, env, fs, out, root, dry, extra, prefix, llvm)
+
+fn build_windows(proc: Process, env: Env, fs: Fs, out: Console, root: Text, dry: Bool,
+                 extra: List<Text>) -> Result<Unit, BuildError>
+  intent "Windows：vswhere -> vcvars64.bat -> LLVM -> cmake -> ninja，每一步失败都报出是哪一步。"
+  otherwise → match find_vs(proc, env, fs)
+    Result.Err(e) → Err(e)
+    Result.Ok(vs) → windows_toolchain(proc, env, fs, out, root, dry, extra, vs)
+
+fn build_posix(proc: Process, env: Env, fs: Fs, out: Console, root: Text, dry: Bool,
+               extra: List<Text>) -> Result<Unit, BuildError>
+  intent "POSIX：llvm-config 或 LLVM_ROOT 找 LLVM，然后 cmake + ninja，命令经 bash -lc。"
+  otherwise → match find_llvm(proc, env, fs, root)
+    Result.Err(e) → Err(e)
+    Result.Ok(llvm) → configure_and_build(proc, env, fs, out, root, dry, extra,
+                                          posix_prefix(), llvm)
+
+fn build(proc: Process, env: Env, fs: Fs, out: Console, root: Text, dry: Bool,
+         extra: List<Text>) -> Result<Unit, BuildError>
+  intent "按运行时判出来的平台分派：两个分支跑同一条 cmake 与 ninja。"
+  when is_windows(env) → build_windows(proc, env, fs, out, root, dry, extra)
+  otherwise → build_posix(proc, env, fs, out, root, dry, extra)
+
+fn main(proc: Process, env: Env, fs: Fs, out: Console, args: List<Text>) -> Result<Unit, BuildError>
+  intent "把 cpp/build.cmd 用 thesis 做一遍：探测工具链、cmake 配置、ninja 编译。"
+  let dry = dry_run(args)
+  let extra = targets(args, 0, [])
+  otherwise → match find_repo_root(fs)
+    Option.None → Err(BuildError.Usage)
+    Option.Some(root) → build(proc, env, fs, out, root, dry, extra)

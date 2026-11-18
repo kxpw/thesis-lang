@@ -108,18 +108,47 @@ const char *tokenKindName(TokenKind kind) {
 
 const char *Token::kindName() const { return tokenKindName(kind); }
 
-bool thesis::isKeyword(const std::string &word) {
+const std::vector<std::string> &keywordWords() {
+  static const std::vector<std::string> words = [] {
+    std::vector<std::string> out;
+    for (const char *k : kKeywords) out.emplace_back(k);
+    return out;
+  }();
+  return words;
+}
+
+const std::vector<std::string> &foreignAdviceWords() {
+  static const std::vector<std::string> words = [] {
+    std::vector<std::string> out;
+    for (const auto &row : kForeignAdvice) out.emplace_back(row.word);
+    return out;
+  }();
+  return words;
+}
+
+const std::vector<std::string> &reservedWords() {
+  static const std::vector<std::string> words = [] {
+    std::vector<std::string> out;
+    for (const char *k : kReservedWords) out.emplace_back(k);
+    return out;
+  }();
+  return words;
+}
+
+WordClass wordClassOf(const std::string &word) {
   for (const char *k : kKeywords) {
-    if (word == k) return true;
+    if (word == k) return WordClass::Keyword;
   }
   for (const auto &row : kForeignAdvice) {
-    if (word == row.word) return true;
+    if (word == row.word) return WordClass::ForeignAdvice;
   }
   for (const char *k : kReservedWords) {
-    if (word == k) return true;
+    if (word == k) return WordClass::ReservedForFuture;
   }
-  return false;
+  return WordClass::None;
 }
+
+bool thesis::isKeyword(const std::string &word) { return wordClassOf(word) != WordClass::None; }
 
 bool thesis::foreignKeywordAdvice(const std::string &word, KeywordAdvice &out) {
   for (const auto &row : kForeignAdvice) {
@@ -133,10 +162,7 @@ bool thesis::foreignKeywordAdvice(const std::string &word, KeywordAdvice &out) {
 }
 
 bool thesis::isReservedWord(const std::string &word) {
-  for (const char *k : kReservedWords) {
-    if (word == k) return true;
-  }
-  return false;
+  return wordClassOf(word) == WordClass::ReservedForFuture;
 }
 
 std::string thesis::dedent(const std::string &text) {

@@ -1,0 +1,78 @@
+fn repeat(word: Text, n: Int) -> Text
+  intent "反复给同一个 let 重新赋值：旧文本在这条路径上被释放。"
+  example repeat("ab", 0) => ""
+  example repeat("ab", 3) => "ababab"
+  let out = ""
+  for i in 0..n
+    out = out + word
+  otherwise → out
+
+fn keep_old(n: Int) -> Text
+  intent "闭包在重新赋值前扣住旧值，释放旧值不能让它悬垂。"
+  example keep_old(2) => "a|axx"
+  let s = "a" + ""
+  let show = |t: Text| → s + "|" + t
+  let i = 0
+  while i < n
+    s = s + "x"
+    s = s
+    i = i + 1
+  otherwise → show(s)
+
+fn grow(n: Int) -> Text
+  intent "循环体里的 let 每轮结束释放；返回的 let 文本归调用者。"
+  example grow(0) => ""
+  example grow(3) => "xxx"
+  let best = "" + ""
+  for i in 0..n
+    let cur = best + "x"
+    best = cur
+  otherwise → best
+
+fn first_only(n: Int) -> Text
+  intent "break 先释放本轮的 let，再跳出循环。"
+  example first_only(5) => "x"
+  let out = "" + ""
+  for i in 0..n
+    let cur = out + "x"
+    out = cur
+    break
+  otherwise → out
+
+fn twice(n: Int) -> Text
+  intent "用户函数返回的 Text 已归调用者，let 接住后不再 retain。"
+  example twice(2) => "xxxx"
+  let a = grow(n)
+  otherwise → a + a
+
+fn positive(n: Int) -> Option<Int>
+  intent "只留正数。"
+  when n > 0 → Some(n)
+  otherwise  → None
+
+fn guarded(n: Int) -> Option<Int>
+  intent "match 的两支都在 Text let 的作用域里结束，返回前释放它。"
+  let label = "n" + "="
+  otherwise → match positive(n)
+    Option.Some(v) → Some(v + 1)
+    Option.None → None
+
+fn guarded_or(n: Int) -> Int
+  intent "把 guarded 的两条路径都走一遍。"
+  example guarded_or(0) => 0
+  example guarded_or(2) => 3
+  otherwise → match guarded(n)
+    Option.Some(x) → x
+    Option.None → 0
+
+fn free_text(word: Text) -> Text
+  intent "拼接会分配 Text；返回时归调用者。"
+  example free_text("a") => "aa"
+  otherwise → word + word
+
+fn via_closure(word: Text) -> Text
+  intent "闭包体只能是表达式：调用一个会分配 Text 的函数，结果由调用者接住。"
+  example via_closure("ab") => "ababab"
+  let f = |w: Text| → free_text(w) + w
+  otherwise → f(word)
+
