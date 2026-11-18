@@ -61,7 +61,9 @@ bool builtin(const std::string &name) {
       "bytes_at", "bytes_slice", "text_from_codepoint",
       "float_from_int", "int_from_float", "text_from_float", "text_to_float",
       // 假能力构造器：它们是内建，不是用户函数（specs/capability-design.md §1）。
-      "fake_console", "fake_console_input", "fake_fs", "fake_fs_file", "fake_env", "fake_clock"};
+      // `fake_foreign` 是 4.1 加的：外部函数的例子要传一个 `Foreign`，它是唯一来源。
+      "fake_console", "fake_console_input", "fake_fs", "fake_fs_file", "fake_env", "fake_clock",
+      "fake_foreign"};
   return names.count(name) || collectionBuiltin(name);
 }
 

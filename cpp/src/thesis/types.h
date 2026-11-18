@@ -107,13 +107,15 @@ inline bool isIoBuiltinName(const std::string &name) {
 /// 也不需要能力形参——这正是 example 能拿假能力的原因。
 inline bool isFakeCapabilityBuiltin(const std::string &name) {
   return name == "fake_console" || name == "fake_console_input" || name == "fake_fs" ||
-      name == "fake_fs_file" || name == "fake_env" || name == "fake_clock";
+      name == "fake_fs_file" || name == "fake_env" || name == "fake_clock" ||
+      name == "fake_foreign";
 }
 
 inline std::string capabilityOfFakeBuiltin(const std::string &name) {
   if (name == "fake_fs" || name == "fake_fs_file") return "Fs";
   if (name == "fake_env") return "Env";
   if (name == "fake_clock") return "Clock";
+  if (name == "fake_foreign") return "Foreign";
   return "Console";
 }
 

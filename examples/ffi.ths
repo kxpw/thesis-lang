@@ -1,0 +1,9 @@
+extern fn strlen_len(ffi: Foreign, s: Text) -> Int
+  library "msvcrt"
+  symbol "strlen"
+
+fn length_of(ffi: Foreign, s: Text) -> Int
+  intent "返回字符串的字节长度；走 C 标准库的 strlen。"
+  example length_of(fake_foreign(), "hello, world") => 12
+  example length_of(fake_foreign(), "") => 0
+  otherwise → strlen_len(ffi, s)
