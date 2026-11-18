@@ -1,0 +1,7 @@
+{
+  "format": "thesis-tape",
+  "version": 1,
+  "calls": [
+    {"cap": "Fs", "op": "fs_read", "args": ["notes.txt"], "result": {"status": "ok", "text": "a\nb\nc\n"}}
+  ]
+}

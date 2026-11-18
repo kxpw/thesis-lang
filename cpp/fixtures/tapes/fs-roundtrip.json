@@ -1,0 +1,8 @@
+{
+  "format": "thesis-tape",
+  "version": 1,
+  "calls": [
+    {"cap": "Fs", "op": "fs_write", "args": ["out.txt", "hello"], "result": {"status": "ok"}},
+    {"cap": "Fs", "op": "fs_read", "args": ["out.txt"], "result": {"status": "ok", "text": "hello"}}
+  ]
+}

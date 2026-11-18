@@ -488,6 +488,18 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
                     paramName + ": " + capability +
                     ")`），再把它传进来；没有能力形参的函数保持纯");
     }
+    if (name == "replay_fs" || name == "replay_console") {
+      // `replay_fs(磁带路径) -> Fs` / `replay_console(磁带路径) -> Console`。
+      // 它们返回能力值，所以只能出现在能拿到对应能力的地方；example 的调用
+      // 表达式按所属函数的形参表检查（checkExample 把 currentFn 设成 owner）。
+      if (argc != 1)
+        throw impl.err(DiagCode::WrongArgCount, name + " 需要 1 个参数", e.line);
+      const Ty textType(Ty::Text);
+      if (implInfer(impl, e.argAt(0), scope, &textType).kind != Ty::Text)
+        throw impl.err(DiagCode::ArgTypeMismatch, name + " 的磁带路径需要 Text", e.line);
+      result = Ty::capability(name == "replay_fs" ? "Fs" : "Console");
+      return result;
+    }
     if (name == "fs_read" || name == "fs_read_bytes") {
       // `fs_read(fs, path) -> Result<Text, IoError>`
       // `fs_read_bytes(fs, path) -> Result<Bytes, IoError>`

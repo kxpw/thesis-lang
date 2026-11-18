@@ -99,7 +99,10 @@ const std::set<std::string> &builtinNameSet() {
       "now_seconds", "now_millis", "sleep_seconds", "format_time",
       // ROADMAP 7.6：路径匹配（**纯**内建，不进 `isIoBuiltinName`：它只比较两个
       // Text）与假 `Env` 的预置器。`env_get` 上面已经有了，7.6 只改它的签名。
-      "path_match", "fake_env_var"};
+      "path_match", "fake_env_var",
+      // ROADMAP 6.7：磁带重放构造器。它们**是** I/O（读磁带），所以也出现在
+      // `isIoBuiltinName` 那张表里；这里只负责「名字是内建，不是用户函数」。
+      "replay_fs", "replay_console"};
   return names;
 }
 

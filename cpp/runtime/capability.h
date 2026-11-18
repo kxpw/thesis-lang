@@ -16,6 +16,11 @@ extern "C" {
 void *thesis_fake_fs_new() noexcept;
 /// `fake_fs_file(fs, path, content)`：往假文件系统里放一个文件，返回同一个句柄。
 void *thesis_fake_fs_put(void *fs, const void *path, const void *content) noexcept;
+/// `replay_fs(磁带)`（ROADMAP 6.7）：读入并校验磁带，返回按调用序返回记录结果
+/// 的 `Fs`。磁带读不了 / 格式不对 = 陷阱 T0672；错序 = T0670；缺项 = T0671。
+void *thesis_replay_fs_new(const void *path) noexcept;
+/// `replay_console(磁带)`：只重放 `read_line` 的输入（输出不进磁带）。
+void *thesis_replay_console_new(const void *path) noexcept;
 /// `fs_read` 的原语。`fs == null` 走真实文件系统，否则查假表。成功返回持有一份
 /// 引用的 `Text`，失败返回 `nullptr` 并把原因写进 `*errorCode`
 /// （0 = NotFound，1 = Denied，2 = Invalid）。

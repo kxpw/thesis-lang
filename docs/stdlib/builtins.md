@@ -6,7 +6,7 @@ thesis 内建函数的唯一事实来源。由 tools/gen_stdlib_docs.py 生成 b
 
 每条给出签名、能力、一句话说明，以及至少一条 `调用 => 期望`。例子里的 `=>` 右边是**跑出来的值**：`cpp/tests/stdlib_docs.cpp` 会把每条例子放进合成的 `.ths` 里过 `thesis check` 与 `thesis test`。能力函数用 `fake_*` 代替真实环境（`fake_console()` / `fake_fs()` / `fake_env()` / `fake_clock(0)` / `fake_process()`）。
 
-共 91 条正文、15 个显式排除的名字。
+共 91 条正文、17 个显式排除的名字。
 
 ## println
 
@@ -1386,3 +1386,5 @@ len(floatarray_bytes_view(floatarray_from_list([1.0, 2.0]))) => 16
 | `fake_foreign` | 假能力构造器：只用于 extern fn 的 example 输入（4.1）。 |
 | `fake_process` | 假能力构造器：只用于 example 的输入（一律拒绝执行）。 |
 | `fake_process_result` | 假能力构造器：只用于 example 的输入，预置一条命令结果。 |
+| `replay_fs` | 录制重放构造器：参数是磁盘上的磁带文件，不能像 fake_* 那样合成输入；格式与用法在 specs/record-replay-design.md 讲。 |
+| `replay_console` | 录制重放构造器：参数是磁盘上的磁带文件，不能像 fake_* 那样合成输入；格式与用法在 specs/record-replay-design.md 讲。 |

@@ -110,7 +110,7 @@ if(MSVC)
 endif()
 
 # AOT runtime deliberately excludes compiler TLS providers and native test resolvers.
-add_library(thesis_collections STATIC runtime/memory.cpp runtime/text.cpp runtime/text_ops.cpp runtime/list_ops.cpp runtime/bytes.cpp runtime/float.cpp runtime/collections.cpp runtime/test_report.cpp runtime/trap.cpp runtime/capability.cpp runtime/numeric.cpp)
+add_library(thesis_collections STATIC runtime/memory.cpp runtime/text.cpp runtime/text_ops.cpp runtime/list_ops.cpp runtime/bytes.cpp runtime/float.cpp runtime/collections.cpp runtime/test_report.cpp runtime/trap.cpp runtime/capability.cpp runtime/tape.cpp runtime/numeric.cpp)
 add_executable(collections_runtime_tests tests/collections_runtime.cpp tests/value_collections_runtime.cpp
   tests/collection_semantics.cpp tests/runtime_type_resolver.cpp tests/memory_runtime.cpp tests/float_runtime.cpp
   tests/text_runtime.cpp tests/list_runtime.cpp)
@@ -289,6 +289,13 @@ add_test(NAME docs_blocks COMMAND docs_block_tests $<TARGET_FILE:thesis> WORKING
 add_test(NAME docs_codes COMMAND docs_codes_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME grammar COMMAND grammar_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME stdlib_docs COMMAND stdlib_docs_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
+# 6.7 录制重放：真运行 → 磁带 → 重放，外加错序/缺项/坏磁带三条陷阱。
+add_executable(record_replay_tests tests/record_replay.cpp)
+target_link_libraries(record_replay_tests PRIVATE thesis_lib)
+add_test(NAME record_replay COMMAND record_replay_tests $<TARGET_FILE:thesis>
+         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(record_replay PROPERTIES TIMEOUT 300)
 
 # 4.1 调 C 库：extern fn 的四条验收（ROADMAP-DETAIL §4.1）。
 # 跑真的 thesis 可执行文件：反例四件事、example 正例、T0467 链接期诊断。
