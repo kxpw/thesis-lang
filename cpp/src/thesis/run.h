@@ -5,6 +5,7 @@
 // 才把模块序列化成文本。
 #pragma once
 
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -22,6 +23,9 @@ struct Compiled {
   // 警告也是结构化的一条：位置、提示、以及（可选）一个能直接应用的修复。
   // 形状统一之后，JSON 输出不需要另开一路。
   std::vector<Warning> warnings;
+  // 编译缓存（7.1）的输入文件清单：包入口（单文件时就是它自己）。
+  // 由 `load()` 填；缓存键要覆盖全部入口及其传递 import 的字节。
+  std::vector<std::filesystem::path> inputFiles;
 };
 
 /// 词法 + 语法 + 规则检查。任何一步失败都抛带位置的 `ThesisError`。
@@ -63,5 +67,58 @@ ExampleRun runExamples(Compiled &compiled, const std::vector<ExampleSpec> &examp
 /// 先探一次工具链:没装 clang 是**环境问题**,不是这份程序的例子错了。
 /// 命令入口在动手之前调这个,失败就直接整体退出。
 void requireToolchain();
+
+/* ---------- 编译缓存（ROADMAP 7.1 / 2.9） ---------- */
+
+/// 编译缓存命中与否。
+///
+/// 缓存按「源文件字节 + 编译器版本 + 目标平台 + 链接参数 + 命令模式」算 key，
+/// 命中就跳过 IR 生成和链接，直接复用上次的产物。`THESIS_CACHE=off` 整体关闭
+/// （测试与排障要用）；关闭后行为与没有缓存完全一致。
+///
+/// 缓存目录默认在 `%LOCALAPPDATA%\thesis\cache`（POSIX 上 `$XDG_CACHE_HOME/thesis`
+/// 或 `~/.cache/thesis`），可用 `THESIS_CACHE_DIR` 覆盖。目录可被 `thesis cache
+/// --clear` 清空，清空后下次运行自动重建。
+struct CacheStats {
+  std::size_t entries = 0;
+  std::uint64_t bytes = 0;
+};
+
+/// 缓存是否启用（`THESIS_CACHE=off` 时返回 false）。
+bool cacheEnabled();
+
+/// 缓存目录（不保证存在；调用方需要时自己创建）。
+std::filesystem::path cacheDirectory();
+
+/// 清空缓存目录。不存在时不报错。
+void cacheClear();
+
+/// 缓存统计：条目数与总字节数。
+CacheStats cacheStats();
+
+/// 算一个编译单元的缓存键。
+///
+/// `mode` 是命令模式（`run` / `test` / `build`），`leakCheck` 只对 `test` 有意义
+/// （它改变测试驱动的 IR）。键覆盖 `inputFiles` 里每个文件的字节、编译器版本、
+/// 平台和链接参数，任何一项变了键就变，命中就失效。
+std::string cacheKeyFor(const Compiled &compiled, const std::string &mode, bool leakCheck);
+
+/// 收集一个编译单元的全部输入文件（入口 + 传递 import），规范路径、去重。
+///
+/// 缓存键要覆盖每个文件的字节，所以需要这个清单。解析失败时返回已经找到的
+/// 文件（入口一定在列表里）。
+std::vector<std::filesystem::path> collectInputFiles(const std::filesystem::path &entry);
+
+/// 查缓存：命中返回缓存里的产物路径，未命中返回空串。
+///
+/// 只在 `cacheEnabled()` 为真时查。返回的路径在缓存目录里，调用方决定怎么用
+/// （直接跑，或复制到临时目录）。
+std::string cacheLookup(const std::string &key);
+
+/// 写缓存：把 `artifact` 复制进缓存目录，键为 `key`。
+///
+/// 只在 `cacheEnabled()` 为真时写。写失败不抛，只返回 false（缓存是优化，
+/// 不是正确性依赖）。
+bool cacheStore(const std::string &key, const std::filesystem::path &artifact);
 
 }  // namespace thesis

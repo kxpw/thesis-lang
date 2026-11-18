@@ -153,7 +153,11 @@ std::string label(const fs::path &file) {
 
 Compiled load(const fs::path &target) {
   PackageGraph graph = resolvePackage(target);
-  return loadImports(graph.entries, graph.entry);
+  Compiled compiled = loadImports(graph.entries, graph.entry);
+  // 编译缓存（7.1）的输入清单：包入口；`cacheKeyFor` 再把每个入口的传递
+  // import 展开。放在这里是因为只有 `load` 看得见包解析的结果。
+  compiled.inputFiles = graph.entries;
+  return compiled;
 }
 
 /* ---------- check ---------- */
@@ -435,6 +439,30 @@ int cmdBuild(const std::string &target, const Style &st, std::ostream &out) {
   return 0;
 }
 
+/* ---------- cache ---------- */
+
+/// `thesis cache --stats`：报缓存目录、条目数、总字节数和开关状态。
+/// `thesis cache --clear`：清空缓存目录（下次运行自动重建）。
+int cmdCache(const std::vector<std::string> &args, const Style &st, std::ostream &out) {
+  if (args.size() != 1 || (args[0] != "--stats" && args[0] != "--clear"))
+    throw ThesisError("用法: thesis cache --stats | --clear");
+
+  const fs::path dir = cacheDirectory();
+  if (args[0] == "--clear") {
+    cacheClear();
+    out << st.green("已清空") << " " << dir.string() << "\n";
+    return 0;
+  }
+
+  const CacheStats stats = cacheStats();
+  out << st.bold("缓存") << " " << dir.string() << "\n";
+  out << "  " << st.dim("状态") << "   " << (cacheEnabled() ? "启用" : "已关闭（THESIS_CACHE=off）")
+      << "\n";
+  out << "  " << st.dim("条目") << "   " << stats.entries << "\n";
+  out << "  " << st.dim("字节") << "   " << stats.bytes << "\n";
+  return 0;
+}
+
 /* ---------- run ---------- */
 
 int cmdRun(const std::string &file, const std::vector<std::string> &programArgs, const Style &st,
@@ -593,6 +621,11 @@ std::vector<std::string> stripFlags(const std::vector<std::string> &argv, ErrorF
       rest.push_back(a);
       continue;
     }
+    // `cache --stats` / `cache --clear` 的开关跟着命令走，不是全局选项。
+    if ((a == "--stats" || a == "--clear") && !rest.empty() && rest[0] == "cache") {
+      rest.push_back(a);
+      continue;
+    }
     if (a.rfind("--", 0) == 0 && a != "--help" &&
         !(a == "--check" && !rest.empty() && rest[0] == "format")) {
       throw ThesisError("未知选项 " + a).withHint("thesis --help 看全部选项");
@@ -624,6 +657,7 @@ const char *const kUsage =
     "  test     跑文件里所有的 example（需要 LLVM）\n"
     "  build    构建项目到 build/\n"
     "  run      编译并执行 main（需要 LLVM），文件后的参数转发给程序\n"
+    "  cache    编译缓存：--stats 看状态，--clear 清空\n"
     "  emit     打印生成的 LLVM IR\n"
     "  tokens   打印 token 流（调试）\n"
     "  ast      打印 AST（调试）\n"
@@ -669,6 +703,7 @@ int runCli(const std::vector<std::string> &argv, std::ostream &out, ErrorFormat 
   if (cmd == "check") return cmdCheck(args, st, out, errorFormat);
   if (cmd == "test") return cmdTest(args, st, out, errorFormat, leakCheck);
   if (cmd == "build") return cmdBuild(args[0], st, out);
+  if (cmd == "cache") return cmdCache(args, st, out);
   if (cmd == "run")
     return cmdRun(args[0], std::vector<std::string>(args.begin() + 1, args.end()), st, out, arg0);
   if (cmd == "tokens") return cmdTokens(args[0], st, out);

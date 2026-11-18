@@ -1,6 +1,9 @@
 #include "thesis/run.h"
 
+#include <algorithm>
 #include <cstdio>
+#include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -13,11 +16,13 @@
 #include <windows.h>
 #endif
 #include <set>
+#include <sstream>
 #include <string>
 #include <utility>
 
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Module.h"
+#include "llvm/Config/llvm-config.h"
 
 #include "thesis/checker.h"
 #include "thesis/codegen.h"
@@ -205,6 +210,17 @@ std::string compileIR(Compiled &compiled) {
 }
 
 std::string buildExecutable(Compiled &compiled) {
+  // 缓存命中就跳过 IR 生成 + 出码 + 链接，直接用上次的 exe。
+  //
+  // `run` 和 `build` 产物是同一个（同一份 IR 链出来的 exe），所以共用 `exe` 模式。
+  // `THESIS_CACHE=off` 时一次键都不算——关掉之后和没有这套东西完全一样。
+  std::string key;
+  if (cacheEnabled()) {
+    key = cacheKeyFor(compiled, "exe", false);
+    const std::string hit = cacheLookup(key);
+    if (!hit.empty()) return hit;
+  }
+
   static const std::vector<ExampleSpec> noCalls;
   std::unique_ptr<Unit> unit = buildModule(compiled, noCalls);
 
@@ -216,6 +232,7 @@ std::string buildExecutable(Compiled &compiled) {
 
   std::filesystem::path exe;
   toExecutable(*unit, dir, stem, exe);
+  if (cacheEnabled()) cacheStore(key, exe);
   return exe.string();
 }
 
@@ -240,28 +257,55 @@ ExampleRun runExamples(Compiled &compiled, const std::vector<ExampleSpec> &examp
     checkBackend(compiled, examples);
     return {};  // Never execute user main merely because a file has no examples.
   }
-  const std::filesystem::path dir = makeBuildDir("thesis-test-");
-  BuildDirGuard cleanup(dir);
-  const auto reportPath = dir / "results.bin";
-  std::unique_ptr<Unit> unit = buildModule(compiled, examples, reportPath.u8string(), leakCheck);
+
+  // 缓存（7.1）：命中的是上一次链出来的 exe，跳过 IR 生成和链接。
+  //
+  // `test` 的 exe 把报告路径烘焙进了 IR，所以**报告路径必须按 key 固定**
+  // （放进缓存目录），缓存下来的 exe 才写得对地方。这也是 `cacheKeyFor` 在
+  // `test` 模式下把缓存目录算进键的原因。
+  //
+  // 已知限制：同一个 key 的报告文件只有一个，所以**同一个缓存目录里并发**跑
+  // 同一个文件不受支持（顺序跑、以及 ctest 的默认串行都正常）。
+  const bool useCache = cacheEnabled();
+  const std::string key = useCache ? cacheKeyFor(compiled, "test", leakCheck) : std::string();
+  const std::string cached = useCache ? cacheLookup(key) : std::string();
+
+  std::filesystem::path dir;
+  std::unique_ptr<BuildDirGuard> cleanup;
+  std::filesystem::path reportPath;
   std::filesystem::path exe;
-  try {
-    toExecutable(*unit, dir, "prog", exe);
-  } catch (...) {
-    if (std::filesystem::exists(dir / "prog.ll")) cleanup.keep();
-    throw;
+  if (!cached.empty()) {
+    exe = cached;
+    reportPath = cacheDirectory() / (key + ".bin");
+    std::error_code ec;
+    std::filesystem::create_directories(reportPath.parent_path(), ec);
+  } else {
+    dir = makeBuildDir("thesis-test-");
+    cleanup = std::make_unique<BuildDirGuard>(dir);
+    reportPath = useCache ? (cacheDirectory() / (key + ".bin")) : (dir / "results.bin");
+    std::unique_ptr<Unit> unit = buildModule(compiled, examples, reportPath.u8string(), leakCheck);
+    try {
+      toExecutable(*unit, dir, "prog", exe);
+    } catch (...) {
+      if (std::filesystem::exists(dir / "prog.ll")) cleanup->keep();
+      throw;
+    }
+    if (useCache) cacheStore(key, exe);
   }
+  const auto keepScene = [&]() {
+    if (cleanup) cleanup->keep();
+  };
 
   const auto readRows = [&](size_t count) {
     std::ifstream report(reportPath, std::ios::binary);
     if (!report) {
-      cleanup.keep();
+      keepScene();
       throw ThesisError("读不了独立的 example 结果文件").withHint(reportPath.u8string());
     }
     try {
       return readExampleReport(report, count, leakCheck);
     } catch (ThesisError &error) {
-      cleanup.keep();
+      keepScene();
       error.hint += "；结果文件: " + reportPath.u8string();
       throw;
     }
@@ -276,9 +320,10 @@ ExampleRun runExamples(Compiled &compiled, const std::vector<ExampleSpec> &examp
     return result;
   }
   if (process.code != 70) {
-    cleanup.keep();
+    keepScene();
     throw ThesisError("程序运行时异常退出（退出码 " + describeExitCode(process.code) + "）")
-        .withHint("stderr: " + trimmed(process.stderrText) + "；现场: " + dir.u8string());
+        .withHint("stderr: " + trimmed(process.stderrText) + "；现场: " +
+                  (dir.empty() ? exe.string() : dir.u8string()));
   }
 
   // 陷阱会让整个进程退出（退出码 70）。逐例重跑：撞上的那一例显示为失败并
@@ -301,7 +346,7 @@ ExampleRun runExamples(Compiled &compiled, const std::vector<ExampleSpec> &examp
     result.stderrText += one.stderrText;
   }
   selectExample(-1);
-  cleanup.keep();
+  keepScene();
   return result;
 }
 
@@ -316,6 +361,218 @@ void discardBuild(const std::string &exePath, int64_t exitCode) {
 }
 
 void requireToolchain() { Toolchain::find(); }
+
+/* ---------- 编译缓存（ROADMAP 7.1 / 2.9） ---------- */
+
+namespace {
+
+/// 缓存格式版本。改缓存布局 / 键的算法时手动加一，旧条目自然失效。
+constexpr const char *kCacheVersion = "thesis-cache-v1";
+
+/// FNV-1a 64 位。缓存键只要稳定、抗碰撞，不需要密码学强度。
+std::uint64_t fnv1a(const std::string &s, std::uint64_t h = 1469598103934665603ull) {
+  for (unsigned char c : s) {
+    h ^= c;
+    h *= 1099511628211ull;
+  }
+  return h;
+}
+
+std::string hex64(std::uint64_t h) {
+  char buf[17];
+  std::snprintf(buf, sizeof(buf), "%016llx", static_cast<unsigned long long>(h));
+  return std::string(buf);
+}
+
+std::string readAllBytes(const std::filesystem::path &path) {
+  std::ifstream in(path, std::ios::binary);
+  if (!in) return std::string();
+  std::ostringstream buf;
+  buf << in.rdbuf();
+  return buf.str();
+}
+
+/// 链接参数里影响产物的部分：栈预算和运行时归档。
+///
+/// 它们变了产物就不同，所以必须进键；`clang` 自己找到的路径不进键——
+/// 同一份 LLVM 换个安装位置不该让缓存失效。
+std::string linkFingerprint() {
+  std::string s;
+#ifdef _WIN32
+  s += "/STACK:16777216;";
+#endif
+#ifdef THESIS_COLLECTIONS_RUNTIME
+  s += THESIS_COLLECTIONS_RUNTIME;
+#endif
+  return s;
+}
+
+/// 编译器自己的身份：版本号 + 可执行文件的大小和修改时间。
+///
+/// 只用 LLVM 版本不够：thesis 自己的发射器改了、LLVM 没变，旧缓存就是错的。
+/// 大小 + mtime 在开发时每次重建都会变，正好把这种情况挡住。
+std::string selfIdentity() {
+  std::string out = "thesis-cache-v1;";
+  out += kCacheVersion;
+  out += ";llvm:";
+#ifdef LLVM_VERSION_STRING
+  out += LLVM_VERSION_STRING;
+#else
+  out += "unknown";
+#endif
+  std::error_code ec;
+#ifdef _WIN32
+  char buf[MAX_PATH];
+  const DWORD n = GetModuleFileNameA(nullptr, buf, MAX_PATH);
+  const std::filesystem::path self =
+      (n > 0 && n < MAX_PATH) ? std::filesystem::path(std::string(buf, n)) : std::filesystem::path();
+#else
+  const std::filesystem::path self = std::filesystem::read_symlink("/proc/self/exe", ec);
+#endif
+  if (!self.empty()) {
+    const auto size = std::filesystem::file_size(self, ec);
+    if (!ec) out += ";exe:" + std::to_string(size);
+    ec.clear();
+    const auto stamp = std::filesystem::last_write_time(self, ec);
+    if (!ec) out += ":" + std::to_string(stamp.time_since_epoch().count());
+    ec.clear();
+  }
+  return out;
+}
+
+std::string platformTag() {
+#ifdef _WIN32
+  return "windows";
+#elif defined(__APPLE__)
+  return "macos";
+#else
+  return "linux";
+#endif
+}
+
+}  // namespace
+
+bool cacheEnabled() {
+  const char *value = std::getenv("THESIS_CACHE");
+  return !(value != nullptr && std::string(value) == "off");
+}
+
+std::filesystem::path cacheDirectory() {
+  if (const char *dir = std::getenv("THESIS_CACHE_DIR")) {
+    if (*dir != '\0') return std::filesystem::path(dir);
+  }
+#ifdef _WIN32
+  if (const char *local = std::getenv("LOCALAPPDATA")) {
+    if (*local != '\0') return std::filesystem::path(local) / "thesis" / "cache";
+  }
+  return std::filesystem::path("thesis-cache");
+#else
+  if (const char *xdg = std::getenv("XDG_CACHE_HOME")) {
+    if (*xdg != '\0') return std::filesystem::path(xdg) / "thesis";
+  }
+  if (const char *home = std::getenv("HOME")) {
+    if (*home != '\0') return std::filesystem::path(home) / ".cache" / "thesis";
+  }
+  return std::filesystem::path(".thesis-cache");
+#endif
+}
+
+void cacheClear() {
+  std::error_code ec;
+  std::filesystem::remove_all(cacheDirectory(), ec);
+}
+
+CacheStats cacheStats() {
+  CacheStats stats;
+  std::error_code ec;
+  const auto dir = cacheDirectory();
+  if (!std::filesystem::is_directory(dir, ec)) return stats;
+  std::filesystem::directory_iterator it(dir, ec);
+  const std::filesystem::directory_iterator end;
+  for (; !ec && it != end; it.increment(ec)) {
+    std::error_code entryError;
+    const auto size = std::filesystem::file_size(it->path(), entryError);
+    if (entryError) continue;
+    stats.entries += 1;
+    stats.bytes += static_cast<std::uint64_t>(size);
+  }
+  return stats;
+}
+
+std::vector<std::filesystem::path> collectInputFiles(const std::filesystem::path &entry) {
+  std::vector<std::filesystem::path> out;
+  std::set<std::filesystem::path> seen;
+  std::vector<std::filesystem::path> pending{entry};
+  while (!pending.empty()) {
+    const std::filesystem::path file = pending.back();
+    pending.pop_back();
+    std::error_code ec;
+    const auto canonical = std::filesystem::weakly_canonical(file, ec);
+    if (ec || !seen.insert(canonical).second) continue;
+    out.push_back(canonical);
+    const std::string source = readAllBytes(canonical);
+    if (source.empty()) continue;
+    try {
+      // 只要 import 那一层结构，不跑规则检查、不判类型：缓存键与这些结论无关，
+      // 而这里每个文件都要过一遍，越便宜越好。
+      Program program = parse(source, canonical.generic_string());
+      for (const Decl &decl : program.decls) {
+        if (decl.kind != Decl::Import) continue;
+        pending.push_back(canonical.parent_path() / (decl.im.path + ".ths"));
+      }
+    } catch (const ThesisError &) {
+      // 解析不了就不往下走：入口已经进了清单，真正的诊断由编译给出。
+    }
+  }
+  std::sort(out.begin(), out.end());
+  return out;
+}
+
+std::string cacheKeyFor(const Compiled &compiled, const std::string &mode, bool leakCheck) {
+  // 入口可能是多个（包的依赖链）；每个入口都要展开它的传递 import。
+  std::vector<std::filesystem::path> roots = compiled.inputFiles;
+  if (roots.empty() && !compiled.file.empty()) roots.push_back(compiled.file);
+  std::set<std::filesystem::path> merged;
+  for (const auto &root : roots) {
+    for (const auto &file : collectInputFiles(root)) merged.insert(file);
+  }
+  std::vector<std::filesystem::path> files(merged.begin(), merged.end());
+  std::sort(files.begin(), files.end());
+  std::uint64_t h = fnv1a(selfIdentity());
+  h = fnv1a(";os:" + platformTag(), h);
+  h = fnv1a(";link:" + linkFingerprint(), h);
+  h = fnv1a(";mode:" + mode, h);
+  // `test` 的产物把报告路径烘焙进了 IR，所以缓存目录本身也是产物的一部分：
+  // 换 `THESIS_CACHE_DIR` 就必须换键，否则会读一个别的目录里的报告。
+  if (mode == "test") {
+    h = fnv1a(";dir:" + cacheDirectory().generic_string(), h);
+    h = fnv1a(std::string(";leak:") + (leakCheck ? "1" : "0"), h);
+  }
+  for (const auto &file : files) {
+    h = fnv1a(";file:" + file.generic_string(), h);
+    h = fnv1a(readAllBytes(file), h);
+  }
+  return hex64(h);
+}
+
+std::string cacheLookup(const std::string &key) {
+  if (!cacheEnabled() || key.empty()) return std::string();
+  std::error_code ec;
+  const auto path = cacheDirectory() / (key + ".exe");
+  if (!std::filesystem::is_regular_file(path, ec) || ec) return std::string();
+  return path.string();
+}
+
+bool cacheStore(const std::string &key, const std::filesystem::path &artifact) {
+  if (!cacheEnabled() || key.empty()) return false;
+  std::error_code ec;
+  const auto dir = cacheDirectory();
+  std::filesystem::create_directories(dir, ec);
+  if (ec) return false;
+  std::filesystem::copy_file(artifact, dir / (key + ".exe"),
+                             std::filesystem::copy_options::overwrite_existing, ec);
+  return !ec;
+}
 
 int runInJit(Compiled &compiled, const std::string &arg0) {
   static const std::vector<ExampleSpec> noCalls;
