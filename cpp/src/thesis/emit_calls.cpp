@@ -464,11 +464,21 @@ llvm::Value *Emitter::emitExternalCall(const Expr &e, const ExternalFn &ext) {
     }
   }
   llvm::Type *ret = ext.fn->getReturnType();
+  // 验收③：调用前登记「现在正调哪个外部函数」。C 侧崩溃时崩溃处理器读这个槽，
+  // 报告里因此能写明是哪个外部函数；正常返回后清空。
+  auto *enter = runtimeFn("thesis_ffi_enter",
+                          llvm::FunctionType::get(voidTy_, {ptr_, ptr_, i64_, ptr_}, false));
+  builder_.CreateCall(enter, {rawStringConstant(ext.symbol), rawStringConstant(program_.file),
+                              llvm::ConstantInt::get(i64_, static_cast<long long>(e.line)),
+                              rawStringConstant(currentFunction_)});
+  auto *leave = runtimeFn("thesis_ffi_exit", llvm::FunctionType::get(voidTy_, {}, false));
   if (ret->isVoidTy()) {
     builder_.CreateCall(ext.fn, args);
+    builder_.CreateCall(leave, {});
     return nullptr;
   }
   llvm::Value *result = builder_.CreateCall(ext.fn, args, "ffi.result");
+  builder_.CreateCall(leave, {});
   const Ty retTy = typed_.fnRet.at(functionIndex(decl->name));
   if (retTy.kind == Ty::Bool) return builder_.CreateTrunc(result, i1_, "ffi.bool.ret");
   return result;

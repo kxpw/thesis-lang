@@ -3,6 +3,7 @@
 #include <csignal>
 #include <cstdlib>
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -144,6 +145,17 @@ std::string trimmed(const std::string &s) {
   return s.substr(b, e - b + 1);
 }
 
+/// `library` 子句是「名字」还是「路径」。路径原样交给链接器，名字走 `-l`。
+bool isLibraryPath(const std::string &lib) {
+  if (lib.find('/') != std::string::npos || lib.find('\\') != std::string::npos) return true;
+  const auto endsWith = [&](const char *suffix) {
+    const size_t n = std::strlen(suffix);
+    return lib.size() >= n && lib.compare(lib.size() - n, n, suffix) == 0;
+  };
+  return endsWith(".lib") || endsWith(".a") || endsWith(".so") || endsWith(".dylib") ||
+         endsWith(".obj") || endsWith(".o");
+}
+
 }  // namespace
 
 Toolchain Toolchain::find() {
@@ -171,8 +183,16 @@ void Toolchain::link(const std::string &objPath, const std::string &exePath,
   // 陷阱需要栈预算；默认 1 MiB 的栈太紧，先把可执行文件的栈固定下来。
   args.push_back("-Wl,/STACK:16777216");
 #endif
-  // 4.1 调 C 库：`extern fn` 的 `library` 子句汇总成 `-l` 参数。
-  for (const std::string &lib : libraries) args.push_back("-l" + lib);
+  // 4.1 调 C 库：`extern fn` 的 `library` 子句汇总成链接输入。
+  // 名字（`z`、`msvcrt`）走 `-l名字`；本身就是路径的（含分隔符或 `.lib` / `.a`
+  // 后缀）原样交给链接器 —— 测试要链接一个刚编出来的自建库时走这一条。
+  for (const std::string &lib : libraries) {
+    if (isLibraryPath(lib)) {
+      args.push_back(lib);
+    } else {
+      args.push_back("-l" + lib);
+    }
+  }
 #ifdef THESIS_COLLECTIONS_RUNTIME
   args.push_back(THESIS_COLLECTIONS_RUNTIME);
 #if defined(__APPLE__)

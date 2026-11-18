@@ -27,6 +27,7 @@ using thesis::ProcResult;
 using thesis::captureProcess;
 
 std::string g_exe;
+std::string g_self;
 
 struct Run {
   std::string stdoutText;
@@ -164,6 +165,43 @@ void missing_library_is_reported() {
   fs::remove_all("ffi-test-", ec);
 }
 
+/// 验收③：外部函数里崩溃时，报告里写明是哪个外部函数。
+void crash_reports_external_function() {
+  if (!haveClang()) {
+    std::printf("  跳过 crash_reports_external_function：没找到 clang\n");
+    return;
+  }
+  // 自建库的路径从本测试自己的位置推：build/bin/ffi_tests → build/lib/...
+  const fs::path libDir = fs::path(g_self).parent_path().parent_path() / "lib";
+#ifdef _WIN32
+  const fs::path libPath = libDir / "ffi_crash_support.lib";
+#else
+  const fs::path libPath = libDir / "libffi_crash_support.a";
+#endif
+  std::error_code ec;
+  if (!fs::exists(libPath, ec)) {
+    std::printf("  跳过 crash_reports_external_function：找不到 %s\n",
+                libPath.generic_string().c_str());
+    return;
+  }
+  const std::string source =
+      "extern fn crash(ffi: Foreign, x: Int) -> Int\n"
+      "  library \"" + libPath.generic_string() + "\"\n"
+      "  symbol \"thesis_ffi_crash\"\n"
+      "\n"
+      "fn main(ffi: Foreign) -> Unit\n"
+      "  intent \"故意触发外部函数崩溃。\"\n"
+      "  let r = crash(ffi, 1)\n"
+      "  otherwise → ()\n";
+  const std::string path = tempSource("crash.ths", source);
+  Run r = run({"run", path});
+  if (r.code == 0) report("crash: 期望非 0 退出码，实际 0");
+  if (!contains(r.stderrText, "外部函数 thesis_ffi_crash 崩溃"))
+    report("crash: 报告没有点名外部函数，stderr:\n" + r.stderrText);
+  std::error_code ignore;
+  fs::remove_all("ffi-test-", ignore);
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -172,10 +210,12 @@ int main(int argc, char **argv) {
     return 2;
   }
   g_exe = argv[1];
+  if (argc > 0) g_self = argv[0];
 
   foreign_call_requires_capability();
   ffi_example_passes();
   missing_library_is_reported();
+  crash_reports_external_function();
 
   if (g_failures) {
     std::printf("%d 个失败\n", g_failures);

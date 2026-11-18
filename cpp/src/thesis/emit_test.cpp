@@ -220,6 +220,12 @@ void Emitter::emitCFunctions() {
     auto *marker = builder_.CreateAlloca(i8_, nullptr, "stack.marker");
     builder_.CreateCall(stackInit, {marker});
   }
+  // 4.1 验收③：程序里有 `extern fn` 时安装外部调用的崩溃处理器。没有 FFI 的程序
+  // 不装 —— 运行期行为一个字节不变。
+  if (!externalFns_.empty()) {
+    builder_.CreateCall(
+        runtimeFn("thesis_ffi_guard_install", llvm::FunctionType::get(voidTy_, {}, false)), {});
+  }
   auto *target = mod_.getFunction("__thesis_test");
   std::string entry = program_.entryFunction.empty() ? "main" : program_.entryFunction;
   // `__thesis_test` 是运行器自己造的无参包装，它**不是** entry：给它递能力实参

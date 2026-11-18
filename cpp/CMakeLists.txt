@@ -263,6 +263,10 @@ add_test(NAME grammar COMMAND grammar_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SO
 
 # 4.1 调 C 库：extern fn 的四条验收（ROADMAP-DETAIL §4.1）。
 # 跑真的 thesis 可执行文件：反例四件事、example 正例、T0467 链接期诊断。
+# `ffi_crash_support` 是验收③用的「故意崩」的外部函数库：ffi_tests 把它的
+# 路径写进 library 子句、链接进产物，再断言崩溃报告点名了那个外部函数。
+add_library(ffi_crash_support STATIC tests/support/ffi_crash.cpp)
 add_executable(ffi_tests tests/ffi.cpp)
 target_link_libraries(ffi_tests PRIVATE thesis_lib)
+add_dependencies(ffi_tests ffi_crash_support)
 add_test(NAME ffi COMMAND ffi_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
