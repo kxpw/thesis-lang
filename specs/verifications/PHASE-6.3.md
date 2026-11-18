@@ -46,8 +46,9 @@
 夹具的一百多例，几秒内跑完。三份大文件（`tabular` 244 例、`json` 142 例、
 `numeric` 105 例）刻意留在 `memory` 的全量里，不重复进快速门。
 
-`ctest -L memory` 现在选中 3 个目标（`collections_runtime`、`live_baseline`、
-`release_scale`），`-L release` 单选释放规模门，`-L leak` 选逐例基线门。
+`ctest -L memory` 现在选中 4 个目标（`collections_runtime`、`memory`、
+`live_baseline`、`release_scale`），`-L release` 单选释放规模门，`-L leak`
+选逐例基线门。
 
 ---
 
