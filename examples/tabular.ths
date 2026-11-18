@@ -57,9 +57,11 @@ enum TabularError
   NotTextColumn(name: Text)
   NotDecimalColumn(name: Text)
   NotIntColumn(name: Text)
-  NotDecimalCell(row: Int, at: Int)
-  NotIntCell(row: Int, at: Int)
-  LengthMismatch(left: Int, right: Int)
+  BadDecimalCell(name: Text, row: Int)
+  BadIntCell(name: Text, row: Int)
+  BadFloatCell(name: Text, row: Int)
+  LengthMismatch(name: Text, left: Int, right: Int)
+  ColumnOutOfRange(index: Int, count: Int)
 
 # ---------- 字节小工具 ----------
 
@@ -71,32 +73,18 @@ fn byte_or(src: Bytes, at: Int) -> Int
     Option.Some(b) → b
     Option.None → -1
 
-fn cr() -> Text
-  intent "回车。它**没有 example**：语言写不出 `\\r` 转义，也就写不出它的期望值 —— 这个缺口顺带决定了 §3 的行尾选择。"
-  otherwise → match text_from_codepoint(13)
+fn codepoint(cp: Int) -> Text
+  intent "把一个码点编成 UTF-8 文本。测试数据只能这么造：语言没有反斜杠 r 转义，所以 CR(13) 与 BOM(65279) 都从码点来。"
+  example codepoint(65) => "A"
+  example codepoint(10) => "\n"
+  otherwise → match text_from_codepoint(cp)
     Result.Ok(one) → one
     Result.Err(cause) → ""
-
-fn cr_len() -> Int
-  intent "回车是一个字节。（`Text` 的长度用 `text_len`，`len` 只收 List/Map/Set/Bytes。）"
-  example cr_len() => 1
-  otherwise → text_len(cr())
-
-fn bom_text() -> Text
-  intent "U+FEFF；它的 UTF-8 编码正好是 BOM 的三颗字节 EF BB BF。没有 example，理由同 `cr`。"
-  otherwise → match text_from_codepoint(65279)
-    Result.Ok(one) → one
-    Result.Err(cause) → ""
-
-fn bom_len() -> Int
-  intent "BOM 是三个字节。"
-  example bom_len() => 3
-  otherwise → len(text_bytes(bom_text()))
 
 fn skip_bom(src: Bytes) -> Int
   intent "跳过开头的 UTF-8 BOM；没有就是 0。"
   example skip_bom(text_bytes("abc")) => 0
-  example skip_bom(text_bytes(bom_text() + "abc")) => 3
+  example skip_bom(text_bytes(codepoint(65279) + "abc")) => 3
   let b0 = byte_or(src, 0)
   let b1 = byte_or(src, 1)
   let b2 = byte_or(src, 2)
@@ -190,13 +178,13 @@ fn is_row_end(b: Int) -> Bool
 
 fn after_cr(src: Bytes, at: Int) -> Int
   intent "CR 之后的下标：`\\r\\n` 吃掉两个字节，单独的 `\\r` 吃一个。"
-  example after_cr(text_bytes(cr() + "\n"), 0) => 2
-  example after_cr(text_bytes(cr() + "x"), 0) => 1
+  example after_cr(text_bytes(codepoint(13) + "\n"), 0) => 2
+  example after_cr(text_bytes(codepoint(13) + "x"), 0) => 1
   otherwise → when byte_or(src, at + 1) == 10 → at + 2 otherwise → at + 1
 
 fn row_end_next(src: Bytes, at: Int) -> Int
   intent "从行尾那个字节（at）算下一行的起点。"
-  example row_end_next(text_bytes(cr() + "\n"), 0) => 2
+  example row_end_next(text_bytes(codepoint(13) + "\n"), 0) => 2
   example row_end_next(text_bytes("\n"), 0) => 1
   otherwise → when byte_or(src, at) == 13 → after_cr(src, at) otherwise → at + 1
 
@@ -210,7 +198,7 @@ fn bare_end(src: Bytes, at: Int) -> Int
   intent "裸字段的内容结束位置：第一个逗号或行尾或文件尾。"
   example bare_end(text_bytes("ab,c"), 0) => 2
   example bare_end(text_bytes("ab"), 0) => 2
-  example bare_end(text_bytes("ab" + cr() + "\n"), 0) => 2
+  example bare_end(text_bytes("ab" + codepoint(13) + "\n"), 0) => 2
   let n = len(src)
   let i = at
   while i < n and not is_comma(byte_or(src, i)) and not is_row_end(byte_or(src, i))
@@ -305,7 +293,7 @@ fn read_row(src: Bytes, at: Int, want: Bool) -> Result<RowScan, TabularError>
   example read_row(text_bytes("a,b\n"), 0, true) => Ok(RowScan.Row(["a", "b"], 4))
   example read_row(text_bytes("a,b"), 0, true) => Ok(RowScan.Row(["a", "b"], 3))
   example read_row(text_bytes("\"a"), 0, true) => Err(TabularError.UnterminatedQuote(0))
-  example read_row(text_bytes("a" + cr() + "\nb"), 0, true) => Ok(RowScan.Row(["a"], 3))
+  example read_row(text_bytes("a" + codepoint(13) + "\nb"), 0, true) => Ok(RowScan.Row(["a"], 3))
   let n = len(src)
   let i = at
   let out: List<Text> = []
@@ -372,17 +360,17 @@ fn csv_parse(source: Bytes) -> Result<DataFrame, TabularError>
 fn csv_parse_crlf() -> Bool
   intent "CRLF 行尾与 LF 行尾解析出同一张表。"
   example csv_parse_crlf() => true
-  otherwise → csv_parse(text_bytes("a,b" + cr() + "\n1,2" + cr() + "\n")) == Ok(DataFrame.Frame(["a", "b"], [Column.Texts(["1"]), Column.Texts(["2"])]))
+  otherwise → csv_parse(text_bytes("a,b" + codepoint(13) + "\n1,2" + codepoint(13) + "\n")) == Ok(DataFrame.Frame(["a", "b"], [Column.Texts(["1"]), Column.Texts(["2"])]))
 
 fn csv_parse_cr_only() -> Bool
   intent "单独的 CR 也是行尾（老 Mac 导出）。"
   example csv_parse_cr_only() => true
-  otherwise → csv_parse(text_bytes("a,b" + cr() + "1,2")) == Ok(DataFrame.Frame(["a", "b"], [Column.Texts(["1"]), Column.Texts(["2"])]))
+  otherwise → csv_parse(text_bytes("a,b" + codepoint(13) + "1,2")) == Ok(DataFrame.Frame(["a", "b"], [Column.Texts(["1"]), Column.Texts(["2"])]))
 
 fn csv_parse_bom() -> Bool
   intent "开头的 BOM 被跳过，不会混进第一个表头名字。"
   example csv_parse_bom() => true
-  otherwise → csv_parse(text_bytes(bom_text() + "a,b\n1,2\n")) == Ok(DataFrame.Frame(["a", "b"], [Column.Texts(["1"]), Column.Texts(["2"])]))
+  otherwise → csv_parse(text_bytes(codepoint(65279) + "a,b\n1,2\n")) == Ok(DataFrame.Frame(["a", "b"], [Column.Texts(["1"]), Column.Texts(["2"])]))
 
 fn collect_frame(source: Bytes, head: RowScan) -> Result<DataFrame, TabularError>
   intent "读数据行，再做转置。转置是 O(行×列)，比逐行往列里追加少一次 O(n²)。"
@@ -548,7 +536,7 @@ fn csv_quote(cell: Text) -> Text
 fn csv_quote_cr() -> Bool
   intent "含 CR 的字段也要加引号，否则读回来会多出一行。"
   example csv_quote_cr() => true
-  otherwise → csv_quote("a" + cr() + "b") == "\"" + "a" + cr() + "b" + "\""
+  otherwise → csv_quote("a" + codepoint(13) + "b") == "\"" + "a" + codepoint(13) + "b" + "\""
 
 fn csv_line(cells: List<Text>) -> Text
   intent "一行文本，末尾带 LF；0 列的表头不写任何东西（空表就是空串）。"
@@ -608,7 +596,7 @@ fn csv_round_trip(frame: DataFrame) -> Bool
 fn csv_round_trip_cr() -> Bool
   intent "含 CR 的格子也往返一致（序列化会加引号）。"
   example csv_round_trip_cr() => true
-  otherwise → csv_round_trip(DataFrame.Frame(["a"], [Column.Texts(["x" + cr() + "y"])]))
+  otherwise → csv_round_trip(DataFrame.Frame(["a"], [Column.Texts(["x" + codepoint(13) + "y"])]))
 
 fn csv_idempotent(source: Bytes) -> Bool
   intent "验收①的文本侧：写出去、读回来、再写出去，两份文本逐字节相同（行尾规范化、去掉 BOM）。"
@@ -620,4 +608,834 @@ fn csv_idempotent(source: Bytes) -> Bool
 fn csv_idempotent_crlf() -> Bool
   intent "CRLF 输入规范化成 LF 输出之后，再写一遍不变。"
   example csv_idempotent_crlf() => true
-  otherwise → csv_idempotent(text_bytes("a,b" + cr() + "\n1,2" + cr() + "\n"))
+  otherwise → csv_idempotent(text_bytes("a,b" + codepoint(13) + "\n1,2" + codepoint(13) + "\n"))
+
+
+# ======================================================================
+# 第二部分：类型提升 + 分组汇总 + 大文件的一趟扫描
+# ======================================================================
+
+# 例子的规矩：`example` 的**最外层调用**必须是它自己那个函数，期望值还要能在编译期
+# 求值。所以返回 `Map` 的函数只能拿 `map_new()` 当例子（非空 `Map` 写不成字面量），
+# 真正的断言放在 `case_*` 这类返回 `Bool` / `List<Text>` 的函数里 —— 这也是
+# json.ths 用 `round_trip` / `accepts` / `rejects` 的办法。
+
+fn d(text: Text) -> Decimal
+  intent "构造 `Decimal` 的简写。只给例子用 —— 生产代码里应当 match `decimal_from_text` 的 `Option`。"
+  example d("1.5") => decimal_unwrap(decimal_from_text("1.5"))
+  otherwise → decimal_unwrap(decimal_from_text(text))
+
+fn decimal_or(found: Option<Decimal>) -> Decimal
+  intent "把 `Option` 里的 `Decimal` 取出来；`None` 给 0（调用方要先判过缺失）。"
+  example decimal_or(decimal_from_text("1.5")) => decimal_unwrap(decimal_from_text("1.5"))
+  example decimal_or(decimal_from_text("x")) => decimal_unwrap(decimal_from_text("0"))
+  otherwise → match found
+    Option.Some(value) → value
+    Option.None → decimal_unwrap(decimal_from_text("0"))
+
+fn decimal_missing(found: Option<Decimal>) -> Bool
+  intent "`Option<Decimal>` 是不是 `None`。"
+  example decimal_missing(decimal_from_text("1.5")) => false
+  example decimal_missing(decimal_from_text("x")) => true
+  otherwise → match found
+    Option.Some(value) → false
+    Option.None → true
+
+fn int_missing(found: Option<Int>) -> Bool
+  intent "`Option<Int>` 是不是 `None`。"
+  example int_missing(text_to_int("7")) => false
+  example int_missing(text_to_int("x")) => true
+  otherwise → match found
+    Option.Some(value) → false
+    Option.None → true
+
+fn int_or(found: Option<Int>) -> Int
+  intent "把 `Option` 里的 `Int` 取出来；`None` 给 0。"
+  example int_or(text_to_int("7")) => 7
+  example int_or(text_to_int("x")) => 0
+  otherwise → match found
+    Option.Some(value) → value
+    Option.None → 0
+
+fn float_or(found: Option<Float>) -> Float
+  intent "把 `Option` 里的 `Float` 取出来；`None` 给 0.0。"
+  example float_or(text_to_float("1.5")) => 1.5
+  example float_or(text_to_float("x")) => 0.0
+  otherwise → match found
+    Option.Some(value) → value
+    Option.None → 0.0
+
+fn float_missing(found: Option<Float>) -> Bool
+  intent "`Option<Float>` 是不是 `None`。"
+  example float_missing(text_to_float("1.5")) => false
+  example float_missing(text_to_float("x")) => true
+  otherwise → match found
+    Option.Some(value) → false
+    Option.None → true
+
+fn min_int(a: Int, b: Int) -> Int
+  intent "小的那个。"
+  example min_int(3, 5) => 3
+  example min_int(5, 3) => 3
+  otherwise → when a < b → a otherwise → b
+
+fn is_digit(b: Int) -> Bool
+  intent "ASCII 数字。"
+  example is_digit(48) => true
+  example is_digit(57) => true
+  example is_digit(47) => false
+  otherwise → b >= 48 and b <= 57
+
+fn pad_four(frac: Int, decimals: Int) -> Int
+  intent "把小数部分撑到 4 位：`0.5` 的 5 要变成 5000。"
+  example pad_four(5, 1) => 5000
+  example pad_four(4500, 4) => 4500
+  let value = frac
+  let k = decimals
+  while k < 4
+    value = value * 10
+    k = k + 1
+  otherwise → value
+
+fn scaled_decimal(negative: Bool, whole: Int, frac: Int, decimals: Int) -> Option<Decimal>
+  intent "用整数部分和小数部分拼一个 `Decimal`：`w + f/10000`，两步都精确，不经过文本。"
+  example scaled_decimal(false, 1, 5000, 4) => decimal_from_text("1.5")
+  example scaled_decimal(true, 1, 5000, 4) => decimal_from_text("-1.5")
+  let padded = pad_four(frac, decimals)
+  let signedWhole = when negative → 0 - whole otherwise → whole
+  let signedFrac = when negative → 0 - padded otherwise → padded
+  otherwise → match decimal_from_int(signedWhole)
+    Option.None → None
+    Option.Some(top) → match decimal_from_int(signedFrac)
+      Option.None → None
+      Option.Some(piece) → match decimal_from_int(10000)
+        Option.None → None
+        Option.Some(scale) → Some(top + piece / scale)
+
+# ---------- 字节 → 数值：大文件路径不做中间 Text ----------
+
+fn decimal_from_bytes(src: Bytes, from: Int, to: Int) -> Option<Decimal>
+  intent "把一段字节按 `decimal_from_text` 的同一套规则解成 `Decimal`。大文件路径靠它省掉每格一个 `Text`；两条路径的答案必须一样（见 decimal_paths_agree）。"
+  example decimal_from_bytes(text_bytes("1.25"), 0, 4) => decimal_from_text("1.25")
+  example decimal_from_bytes(text_bytes("+1.25"), 0, 5) => decimal_from_text("+1.25")
+  example decimal_from_bytes(text_bytes("-0.5"), 0, 4) => decimal_from_text("-0.5")
+  example decimal_from_bytes(text_bytes("1.25000"), 0, 7) => None
+  example decimal_from_bytes(text_bytes("x"), 0, 1) => None
+  example decimal_from_bytes(text_bytes(""), 0, 0) => None
+  let sign = byte_or(src, from)
+  let negative = sign == 45
+  let first = when sign == 45 or sign == 43 → from + 1 otherwise → from
+  let i = first
+  let whole = 0
+  let frac = 0
+  let decimals = 0
+  let digits = 0
+  let seenDot = false
+  let ok = true
+  while ok and i < to
+    let b = byte_or(src, i)
+    let digit = is_digit(b)
+    let dot = b == 46 and not seenDot
+    ok = digit or dot
+    whole = when digit and not seenDot → whole * 10 + (b - 48) otherwise → whole
+    frac = when digit and seenDot → frac * 10 + (b - 48) otherwise → frac
+    decimals = when digit and seenDot → decimals + 1 otherwise → decimals
+    digits = when digit → digits + 1 otherwise → digits
+    seenDot = seenDot or dot
+    # 值域上界 1e14：越过就不用再算了（unscaled 是 1e18，撑不破 i64）。
+    ok = ok and whole <= 100000000000000
+    i = i + 1
+  when not ok or digits == 0 or decimals > 4 → None
+  otherwise → scaled_decimal(negative, whole, frac, decimals)
+
+fn int_from_bytes(src: Bytes, from: Int, to: Int) -> Option<Int>
+  intent "把一段字节解成 `Int`。累加上界取 `922337203685477579`（i64 末端留余量），越界给 None —— **保守拒绝**，不静默回绕。"
+  example int_from_bytes(text_bytes("123"), 0, 3) => text_to_int("123")
+  example int_from_bytes(text_bytes("+7"), 0, 2) => text_to_int("+7")
+  example int_from_bytes(text_bytes("-7"), 0, 2) => text_to_int("-7")
+  example int_from_bytes(text_bytes("1x"), 0, 2) => None
+  example int_from_bytes(text_bytes(""), 0, 0) => None
+  let sign = byte_or(src, from)
+  let negative = sign == 45
+  let first = when sign == 45 or sign == 43 → from + 1 otherwise → from
+  let i = first
+  let value = 0
+  let digits = 0
+  let ok = true
+  while ok and i < to
+    let b = byte_or(src, i)
+    let digit = is_digit(b)
+    ok = digit
+    value = when digit → value * 10 + (b - 48) otherwise → value
+    digits = when digit → digits + 1 otherwise → digits
+    ok = ok and value <= 922337203685477579
+    i = i + 1
+  when not ok or digits == 0 → None
+  otherwise → when negative → Some(0 - value) otherwise → Some(value)
+
+fn decimal_paths_agree() -> Bool
+  intent "同一批文本，`decimal_from_text` 与 `decimal_from_bytes` 逐位一致 —— 这是「小文件走 Text、大文件走 Bytes」不会给出两个答案的前提。"
+  example decimal_paths_agree() => true
+  let cases = ["0", "-0", "1", "-1", "1.5", "-1.5", "0.0001", "-0.0001", "12345.6789", "-12345.6789", "100000000000000", "1.25000", "1e3", " 1.5", "1.5 ", "+1.5", ".", "", "-", "1..2", "007", "999999999999999.9999"]
+  let i = 0
+  let ok = true
+  while ok and i < len(cases)
+    let cell = text_cell(cases, i)
+    let viaText = decimal_from_text(cell)
+    let viaBytes = decimal_from_bytes(text_bytes(cell), 0, text_len(cell))
+    ok = decimal_missing(viaText) == decimal_missing(viaBytes)
+    ok = when ok and not decimal_missing(viaText) → viaText == viaBytes otherwise → ok
+    i = i + 1
+  otherwise → ok
+
+fn int_paths_agree() -> Bool
+  intent "`text_to_int` 与 `int_from_bytes` 在一般范围内的答案一致（i64 末端是保守拒绝，见 int_from_bytes）。"
+  example int_paths_agree() => true
+  let cases = ["0", "-0", "7", "-7", "123456789", "-123456789", "922337203685477579", "1x", "", "-", " 7", "7 ", "+7", "007"]
+  let i = 0
+  let ok = true
+  while ok and i < len(cases)
+    let cell = text_cell(cases, i)
+    let viaText = text_to_int(cell)
+    let viaBytes = int_from_bytes(text_bytes(cell), 0, text_len(cell))
+    ok = int_missing(viaText) == int_missing(viaBytes)
+    ok = when ok and not int_missing(viaText) → viaText == viaBytes otherwise → ok
+    i = i + 1
+  otherwise → ok
+
+# ---------- 类型提升：文本列 → 数值列 ----------
+
+fn cast_decimal(xs: List<Text>, name: Text) -> Result<Column, TabularError>
+  intent "逐格 `decimal_from_text`；哪一行不是数就报那一行。"
+  example cast_decimal(["1.5"], "a") => Ok(Column.Decimals([decimal_unwrap(decimal_from_text("1.5"))]))
+  example cast_decimal(["1.5", "x"], "a") => Err(TabularError.BadDecimalCell("a", 1))
+  let out: List<Decimal> = []
+  let bad = -1
+  let i = 0
+  let n = len(xs)
+  while bad == -1 and i < n
+    let parsed = decimal_from_text(text_cell(xs, i))
+    bad = when decimal_missing(parsed) → i otherwise → -1
+    out = when bad == -1 → list_append(out, decimal_or(parsed)) otherwise → out
+    i = i + 1
+  when bad != -1 → Err(TabularError.BadDecimalCell(name, bad))
+  otherwise → Ok(Column.Decimals(out))
+
+fn cast_int(xs: List<Text>, name: Text) -> Result<Column, TabularError>
+  intent "逐格 `text_to_int`；哪一行不是整数就报那一行。"
+  example cast_int(["7"], "a") => Ok(Column.Ints([7]))
+  example cast_int(["7", "-"], "a") => Err(TabularError.BadIntCell("a", 1))
+  let out: List<Int> = []
+  let bad = -1
+  let i = 0
+  let n = len(xs)
+  while bad == -1 and i < n
+    let parsed = text_to_int(text_cell(xs, i))
+    bad = when int_missing(parsed) → i otherwise → -1
+    out = when bad == -1 → list_append(out, int_or(parsed)) otherwise → out
+    i = i + 1
+  when bad != -1 → Err(TabularError.BadIntCell(name, bad))
+  otherwise → Ok(Column.Ints(out))
+
+fn cast_float(xs: List<Text>, name: Text) -> Result<Column, TabularError>
+  intent "逐格 `text_to_float`；哪一行不是浮点数就报那一行。"
+  example cast_float(["1.5"], "a") => Ok(Column.Floats([1.5]))
+  example cast_float(["x"], "a") => Err(TabularError.BadFloatCell("a", 0))
+  let out: List<Float> = []
+  let bad = -1
+  let i = 0
+  let n = len(xs)
+  while bad == -1 and i < n
+    let parsed = text_to_float(text_cell(xs, i))
+    bad = when float_missing(parsed) → i otherwise → -1
+    out = when bad == -1 → list_append(out, float_or(parsed)) otherwise → out
+    i = i + 1
+  when bad != -1 → Err(TabularError.BadFloatCell(name, bad))
+  otherwise → Ok(Column.Floats(out))
+
+fn column_to_decimals(name: Text, col: Column) -> Result<Column, TabularError>
+  intent "文本列提升成 `Decimal` 列。已经是 `Decimals` 的原样返回；其它类型**不隐式转换**，报 NotTextColumn。"
+  example column_to_decimals("a", Column.Texts(["1.5"])) => Ok(Column.Decimals([decimal_unwrap(decimal_from_text("1.5"))]))
+  example column_to_decimals("a", Column.Ints([1])) => Err(TabularError.NotTextColumn("a"))
+  example column_to_decimals("a", Column.Decimals([])) => Ok(Column.Decimals([]))
+  otherwise → match col
+    Column.Texts(xs) → cast_decimal(xs, name)
+    Column.Decimals(xs) → Ok(col)
+    otherwise → Err(TabularError.NotTextColumn(name))
+
+fn column_to_ints(name: Text, col: Column) -> Result<Column, TabularError>
+  intent "文本列提升成 `Int` 列。"
+  example column_to_ints("a", Column.Texts(["7"])) => Ok(Column.Ints([7]))
+  example column_to_ints("a", Column.Decimals([])) => Err(TabularError.NotTextColumn("a"))
+  otherwise → match col
+    Column.Texts(xs) → cast_int(xs, name)
+    Column.Ints(xs) → Ok(col)
+    otherwise → Err(TabularError.NotTextColumn(name))
+
+fn column_to_floats(name: Text, col: Column) -> Result<Column, TabularError>
+  intent "文本列提升成 `Float` 列。"
+  example column_to_floats("a", Column.Texts(["1.5"])) => Ok(Column.Floats([1.5]))
+  otherwise → match col
+    Column.Texts(xs) → cast_float(xs, name)
+    Column.Floats(xs) → Ok(col)
+    otherwise → Err(TabularError.NotTextColumn(name))
+
+fn set_column(cols: List<Column>, at: Int, col: Column) -> List<Column>
+  intent "按位置换一列。"
+  example set_column([Column.Texts([])], 0, Column.Ints([1])) => [Column.Ints([1])]
+  otherwise → list_set(cols, at, col)
+
+fn frame_with_column(frame: DataFrame, name: Text, col: Column) -> DataFrame
+  intent "换掉名叫 name 的那一列；找不到就不动。表头不变。"
+  example frame_with_column(DataFrame.Frame(["a"], [Column.Texts(["1"])]), "a", Column.Ints([1])) => DataFrame.Frame(["a"], [Column.Ints([1])])
+  let at = column_index(frame.header, name)
+  when at == -1 → frame
+  otherwise → DataFrame.Frame(frame.header, set_column(frame.columns, at, col))
+
+fn frame_promote_decimal(frame: DataFrame, name: Text) -> Result<DataFrame, TabularError>
+  intent "把一列提升成 `Decimal` 并放回表里 —— 聚合前必须先做这一步，因为 CSV 不推断类型。"
+  example frame_promote_decimal(DataFrame.Frame(["a"], [Column.Texts(["1.5"])]), "a") => Ok(DataFrame.Frame(["a"], [Column.Decimals([decimal_unwrap(decimal_from_text("1.5"))])]))
+  example frame_promote_decimal(DataFrame.Frame(["a"], [Column.Texts(["1.5"])]), "z") => Err(TabularError.NoSuchColumn("z"))
+  otherwise → match frame_column(frame, name)
+    Option.None → Err(TabularError.NoSuchColumn(name))
+    Option.Some(col) → match column_to_decimals(name, col)
+      Result.Err(cause) → Err(cause)
+      Result.Ok(promoted) → Ok(frame_with_column(frame, name, promoted))
+
+fn frame_promote_int(frame: DataFrame, name: Text) -> Result<DataFrame, TabularError>
+  intent "把一列提升成 `Int` 并放回表里。"
+  example frame_promote_int(DataFrame.Frame(["a"], [Column.Texts(["7"])]), "a") => Ok(DataFrame.Frame(["a"], [Column.Ints([7])]))
+  otherwise → match frame_column(frame, name)
+    Option.None → Err(TabularError.NoSuchColumn(name))
+    Option.Some(col) → match column_to_ints(name, col)
+      Result.Err(cause) → Err(cause)
+      Result.Ok(promoted) → Ok(frame_with_column(frame, name, promoted))
+
+# ---------- 分组汇总：列级 ----------
+
+fn pick_decimal(old: Decimal, value: Decimal, mode: Int) -> Decimal
+  intent "聚合的一步：mode 0 = 求和，1 = 最大，2 = 最小。"
+  example pick_decimal(d("1"), d("2"), 0) => decimal_unwrap(decimal_from_text("3"))
+  example pick_decimal(d("1"), d("2"), 1) => decimal_unwrap(decimal_from_text("2"))
+  example pick_decimal(d("1"), d("2"), 2) => decimal_unwrap(decimal_from_text("1"))
+  let bigger = when old > value → old otherwise → value
+  let smaller = when old < value → old otherwise → value
+  when mode == 0 → old + value
+  when mode == 1 → bigger
+  when mode == 2 → smaller
+  otherwise → value
+
+fn pick_int(old: Int, value: Int, mode: Int) -> Int
+  intent "同上，`Int` 版。"
+  example pick_int(1, 2, 0) => 3
+  example pick_int(1, 2, 1) => 2
+  example pick_int(1, 2, 2) => 1
+  let bigger = when old > value → old otherwise → value
+  let smaller = when old < value → old otherwise → value
+  when mode == 0 → old + value
+  when mode == 1 → bigger
+  when mode == 2 → smaller
+  otherwise → value
+
+fn decimal_at(values: List<Decimal>, at: Int) -> Decimal
+  intent "第 at 个 `Decimal`；越界给 0。"
+  example decimal_at([d("1.5")], 0) => decimal_unwrap(decimal_from_text("1.5"))
+  example decimal_at([], 3) => decimal_unwrap(decimal_from_text("0"))
+  otherwise → match list_get(values, at)
+    Option.Some(value) → value
+    Option.None → d("0")
+
+fn int_at(values: List<Int>, at: Int) -> Int
+  intent "第 at 个 `Int`；越界给 0。"
+  example int_at([7], 0) => 7
+  example int_at([], 3) => 0
+  otherwise → match list_get(values, at)
+    Option.Some(value) → value
+    Option.None → 0
+
+fn group_count(keys: List<Text>) -> Map<Text, Int>
+  intent "分组计数。桶的顺序是键**首次出现**的顺序（`Map` 是插入序，所以输出可复现）。"
+  example group_count([]) => map_new()
+  let m: Map<Text, Int> = map_new()
+  let i = 0
+  let n = len(keys)
+  while i < n
+    let key = text_cell(keys, i)
+    let running = match map_get(m, key)
+      Option.Some(old) → old + 1
+      Option.None → 1
+    m = map_put(m, key, running)
+    i = i + 1
+  otherwise → m
+
+fn group_decimal(keys: List<Text>, values: List<Decimal>, mode: Int) -> Map<Text, Decimal>
+  intent "按 keys 分组、对 values 做 mode 指定的聚合。两列长度不等时只处理公共前缀；表上那一层（frame_group_decimal）会先校验长度。"
+  example group_decimal([], [], 0) => map_new()
+  let m: Map<Text, Decimal> = map_new()
+  let i = 0
+  let n = min_int(len(keys), len(values))
+  while i < n
+    let key = text_cell(keys, i)
+    let value = decimal_at(values, i)
+    let running = match map_get(m, key)
+      Option.Some(old) → pick_decimal(old, value, mode)
+      Option.None → value
+    m = map_put(m, key, running)
+    i = i + 1
+  otherwise → m
+
+fn group_int(keys: List<Text>, values: List<Int>, mode: Int) -> Map<Text, Int>
+  intent "`Int` 版分组聚合。"
+  example group_int([], [], 0) => map_new()
+  let m: Map<Text, Int> = map_new()
+  let i = 0
+  let n = min_int(len(keys), len(values))
+  while i < n
+    let key = text_cell(keys, i)
+    let value = int_at(values, i)
+    let running = match map_get(m, key)
+      Option.Some(old) → pick_int(old, value, mode)
+      Option.None → value
+    m = map_put(m, key, running)
+    i = i + 1
+  otherwise → m
+
+fn groups_decimal_text(m: Map<Text, Decimal>) -> List<Text>
+  intent "把分组结果渲染成插入序的 `key=值` 列表。例子用它钉住期望值 —— 非空 `Map` 写不成字面量。"
+  example groups_decimal_text(map_new()) => []
+  let out: List<Text> = []
+  for key, value in m
+    out = list_append(out, key + "=" + text_from_decimal(value))
+  otherwise → out
+
+fn groups_int_text(m: Map<Text, Int>) -> List<Text>
+  intent "同上，`Int` 版。"
+  example groups_int_text(map_new()) => []
+  let out: List<Text> = []
+  for key, value in m
+    out = list_append(out, key + "=" + text_from_int(value))
+  otherwise → out
+
+fn length_guard(name: Text, left: Int, right: Int) -> Result<Int, TabularError>
+  intent "两列必须一样长；否则报 LengthMismatch（不静默截断）。"
+  example length_guard("a", 2, 2) => Ok(2)
+  example length_guard("a", 2, 3) => Err(TabularError.LengthMismatch("a", 2, 3))
+  when left != right → Err(TabularError.LengthMismatch(name, left, right))
+  otherwise → Ok(left)
+
+# ---------- 分组汇总：表上 ----------
+
+fn decimal_pair(keyCol: Column, valueCol: Column, key: Text, value: Text, mode: Int) -> Result<Map<Text, Decimal>, TabularError>
+  intent "键列必须是 `Texts`、值列必须是 `Decimals`，还要一样长。"
+  example decimal_pair(Column.Texts([]), Column.Decimals([]), "r", "v", 0) => Ok(map_new())
+  example decimal_pair(Column.Texts([]), Column.Ints([]), "r", "v", 0) => Err(TabularError.NotDecimalColumn("v"))
+  example decimal_pair(Column.Ints([]), Column.Decimals([]), "r", "v", 0) => Err(TabularError.NotTextColumn("r"))
+  example decimal_pair(Column.Texts(["a"]), Column.Decimals([]), "r", "v", 0) => Err(TabularError.LengthMismatch("v", 1, 0))
+  otherwise → match keyCol
+    Column.Texts(keys) → match valueCol
+      Column.Decimals(values) → match length_guard(value, len(keys), len(values))
+        Result.Err(cause) → Err(cause)
+        Result.Ok(count) → Ok(group_decimal(keys, values, mode))
+      otherwise → Err(TabularError.NotDecimalColumn(value))
+    otherwise → Err(TabularError.NotTextColumn(key))
+
+fn int_pair(keyCol: Column, valueCol: Column, key: Text, value: Text, mode: Int) -> Result<Map<Text, Int>, TabularError>
+  intent "`Int` 版的两列校验。"
+  example int_pair(Column.Texts([]), Column.Ints([]), "r", "v", 0) => Ok(map_new())
+  example int_pair(Column.Texts([]), Column.Decimals([]), "r", "v", 0) => Err(TabularError.NotIntColumn("v"))
+  otherwise → match keyCol
+    Column.Texts(keys) → match valueCol
+      Column.Ints(values) → match length_guard(value, len(keys), len(values))
+        Result.Err(cause) → Err(cause)
+        Result.Ok(count) → Ok(group_int(keys, values, mode))
+      otherwise → Err(TabularError.NotIntColumn(value))
+    otherwise → Err(TabularError.NotTextColumn(key))
+
+fn frame_group_count(frame: DataFrame, key: Text) -> Result<Map<Text, Int>, TabularError>
+  intent "按 key 列分组计数。"
+  example frame_group_count(DataFrame.Frame([], []), "z") => Err(TabularError.NoSuchColumn("z"))
+  otherwise → match frame_column(frame, key)
+    Option.None → Err(TabularError.NoSuchColumn(key))
+    Option.Some(col) → match col
+      Column.Texts(xs) → Ok(group_count(xs))
+      otherwise → Err(TabularError.NotTextColumn(key))
+
+fn frame_group_decimal(frame: DataFrame, key: Text, value: Text, mode: Int) -> Result<Map<Text, Decimal>, TabularError>
+  intent "按 key 列分组、对 value 列聚合。value 列必须已经是 `Decimal`（先 frame_promote_decimal）—— CSV 不推断类型。"
+  example frame_group_decimal(DataFrame.Frame([], []), "r", "v", 0) => Err(TabularError.NoSuchColumn("r"))
+  otherwise → match frame_column(frame, key)
+    Option.None → Err(TabularError.NoSuchColumn(key))
+    Option.Some(keyCol) → match frame_column(frame, value)
+      Option.None → Err(TabularError.NoSuchColumn(value))
+      Option.Some(valueCol) → decimal_pair(keyCol, valueCol, key, value, mode)
+
+fn frame_group_int(frame: DataFrame, key: Text, value: Text, mode: Int) -> Result<Map<Text, Int>, TabularError>
+  intent "按 key 列分组、对 value 列做 `Int` 聚合。"
+  example frame_group_int(DataFrame.Frame([], []), "r", "v", 0) => Err(TabularError.NoSuchColumn("r"))
+  otherwise → match frame_column(frame, key)
+    Option.None → Err(TabularError.NoSuchColumn(key))
+    Option.Some(keyCol) → match frame_column(frame, value)
+      Option.None → Err(TabularError.NoSuchColumn(value))
+      Option.Some(valueCol) → int_pair(keyCol, valueCol, key, value, mode)
+
+# ---------- 取 Result 的便利函数（只给例子用） ----------
+
+fn frame_unwrap(found: Result<Map<Text, Decimal>, TabularError>) -> Map<Text, Decimal>
+  intent "把 `Result<Map<Text, Decimal>, _>` 取出来；失败给空 Map（只在已确认成功处用）。"
+  example frame_unwrap(Ok(map_new())) => map_new()
+  otherwise → match found
+    Result.Ok(value) → value
+    Result.Err(cause) → map_new()
+
+fn frame_unwrap_int(found: Result<Map<Text, Int>, TabularError>) -> Map<Text, Int>
+  intent "同上，`Int` 版。"
+  example frame_unwrap_int(Ok(map_new())) => map_new()
+  otherwise → match found
+    Result.Ok(value) → value
+    Result.Err(cause) → map_new()
+
+fn frame_unwrap_frame(found: Result<DataFrame, TabularError>) -> DataFrame
+  intent "把 `Result<DataFrame, _>` 取出来；失败给空表（只给例子用）。"
+  example frame_unwrap_frame(Ok(DataFrame.Frame([], []))) => DataFrame.Frame([], [])
+  otherwise → match found
+    Result.Ok(value) → value
+    Result.Err(cause) → DataFrame.Frame([], [])
+
+# ---------- 例子用的样例表 ----------
+
+fn sample_frame() -> DataFrame
+  intent "例子用的表：地区 + 金额（已提升成 Decimal）。东 10、西 5、东 20。"
+  example sample_frame() => DataFrame.Frame(["r", "v"], [Column.Texts(["east", "west", "east"]), Column.Decimals([decimal_unwrap(decimal_from_text("10")), decimal_unwrap(decimal_from_text("5")), decimal_unwrap(decimal_from_text("20"))])])
+  otherwise → DataFrame.Frame(["r", "v"], [Column.Texts(["east", "west", "east"]), Column.Decimals([d("10"), d("5"), d("20")])])
+
+fn sample_frame_int() -> DataFrame
+  intent "整数金额版。"
+  example sample_frame_int() => DataFrame.Frame(["r", "v"], [Column.Texts(["east", "west", "east"]), Column.Ints([10, 5, 20])])
+  otherwise → DataFrame.Frame(["r", "v"], [Column.Texts(["east", "west", "east"]), Column.Ints([10, 5, 20])])
+
+fn sample_csv() -> Text
+  intent "一份最小 CSV：表头 r,v + 三行。表上路径与扫描路径都拿它做对拍。（返回 Text 不返回 Bytes，因为 `text_bytes` 不能在期望值里求值。）"
+  example sample_csv() => "r,v\neast,10\nwest,5\neast,20\n"
+  otherwise → "r,v\neast,10\nwest,5\neast,20\n"
+
+fn promote_v(frame: DataFrame) -> DataFrame
+  intent "把 v 列提升成 Decimal；失败给原表（只给例子用）。"
+  example promote_v(DataFrame.Frame([], [])) => DataFrame.Frame([], [])
+  otherwise → match frame_promote_decimal(frame, "v")
+    Result.Ok(promoted) → promoted
+    Result.Err(cause) → frame
+
+fn promote_i(frame: DataFrame) -> DataFrame
+  intent "把 v 列提升成 Int；失败给原表（只给例子用）。"
+  example promote_i(DataFrame.Frame([], [])) => DataFrame.Frame([], [])
+  otherwise → match frame_promote_int(frame, "v")
+    Result.Ok(promoted) → promoted
+    Result.Err(cause) → frame
+
+# ---------- 验收用例：三种聚合 × 两种数值类型 ----------
+
+fn case_sum_decimal() -> List<Text>
+  intent "东 10+20=30、西 5；顺序按首次出现。"
+  example case_sum_decimal() => ["east=30.0000", "west=5.0000"]
+  otherwise → groups_decimal_text(frame_unwrap(frame_group_decimal(sample_frame(), "r", "v", 0)))
+
+fn case_max_decimal() -> List<Text>
+  intent "最大值。"
+  example case_max_decimal() => ["east=20.0000", "west=5.0000"]
+  otherwise → groups_decimal_text(frame_unwrap(frame_group_decimal(sample_frame(), "r", "v", 1)))
+
+fn case_min_decimal() -> List<Text>
+  intent "最小值。"
+  example case_min_decimal() => ["east=10.0000", "west=5.0000"]
+  otherwise → groups_decimal_text(frame_unwrap(frame_group_decimal(sample_frame(), "r", "v", 2)))
+
+fn case_sum_int() -> List<Text>
+  intent "`Int` 版求和。"
+  example case_sum_int() => ["east=30", "west=5"]
+  otherwise → groups_int_text(frame_unwrap_int(frame_group_int(sample_frame_int(), "r", "v", 0)))
+
+fn case_max_int() -> List<Text>
+  intent "`Int` 版最大值。"
+  example case_max_int() => ["east=20", "west=5"]
+  otherwise → groups_int_text(frame_unwrap_int(frame_group_int(sample_frame_int(), "r", "v", 1)))
+
+fn case_min_int() -> List<Text>
+  intent "`Int` 版最小值。"
+  example case_min_int() => ["east=10", "west=5"]
+  otherwise → groups_int_text(frame_unwrap_int(frame_group_int(sample_frame_int(), "r", "v", 2)))
+
+fn case_count() -> List<Text>
+  intent "分组计数。"
+  example case_count() => ["east=2", "west=1"]
+  otherwise → groups_int_text(frame_unwrap_int(frame_group_count(sample_frame(), "r")))
+
+fn case_promote_then_group() -> List<Text>
+  intent "CSV 那条完整的路：解析 → 提升列 → 分组求和。"
+  example case_promote_then_group() => ["east=30.0000", "west=5.0000"]
+  otherwise → groups_decimal_text(frame_unwrap(frame_group_decimal(promote_v(frame_unwrap_frame(csv_parse(text_bytes(sample_csv())))), "r", "v", 0)))
+
+fn case_bad_column() -> Bool
+  intent "值列没提升就聚合，报 NotDecimalColumn 而不是给出一个错数。"
+  example case_bad_column() => true
+  otherwise → frame_group_decimal(frame_unwrap_frame(csv_parse(text_bytes(sample_csv()))), "r", "v", 0) == Err(TabularError.NotDecimalColumn("v"))
+
+fn case_bad_cell() -> Bool
+  intent "有一格不是数：报那一行，不做「跳过坏行」那种猜。"
+  example case_bad_cell() => true
+  otherwise → frame_promote_decimal(frame_unwrap_frame(csv_parse(text_bytes("r,v\neast,1\nwest,x\n"))), "v") == Err(TabularError.BadDecimalCell("v", 1))
+
+# ---------- 大文件路径：一趟扫描，不建整表 ----------
+
+fn scan_table_decimal(source: Bytes, key: Int, value: Int, mode: Int) -> Result<Map<Text, Decimal>, TabularError>
+  intent "一趟扫描：跳过表头，边读边聚合，不建 DataFrame。这是 1 GB 那条路的实现（设计稿 §5）。"
+  example scan_table_decimal(text_bytes(""), 0, 1, 0) => Ok(map_new())
+  example scan_table_decimal(text_bytes("r,v\n"), 0, 1, 0) => Ok(map_new())
+  example scan_table_decimal(text_bytes("r,v\neast,10\n"), 0, 2, 0) => Err(TabularError.ColumnOutOfRange(2, 2))
+  let n = len(source)
+  let i = skip_bom(source)
+  let kind = 0
+  let badAt = 0
+  let cols = 0
+  let headDone = false
+  # ---- 跳过表头，同时数出列数 ----
+  while not headDone and kind == 0 and i < n
+    let step = field_at(source, i, false)
+    let k = span_kind(step)
+    kind = when k >= 2 → k otherwise → 0
+    badAt = when kind != 0 → span_next(step) otherwise → badAt
+    cols = when k < 2 → cols + 1 otherwise → cols
+    headDone = k == 1
+    i = when k < 2 → span_next(step) otherwise → i
+  # ---- 下标校验要等列数出来 ----
+  let outOfRange = cols > 0 and (key < 0 or key >= cols or value < 0 or value >= cols)
+  let agg: Map<Text, Decimal> = map_new()
+  let failed = kind != 0 or outOfRange
+  let failure = when kind != 0 → scan_error(kind, badAt) otherwise → TabularError.ColumnOutOfRange(value, cols)
+  let rowNo = 0
+  while i < n and not failed
+    let rowDone = false
+    let col = 0
+    let rowKey = ""
+    let from = 0
+    let to = 0
+    let have = false
+    while not rowDone and kind == 0
+      let step = field_at(source, i, col == key)
+      let k = span_kind(step)
+      kind = when k >= 2 → k otherwise → 0
+      badAt = when kind != 0 → span_next(step) otherwise → badAt
+      rowKey = when col == key and k < 2 → span_value(step) otherwise → rowKey
+      from = when col == value and k < 2 → span_from(step) otherwise → from
+      to = when col == value and k < 2 → span_to(step) otherwise → to
+      have = when col == value and k < 2 → true otherwise → have
+      rowDone = k == 1
+      col = when k < 2 → col + 1 otherwise → col
+      i = when k < 2 → span_next(step) otherwise → i
+    # 一行结束：先判扫描错误，再判列数，最后判值
+    failed = kind != 0
+    failure = when kind != 0 → scan_error(kind, badAt) otherwise → failure
+    let ragged = kind == 0 and col != cols
+    failed = failed or ragged
+    failure = when ragged → TabularError.RaggedRow(rowNo + 1, cols, col) otherwise → failure
+    let cell = decimal_from_bytes(source, from, to)
+    let good = kind == 0 and not ragged and have and not decimal_missing(cell)
+    failed = failed or (kind == 0 and not ragged and not good)
+    failure = when kind == 0 and not ragged and not good → TabularError.BadDecimalCell(text_from_int(value), rowNo + 1) otherwise → failure
+    let running = match map_get(agg, rowKey)
+      Option.Some(old) → pick_decimal(old, decimal_or(cell), mode)
+      Option.None → decimal_or(cell)
+    agg = when good → map_put(agg, rowKey, running) otherwise → agg
+    rowNo = when kind == 0 → rowNo + 1 otherwise → rowNo
+  when failed → Err(failure)
+  otherwise → Ok(agg)
+
+fn scan_table_int(source: Bytes, key: Int, value: Int, mode: Int) -> Result<Map<Text, Int>, TabularError>
+  intent "一趟扫描的 `Int` 版。"
+  example scan_table_int(text_bytes(""), 0, 1, 0) => Ok(map_new())
+  let n = len(source)
+  let i = skip_bom(source)
+  let kind = 0
+  let badAt = 0
+  let cols = 0
+  let headDone = false
+  while not headDone and kind == 0 and i < n
+    let step = field_at(source, i, false)
+    let k = span_kind(step)
+    kind = when k >= 2 → k otherwise → 0
+    badAt = when kind != 0 → span_next(step) otherwise → badAt
+    cols = when k < 2 → cols + 1 otherwise → cols
+    headDone = k == 1
+    i = when k < 2 → span_next(step) otherwise → i
+  let outOfRange = cols > 0 and (key < 0 or key >= cols or value < 0 or value >= cols)
+  let agg: Map<Text, Int> = map_new()
+  let failed = kind != 0 or outOfRange
+  let failure = when kind != 0 → scan_error(kind, badAt) otherwise → TabularError.ColumnOutOfRange(value, cols)
+  let rowNo = 0
+  while i < n and not failed
+    let rowDone = false
+    let col = 0
+    let rowKey = ""
+    let from = 0
+    let to = 0
+    let have = false
+    while not rowDone and kind == 0
+      let step = field_at(source, i, col == key)
+      let k = span_kind(step)
+      kind = when k >= 2 → k otherwise → 0
+      badAt = when kind != 0 → span_next(step) otherwise → badAt
+      rowKey = when col == key and k < 2 → span_value(step) otherwise → rowKey
+      from = when col == value and k < 2 → span_from(step) otherwise → from
+      to = when col == value and k < 2 → span_to(step) otherwise → to
+      have = when col == value and k < 2 → true otherwise → have
+      rowDone = k == 1
+      col = when k < 2 → col + 1 otherwise → col
+      i = when k < 2 → span_next(step) otherwise → i
+    failed = kind != 0
+    failure = when kind != 0 → scan_error(kind, badAt) otherwise → failure
+    let ragged = kind == 0 and col != cols
+    failed = failed or ragged
+    failure = when ragged → TabularError.RaggedRow(rowNo + 1, cols, col) otherwise → failure
+    let cell = int_from_bytes(source, from, to)
+    let good = kind == 0 and not ragged and have and not int_missing(cell)
+    failed = failed or (kind == 0 and not ragged and not good)
+    failure = when kind == 0 and not ragged and not good → TabularError.BadIntCell(text_from_int(value), rowNo + 1) otherwise → failure
+    let running = match map_get(agg, rowKey)
+      Option.Some(old) → pick_int(old, int_or(cell), mode)
+      Option.None → int_or(cell)
+    agg = when good → map_put(agg, rowKey, running) otherwise → agg
+    rowNo = when kind == 0 → rowNo + 1 otherwise → rowNo
+  when failed → Err(failure)
+  otherwise → Ok(agg)
+
+fn scan_table_count(source: Bytes, key: Int) -> Result<Map<Text, Int>, TabularError>
+  intent "一趟扫描的分组计数（不需要值列）。"
+  example scan_table_count(text_bytes(""), 0) => Ok(map_new())
+  let n = len(source)
+  let i = skip_bom(source)
+  let kind = 0
+  let badAt = 0
+  let cols = 0
+  let headDone = false
+  while not headDone and kind == 0 and i < n
+    let step = field_at(source, i, false)
+    let k = span_kind(step)
+    kind = when k >= 2 → k otherwise → 0
+    badAt = when kind != 0 → span_next(step) otherwise → badAt
+    cols = when k < 2 → cols + 1 otherwise → cols
+    headDone = k == 1
+    i = when k < 2 → span_next(step) otherwise → i
+  let outOfRange = cols > 0 and (key < 0 or key >= cols)
+  let agg: Map<Text, Int> = map_new()
+  let failed = kind != 0 or outOfRange
+  let failure = when kind != 0 → scan_error(kind, badAt) otherwise → TabularError.ColumnOutOfRange(key, cols)
+  let rowNo = 0
+  while i < n and not failed
+    let rowDone = false
+    let col = 0
+    let rowKey = ""
+    let have = false
+    while not rowDone and kind == 0
+      let step = field_at(source, i, col == key)
+      let k = span_kind(step)
+      kind = when k >= 2 → k otherwise → 0
+      badAt = when kind != 0 → span_next(step) otherwise → badAt
+      rowKey = when col == key and k < 2 → span_value(step) otherwise → rowKey
+      have = when col == key and k < 2 → true otherwise → have
+      rowDone = k == 1
+      col = when k < 2 → col + 1 otherwise → col
+      i = when k < 2 → span_next(step) otherwise → i
+    failed = kind != 0
+    failure = when kind != 0 → scan_error(kind, badAt) otherwise → failure
+    let ragged = kind == 0 and col != cols
+    failed = failed or ragged
+    failure = when ragged → TabularError.RaggedRow(rowNo + 1, cols, col) otherwise → failure
+    let good = kind == 0 and not ragged and have
+    failed = failed or (kind == 0 and not ragged and not good)
+    let running = match map_get(agg, rowKey)
+      Option.Some(old) → old + 1
+      Option.None → 1
+    agg = when good → map_put(agg, rowKey, running) otherwise → agg
+    rowNo = when kind == 0 → rowNo + 1 otherwise → rowNo
+  when failed → Err(failure)
+  otherwise → Ok(agg)
+
+fn scan_unwrap(found: Result<Map<Text, Decimal>, TabularError>) -> Map<Text, Decimal>
+  intent "把扫描结果取出来；失败给空 Map（只给例子用）。"
+  example scan_unwrap(Ok(map_new())) => map_new()
+  otherwise → match found
+    Result.Ok(value) → value
+    Result.Err(cause) → map_new()
+
+fn scan_unwrap_int(found: Result<Map<Text, Int>, TabularError>) -> Map<Text, Int>
+  intent "同上，`Int` 版。"
+  example scan_unwrap_int(Ok(map_new())) => map_new()
+  otherwise → match found
+    Result.Ok(value) → value
+    Result.Err(cause) → map_new()
+
+# ---------- 验收②：两条路必须给出同一个答案 ----------
+
+fn paths_agree_decimal() -> Bool
+  intent "验收②：同一份 CSV，**表上**聚合与**一趟扫描**聚合给出同一个结果。这是「大文件走快路不改变答案」的可执行证明。"
+  example paths_agree_decimal() => true
+  otherwise → groups_decimal_text(scan_unwrap(scan_table_decimal(text_bytes(sample_csv()), 0, 1, 0))) == groups_decimal_text(frame_unwrap(frame_group_decimal(promote_v(frame_unwrap_frame(csv_parse(text_bytes(sample_csv())))), "r", "v", 0)))
+
+fn paths_agree_int() -> Bool
+  intent "同上，`Int` 版。"
+  example paths_agree_int() => true
+  otherwise → groups_int_text(scan_unwrap_int(scan_table_int(text_bytes("r,v\neast,10\nwest,5\neast,20\n"), 0, 1, 0))) == groups_int_text(frame_unwrap_int(frame_group_int(promote_i(frame_unwrap_frame(csv_parse(text_bytes("r,v\neast,10\nwest,5\neast,20\n")))), "r", "v", 0)))
+
+fn paths_agree_max() -> Bool
+  intent "最大值也一致。"
+  example paths_agree_max() => true
+  otherwise → groups_decimal_text(scan_unwrap(scan_table_decimal(text_bytes(sample_csv()), 0, 1, 1))) == groups_decimal_text(frame_unwrap(frame_group_decimal(promote_v(frame_unwrap_frame(csv_parse(text_bytes(sample_csv())))), "r", "v", 1)))
+
+fn paths_agree_count() -> Bool
+  intent "计数也一致。"
+  example paths_agree_count() => true
+  otherwise → groups_int_text(scan_unwrap_int(scan_table_count(text_bytes(sample_csv()), 0))) == groups_int_text(frame_unwrap_int(frame_group_count(frame_unwrap_frame(csv_parse(text_bytes(sample_csv()))), "r")))
+
+fn join_text(parts: List<Text>) -> Text
+  intent "用 `|` 连起来；例子用它把三个结果塞进一行期望值。"
+  example join_text([]) => ""
+  example join_text(["a", "b"]) => "a|b"
+  let out = ""
+  let i = 0
+  while i < len(parts)
+    let sep = when i == 0 → "" otherwise → "|"
+    out = out + sep + text_cell(parts, i)
+    i = i + 1
+  otherwise → out
+
+fn scan_cases() -> List<Text>
+  intent "扫描路径的三个用例排在一起：求和、最大、计数。"
+  example scan_cases() => ["east=30.0000|west=5.0000", "east=20.0000|west=5.0000", "east=2|west=1"]
+  let sums = scan_unwrap(scan_table_decimal(text_bytes(sample_csv()), 0, 1, 0))
+  let maxes = scan_unwrap(scan_table_decimal(text_bytes(sample_csv()), 0, 1, 1))
+  let counts = scan_unwrap_int(scan_table_count(text_bytes(sample_csv()), 0))
+  otherwise → [join_text(groups_decimal_text(sums)), join_text(groups_decimal_text(maxes)), join_text(groups_int_text(counts))]
+
+fn scan_rejects_ragged() -> Bool
+  intent "扫描路径也校验列数，不静默跳过坏行。"
+  example scan_rejects_ragged() => true
+  otherwise → scan_table_decimal(text_bytes("r,v\neast,10\nwest\n"), 0, 1, 0) == Err(TabularError.RaggedRow(2, 2, 1))
+
+fn scan_rejects_bad_cell() -> Bool
+  intent "扫描路径也认不出数就报行号。"
+  example scan_rejects_bad_cell() => true
+  otherwise → scan_table_decimal(text_bytes("r,v\neast,x\n"), 0, 1, 0) == Err(TabularError.BadDecimalCell("1", 1))
+
+# ---------- Arrow / Parquet：未接 ----------
+
+fn parquet_available() -> Bool
+  intent "Parquet / Arrow 接上了没有。**现在恒为 false** —— 本机没有任何 Arrow 或 Parquet 库，而且 4.1 的跨界类型白名单装不下 Arrow C Data Interface 的结构体。接口形状与接入计划见 specs/tabular-design.md §6。"
+  example parquet_available() => false
+  otherwise → false
+
+fn tabular_formats() -> List<Text>
+  intent "这个库现在支持哪些格式。`parquet` **不在里面**，写出来是为了让「未接」在代码里也读得到。"
+  example tabular_formats() => ["csv"]
+  let out: List<Text> = []
+  out = list_append(out, "csv")
+  out = when parquet_available() → list_append(out, "parquet") otherwise → out
+  otherwise → out
