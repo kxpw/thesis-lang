@@ -234,6 +234,13 @@ target_link_libraries(docs_codes_tests PRIVATE thesis_lib)
 add_executable(grammar_tests tests/grammar.cpp)
 target_link_libraries(grammar_tests PRIVATE thesis_lib)
 
+# 5.4: the standard library reference must cover every builtin the compiler knows
+# (the compiler-side list feeds the check), and every documented example is
+# compiled and run. json.cpp comes from the LSP target; the test only needs the
+# parser, so it is compiled in directly instead of linking thesis_lsp.
+add_executable(stdlib_docs_tests tests/stdlib_docs.cpp src/lsp/json.cpp)
+target_link_libraries(stdlib_docs_tests PRIVATE thesis_lib)
+
 enable_testing()
 add_test(NAME phase3 COMMAND phase3_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME generics COMMAND generic_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
@@ -263,6 +270,7 @@ add_test(NAME lsp COMMAND lsp_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR
 add_test(NAME docs_blocks COMMAND docs_block_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME docs_codes COMMAND docs_codes_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME grammar COMMAND grammar_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+add_test(NAME stdlib_docs COMMAND stdlib_docs_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
 # 4.1 调 C 库：extern fn 的四条验收（ROADMAP-DETAIL §4.1）。
 # 跑真的 thesis 可执行文件：反例四件事、example 正例、T0467 链接期诊断。

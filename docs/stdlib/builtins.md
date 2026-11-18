@@ -1,0 +1,1388 @@
+<!-- 由 tools/gen_stdlib_docs.py 从 docs/stdlib/builtins.json 生成。不要手改。 -->
+
+# 内建函数参考
+
+thesis 内建函数的唯一事实来源。由 tools/gen_stdlib_docs.py 生成 builtins.md；cpp/tests/stdlib_docs.cpp 核对编译器名单、本文件与生成页三者一致，并把每条 example 放进合成 .ths 里跑 check 与 test。
+
+每条给出签名、能力、一句话说明，以及至少一条 `调用 => 期望`。例子里的 `=>` 右边是**跑出来的值**：`cpp/tests/stdlib_docs.cpp` 会把每条例子放进合成的 `.ths` 里过 `thesis check` 与 `thesis test`。能力函数用 `fake_*` 代替真实环境（`fake_console()` / `fake_fs()` / `fake_env()` / `fake_clock(0)` / `fake_process()`）。
+
+共 91 条正文、15 个显式排除的名字。
+
+## println
+
+**签名**：`println(out: Console, text: Text) -> Unit`
+
+**能力**：`Console`。以参数 `out: Console` 传入，调用方决定用真实环境还是 `fake_console()`。
+
+**做什么**：把一行文本写到控制台。
+
+**例子**：
+
+```text
+println(out, "hello") => ()
+```
+
+## eprintln
+
+**签名**：`eprintln(out: Console, text: Text) -> Unit`
+
+**能力**：`Console`。以参数 `out: Console` 传入，调用方决定用真实环境还是 `fake_console()`。
+
+**做什么**：把一行文本写到标准错误（不混进 stdout）。
+
+**例子**：
+
+```text
+eprintln(out, "warn") => ()
+```
+
+## read_line
+
+**签名**：`read_line(out: Console) -> Option<Text>`
+
+**能力**：`Console`。以参数 `out: Console` 传入，调用方决定用真实环境还是 `fake_console()`。
+
+**做什么**：读一行输入；输入结束是 None，空行是 Some("")。
+
+**例子**：
+
+```text
+read_line(out) => Some("hi")
+```
+
+## fs_read
+
+**签名**：`fs_read(fs: Fs, path: Text) -> Result<Text, IoError>`
+
+**能力**：`Fs`。以参数 `fs: Fs` 传入，调用方决定用真实环境还是 `fake_fs()`。
+
+**做什么**：读整个文件为 Text；不是合法 UTF-8 是 Err。
+
+**例子**：
+
+```text
+fs_read(fs, "a.txt") => Ok("hello")
+```
+
+## fs_read_bytes
+
+**签名**：`fs_read_bytes(fs: Fs, path: Text) -> Result<Bytes, IoError>`
+
+**能力**：`Fs`。以参数 `fs: Fs` 传入，调用方决定用真实环境还是 `fake_fs()`。
+
+**做什么**：读整个文件为 Bytes，原样保留字节；文件不存在是 NotFound。
+
+**例子**：
+
+```text
+fs_read_bytes(fs, "missing.txt") => Err(IoError.NotFound("missing.txt"))
+```
+
+## fs_write
+
+**签名**：`fs_write(fs: Fs, path: Text, text: Text) -> Result<Unit, IoError>`
+
+**能力**：`Fs`。以参数 `fs: Fs` 传入，调用方决定用真实环境还是 `fake_fs()`。
+
+**做什么**：整文件写入（覆盖已有内容）；失败是具名错误。
+
+**例子**：
+
+```text
+fs_write(fs, "a.txt", "hello") => Ok(())
+```
+
+## fs_append
+
+**签名**：`fs_append(fs: Fs, path: Text, text: Text) -> Result<Unit, IoError>`
+
+**能力**：`Fs`。以参数 `fs: Fs` 传入，调用方决定用真实环境还是 `fake_fs()`。
+
+**做什么**：追加到文件末尾；文件不存在时创建。
+
+**例子**：
+
+```text
+fs_append(fs, "a.txt", "cd") => Ok(())
+```
+
+## fs_list
+
+**签名**：`fs_list(fs: Fs, dir: Text) -> Result<List<Text>, IoError>`
+
+**能力**：`Fs`。以参数 `fs: Fs` 传入，调用方决定用真实环境还是 `fake_fs()`。
+
+**做什么**：列目录里的文件名，按字节序；空目录是 Ok([])。
+
+**例子**：
+
+```text
+fs_list(fs, "d") => Ok(["a.txt", "b.txt"])
+```
+
+## fs_exists
+
+**签名**：`fs_exists(fs: Fs, path: Text) -> Bool`
+
+**能力**：`Fs`。以参数 `fs: Fs` 传入，调用方决定用真实环境还是 `fake_fs()`。
+
+**做什么**：路径存在吗。这个问题本身不会失败，所以不返回 Result。
+
+**例子**：
+
+```text
+fs_exists(fs, "a.txt") => true
+fs_exists(fs, "a.txt") => false
+```
+
+## env_get
+
+**签名**：`env_get(env: Env, name: Text) -> Option<Text>`
+
+**能力**：`Env`。以参数 `env: Env` 传入，调用方决定用真实环境还是 `fake_env()`。
+
+**做什么**：读环境变量；未设置是 None，设为空串是 Some("")。
+
+**例子**：
+
+```text
+env_get(env, "MODE") => Some("fast")
+env_get(env, "MODE") => None
+```
+
+## path_join
+
+**签名**：`path_join(base: Text, child: Text) -> Path`
+
+**能力**：无（纯函数）。
+
+**做什么**：拼路径；输出的分隔符统一成 `/`。
+
+**例子的静态类型**：`Text`
+
+**例子**：
+
+```text
+path_name(path_join("a", "b")) => "b"
+```
+
+## path_name
+
+**签名**：`path_name(path: Text) -> Text`
+
+**能力**：无（纯函数）。
+
+**做什么**：路径的最后一段。
+
+**例子**：
+
+```text
+path_name("dir/file.ths") => "file.ths"
+```
+
+## path_match
+
+**签名**：`path_match(pattern: Text, path: Text) -> Bool`
+
+**能力**：无（纯函数）。
+
+**做什么**：通配符匹配：`?` 一个码点、`*` 一段、`**` 跨分隔符；两种分隔符一视同仁。
+
+**例子**：
+
+```text
+path_match(".llvm/clang+llvm-*", ".llvm/clang+llvm-23.1.5-x86_64-pc-windows-msvc") => true
+```
+
+## len
+
+**签名**：`len(value: List<T> / Map<K, V> / Set<T> / Bytes) -> Int`
+
+**能力**：无（纯函数）。
+
+**做什么**：元素个数；对 Bytes 是字节数。它不接受 Text（Text 用 text_len，按码点算）。
+
+**例子**：
+
+```text
+len([1, 2, 3]) => 3
+len(text_bytes("你好")) => 6
+```
+
+## list_get
+
+**签名**：`list_get(xs: List<T>, index: Int) -> Option<T>`
+
+**能力**：无（纯函数）。
+
+**做什么**：按下标读；越界是 None，没有哨兵。
+
+**例子的静态类型**：`Option<Text>`
+
+**例子**：
+
+```text
+list_get(["a", "b"], 1) => Some("b")
+list_get(["a"], 9) => None
+```
+
+## list_append
+
+**签名**：`list_append(xs: List<T>, value: T) -> List<T>`
+
+**能力**：无（纯函数）。
+
+**做什么**：追加一个元素，返回新列表；写在赋值右侧时唯一持有者就地增长。
+
+**例子的静态类型**：`List<Int>`
+
+**例子**：
+
+```text
+list_append([1], 2) => [1, 2]
+```
+
+## list_set
+
+**签名**：`list_set(xs: List<T>, index: Int, value: T) -> List<T>`
+
+**能力**：无（纯函数）。
+
+**做什么**：替换一个下标，返回新列表；越界时原样返回。
+
+**例子的静态类型**：`List<Int>`
+
+**例子**：
+
+```text
+list_set([1, 2], 0, 9) => [9, 2]
+list_set([1, 2], 9, 7) => [1, 2]
+```
+
+## list_slice
+
+**签名**：`list_slice(xs: List<T>, from: Int, to: Int) -> List<T>`
+
+**能力**：无（纯函数）。
+
+**做什么**：取 `[from, to)`；越界夹紧，from > to 给空列表。
+
+**例子的静态类型**：`List<Int>`
+
+**例子**：
+
+```text
+list_slice([1, 2, 3, 4], 1, 3) => [2, 3]
+```
+
+## list_concat
+
+**签名**：`list_concat(left: List<T>, right: List<T>) -> List<T>`
+
+**能力**：无（纯函数）。
+
+**做什么**：把两个同元素类型的列表接成一个新列表。
+
+**例子的静态类型**：`List<Int>`
+
+**例子**：
+
+```text
+list_concat([1], [2, 3]) => [1, 2, 3]
+```
+
+## list_reverse
+
+**签名**：`list_reverse(xs: List<T>) -> List<T>`
+
+**能力**：无（纯函数）。
+
+**做什么**：反转列表，返回新列表。
+
+**例子的静态类型**：`List<Int>`
+
+**例子**：
+
+```text
+list_reverse([1, 2, 3]) => [3, 2, 1]
+```
+
+## list_sort
+
+**签名**：`list_sort(xs: List<T>) -> List<T>`
+
+**能力**：无（纯函数）。
+
+**做什么**：稳定排序；只收 Int、Float、Text。
+
+**例子的静态类型**：`List<Int>`
+
+**例子**：
+
+```text
+list_sort([3, 1, 2]) => [1, 2, 3]
+```
+
+## list_sort_by
+
+**签名**：`list_sort_by(xs: List<T>, key: Fn<T> -> K) -> List<T>`
+
+**能力**：无（纯函数）。
+
+**做什么**：按 key 稳定排序；键必须是 Int、Float 或 Text。
+
+**例子的静态类型**：`List<Int>`
+
+**例子**：
+
+```text
+list_sort_by([3, 1, 2], |x: Int| → x) => [1, 2, 3]
+```
+
+## list_has
+
+**签名**：`list_has(xs: List<T>, value: T) -> Bool`
+
+**能力**：无（纯函数）。
+
+**做什么**：按 `==` 的结构相等规则判断元素是否存在。
+
+**例子**：
+
+```text
+list_has(["a", "b"], "b") => true
+```
+
+## map_keys
+
+**签名**：`map_keys(m: Map<K, V>) -> List<K>`
+
+**能力**：无（纯函数）。
+
+**做什么**：按插入顺序返回键。
+
+**例子的静态类型**：`List<Text>`
+
+**例子**：
+
+```text
+map_keys(map_new("a", 1)) => ["a"]
+```
+
+## map_values
+
+**签名**：`map_values(m: Map<K, V>) -> List<V>`
+
+**能力**：无（纯函数）。
+
+**做什么**：按插入顺序返回值。
+
+**例子的静态类型**：`List<Int>`
+
+**例子**：
+
+```text
+map_values(map_new("a", 7)) => [7]
+```
+
+## map_new
+
+**签名**：`map_new() -> Map<K, V>`
+
+**能力**：无（纯函数）。
+
+**做什么**：空 Map；类型来自注解、上下文或一个样本（map_new(k, v)）。
+
+**例子的静态类型**：`Int`
+
+**例子**：
+
+```text
+len(map_new("a", 1)) => 1
+```
+
+## map_put
+
+**签名**：`map_put(m: Map<K, V>, key: K, value: V) -> Map<K, V>`
+
+**能力**：无（纯函数）。
+
+**做什么**：写入一个键，返回新 Map；同键覆盖并保持位置。
+
+**例子的静态类型**：`Map<Text, Int>`
+
+**例子**：
+
+```text
+map_put(map_new(), "a", 1) => map_new("a", 1)
+```
+
+## map_remove
+
+**签名**：`map_remove(m: Map<K, V>, key: K) -> Map<K, V>`
+
+**能力**：无（纯函数）。
+
+**做什么**：删掉一个键，返回新 Map；键不存在时原样返回。
+
+**例子的静态类型**：`Map<Text, Int>`
+
+**例子**：
+
+```text
+map_remove(map_new("a", 1), "a") => map_new()
+```
+
+## map_has
+
+**签名**：`map_has(m: Map<K, V>, key: K) -> Bool`
+
+**能力**：无（纯函数）。
+
+**做什么**：键在不在。
+
+**例子**：
+
+```text
+map_has(map_new("a", 1), "a") => true
+```
+
+## map_get
+
+**签名**：`map_get(m: Map<K, V>, key: K) -> Option<V>`
+
+**能力**：无（纯函数）。
+
+**做什么**：按键读值；键不存在是 None。
+
+**例子的静态类型**：`Option<Int>`
+
+**例子**：
+
+```text
+map_get(map_new("a", 1), "a") => Some(1)
+map_get(map_new("a", 1), "b") => None
+```
+
+## set_new
+
+**签名**：`set_new() -> Set<T>`
+
+**能力**：无（纯函数）。
+
+**做什么**：空 Set；类型来自注解、上下文或一个样本（set_new(v)）。
+
+**例子的静态类型**：`Int`
+
+**例子**：
+
+```text
+len(set_new(1)) => 1
+```
+
+## set_add
+
+**签名**：`set_add(s: Set<T>, value: T) -> Set<T>`
+
+**能力**：无（纯函数）。
+
+**做什么**：加入一个元素，返回新 Set；重复加入不产生新元素。
+
+**例子的静态类型**：`Set<Int>`
+
+**例子**：
+
+```text
+set_add(set_new(), 1) => set_new(1)
+```
+
+## set_remove
+
+**签名**：`set_remove(s: Set<T>, value: T) -> Set<T>`
+
+**能力**：无（纯函数）。
+
+**做什么**：删掉一个元素，返回新 Set；不存在时原样返回。
+
+**例子的静态类型**：`Set<Int>`
+
+**例子**：
+
+```text
+set_remove(set_new(1), 1) => set_new()
+```
+
+## set_has
+
+**签名**：`set_has(s: Set<T>, value: T) -> Bool`
+
+**能力**：无（纯函数）。
+
+**做什么**：元素在不在。
+
+**例子**：
+
+```text
+set_has(set_new(1), 1) => true
+```
+
+## text_len
+
+**签名**：`text_len(text: Text) -> Int`
+
+**能力**：无（纯函数）。
+
+**做什么**：码点个数：text_len("你好") 是 2，不是 6 个字节。
+
+**例子**：
+
+```text
+text_len("你好") => 2
+```
+
+## text_slice
+
+**签名**：`text_slice(text: Text, begin: Int, end: Int) -> Text`
+
+**能力**：无（纯函数）。
+
+**做什么**：按码点取 `[begin, end)`；越界夹紧，begin > end 给空串。
+
+**例子**：
+
+```text
+text_slice("abcdef", 1, 3) => "bc"
+```
+
+## text_contains
+
+**签名**：`text_contains(text: Text, part: Text) -> Bool`
+
+**能力**：无（纯函数）。
+
+**做什么**：子串存在性；空串总在。
+
+**例子**：
+
+```text
+text_contains("hello", "ell") => true
+```
+
+## text_from_int
+
+**签名**：`text_from_int(value: Int) -> Text`
+
+**能力**：无（纯函数）。
+
+**做什么**：整数转十进制文本；负数带 `-`。
+
+**例子**：
+
+```text
+text_from_int(-12) => "-12"
+```
+
+## text_to_int
+
+**签名**：`text_to_int(text: Text) -> Option<Int>`
+
+**能力**：无（纯函数）。
+
+**做什么**：严格解析十进制整数；空白、0x、超出 64 位都是 None。
+
+**例子**：
+
+```text
+text_to_int("42") => Some(42)
+text_to_int(" 42") => None
+```
+
+## text_lines
+
+**签名**：`text_lines(text: Text) -> List<Text>`
+
+**能力**：无（纯函数）。
+
+**做什么**：按 \n 切行，\r\n 算一个分隔符，末尾换行不产生空行。
+
+**例子**：
+
+```text
+text_lines("a\nb\n") => ["a", "b"]
+```
+
+## text_split
+
+**签名**：`text_split(text: Text, sep: Text) -> List<Text>`
+
+**能力**：无（纯函数）。
+
+**做什么**：按分隔符切开；空分隔符不切，开头和结尾的分隔符各产生一个空串。
+
+**例子**：
+
+```text
+text_split("a,b", ",") => ["a", "b"]
+```
+
+## text_join
+
+**签名**：`text_join(parts: List<Text>, sep: Text) -> Text`
+
+**能力**：无（纯函数）。
+
+**做什么**：用分隔符把若干段接起来；空列表是空串。
+
+**例子**：
+
+```text
+text_join(["a", "b"], "-") => "a-b"
+```
+
+## text_trim
+
+**签名**：`text_trim(text: Text) -> Text`
+
+**能力**：无（纯函数）。
+
+**做什么**：去掉两端的 Unicode White_Space。
+
+**例子**：
+
+```text
+text_trim("  hi\t") => "hi"
+```
+
+## text_starts_with
+
+**签名**：`text_starts_with(text: Text, part: Text) -> Bool`
+
+**能力**：无（纯函数）。
+
+**做什么**：前缀判断；空串是任何串的前缀。
+
+**例子**：
+
+```text
+text_starts_with("hello", "he") => true
+```
+
+## text_ends_with
+
+**签名**：`text_ends_with(text: Text, part: Text) -> Bool`
+
+**能力**：无（纯函数）。
+
+**做什么**：后缀判断；空串是任何串的后缀。
+
+**例子**：
+
+```text
+text_ends_with("hello", "lo") => true
+```
+
+## text_find
+
+**签名**：`text_find(text: Text, part: Text) -> Option<Int>`
+
+**能力**：无（纯函数）。
+
+**做什么**：第一次出现的位置，按码点算；找不到是 None。
+
+**例子**：
+
+```text
+text_find("hello", "ll") => Some(2)
+text_find("hello", "z") => None
+```
+
+## text_replace
+
+**签名**：`text_replace(text: Text, from: Text, to: Text) -> Text`
+
+**能力**：无（纯函数）。
+
+**做什么**：替换一切非重叠出现；空 from 不替换。
+
+**例子**：
+
+```text
+text_replace("a-b-a", "a", "x") => "x-b-x"
+```
+
+## text_upper
+
+**签名**：`text_upper(text: Text) -> Text`
+
+**能力**：无（纯函数）。
+
+**做什么**：转大写，用 simple case mapping（不做 ß → SS 这类全长映射）。
+
+**例子**：
+
+```text
+text_upper("abc") => "ABC"
+```
+
+## text_lower
+
+**签名**：`text_lower(text: Text) -> Text`
+
+**能力**：无（纯函数）。
+
+**做什么**：转小写，规则同 text_upper。
+
+**例子**：
+
+```text
+text_lower("ABC") => "abc"
+```
+
+## text_chars
+
+**签名**：`text_chars(text: Text) -> List<Text>`
+
+**能力**：无（纯函数）。
+
+**做什么**：每个码点一个 Text；个数等于 text_len。
+
+**例子**：
+
+```text
+text_chars("ab") => ["a", "b"]
+```
+
+## text_bytes
+
+**签名**：`text_bytes(text: Text) -> Bytes`
+
+**能力**：无（纯函数）。
+
+**做什么**：原样取文本的字节，可以含 NUL；这是 Text 与 Bytes 的唯一边界。
+
+**例子的静态类型**：`Int`
+
+**例子**：
+
+```text
+len(text_bytes("abc")) => 3
+len(text_bytes("你好")) => 6
+```
+
+## text_from_bytes
+
+**签名**：`text_from_bytes(bytes: Bytes) -> Result<Text, TextError>`
+
+**能力**：无（纯函数）。
+
+**做什么**：把字节解成 UTF-8 文本；非法序列是 InvalidUtf8(at)。
+
+**例子**：
+
+```text
+text_from_bytes(text_bytes("abc")) => Ok("abc")
+```
+
+## bytes_at
+
+**签名**：`bytes_at(bytes: Bytes, index: Int) -> Option<Int>`
+
+**能力**：无（纯函数）。
+
+**做什么**：读一个字节（0..255）；越界是 None。
+
+**例子**：
+
+```text
+bytes_at(text_bytes("AB"), 1) => Some(66)
+bytes_at(text_bytes("A"), 9) => None
+```
+
+## bytes_slice
+
+**签名**：`bytes_slice(bytes: Bytes, from: Int, to: Int) -> Bytes`
+
+**能力**：无（纯函数）。
+
+**做什么**：取字节区间 `[from, to)`；越界夹紧。
+
+**例子的静态类型**：`Int`
+
+**例子**：
+
+```text
+len(bytes_slice(text_bytes("abcdef"), 1, 3)) => 2
+```
+
+## text_from_codepoint
+
+**签名**：`text_from_codepoint(cp: Int) -> Result<Text, TextError>`
+
+**能力**：无（纯函数）。
+
+**做什么**：由一个码点造一个字符；代理对与超出 U+10FFFF 是错误。
+
+**例子**：
+
+```text
+text_from_codepoint(65) => Ok("A")
+```
+
+## float_from_int
+
+**签名**：`float_from_int(value: Int) -> Float`
+
+**能力**：无（纯函数）。
+
+**做什么**：Int 转 Float（显式转换，没有隐式提升）。
+
+**例子**：
+
+```text
+float_from_int(2) => 2.0
+```
+
+## int_from_float
+
+**签名**：`int_from_float(value: Float) -> Option<Int>`
+
+**能力**：无（纯函数）。
+
+**做什么**：向零截断；NaN、无穷、超出 i64 范围都是 None。
+
+**例子**：
+
+```text
+int_from_float(3.9) => Some(3)
+int_from_float(1.0 / 0.0) => None
+```
+
+## text_from_float
+
+**签名**：`text_from_float(value: Float) -> Text`
+
+**能力**：无（纯函数）。
+
+**做什么**：打印能读回同一有限值的最短文本；正负零保留符号。
+
+**例子**：
+
+```text
+text_from_float(1.5) => "1.5"
+text_from_float(-0.0) => "-0"
+```
+
+## text_to_float
+
+**签名**：`text_to_float(text: Text) -> Option<Float>`
+
+**能力**：无（纯函数）。
+
+**做什么**：严格解析十进制浮点；空格、尾随垃圾、溢出都是 None。
+
+**例子**：
+
+```text
+text_to_float("1e3") => Some(1000.0)
+text_to_float(" 1.5") => None
+```
+
+## run_process
+
+**签名**：`run_process(proc: Process, command: Text) -> Result<ProcessOutput, ProcessError>`
+
+**能力**：`Process`。以参数 `proc: Process` 传入，调用方决定用真实环境还是 `fake_process()`。
+
+**做什么**：经 shell 跑一条命令，分开捕获退出码、stdout、stderr；非零退出码是 Ok。
+
+**例子**：
+
+```text
+run_process(proc, "echo hi") => Ok(ProcessOutput.ProcessOutput("echo hi", 0, "hi\n", ""))
+```
+
+## now_seconds
+
+**签名**：`now_seconds(clock: Clock) -> Int`
+
+**能力**：`Clock`。以参数 `clock: Clock` 传入，调用方决定用真实环境还是 `fake_clock()`。
+
+**做什么**：Unix 秒。
+
+**例子**：
+
+```text
+now_seconds(clock) => 1000
+```
+
+## now_millis
+
+**签名**：`now_millis(clock: Clock) -> Int`
+
+**能力**：`Clock`。以参数 `clock: Clock` 传入，调用方决定用真实环境还是 `fake_clock()`。
+
+**做什么**：Unix 毫秒。
+
+**例子**：
+
+```text
+now_millis(clock) => 1000000
+```
+
+## sleep_seconds
+
+**签名**：`sleep_seconds(clock: Clock, seconds: Int) -> Int`
+
+**能力**：`Clock`。以参数 `clock: Clock` 传入，调用方决定用真实环境还是 `fake_clock()`。
+
+**做什么**：睡 seconds 秒，返回睡醒后的读数（返回值让它可以当语句用）。
+
+**例子**：
+
+```text
+sleep_seconds(clock, 2) => 7
+```
+
+## format_time
+
+**签名**：`format_time(clock: Clock, epoch_seconds: Int, format: Text) -> Result<Text, TimeError>`
+
+**能力**：`Clock`。以参数 `clock: Clock` 传入，调用方决定用真实环境还是 `fake_clock()`。
+
+**做什么**：按 strftime 格式打印一个 Unix 秒；假 Clock 让结果与墙上时钟无关。
+
+**例子**：
+
+```text
+format_time(clock, 0, "%Y-%m-%d") => Ok("1970-01-01")
+```
+
+## decimal_from_text
+
+**签名**：`decimal_from_text(text: Text) -> Option<Decimal>`
+
+**能力**：无（纯函数）。
+
+**做什么**：解析十进制文本；整串消费，超过 4 位小数是 None。
+
+**例子**：
+
+```text
+decimal_from_text("1.25") => Some(decimal_unwrap(decimal_from_text("1.25")))
+decimal_from_text("1.25000") => None
+```
+
+## decimal_from_int
+
+**签名**：`decimal_from_int(value: Int) -> Option<Decimal>`
+
+**能力**：无（纯函数）。
+
+**做什么**：整数转 Decimal；|n| > 1e14 时是 None。
+
+**例子**：
+
+```text
+decimal_from_int(3) => Some(decimal_unwrap(decimal_from_text("3")))
+```
+
+## text_from_decimal
+
+**签名**：`text_from_decimal(value: Decimal) -> Text`
+
+**能力**：无（纯函数）。
+
+**做什么**：打印 Decimal：固定 4 位小数，没有负零。
+
+**例子**：
+
+```text
+text_from_decimal(decimal_unwrap(decimal_from_text("-0.5"))) => "-0.5000"
+```
+
+## int_from_decimal
+
+**签名**：`int_from_decimal(value: Decimal) -> Option<Int>`
+
+**能力**：无（纯函数）。
+
+**做什么**：向零截断成 Int。
+
+**例子**：
+
+```text
+int_from_decimal(decimal_unwrap(decimal_from_text("1.9"))) => Some(1)
+```
+
+## decimal_round
+
+**签名**：`decimal_round(value: Decimal, places: Int) -> Decimal`
+
+**能力**：无（纯函数）。
+
+**做什么**：保留 places 位小数（0..4），四舍五入、远离零；超出范围原样返回。
+
+**例子的静态类型**：`Text`
+
+**例子**：
+
+```text
+text_from_decimal(decimal_round(decimal_unwrap(decimal_from_text("0.6650")), 2)) => "0.6700"
+```
+
+## decimal_unwrap
+
+**签名**：`decimal_unwrap(value: Option<Decimal>) -> Decimal`
+
+**能力**：无（纯函数）。
+
+**做什么**：把 Some 取出来，None 是运行期陷阱；只用来写编译期已知能构造的常量。
+
+**例子的静态类型**：`Text`
+
+**例子**：
+
+```text
+text_from_decimal(decimal_unwrap(decimal_from_text("1.25"))) => "1.2500"
+```
+
+## bigint_from_int
+
+**签名**：`bigint_from_int(value: Int) -> BigInt`
+
+**能力**：无（纯函数）。
+
+**做什么**：精确转成任意精度整数。
+
+**例子的静态类型**：`Text`
+
+**例子**：
+
+```text
+text_from_bigint(bigint_from_int(123)) => "123"
+```
+
+## bigint_from_text
+
+**签名**：`bigint_from_text(text: Text) -> Option<BigInt>`
+
+**能力**：无（纯函数）。
+
+**做什么**：解析可选符号的十进制；不是数字是 None。
+
+**例子的静态类型**：`Text`
+
+**例子**：
+
+```text
+text_from_bigint(bigint_unwrap(bigint_from_text("123"))) => "123"
+```
+
+## text_from_bigint
+
+**签名**：`text_from_bigint(value: BigInt) -> Text`
+
+**能力**：无（纯函数）。
+
+**做什么**：最短十进制写法；零是 "0"。
+
+**例子**：
+
+```text
+text_from_bigint(bigint_unwrap(bigint_from_text("-45"))) => "-45"
+```
+
+## bigint_to_int
+
+**签名**：`bigint_to_int(value: BigInt) -> Option<Int>`
+
+**能力**：无（纯函数）。
+
+**做什么**：装得进 i64 才有值。
+
+**例子**：
+
+```text
+bigint_to_int(bigint_unwrap(bigint_from_text("42"))) => Some(42)
+```
+
+## bigint_add
+
+**签名**：`bigint_add(left: BigInt, right: BigInt) -> BigInt`
+
+**能力**：无（纯函数）。
+
+**做什么**：精确加法，永不溢出。
+
+**例子的静态类型**：`Text`
+
+**例子**：
+
+```text
+text_from_bigint(bigint_add(bigint_unwrap(bigint_from_text("2")), bigint_unwrap(bigint_from_text("3")))) => "5"
+```
+
+## bigint_sub
+
+**签名**：`bigint_sub(left: BigInt, right: BigInt) -> BigInt`
+
+**能力**：无（纯函数）。
+
+**做什么**：精确减法，永不溢出。
+
+**例子的静态类型**：`Text`
+
+**例子**：
+
+```text
+text_from_bigint(bigint_sub(bigint_unwrap(bigint_from_text("2")), bigint_unwrap(bigint_from_text("5")))) => "-3"
+```
+
+## bigint_mul
+
+**签名**：`bigint_mul(left: BigInt, right: BigInt) -> BigInt`
+
+**能力**：无（纯函数）。
+
+**做什么**：精确乘法，永不溢出。
+
+**例子的静态类型**：`Text`
+
+**例子**：
+
+```text
+text_from_bigint(bigint_mul(bigint_unwrap(bigint_from_text("123")), bigint_unwrap(bigint_from_text("456")))) => "56088"
+```
+
+## bigint_div
+
+**签名**：`bigint_div(left: BigInt, right: BigInt) -> Result<BigInt, BigIntError>`
+
+**能力**：无（纯函数）。
+
+**做什么**：向零截断的整数除法；除零是 Err(BigIntError.DivideByZero)，不是陷阱。
+
+**例子**：
+
+```text
+bigint_div(bigint_unwrap(bigint_from_text("1")), bigint_unwrap(bigint_from_text("0"))) => Err(BigIntError.DivideByZero)
+bigint_div(bigint_unwrap(bigint_from_text("7")), bigint_unwrap(bigint_from_text("2"))) => Ok(bigint_unwrap(bigint_from_text("3")))
+```
+
+## bigint_rem
+
+**签名**：`bigint_rem(left: BigInt, right: BigInt) -> Result<BigInt, BigIntError>`
+
+**能力**：无（纯函数）。
+
+**做什么**：余数，符号跟被除数；除零是值。
+
+**例子**：
+
+```text
+bigint_rem(bigint_unwrap(bigint_from_text("7")), bigint_unwrap(bigint_from_text("2"))) => Ok(bigint_unwrap(bigint_from_text("1")))
+```
+
+## bigint_negate
+
+**签名**：`bigint_negate(value: BigInt) -> BigInt`
+
+**能力**：无（纯函数）。
+
+**做什么**：取相反数。
+
+**例子的静态类型**：`Text`
+
+**例子**：
+
+```text
+text_from_bigint(bigint_negate(bigint_unwrap(bigint_from_text("7")))) => "-7"
+```
+
+## bigint_compare
+
+**签名**：`bigint_compare(left: BigInt, right: BigInt) -> Int`
+
+**能力**：无（纯函数）。
+
+**做什么**：比较：小于给 -1，等于给 0，大于给 1。
+
+**例子**：
+
+```text
+bigint_compare(bigint_unwrap(bigint_from_text("2")), bigint_unwrap(bigint_from_text("5"))) => -1
+```
+
+## bigint_unwrap
+
+**签名**：`bigint_unwrap(value: Option<BigInt>) -> BigInt`
+
+**能力**：无（纯函数）。
+
+**做什么**：把 Some 取出来，None 是运行期陷阱；用途同 decimal_unwrap。
+
+**例子的静态类型**：`Text`
+
+**例子**：
+
+```text
+text_from_bigint(bigint_unwrap(bigint_from_text("9"))) => "9"
+```
+
+## floatarray_new
+
+**签名**：`floatarray_new(count: Int, value: Float) -> FloatArray`
+
+**能力**：无（纯函数）。
+
+**做什么**：定长全值数组；count < 0 视为 0。
+
+**例子的静态类型**：`Float`
+
+**例子**：
+
+```text
+floatarray_sum(floatarray_new(3, 2.0)) => 6.0
+```
+
+## floatarray_from_list
+
+**签名**：`floatarray_from_list(xs: List<Float>) -> FloatArray`
+
+**能力**：无（纯函数）。
+
+**做什么**：从 List<Float> 拷贝出连续的 double 数组。
+
+**例子的静态类型**：`Float`
+
+**例子**：
+
+```text
+floatarray_sum(floatarray_from_list([1.5, 2.5])) => 4.0
+```
+
+## floatarray_to_list
+
+**签名**：`floatarray_to_list(xs: FloatArray) -> List<Float>`
+
+**能力**：无（纯函数）。
+
+**做什么**：拷贝回 List<Float>。
+
+**例子**：
+
+```text
+floatarray_to_list(floatarray_from_list([1.5, 2.0])) => [1.5, 2.0]
+```
+
+## floatarray_get
+
+**签名**：`floatarray_get(xs: FloatArray, index: Int) -> Option<Float>`
+
+**能力**：无（纯函数）。
+
+**做什么**：按下标读；越界是 None。
+
+**例子**：
+
+```text
+floatarray_get(floatarray_from_list([1.5, 2.5]), 1) => Some(2.5)
+```
+
+## floatarray_set
+
+**签名**：`floatarray_set(xs: FloatArray, index: Int, value: Float) -> FloatArray`
+
+**能力**：无（纯函数）。
+
+**做什么**：替换一个元素，返回新值；越界时原样返回。
+
+**例子的静态类型**：`Float`
+
+**例子**：
+
+```text
+floatarray_sum(floatarray_set(floatarray_from_list([1.0, 2.0]), 0, 4.0)) => 6.0
+```
+
+## floatarray_slice
+
+**签名**：`floatarray_slice(xs: FloatArray, from: Int, to: Int) -> FloatArray`
+
+**能力**：无（纯函数）。
+
+**做什么**：取 `[from, to)`，越界夹紧，和 list_slice 同一套规则。
+
+**例子的静态类型**：`Float`
+
+**例子**：
+
+```text
+floatarray_sum(floatarray_slice(floatarray_from_list([1.0, 2.0, 3.0]), 1, 3)) => 5.0
+```
+
+## floatarray_sum
+
+**签名**：`floatarray_sum(xs: FloatArray) -> Float`
+
+**能力**：无（纯函数）。
+
+**做什么**：从左到右顺序累加（不做归约，答案因此确定）。
+
+**例子**：
+
+```text
+floatarray_sum(floatarray_from_list([1.0, 2.0, 3.0])) => 6.0
+```
+
+## floatarray_mean
+
+**签名**：`floatarray_mean(xs: FloatArray) -> Float`
+
+**能力**：无（纯函数）。
+
+**做什么**：顺序求和再除以个数；空数组是 0.0。
+
+**例子**：
+
+```text
+floatarray_mean(floatarray_from_list([1.0, 2.0, 3.0])) => 2.0
+```
+
+## floatarray_bytes_view
+
+**签名**：`floatarray_bytes_view(xs: FloatArray) -> Bytes`
+
+**能力**：无（纯函数）。
+
+**做什么**：元素区的字节视图：一个 double 占 8 字节。
+
+**例子的静态类型**：`Int`
+
+**例子**：
+
+```text
+len(floatarray_bytes_view(floatarray_from_list([1.0, 2.0]))) => 16
+```
+
+## 不收录的名字
+
+下面这些名字编译器也认识，但**不是**给用户调用的标准库函数。排除表在 `builtins.json` 里，覆盖门要求每个名字要么有正文、要么在这里有理由。
+
+| 名字 | 理由 |
+| --- | --- |
+| `Ok` | 语言级 Result 构造器，不是标准库函数；语法在 LANGUAGE.md §3.5 与教程里讲。 |
+| `Err` | 语言级 Result 构造器，不是标准库函数；语法在 LANGUAGE.md §3.5 与教程里讲。 |
+| `Some` | 语言级 Option 构造器，不是标准库函数；语法在 LANGUAGE.md §3.5 与教程里讲。 |
+| `None` | 语言级 Option 空值，不是标准库函数；语法在 LANGUAGE.md §3.5 与教程里讲。 |
+| `none` | None 的小写拼法，同一个语言级构造器，不重复收一条。 |
+| `fake_console` | 假能力构造器：只用于 example 的输入，不是用户可以依赖的运行期 API；教程 §4 讲用法。 |
+| `fake_console_input` | 假能力构造器：只用于 example 的输入，预置 read_line 的返回行。 |
+| `fake_fs` | 假能力构造器：只用于 example 的输入（空文件系统）。 |
+| `fake_fs_file` | 假能力构造器：只用于 example 的输入，预置一个文件。 |
+| `fake_env` | 假能力构造器：只用于 example 的输入（空环境）。 |
+| `fake_env_var` | 假能力构造器：只用于 example 的输入，预置一条环境变量。 |
+| `fake_clock` | 假能力构造器：只用于 example 的输入，给一个固定时刻。 |
+| `fake_foreign` | 假能力构造器：只用于 extern fn 的 example 输入（4.1）。 |
+| `fake_process` | 假能力构造器：只用于 example 的输入（一律拒绝执行）。 |
+| `fake_process_result` | 假能力构造器：只用于 example 的输入，预置一条命令结果。 |
