@@ -1,0 +1,278 @@
+# 包：`thesis.toml`、`thesis.lock`、四条命令
+
+> 设计决定与理由在 [specs/package-manager-design.md](../specs/package-manager-design.md)；
+> 验收记录在 [specs/verifications/PHASE-4.2.md](../specs/verifications/PHASE-4.2.md)。
+> 这一页只讲**怎么写、怎么用**。
+
+## 1. 一个包就是一个目录
+
+```
+myproject/
+  thesis.toml          ← 包的身份、依赖
+  thesis.lock          ← 取到的是哪一串字节（`thesis add` 生成，别手改）
+  src/main.ths         ← 入口；别的 .ths 用 import 相对路径导入
+  .thesis/packages/    ← 依赖的缓存（内容寻址，见 §4）
+```
+
+`thesis check` / `test` / `build` / `run` / `emit` 都接受**目录或 `thesis.toml`**；
+给一个 `.ths` 单文件也行（它就没有包的概念了）。
+
+## 2. `thesis.toml`
+
+```toml
+[package]
+name = "github.com/kxpw/textkit"
+edition = "2027"
+version = "0.1.0"
+
+[dependencies]
+json = { git = "https://github.com/kxpw/thesis-json", rev = "3f2a1c0…", hash = "sha256:9c1e…" }
+shared = { path = "../shared" }
+```
+
+| 段.键 | 必填 | 说明 |
+|---|---|---|
+| `package.name` | 是 | **带来源的全名**（像 Go 的导入路径）。字符：字母、数字、`.`, `_`, `-`, `/`；不能以 `/` 开头、不能有 `//`。短名（`alpha`）也是合法的子集 |
+| `package.edition` | 否，缺省 `"2027"` | **只有一个取值**。写别的值报 `T0464` —— 「写了一个不起作用的字段」会让人以为语言版本已经能选了 |
+| `package.version` | 否 | 只给 `api-diff` 和包页面当标签；**不参与任何求解** |
+| `package.entry` | 否 | 默认 `src/main.ths` |
+| `dependencies.<键>` | — | 三种形态之一，见下 |
+
+### 2.1 依赖的三种形态
+
+```toml
+shared = "../shared"                                  # ① 老写法：字符串就是路径
+shared = { path = "../shared" }                       # ② 显式写法，和 ① 等价
+json   = { git = "…", rev = "…", hash = "sha256:…" }  # ③ git + 钉死的提交
+```
+
+- **① / ② 本地路径依赖。** 必须是 `/` 分隔的相对路径。工作区是顶层包的父目录，
+  越界（`../../outside`）报错。
+- **③ git 依赖。** `rev` 是 **40 位小写十六进制提交号**（不是分支、不是 tag），
+  `hash` 是内容哈希。两个都是 `thesis add` 自动填的，**不要手写**。
+  `git` 可以是 `https://…`、`file:///…`、或者一个本地路径。
+- **注册表形态**（`registry = "…"`）认得但这一版不做，报 `T0464`。它是
+  ROADMAP-DETAIL §4.2 里 4.2 **之后**的一半。
+
+### 2.2 为什么没有版本号约束
+
+依赖钉在提交上，没有 `^1.2` 这种写法，也没有版本求解。一个包在两个地方被要求
+两个版本时，现在没有自动裁决 —— 那是下一包的事（设计稿 §8）。
+
+## 3. 四条命令
+
+### `thesis add <git 地址> [--rev=<提交>]`
+
+```
+$ thesis add https://github.com/kxpw/thesis-json
+添加  thesis-json
+  git  https://github.com/kxpw/thesis-json
+  rev  3f2a1c0e5b7d9f2a4c6e8b0d2f4a6c8e0b2d4f6a
+  hash sha256:9c1e2a3f4b5c6d7e8f9012345678abcdef0123456789abcdef012345678abcdef0
+  写进 thesis.toml 和 thesis.lock；源码在 .thesis/packages/9c1e2a3f…
+```
+
+做三件事，**每一步都能独立验证**：
+
+1. `git ls-remote` 把提交解析成完整 40 位 SHA。`--rev=main` 这种会动的 ref 也
+   在这一步变成固定值 —— 钉死的语义不能靠「用户会给固定值」。
+2. `git clone --no-checkout` + `git checkout --detach <rev>` 取那个提交，
+   算内容哈希（口径见 §5）。
+3. 写 `thesis.toml`、写 `thesis.lock`、把源码放进缓存。
+
+依赖键 = 地址的最后一段去掉 `.git`（`…/thesis-json` → `thesis-json`）。
+键**不是**全名：键是这个项目里的别名，全名在值里（设计稿 §5.1）。
+
+认证交给 git 自己（凭据助手、SSH key、CI 里的 token）。`thesis` 不接管。
+
+### `thesis fetch [--offline]`
+
+```
+$ thesis fetch
+缓存  thesis-json  sha256:9c1e2a3f…
+
+1 个 git 依赖：1 个命中缓存，0 个新取
+```
+
+按 `thesis.lock` 取依赖，**逐个核对哈希**。三条规矩：
+
+- **命中缓存也重新算一遍哈希。** 缓存目录被人动过、磁盘坏了，只有这一步能发现。
+- **不符就是拒绝**（`T0466`），不是警告：先把内容取到临时目录核对，通过了才落进
+  缓存 —— 缓存目录一旦存在就是「这些字节可信」。
+- **`--offline` 只用磁盘上已有的东西。** 没命中就报 `T0467`，**不会**偷偷联网。
+  回退会让「这次构建到底用了哪些字节」变得不可知，而锁文件存在的意义正是不让它不可知。
+
+`thesis.toml` 和 `thesis.lock` 对同一个依赖说的不一样时，也拒绝（`T0465`）。
+
+### `thesis api-diff <旧> <新>`
+
+```
+$ thesis api-diff ../v1 ../v2
+added     pub fn abs(n: Int) -> Int
+changed   pub fn half(n: Float) -> Int
+          旧  pub fn half(n: Int) -> Int
+example   旧版本的一条例子在新版本上不通过：half(9) => 4
+          实际 5
+          intent 把整数折半，向下取整
+removed   pub fn twice(n: Int) -> Int
+
+破坏性 3 处，非破坏性 1 处
+```
+
+**四种情形 → 结论**：
+
+| 情形 | 结论 | 靠什么判 |
+|---|---|---|
+| 只加函数 | 不破坏 | 签名表里多了键 |
+| 改签名 | **破坏** | 同名键的签名文本不同 |
+| 改行为但签名不变 | **破坏** | 旧版本的 example 在新版本上跑不过 |
+| 删函数 | **破坏** | 旧签名表里有、新签名表里没有 |
+
+**什么是「公开签名」**（`pub fn` 的完整签名）：
+
+```text
+pub fn name<T: Trait>(参数名: 类型 …, …) -> 返回类型
+```
+
+形参**名字**不算签名（调用点是位置实参，改名不影响任何调用）；默认值只算
+「有没有」；`intent` 和 `example` **不是**签名的一部分（它们是规格，不是形状 ——
+改了错字不该算破坏性变更）。`pub` 一个都没有的文件按旧约定**全部导出**
+（LANGUAGE.md §3.5）。
+
+**「旧 example 在新版本上跑」怎么跑**：把旧版本的每一条 `example` 按函数名插进
+新版本入口里同名函数的 `intent` 后面（`example` 的语法要求它调用自己所在的函数，
+`T0306`），合成一份临时入口跑一遍。签名变了导致旧例子编译不过时，结论落在
+「改签名」那一类里，不重复报一次。
+
+机器读（`--format=json`，一行一个对象）：
+
+```json
+{"schema_version":1,"kind":"change","change":"added","symbol":"abs","signature":"pub fn abs(n: Int) -> Int"}
+{"schema_version":1,"kind":"example","function":"half","call":"half(9)","expected":"4","actual":"5","status":"fail","intent":"把整数折半，向下取整"}
+{"schema_version":1,"kind":"summary","breaking":1,"compatible":1,"examples_rerun":4}
+```
+
+**退出码**：有破坏性变更 → `1`；没有 → `0`。CI 里一行就够，不需要解析输出。
+没有 clang 时跳过「重跑旧 example」那一半，并在输出里明说。
+
+### `thesis docs [<包路径>] [--output-format=markdown|html] [--out <文件>]`
+
+```
+$ thesis docs --out API.md
+```
+
+由**公开函数的 `intent` 和 `example`** 生成包页面 —— 不需要另写文档：
+
+```markdown
+# github.com/kxpw/textkit
+
+edition 2027 · version 0.1.0
+
+## pub fn half(n: Int) -> Int
+
+把整数折半，向下取整
+
+    example half(9) => 4
+```
+
+（上面那一段是 `thesis docs` 输出的**样子**；真正生成出来的 example 写在
+` ```thesis ` 代码块里，那样它自己也能被 `check` 跑。）
+
+每个公开 `fn` 一节（签名 + intent + example），每个公开 `enum` 一行（变体表），
+每个公开 `const` 一行。顺序按源码出现顺序。**没有 intent 的函数会写一行
+「（没有 intent）」** —— 页面上留一个看得见的洞，比悄悄少一段好。
+
+格式选项叫 `--output-format` 而不是 `--format`：后者是**诊断**的渲染格式
+（`--format=human|short|json`），两个东西共用一个名字迟早出岔。
+
+## 4. 缓存：`.thesis/packages/<hash>/`
+
+- 目录名 = 内容哈希（去掉 `sha256:`）。**有没有命中，`exists()` 一次就答完。**
+- 里面是依赖的**包根目录内容**：没有 `.git`、没有 `.thesis`、没有 `thesis.lock`。
+- 只在项目内，不做用户级全局缓存：把项目目录拷到另一台机器上就能构建，
+  而 `--offline` 的语义就是「这个目录里有东西」。全局缓存会让「离线能过」
+  变成「我机器上碰巧有」，不可复现。
+- 删掉 `.thesis/` 不会丢任何信息 —— 重新 `fetch` 会按锁文件再取一遍，取到的
+  字节和上一次**逐字节相同**（这就是内容哈希的意义）。
+
+## 5. 内容哈希算什么
+
+```text
+hash = "sha256:" + sha256(MANIFEST)
+
+MANIFEST = 每个文件一条，按相对路径的字节序：
+    相对路径（"/" 分隔，UTF-8）  '\0'
+    规范化后的内容大小（十进制） '\0'
+    规范化后的内容              '\0'
+```
+
+规范化只做一件事：**行尾统一成 `\n`**，而且**只对文本文件**（含 NUL 字节的按
+二进制处理，一个字节都不动）。判定依据是内容里有没有 NUL，不看扩展名。
+
+**不算**：`.git/`、`.thesis/`、`thesis.lock`、`build/`、`node_modules/`。
+
+所以：
+
+- 同一个提交在 Windows（`core.autocrlf=true`，检出来是 CRLF）和 Linux（LF）上
+  算出的哈希**相同** —— 行尾在算的时候归一了。
+- 目录枚举顺序不同、绝对路径不同，都不影响结果。
+- 改任何一个字节（文本的话，改的不是纯行尾差异），哈希就变。
+
+## 6. 诊断码
+
+| 码 | 什么时候 |
+|---|---|
+| `T0464` `ManifestField` | `thesis.toml` 的字段不合法（edition 多取值、缺 rev/hash、未知键…），或用了这一版不做的 `registry` |
+| `T0465` `LockFileInvalid` | `thesis.lock` 读不懂、版本不对、或者和 `thesis.toml` 说的不一样 |
+| `T0466` `HashMismatch` | 取到的源码（或缓存里的）与锁文件里的哈希不符 —— **拒绝**，不是警告 |
+| `T0467` `OfflineCacheMiss` | `--offline` 且缓存里没有这个依赖 |
+| `T0468` `GitUnavailable` | 取不到 git 依赖（地址错、没网络、私有仓库没凭据…） |
+
+`thesis explain T0466` 看某一条的完整说明。
+
+## 7. 从零走一遍
+
+```bash
+# 1. 造一个库
+mkdir jsonkit && cd jsonkit
+mkdir src
+cat > thesis.toml <<'EOF'
+[package]
+name = "github.com/you/jsonkit"
+edition = "2027"
+EOF
+cat > src/main.ths <<'EOF'
+pub fn half(n: Int) -> Int
+  intent "把整数折半，向下取整"
+  example half(9) => 4
+  otherwise → n / 2
+EOF
+git init && git add -A && git commit -m init
+
+# 2. 用它
+mkdir ../app && cd ../app
+mkdir src
+cat > thesis.toml <<'EOF'
+[package]
+name = "github.com/you/app"
+edition = "2027"
+EOF
+echo 'fn main() -> Unit
+  otherwise → ()' > src/main.ths
+thesis add ../jsonkit        # → thesis.toml / thesis.lock / .thesis/packages/<hash>/
+thesis fetch --offline       # 断网也能构建
+thesis docs --out API.md     # 库的页面（在 jsonkit 里跑）
+
+# 3. 改库之前先问工具
+cd ../jsonkit
+# …改点什么…
+git commit -am change
+cd ../app
+thesis api-diff <旧提交> <新提交>   # 退出码 1 = 有破坏性变更
+```
+
+## 8. 已知不做
+
+版本求解、注册表索引、私有认证、镜像/代理、`edition` 的多取值迁移、
+用户级全局缓存。每一条的理由在
+[设计稿 §8](../specs/package-manager-design.md)。

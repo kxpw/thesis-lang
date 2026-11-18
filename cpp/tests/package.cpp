@@ -649,6 +649,34 @@ void add_fetch_and_hash_rejection() {
   if (refetch.code != 0) fail("重新 fetch 失败:\n" + refetch.stdoutText + refetch.stderrText);
 }
 
+/// `T0468`：地址不是一个 git 仓库（或者没有网络）。单独一条，因为上面那条
+/// 用例只在**成功路径**上走；「取不到」的报错要能说清是哪一步、给一条能照着跑的
+/// 命令。
+void git_unavailable_is_reported() {
+  g_case = "commands: unreadable git address reports T0468";
+  ++g_cases;
+  if (!haveProgram("git")) {
+    std::printf("  跳过:没找到 git\n");
+    return;
+  }
+  Scratch scratch;
+  const fs::path app = makeApp(scratch.path / "app");
+  // 一个存在但**不是** git 仓库的目录：git 会在 ls-remote 那一步就失败。
+  const fs::path notARepo = scratch.path / "not-a-repo";
+  fs::create_directories(notARepo);
+  writeFile(notARepo / "readme.txt", "not a repo\n");
+
+  std::error_code cwdError;
+  const fs::path exe = fs::absolute(g_exe, cwdError).lexically_normal();
+  const fs::path savedCwd = fs::current_path(cwdError);
+  fs::current_path(app, cwdError);
+  const thesis::ProcResult r =
+      thesis::captureProcess(exe.string(), {"--error-format=short", "add", notARepo.generic_string()});
+  fs::current_path(savedCwd, cwdError);
+  require(r.code != 0, "拿一个不是仓库的目录去 add，竟然成功了");
+  require(contains(normalize(r.stderrText), "T0468"), "取不到 git 依赖时没有报 T0468:\n" + normalize(r.stderrText));
+}
+
 void api_diff_reports_the_four_cases() {
   g_case = "commands: api-diff four cases";
   ++g_cases;
@@ -854,6 +882,7 @@ int main(int argc, char **argv) {
   lock_file_is_byte_stable();
   lock_file_round_trips_and_tolerates_crlf();
   add_fetch_and_hash_rejection();
+  git_unavailable_is_reported();
   api_diff_reports_the_four_cases();
   docs_generate_the_package_page_from_intent_and_example();
   usage_lists_the_new_commands();
