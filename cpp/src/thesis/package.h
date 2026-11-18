@@ -145,4 +145,61 @@ void writeTextFile(const std::filesystem::path &file, const std::string &text);
 /// 依赖按 `deps` 的**书写顺序**（`add` 追加在末尾）。
 std::string manifestText(const Manifest &manifest);
 
+/* ---------- 7.2 单文件脚本：文件头的依赖声明 ----------
+ *
+ * 设计稿：specs/single-file-script-design.md §3（语法）/ §5（缓存路径）。
+ *
+ * 为什么在 package.cpp 而不是 cli.cpp：这一层是**纯文本 → 结构**，不碰文件系统、
+ * 不调度 git。于是 `thesis scripts`（只列出来）和 `thesis run`（真去取件）读到的是
+ * 同一份解析结果，而解析规则能被单测直接钉住。
+ *
+ * 依赖声明是**注释**：
+ *
+ *     #!dep <git 地址> rev=<40 位小写十六进制> hash=sha256:<64 位小写十六进制> [as <键名>]
+ *
+ * 文件里一个字节的文法都没改（词法层对 `#` 就是吃到行尾）；而它排在一段「头部区」
+ * 里 —— 从第一行起、到第一个不是注释也不是空行的行为止 —— 这让 `check` 能看见它
+ * 而「写在文件头部」这句话仍然可判定（设计稿 §3.4）。
+ */
+
+/// 脚本头里的一条依赖。和 `Dependency` 分开：那边有三种形态（path / git / registry）
+/// 和 TOML 的位置信息，这边只有一种形态（git + 钉死的 rev + hash），且没有
+/// 「注册表」这个入口（设计稿 §7）。
+struct ScriptDependency {
+  /// 导入时用的别名。缺省由地址最后一段推出来（和 `thesis add` 的键同一口径）。
+  std::string key;
+  std::string git;
+  std::string rev;
+  std::string hash;
+  /// 声明出现在第几行（1 起）。诊断指到这里，也用于「头部区」的判定。
+  size_t line = 1;
+  /// 键是 `as <键名>` 写出来的（而不是推出来的）。撞名时的提示要区别对待。
+  bool explicitKey = false;
+};
+
+struct ScriptHeader {
+  /// 按书写顺序。不排序 —— 诊断和 `thesis scripts` 的输出都按作者写的顺序。
+  std::vector<ScriptDependency> deps;
+  /// 头部区结束的行号（第一个非注释非空行的上一行）。空文件是 0。
+  /// 只用于错误消息，不参与判定。
+  size_t headerEndLine = 0;
+};
+
+/// 读一个 `.ths` 文件的头部区，返回里面的 `#!dep` 声明。
+///
+/// 三种失败都是 `T0473`：
+///   1. 一行的形状不对（缺字段、值不合形状、未知键、地址为空或带空格）；
+///   2. 同一个键声明了两次；
+///   3. `#!dep` 出现在头部区之后（设计稿 §3.4：依赖清单得一眼看完）。
+///
+/// `text` 是文件的**字节**（允许 CRLF / BOM，和词法层的宽容程度一致）；
+/// `file` 只用于诊断里的文件名。
+ScriptHeader readScriptHeader(const std::string &text, const std::string &file);
+
+/// 从 git 地址推一个依赖键：最后一段，去掉 `.git`，非标识符字符换成 `_`。
+///
+/// 和 `thesis add` 的 `dependencyKey` 是同一口径（那一份在 cli.cpp，因为它和
+/// 「撞名时报什么」绑在一起；这一份要在纯文本层用，所以放在这里）。
+std::string scriptDependencyKey(const std::string &url);
+
 }  // namespace thesis
