@@ -1,0 +1,4 @@
+fn with_marker(xs: List<Int>) -> List<Int>
+  intent "在末尾加一个 1；xs 在这次读之后不再使用。"
+  example with_marker([7, 8]) => [7, 8, 1]
+  otherwise → list_append(xs, 1)
