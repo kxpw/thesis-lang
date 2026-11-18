@@ -1,0 +1,118 @@
+name: Automation (three platforms)
+
+# ROADMAP 7.6「自动化」的验收：同一份 `tools/build.ths` 在三个平台上做同一件事。
+#
+# **追加的一个 job，不改上面任何一个。** 它做两件事：
+#   1. 先用**平台自己的**工具链把编译器编出来（这一步绕不开：thesis 脚本要一个
+#      thesis 二进制才能跑）；
+#   2. 再用**编出来的那个 thesis** 跑一遍 `tools/build.ths`，配一个干净的构建目录
+#      并编出来，然后在这个目录里跑 ctest。
+#
+# 第 2 步就是 7.6 要的证据：同一个脚本、三个平台、同一条命令行。
+#
+# **本机只有 Windows**：windows 这一格是本地实测过的（见
+# specs/verifications/PHASE-7.6.md），ubuntu / macos 两格**没有在本地跑过**，
+# 它们靠这份 workflow 在 CI 上验。设计稿 §10 如实记了这件事。
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  automation:
+    name: build.ths on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            llvm_archive: clang+llvm-23.1.5-x86_64-pc-windows-msvc.tar.xz
+          - os: ubuntu-24.04
+            llvm_archive: clang+llvm-23.1.5-x86_64-linux-gnu-ubuntu-24.04.tar.xz
+          - os: macos-15
+            llvm_archive: clang+llvm-23.1.5-arm64-apple-darwin.tar.xz
+    env:
+      LLVM_VERSION: 23.1.5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache LLVM
+        id: llvm-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/llvm
+          key: llvm-${{ matrix.os }}-${{ env.LLVM_VERSION }}-${{ matrix.llvm_archive }}
+
+      - name: Download LLVM
+        if: steps.llvm-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -eu
+          url="https://github.com/llvm/llvm-project/releases/download/llvmorg-$LLVM_VERSION/${{ matrix.llvm_archive }}"
+          mkdir -p "$RUNNER_TEMP/llvm"
+          curl -fsSL "$url" | tar -xJ -C "$RUNNER_TEMP/llvm" --strip-components=1
+
+      # ---- 第 1 步：平台自己的工具链编出 thesis（这一步和 7.6 无关）----
+      - name: Bootstrap the compiler (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VS_INSTALL=%%i"
+          call "%VS_INSTALL%\VC\Auxiliary\Build\vcvars64.bat"
+          cmake -S cpp -B cpp/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DLLVM_DIR=%RUNNER_TEMP%\llvm\lib\cmake\llvm
+          cmake --build cpp/build --parallel 2
+
+      - name: Bootstrap the compiler (POSIX)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -eu
+          cmake -S cpp -B cpp/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DLLVM_DIR="$RUNNER_TEMP/llvm/lib/cmake/llvm"
+          cmake --build cpp/build --parallel 2
+
+      # ---- 第 2 步：用刚编出来的 thesis 跑 tools/build.ths（7.6 的验收）----
+      - name: tools/build.ths --dry-run (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        env:
+          LLVM_ROOT: ${{ runner.temp }}\llvm
+        run: |
+          cpp\build\bin\thesis.exe run tools\build.ths --dry-run
+          if errorlevel 1 exit /b 1
+
+      - name: tools/build.ths --dry-run (POSIX)
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          LLVM_ROOT: ${{ runner.temp }}/llvm
+        run: |
+          set -eu
+          cpp/build/bin/thesis run tools/build.ths --dry-run
+
+      - name: tools/build.ths configures and builds a clean tree
+        shell: bash
+        env:
+          LLVM_ROOT: ${{ runner.temp }}/llvm
+          THESIS_BUILD_DIR: cpp/build-automation
+        run: |
+          set -eu
+          exe=cpp/build/bin/thesis
+          [ -x "$exe" ] || exe=cpp/build/bin/thesis.exe
+          "$exe" run tools/build.ths
+          ctest --test-dir cpp/build-automation --output-on-failure
+
+      - name: Check source file size limits
+        shell: bash
+        run: |
+          set -eu
+          for f in cpp/src/thesis/*.cpp cpp/src/thesis/*.h; do
+            lines=$(wc -l < "$f")
+            if [ "$lines" -gt 1000 ]; then echo "source file exceeds 1000 lines: $f"; exit 1; fi
+          done

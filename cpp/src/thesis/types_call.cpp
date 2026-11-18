@@ -177,22 +177,37 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
   // ROADMAP 7.4：三个数值类型的全部内建。名字的名单在 `numeric_builtins.h`
   // （一处定义、三处引用），这里只负责**签名**。
   if (isNumericBuiltinName(name)) return numericBuiltinResult(impl, e, scope, name, argc);
-  if (name == "path_join" || name == "path_name" || name == "env_get") {
+  if (name == "path_join" || name == "path_name") {
     const size_t expected = name == "path_join" ? 2 : 1;
     if (argc != expected) {
-      ThesisError error = impl.err(DiagCode::WrongArgCount, name + " 参数数量错误", e.line);
-      if (name == "env_get" && argc == 2)
-        error.withHint("新写法：env_get(name) 返回 Option<Text>，变量未设置是 None");
-      throw error;
+      throw impl.err(DiagCode::WrongArgCount, name + " 参数数量错误", e.line);
     }
     for (size_t i = 0; i < argc; ++i) {
       Ty arg = implInfer(impl, e.argAt(i), scope);
       if (arg.kind != Ty::Text && arg.kind != Ty::Path)
         throw impl.err(DiagCode::ArgTypeMismatch, name + " 参数需要 Text 或 Path", e.line);
     }
-    if (name == "env_get") return Ty::option(Ty(Ty::Text));
     result = name == "path_join" ? Ty(Ty::Path) : Ty(Ty::Text);
     return result;
+  }
+  if (name == "path_match") {
+    // `path_match(pattern, path) -> Bool`（ROADMAP 7.6）。
+    //
+    // **纯内建**：只比较两个 Text，不读目录、不读文件、不碰环境。按 2.1 的规则
+    // 「没有能力形参的函数是纯的」，它必须留在纯的那一侧 —— 否则每个要在
+    // example 里测匹配的函数都得揣一个什么也不授权的假能力
+    // （specs/automation-design.md §2.4）。
+    if (argc != 2)
+      throw impl.err(DiagCode::WrongArgCount, "path_match 需要 2 个参数：pattern 和 path",
+                     e.line);
+    for (size_t i = 0; i < argc; ++i) {
+      const Ty arg = implInfer(impl, e.argAt(i), scope);
+      if (arg.kind != Ty::Text && arg.kind != Ty::Path)
+        throw impl.err(DiagCode::ArgTypeMismatch,
+                       name + " 的第 " + std::to_string(i + 1) + " 个参数需要 Text 或 Path",
+                       e.line);
+    }
+    return Ty(Ty::Bool);
   }
   // Text 操作。长的先判:这几个名字互不为前缀,但把 `text_slice` 写在
   // `text_len` 前面可以避免以后加 `text_` 前缀时自己踩到自己的分支。
@@ -362,9 +377,11 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
     // 这正是 example 能拿假能力的原因（specs/capability-design.md §2 规则一）。
     // `fake_console_input(console, 一行)` 是 2 个参数：它把一行揣进队列，
     // 并把同一个句柄递回去。其它假能力构造器都没有参数（`fake_clock` 取一个起始时刻）；
-    // `fake_process_result(proc, 命令, 退出码, stdout, stderr)` 是 4.5 加的 5 个参数。
+    // `fake_process_result(proc, 命令, 退出码, stdout, stderr)` 是 4.5 加的 5 个参数；
+    // `fake_env_var(env, 名字, 值)` 是 7.6 加的 3 个参数。
     const size_t want = name == "fake_fs_file" ? 3 : (name == "fake_console_input" ? 2 :
-                        (name == "fake_clock" ? 1 : (name == "fake_process_result" ? 5 : 0)));
+                        (name == "fake_clock" ? 1 : (name == "fake_process_result" ? 5 :
+                        (name == "fake_env_var" ? 3 : 0))));
     if (argc != want) {
       throw impl.err(DiagCode::WrongArgCount,
                      name + " 需要 " + std::to_string(want) + " 个参数，给了 " +
@@ -459,11 +476,16 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
     // 能力的**值**从形参来，所以这里查的是当前函数的形参表。
     const std::string capability = capabilityOfIoBuiltin(name);
     if (impl.currentFn != nullptr && !fnHasCapability(*impl.currentFn, capability)) {
+      // 提示里的形参名按能力取：写 `fs: Env` 会让人以为环境变量存在文件系统里。
+      const std::string paramName = capability == "Console" ? "out" :
+                                     capability == "Env" ? "env" :
+                                     capability == "Process" ? "proc" :
+                                     capability == "Clock" ? "clock" : "fs";
       throw impl.err(DiagCode::ImpureCall,
                      "纯函数 " + impl.currentFn->name + " 不能调用 " + name + "：它要 " + capability, e.line)
           .withHint("给 " + impl.currentFn->name + " 加一个 " + capability +
                     " 形参（写 `" + impl.currentFn->name + "(…, " +
-                    (capability == "Console" ? "out" : "fs") + ": " + capability +
+                    paramName + ": " + capability +
                     ")`），再把它传进来；没有能力形参的函数保持纯");
     }
     if (name == "fs_read" || name == "fs_read_bytes") {
@@ -530,6 +552,30 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
       if (implInfer(impl, e.argAt(1), scope, &textType).kind != Ty::Text)
         throw impl.err(DiagCode::ArgTypeMismatch, "fs_exists 的路径需要 Text", e.line);
       result = Ty(Ty::Bool);
+      return result;
+    }
+    if (name == "env_get") {
+      // `env_get(env, name) -> Option<Text>`（ROADMAP 7.6）。
+      //
+      // 1.9 起 `env_get` 返回 `Option<Text>`，7.6 只改**第一个参数**：`Env` 从
+      // 占位名变成真能力。旧的一参数写法要报 T0413 并写明新写法 ——
+      // 和 1.9 处理 `list_get` / `text_to_int` 那批「旧参数个数」是同一套流程。
+      if (argc == 1)
+        throw impl.err(DiagCode::WrongArgCount, "env_get 参数数量错误", e.line)
+            .withHint("新写法：env_get(env, name) 返回 Option<Text>；`Env` 现在是能力形参"
+                      "（specs/automation-design.md §3）");
+      if (argc != 2)
+        throw impl.err(DiagCode::WrongArgCount, "env_get 参数数量错误", e.line);
+      const Ty envType = implInfer(impl, e.argAt(0), scope);
+      if (!envType.isCapability() || envType.displayName() != "Env")
+        throw impl.err(DiagCode::ArgTypeMismatch,
+                       "env_get 的第一个参数需要 Env 能力，给的是 " + envType.displayName(),
+                       e.line)
+            .withHint("env_get(env, name)：`Env` 从 7.6 起是能力形参，从函数的形参表里来");
+      const Ty textType(Ty::Text);
+      if (implInfer(impl, e.argAt(1), scope, &textType).kind != Ty::Text)
+        throw impl.err(DiagCode::ArgTypeMismatch, "env_get 的名字需要 Text", e.line);
+      result = Ty::option(Ty(Ty::Text));
       return result;
     }
     if (name == "run_process") {

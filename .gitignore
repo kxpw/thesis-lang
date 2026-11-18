@@ -65,3 +65,6 @@ desktop.ini
 # 说明见 specs/archive/README-EVIDENCE.md。
 specs/archive/evidence-*/
 .scratch/
+
+# 7.6：用 tools/build.ths 试跑时用的构建目录（和 cpp/build/ 同类）
+cpp/build-automation/

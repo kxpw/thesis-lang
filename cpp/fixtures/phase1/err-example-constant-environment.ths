@@ -1,4 +1,4 @@
-fn invalid() -> Option<Text>
-  intent "期望值不能依赖环境变量。"
-  example invalid() => env_get("EXAMPLE")
+fn invalid(env: Env) -> Option<Text>
+  intent "期望值不能依赖环境变量：example 的右边不执行函数调用。"
+  example invalid(fake_env()) => env_get(fake_env(), "EXAMPLE")
   otherwise → None

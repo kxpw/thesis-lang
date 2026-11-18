@@ -14,6 +14,8 @@
 #include "../../runtime/numeric.h"
 #include "../../runtime/clock.h"
 #include "../../runtime/process.h"
+#include "../../runtime/path_match.h"
+#include "../../runtime/env.h"
 #include "../../runtime/float.h"
 #include "../../runtime/collections.h"
 #include "../../runtime/capability.h"
@@ -234,6 +236,13 @@ llvm::orc::SymbolMap runtimeSymbols(llvm::orc::ExecutionSession &es,
   add("thesis_env_get", reinterpret_cast<void *>(&thesis_env_get));
   add("thesis_path_join", reinterpret_cast<void *>(&thesis_path_join));
   add("thesis_path_name", reinterpret_cast<void *>(&thesis_path_name));
+  // ROADMAP 7.6：路径匹配（纯）与 `Env` 能力。JIT 就是链接器 —— 名单要和
+  // `runtime/path_match.h` / `runtime/env.h` 逐条对齐，漏一条就是
+  // 「AOT 能跑、`thesis run` 不能」（4.5 的进程/时钟原语刚踩过一次）。
+  add("thesis_path_match", reinterpret_cast<void *>(&thesis_path_match));
+  add("thesis_env_lookup", reinterpret_cast<void *>(&thesis_env_lookup));
+  add("thesis_fake_env_new", reinterpret_cast<void *>(&thesis_fake_env_new));
+  add("thesis_fake_env_var", reinterpret_cast<void *>(&thesis_fake_env_var));
   // thesis_type_info is defined by IR for AOT. Native runtime calls in this host
   // resolve through runtime_types_host.cpp; never absolute-register its name.
   add("thesis_collection_new_typed", reinterpret_cast<void *>(&thesis_collection_new_typed));

@@ -393,7 +393,10 @@ void Impl::validateTraitCalls(FnDecl &function) {
     if (callee.text == "text_contains" && e.argCount() == 2) return TypeRef{"Bool"};
     if (callee.text == "text_from_int" && e.argCount() == 1) return TypeRef{"Text"};
     if (callee.text == "text_to_int" && e.argCount() == 1) return TypeRef{"Option", {TypeRef{"Int"}}};
-    if (callee.text == "env_get" && e.argCount() == 1) return TypeRef{"Option", {TypeRef{"Text"}}};
+    // 7.6：`env_get(env, name) -> Option<Text>`（第一个参数是 `Env` 能力，
+    // 1.9 的一参数写法已经不合法）；`path_match(pattern, path) -> Bool`。
+    if (callee.text == "env_get" && e.argCount() == 2) return TypeRef{"Option", {TypeRef{"Text"}}};
+    if (callee.text == "path_match" && e.argCount() == 2) return TypeRef{"Bool"};
     if (const auto *builtin = collectionBuiltin(callee.text)) {
       if (builtin->action == 'n') {
         const size_t samples = builtin->kind == 0 ? 2 : 1;

@@ -106,7 +106,12 @@ inline bool isIoBuiltinName(const std::string &name) {
       // ROADMAP 4.5：时钟（`Clock`）。读时间和睡觉都是碰外部世界，
       // 所以和 `fs_*` 一样要能力形参。
       name == "now_seconds" || name == "now_millis" || name == "sleep_seconds" ||
-      name == "format_time";
+      name == "format_time" ||
+      // ROADMAP 7.6：环境变量（`Env`）。这是 2.1 那条规则**唯一**的例外补丁 ——
+      // 1.9 的 `env_get(name)` 读进程环境却不要能力，等于「纯函数不碰外部世界」
+      // 有一个反例。从 7.6 起 `Env` 有真消费者，例外消失
+      // （specs/automation-design.md §3.3）。
+      name == "env_get";
 }
 
 /// 假能力的构造器（只能用在 example 的输入里）。
@@ -118,12 +123,15 @@ inline bool isFakeCapabilityBuiltin(const std::string &name) {
       name == "fake_foreign" ||
       // 4.5：假 `Process`。`fake_process()` 造一个空的假句柄（任何命令都 Denied），
       // `fake_process_result(proc, 命令, 退出码, stdout, stderr)` 预置一条记录。
-      name == "fake_process" || name == "fake_process_result";
+      name == "fake_process" || name == "fake_process_result" ||
+      // 7.6：`fake_env_var(env, 名字, 值)` 预置一条环境变量。名字来自
+      // ROADMAP-DETAIL §9 的能力表第四列（`fake_env()`、`fake_env_var(e, 名字, 值)`）。
+      name == "fake_env_var";
 }
 
 inline std::string capabilityOfFakeBuiltin(const std::string &name) {
   if (name == "fake_fs" || name == "fake_fs_file") return "Fs";
-  if (name == "fake_env") return "Env";
+  if (name == "fake_env" || name == "fake_env_var") return "Env";
   if (name == "fake_clock") return "Clock";
   if (name == "fake_foreign") return "Foreign";
   if (name == "fake_process" || name == "fake_process_result") return "Process";
@@ -137,6 +145,8 @@ inline std::string capabilityOfIoBuiltin(const std::string &name) {
   // ROADMAP 4.5：子进程要 `Process` 能力，理由和 `fs_*` 要 `Fs` 一样——
   // 「这个函数会不会起进程」必须在签名上看得见。
   if (name == "run_process") return "Process";
+  // ROADMAP 7.6：读环境变量要 `Env` 能力（「这个函数会不会看机器的环境」）。
+  if (name == "env_get") return "Env";
   if (name == "now_seconds" || name == "now_millis" || name == "sleep_seconds" ||
       name == "format_time")
     return "Clock";

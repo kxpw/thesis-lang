@@ -1,11 +1,13 @@
-fn missing() -> Text
+fn missing(env: Env) -> Text
   intent "未设置的环境变量是 None，用 match 给默认值。"
-  example missing() => "fallback"
-  otherwise → match env_get("THESIS_19_MISSING")
+  example missing(fake_env()) => "fallback"
+  otherwise → match env_get(env, "THESIS_19_MISSING")
     Option.Some(value) → value
     Option.None → "fallback"
 
-fn present() -> Bool
-  intent "设置过的环境变量是 Some。"
-  example present() => true
-  otherwise → env_get("PATH") != None
+fn present(env: Env, name: Text) -> Bool
+  intent "预置过的变量是 Some；空串也是 Some（不是 None）。"
+  example present(fake_env_var(fake_env(), "thesis-19-set", "1"), "thesis-19-set") => true
+  example present(fake_env_var(fake_env(), "thesis-19-empty", ""), "thesis-19-empty") => true
+  example present(fake_env(), "thesis-19-set") => false
+  otherwise → env_get(env, name) != None
