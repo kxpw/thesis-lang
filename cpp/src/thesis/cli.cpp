@@ -735,25 +735,28 @@ std::string resolveGitRev(const std::string &url, const std::string &wantedRev) 
   return rev;
 }
 
-FetchedDependency fetchGit(const std::string &url, const std::string &wantedRev,
-                           const fs::path &destination, bool offline) {
-  if (offline) {
-    throw ThesisError("--offline 时不能取新的 git 依赖: " + url)
-        .withCode(DiagCode::OfflineCacheMiss)
-        .withHint("先联网跑一次 thesis fetch，把依赖取进 .thesis/packages/");
-  }
-  const std::string rev = resolveGitRev(url, wantedRev);
-
+/// 取件到 `destination` 并算内容哈希。
+///
+/// **不直接落进缓存**：调用方（`add` / `fetch`）都是先取到一个临时目录、核对过哈希
+/// 之后才搬进 `.thesis/packages/<hash>/`。缓存目录一旦存在就是「这些字节可信」，
+/// 不能先写进去再校验（设计稿 §4.2）。
+///
+/// `rev` 必须是已经解析好的完整 40 位提交号 —— 解析那一步在 `resolveGitRev`，
+/// 单独放是为了让 `add` 能在**取件之前**就把会动的 ref 定死。
+FetchedDependency fetchGitVerifyOnly(const std::string &url, const std::string &rev,
+                                     const fs::path &destination) {
   ScratchDir scratch;
   const fs::path work = scratch.path / "repo";
   // `--depth 1` 不行：按提交取的时候浅克隆可能拿不到那个对象。仓库一般很小，
   // 全取一次比「取不到再重试」简单；`--no-checkout` 省掉检出，`core.autocrlf`
-  // 因此根本来不及参与。
+  // 因此根本来不及参与（行尾在算哈希时才归一，见 package.cpp）。
   gitRun({"clone", "--quiet", "--no-checkout", "--config", "core.autocrlf=false", url,
           work.string()},
          fs::path(), "取不下 " + url);
   gitRun({"-c", "core.autocrlf=false", "checkout", "--quiet", "--detach", rev}, work,
          "取不到 " + url + " 的提交 " + rev);
+  // 取到的必须就是要求的那个提交：clone 之后 `checkout --detach <sha>` 在对象
+  // 缺失时会失败（上面已拦），但显式核一次才能区分「取到了别的」和「什么都没取到」。
   const std::string head = gitText({"rev-parse", "HEAD"}, work, "读不到 HEAD");
   if (head != rev)
     throw ThesisError("取到的提交和要的不一样：" + rev + " → " + head).withCode(DiagCode::GitUnavailable);
@@ -762,7 +765,7 @@ FetchedDependency fetchGit(const std::string &url, const std::string &wantedRev,
   // 所以显式排除它 —— `.git` 不是包的源码（设计稿 §3.2 第 1 条）。
   std::error_code ec;
   fs::create_directories(destination, ec);
-  if (ec) throw ThesisError("无法建立缓存目录 " + destination.string() + ": " + ec.message());
+  if (ec) throw ThesisError("无法建立目录 " + destination.string() + ": " + ec.message());
   for (const fs::directory_entry &entry : fs::directory_iterator(work, ec)) {
     if (ec) break;
     if (entry.path().filename() == ".git") continue;
@@ -771,50 +774,24 @@ FetchedDependency fetchGit(const std::string &url, const std::string &wantedRev,
     if (ec) throw ThesisError("拷贝到缓存失败: " + entry.path().string() + ": " + ec.message());
   }
   if (ec) throw ThesisError("读取取件目录失败: " + ec.message());
-
   return {rev, contentHashOfTree(destination)};
 }
 
-/// 取件到一个**临时**目录并算哈希，不碰缓存 —— `fetch` 要「先核对再落盘」。
-FetchedDependency fetchGitVerifyOnly(const std::string &url, const std::string &rev,
-                                     const fs::path &destination) {
-  ScratchDir scratch;
-  const fs::path work = scratch.path / "repo";
-  gitRun({"clone", "--quiet", "--no-checkout", "--config", "core.autocrlf=false", url,
-          work.string()},
-         fs::path(), "取不下 " + url);
-  gitRun({"-c", "core.autocrlf=false", "checkout", "--quiet", "--detach", rev}, work,
-         "取不到 " + url + " 的提交 " + rev);
-  std::error_code ec;
-  fs::create_directories(destination, ec);
-  if (ec) throw ThesisError("无法建立目录 " + destination.string() + ": " + ec.message());
-  for (const fs::directory_entry &entry : fs::directory_iterator(work, ec)) {
-    if (ec) break;
-    if (entry.path().filename() == ".git") continue;
-    fs::copy(entry.path(), destination / entry.path().filename(),
-             fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
-    if (ec) break;
-  }
-  if (ec) throw ThesisError("拷贝失败: " + ec.message());
-  return {rev, contentHashOfTree(destination)};
-}
-
-/// `thesis add <git 地址> [--rev <提交>] [--offline]`
+/// `thesis add <git 地址> [--rev=<提交>]`
 ///
 /// 解析到一个提交 → 算内容哈希 → 写进 `thesis.toml` 和 `thesis.lock`。
 /// **顺带把依赖取进缓存** —— 否则 `add` 之后还要人再跑一次 `fetch`，而
 /// 「刚 resolve 过的东西凭什么要再取一遍」。
 int cmdAdd(const std::vector<std::string> &argvIn, const Style &st, std::ostream &out) {
   std::vector<std::string> args = argvIn;
-  bool offline = false;
-  for (size_t i = 0; i < args.size();) {
-    if (args[i] == "--offline") {
-      offline = true;
-      args.erase(args.begin() + i);
-      continue;
-    }
-    ++i;
-  }
+  // `add` 的全部工作就是**取一次新依赖**，所以 `--offline` 在这里没有意义。
+  // 明确拒绝比静默忽略好：`thesis add --offline <地址>` 看起来像一个合法的
+  // 组合，静默忽略会让人以为「加了、而且没联网」。
+  if (std::find(args.begin(), args.end(), "--offline") != args.end())
+    throw ThesisError("thesis add 不接受 --offline")
+        .withCode(DiagCode::OfflineCacheMiss)
+        .withHint("add 的工作就是取一次新依赖；离线时没有东西可加。"
+                  "要用已有的缓存构建，跑 thesis fetch --offline");
   const std::string rev = takeRev(args);
   if (args.size() != 1)
     throw ThesisError("用法: thesis add <git 地址> [--rev <提交>]").withHint("例子：thesis add https://github.com/kxpw/thesis-json");
@@ -857,7 +834,6 @@ int cmdAdd(const std::vector<std::string> &argvIn, const Style &st, std::ostream
     fs::remove_all(scratchTarget, ec);
     if (ec) throw ThesisError("无法写入缓存 " + finalDir.string() + ": " + ec.message());
   }
-  (void)offline;
 
   Dependency dep;
   dep.source = DependencySource::Git;
@@ -1715,7 +1691,7 @@ const char *const kUsage =
     "  --error-format=human|short|json   诊断怎么打印（默认 human）\n"
     "  --format=human|short|json         同上（ROADMAP 3.1 的机器接口名字）\n"
     "  --leak-check                      test 逐例检查对象数和字节数回到基线\n"
-    "  --offline                         fetch / add 只用磁盘上已有的东西\n"
+    "  --offline                         fetch 只用磁盘上已有的东西（add 不接受）\n"
     "\n"
     "例子:\n"
     "  thesis test examples/\n"

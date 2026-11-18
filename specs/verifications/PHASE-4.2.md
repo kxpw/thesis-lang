@@ -182,6 +182,10 @@ $ echo $LASTEXITCODE
 4. **`docs` 的格式选项叫 `--output-format`。** `--format` 已经是诊断的渲染格式
    （`--format=human|short|json`），而 `stripFlags` 在分派到子命令之前就把它摘走了。
    两个不同的东西共用一个选项名，读的人迟早会写出 `thesis docs --format=json`。
+5. **`thesis add` 明确拒绝 `--offline`。** 一开始实现成「接受但忽略」，后来发现
+   那是最坏的一种：`thesis add --offline <地址>` 看起来像一个合法的组合，静默忽略
+   会让人以为「加了、而且没联网」。改成报 `T0467` + 一条改法。
+   `--offline` 只对 `fetch` 有意义，`--help` 里也这么写。
 
 ## 实现过程中修掉的两个既存缺陷
 
