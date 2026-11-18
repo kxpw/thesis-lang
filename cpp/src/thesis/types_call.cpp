@@ -619,6 +619,58 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
       result = Ty::capability(name == "replay_fs" ? "Fs" : "Console");
       return result;
     }
+    if (isHttpBuiltinName(name)) {
+      // 6.2 的 HTTP 客户端（specs/stdlib2-design.md §4 定下的接口形状）：
+      //   http_get(net, url)                      -> Result<HttpResponse, HttpError>
+      //   http_post(net, url, body, content_type) -> Result<HttpResponse, HttpError>
+      //   fake_net_response(net, url, response)   -> Net
+      // 两个枚举由 `parser.cpp` 按需注入（见到这三个名字或两个类型名）。
+      const size_t want = name == "fake_net_response" ? 3 : (name == "http_post" ? 4 : 2);
+      if (argc != want)
+        throw impl.err(DiagCode::WrongArgCount,
+                       name + " 需要 " + std::to_string(want) + " 个参数，给了 " +
+                           std::to_string(argc) + " 个",
+                       e.line);
+      const Ty netType = implInfer(impl, e.argAt(0), scope);
+      if (!capabilityIs(netType, "Net"))
+        throw impl.err(DiagCode::ArgTypeMismatch,
+                       name + " 的第一个参数需要 Net 能力，给的是 " + netType.displayName(),
+                       e.line)
+            .withHint("Net 从函数的形参表里来：`fn fetch(net: Net, url: Text)`，"
+                      "由 main 往下传");
+      const Ty textType(Ty::Text);
+      if (implInfer(impl, e.argAt(1), scope, &textType).kind != Ty::Text)
+        throw impl.err(DiagCode::ArgTypeMismatch, name + " 的 URL 需要 Text", e.line);
+      const std::string okName = builtinEnumName(impl, "HttpResponse");
+      const std::string errName = builtinEnumName(impl, "HttpError");
+      if (name == "fake_net_response") {
+        // 第三个参数必须是一个真的 `HttpResponse` 值：预置表的键是「谁回答的」，
+        // 值就是这个单变体的三个字段，写错类型到了发射器就没有字段可拆。
+        const Ty response = implInfer(impl, e.argAt(2), scope);
+        const bool isResponse =
+            (response.kind == Ty::Variant || response.kind == Ty::Payload) &&
+            response.enumName == okName;
+        if (!isResponse)
+          throw impl.err(DiagCode::ArgTypeMismatch,
+                         "fake_net_response 的第三个参数需要 HttpResponse，给的是 " +
+                             response.displayName(),
+                         e.line)
+              .withHint("造一个：`HttpResponse.HttpResponse(200, [\"Content-Type: text/plain\"], "
+                        "\"hi\")`");
+        result = Ty::capability("Net");
+        return result;
+      }
+      if (name == "http_post") {
+        if (implInfer(impl, e.argAt(2), scope, &textType).kind != Ty::Text)
+          throw impl.err(DiagCode::ArgTypeMismatch, "http_post 的正文需要 Text", e.line);
+        if (implInfer(impl, e.argAt(3), scope, &textType).kind != Ty::Text)
+          throw impl.err(DiagCode::ArgTypeMismatch,
+                         "http_post 的 content_type 需要 Text", e.line)
+              .withHint("写 `\"text/plain\"` 或 `\"application/json\"`：它进 Content-Type 头");
+      }
+      result = Ty::result(Ty::variant(okName, ""), Ty::variant(errName, ""));
+      return result;
+    }
     if (name == "fs_read" || name == "fs_read_bytes") {
       // `fs_read(fs, path) -> Result<Text, IoError>`
       // `fs_read_bytes(fs, path) -> Result<Bytes, IoError>`

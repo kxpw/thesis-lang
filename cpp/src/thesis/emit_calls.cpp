@@ -315,6 +315,8 @@ llvm::Value *Emitter::emitCallRaw(const Expr &e) {
     }
     if (!fns_.count(name) && isNetBuiltinName(name)) return emitNetBuiltin(e, name);
     if (!fns_.count(name) && isFakeNetBuiltin(name)) return emitFakeNet(e, name);
+    // 6.2 的 HTTP 客户端（emit_http.cpp）：两个请求内建 + 假网络的第二个构造器。
+    if (!fns_.count(name) && isHttpBuiltinName(name)) return emitHttpBuiltin(e, name);
     if (!fns_.count(name) && name == "run_process") return emitProcessResult(e);
     if (!fns_.count(name) && (name == "fake_process" || name == "fake_process_result"))
       return emitFakeProcess(e, name);

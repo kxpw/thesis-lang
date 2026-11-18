@@ -253,6 +253,10 @@ class Emitter {
   /// （`net_close` 没有 Result），以及四个假 `Net` 构造器。
   llvm::Value *emitNetBuiltin(const Expr &e, const std::string &name);
   llvm::Value *emitFakeNet(const Expr &e, const std::string &name);
+  /// 6.2 之后的 HTTP 客户端（`emit_http.cpp`）：`http_get` / `http_post` 的
+  /// `Result<HttpResponse, HttpError>` 组装，以及假网络的第三个构造器
+  /// `fake_net_response`（接口形状见 specs/stdlib2-design.md §4）。
+  llvm::Value *emitHttpBuiltin(const Expr &e, const std::string &name);
   /// ROADMAP 7.6（`emit_automation.cpp`）：路径匹配是**纯**内建（两个 Text 进、
   /// Bool 出，不碰外部世界）；`env_get(env, name)` 与假 `Env` 的两个构造器
   /// 走能力那一侧。设计见 specs/automation-design.md §2 / §3。
