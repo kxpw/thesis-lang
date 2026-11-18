@@ -1,0 +1,51 @@
+enum ReleaseChain
+  End
+  Link(next: ReleaseChain)
+
+fn release_chain(n: Int) -> Int
+  intent "循环构造十万节点递归链；函数返回时整条链的释放必须是迭代的，不能递归撑爆栈。"
+  example release_chain(0) => 0
+  example release_chain(3) => 3
+  example release_chain(100000) => 100000
+  let chain: ReleaseChain = ReleaseChain.End
+  let i = 0
+  while i < n
+    chain = ReleaseChain.Link(chain)
+    i = i + 1
+  otherwise → i
+
+fn release_texts(n: Int) -> Int
+  intent "唯一持有的大列表逐项追加，返回时一次释放十万个元素。"
+  example release_texts(0) => 0
+  example release_texts(3) => 3
+  example release_texts(100000) => 100000
+  let items: List<Text> = []
+  let i = 0
+  while i < n
+    items = list_append(items, text_from_int(i))
+    i = i + 1
+  otherwise → len(items)
+
+fn release_closures(n: Int) -> Int
+  intent "每层闭包捕获上一层，形成闭包环境链；释放必须走同一个迭代队列。"
+  example release_closures(0) => 0
+  example release_closures(3) => 3
+  example release_closures(100000) => 100000
+  let step = |x: Int| → x
+  let i = 0
+  while i < n
+    let previous = step
+    step = |x: Int| → previous(x) + 1
+    i = i + 1
+  otherwise → i
+
+fn release_cycles(rounds: Int) -> Int
+  intent "重复构造并丢弃三类值，让常驻内存的采样跨过预热期，验证 RSS 走平。"
+  example release_cycles(1) => 30000
+  example release_cycles(30) => 900000
+  let total = 0
+  let i = 0
+  while i < rounds
+    total = total + release_chain(10000) + release_texts(10000) + release_closures(10000)
+    i = i + 1
+  otherwise → total

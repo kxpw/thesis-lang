@@ -153,6 +153,9 @@ int main(int argc, char **argv) {
   // 纯标量：Int / Bool / Float，无 Text、无集合。计数调用必须全部为 0。
   const std::vector<std::string> pure = {"f__add", "f__is_even", "f__scale", "f__fib",
                                          "f__sum_to", "f__classify"};
+  // 只读借用：签名带 Text / List，但函数体只读、不保存、不返回。
+  // 这是 6.3 的「只读传参不动计数」门：retain / release / alloc 都必须为 0。
+  const std::vector<std::string> borrowed = {"f__borrow_text_len", "f__borrow_list_len"};
   // 堆值：记录当前实际计数，作为 last-use（2.10）的基线，不设阈值。
   const std::vector<std::string> heap = {"f__keep", "f__pack", "f__tally"};
 
@@ -170,6 +173,19 @@ int main(int argc, char **argv) {
     if (!fn->counts.clean()) {
       fail(name + " 的 IR 里有计数调用");
     }
+  }
+
+  std::printf("\n只读借用（门槛：retain / release / alloc 都为 0）\n");
+  std::printf("  %-20s %8s %8s %8s\n", "函数", "retain", "release", "alloc");
+  for (const std::string &name : borrowed) {
+    const Function *fn = findFunction(functions, name);
+    if (fn == nullptr) {
+      fail("IR 里找不到 " + name + "（fixture 改了？）");
+      continue;
+    }
+    std::printf("  %-20s %8d %8d %8d\n", fn->name.c_str(), fn->counts.retain(),
+                fn->counts.release(), fn->counts.alloc());
+    if (!fn->counts.clean()) fail(name + " 只读借用却改了计数");
   }
 
   std::printf("\n堆值函数（只记录，不断言：last-use / 唯一所有者免计仍归 2.10）\n");
@@ -194,6 +210,6 @@ int main(int argc, char **argv) {
     std::printf("\n%d 项失败\n", g_failures);
     return 1;
   }
-  std::printf("\n纯标量 IR 门通过：6 个函数，计数调用 0\n");
+  std::printf("\nIR 门通过：纯标量 6 个 + 只读借用 2 个，计数调用 0\n");
   return 0;
 }

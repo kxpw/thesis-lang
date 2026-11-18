@@ -78,6 +78,13 @@ inline void closureRelease(void *slot) { closureVisit(slot, releaseEdge, nullptr
 void resetNodeVisits();
 uint64_t nodeVisits();
 uint64_t nodeMaxDepth();
+// 释放队列的迭代性：列表与闭包环境各记访问次数与访问深度。
+// 深度恒为 1 表示子对象是入队后由 drain 处理的，不是在 visit 里递归释放的。
+void resetReleaseVisits();
+uint64_t envVisits();
+uint64_t envMaxDepth();
+uint64_t listVisits();
+uint64_t listMaxDepth();
 void testMemoryRuntime(const char *executable);
 bool memoryDeathMode(const char *mode);
 }  // namespace runtime_test
