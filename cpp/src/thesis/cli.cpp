@@ -874,12 +874,35 @@ int cmdExampleAdd(const std::vector<std::string> &args, const Style &st, std::os
   return 0;
 }
 
-int cmdBuild(const std::string &target, bool staticLink, const Style &st, std::ostream &out) {
+int cmdBuild(const std::string &target, bool staticLink, bool stats, const Style &st,
+             std::ostream &out) {
   PackageGraph graph = resolvePackage(fs::path(target));
   if (graph.entries.size() == 1 && fs::path(target).extension() == ".ths")
     throw ThesisError("build 需要 thesis.toml 项目");
   Compiled compiled = load(graph.root);
-  std::filesystem::path built = buildExecutable(compiled, staticLink);
+
+  // 6.8：多包项目按包构建（未变包跳过 IR 生成和出码）。单包项目继续走整程序
+  // 单模块那条路 —— 一个模块里 internal 链接的性能最好，拆开没有收益。
+  // `--static`（6.6）两条路都支持：包构建把链接模式带进缓存键。
+  std::string built;
+  std::vector<PackageBuildInfo> packages;
+  if (graph.entries.size() > 1) {
+    PackageBuildResult result = buildExecutablePackages(compiled, graph, staticLink);
+    built = std::move(result.exe);
+    packages = std::move(result.packages);
+  } else {
+    // 单包：缓存粒度就是整个程序（和 7.1 的 exe 缓存同一套键）。
+    PackageBuildInfo info;
+    info.root = graph.root;
+    info.entry = graph.entry.string();
+    if (cacheEnabled()) {
+      info.key = cacheKeyFor(compiled, staticLink ? "exe-static" : "exe", false);
+      info.hit = !cacheLookup(info.key).empty();
+    }
+    built = buildExecutable(compiled, staticLink);
+    packages.push_back(info);
+  }
+
   std::filesystem::path destination = graph.root / "build";
   std::error_code ec;
   fs::create_directories(destination, ec);
@@ -890,7 +913,28 @@ int cmdBuild(const std::string &target, bool staticLink, const Style &st, std::o
 #endif
   fs::copy_file(built, output, fs::copy_options::overwrite_existing, ec);
   if (ec) throw ThesisError("无法写入构建产物 " + output.string() + ":" + ec.message());
-  discardBuild(built.string(), 0);
+  discardBuild(built, 0);
+
+  if (stats) {
+    // 先按名字对齐，再逐包一行。名字是包根目录名（`thesis.toml` 旁边那个）。
+    size_t width = 0;
+    for (const PackageBuildInfo &info : packages) {
+      const size_t size = info.root.filename().string().size();
+      if (size > width) width = size;
+    }
+    size_t hits = 0;
+    for (const PackageBuildInfo &info : packages) {
+      std::string name = info.root.filename().string();
+      if (name.empty()) name = "?";
+      if (info.hit) ++hits;
+      out << "  " << st.dim("包") << "   " << name
+          << std::string(width - name.size(), ' ') << "  "
+          << (info.hit ? st.green("命中") : st.bold("未命中")) << "\n";
+    }
+    out << "  " << st.dim("命中") << " " << hits << "/" << packages.size() << " 个包";
+    if (!cacheEnabled()) out << "（THESIS_CACHE=off：全部按未命中处理）";
+    out << "\n";
+  }
   out << st.green("built") << "    " << output.string() << "\n";
   if (staticLink) out << st.dim("         静态 CRT 链接（不依赖 VC++ 运行库）") << "\n";
   return 0;
@@ -2453,13 +2497,15 @@ std::vector<std::string> stripFlags(const std::vector<std::string> &argv, ErrorF
       rest.push_back(a);
       continue;
     }
-    // `cache --stats` / `cache --clear` 的开关跟着命令走，不是全局选项。
+    // `cache --stats` / `cache --clear` 的开关跟着命令走，不是全局选项；
+    // `build --stats`（6.8）同理。
     if ((a == "--stats" || a == "--clear") && !rest.empty() && rest[0] == "cache") {
       rest.push_back(a);
       continue;
     }
-    // `build --static`（ROADMAP 6.6）同理：它属于 build，不是全局选项。
-    if (a == "--static" && !rest.empty() && rest[0] == "build") {
+    // `build --static`（ROADMAP 6.6）/ `build --stats`（6.8）同理：它们属于 build，
+    // 不是全局选项。
+    if ((a == "--static" || a == "--stats") && !rest.empty() && rest[0] == "build") {
       rest.push_back(a);
       continue;
     }
@@ -2497,7 +2543,7 @@ const char *const kUsage =
     "\n"
     "  check    只做检查（词法 / 语法 / 规则）\n"
     "  test     跑文件里所有的 example（需要 LLVM）\n"
-    "  build    构建项目到 build/（--static 用静态 CRT，产物可分发）\n"
+    "  build    构建项目到 build/（--static 静态 CRT；--stats 每包命中情况）\n"
     "  run      编译并执行 main（进程内 JIT，不经链接器），文件后的参数转发给程序\n"
     "  cache    编译缓存：--stats 看状态，--clear 清空\n"
     "  emit     打印生成的 LLVM IR\n"
@@ -2623,21 +2669,26 @@ int runCli(const std::vector<std::string> &argv, std::ostream &out, ErrorFormat 
     return cmdExampleAdd(std::vector<std::string>(args.begin() + 1, args.end()), st, out);
   }
   if (cmd == "build") {
-    // `build [--static] <项目目录>`：开关位置不限，但只认一个位置参数——
+    // `build [--static] [--stats] <项目目录>`：开关位置不限，但只认一个位置参数——
     // 多出来的参数以前被静默忽略，`thesis build app --static` 会悄悄丢掉静态链接。
     bool staticLink = false;
-    for (size_t i = 0; i < args.size();) {
-      if (args[i] != "--static") {
-        ++i;
+    bool stats = false;
+    std::vector<std::string> positional;
+    for (const std::string &a : args) {
+      if (a == "--static") {
+        staticLink = true;
         continue;
       }
-      staticLink = true;
-      args.erase(args.begin() + i);
+      if (a == "--stats") {
+        stats = true;
+        continue;
+      }
+      positional.push_back(a);
     }
-    if (args.size() != 1)
-      throw ThesisError("用法: thesis build [--static] <项目目录>")
-          .withHint("build 只接受一个项目目录；--static 可以写在目录前后");
-    return cmdBuild(args[0], staticLink, st, out);
+    if (positional.size() != 1)
+      throw ThesisError("用法: thesis build [--static] [--stats] <项目目录>")
+          .withHint("build 只接受一个项目目录；--static / --stats 可以写在目录前后");
+    return cmdBuild(positional[0], staticLink, stats, st, out);
   }
   if (cmd == "cache") return cmdCache(args, st, out);
   if (cmd == "run") {

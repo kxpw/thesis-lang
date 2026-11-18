@@ -183,7 +183,13 @@ Toolchain Toolchain::find() {
 
 void Toolchain::link(const std::string &objPath, const std::string &exePath,
                      const std::vector<std::string> &libraries, LinkMode mode) const {
-  std::vector<std::string> args = {"-o", exePath, objPath};
+  linkObjects({objPath}, exePath, libraries, mode);
+}
+
+void Toolchain::linkObjects(const std::vector<std::string> &objPaths, const std::string &exePath,
+                            const std::vector<std::string> &libraries, LinkMode mode) const {
+  std::vector<std::string> args = {"-o", exePath};
+  for (const std::string &obj : objPaths) args.push_back(obj);
 #ifdef _WIN32
   // 陷阱需要栈预算；默认 1 MiB 的栈太紧，先把可执行文件的栈固定下来。
   args.push_back("-Wl,/STACK:16777216");

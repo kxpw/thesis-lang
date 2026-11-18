@@ -12,6 +12,7 @@
 #include "thesis/ast.h"
 #include "thesis/lexer.h"
 #include "thesis/examples.h"
+#include "thesis/package.h"
 
 namespace thesis {
 
@@ -51,6 +52,41 @@ void checkBackend(Compiled &compiled, const std::vector<ExampleSpec> &examples);
 /// `staticLink` 为真时产物用静态 CRT（ROADMAP 6.6）：`thesis build --static`
 /// 的唯一差别就在这里，缓存键也随之分开（`exe` / `exe-static`）。
 std::string buildExecutable(Compiled &compiled, bool staticLink = false);
+
+/* ---------- 按包增量构建（ROADMAP 6.8） ---------- */
+
+/// 一个包的构建结果，`build --stats` 直接打印它。
+struct PackageBuildInfo {
+  std::filesystem::path root;  ///< `thesis.toml` 所在目录
+  std::string entry;           ///< 包入口 `.ths`
+  std::string key;             ///< 包的缓存键（内容 + 依赖接口 + 全局符号集）
+  bool hit = false;            ///< 命中 = 跳过这个包的 IR 生成 / 优化 / 出码
+};
+
+struct PackageBuildResult {
+  std::string exe;  ///< 链好的可执行文件（缓存里，或本次构建的临时目录里）
+  /// 与 `PackageGraph::entries` 同序（依赖在前，入口包在最后）。
+  std::vector<PackageBuildInfo> packages;
+};
+
+/// 多包项目的按包构建：每个包单独发一个 LLVM 模块、出一个 `.obj`，最后
+/// 用一次 `linkObjects` 链起来。**未变包跳过 IR 生成和出码**，直接复用缓存
+/// 里的目标文件；类型推断仍然整程序跑一遍（它是前端，且泛型特化 / trait
+/// 降级 / 形参收养都是全程序性质）。
+///
+/// 缓存键 = 包内容哈希 + 拓扑序里不晚于自己的包的接口哈希 + 全局符号集合 +
+/// 编译器自检 / 平台 / 链接参数。全部包命中且整个 exe 的缓存也在时直接返回
+/// 那个 exe，连链接都跳过。`THESIS_CACHE=off` 时全部当未命中（不查也不写
+/// 缓存），行为和不装缓存一致。
+///
+/// 已知取舍（写进 specs/verifications/PHASE-6.8.md）：
+///   - 跨包不内联、不删死代码：用户函数按外部链接发，每个包只认识其余包的声明；
+///   - 依赖判定用「拓扑序里更早的包」近似（依赖一定更早，反过来不一定）；
+///   - 接口哈希覆盖签名 / 默认值 / 枚举形状 / 常量初值 / 收养集合，函数体不进
+///     接口（改了只重编自己那个包）；
+///   - 每个包各自维护自己的堆类型编号区间（`EmitScope::heapBase`），入口包发
+///     一张覆盖全部包的分派表。
+PackageBuildResult buildExecutablePackages(Compiled &compiled, const PackageGraph &graph);
 
 /// `thesis run` 的执行器：进程内的 ORC JIT（ROADMAP 7.1）。
 ///

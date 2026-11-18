@@ -75,7 +75,8 @@ struct AssignmentTransfer {
 
 class Emitter {
  public:
-  Emitter(const Program &program, const Typed &typed, llvm::Module &module);
+  Emitter(const Program &program, const Typed &typed, llvm::Module &module,
+          const EmitScope *scope = nullptr);
 
   void run(const std::vector<ExampleSpec> &examples, const std::string &testResultPath, bool leakCheck);
 
@@ -304,6 +305,9 @@ class Emitter {
   const Typed &typed_;
   llvm::Module &mod_;
   llvm::LLVMContext &ctx_;
+  /// 6.8 按包发射的边界；空表示单模块（旧）路径。
+  /// 注意名字不能叫 `scope_`：那是函数体内的名字作用域表（见 emit_calls.cpp）。
+  const EmitScope *package_ = nullptr;
   llvm::IRBuilder<> builder_{ctx_};
 
   llvm::Type *i64_ = nullptr;

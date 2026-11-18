@@ -36,7 +36,8 @@ unsigned Emitter::boxHeapType(const Ty &type) {
   const std::string key = "box:" + valueTypeKey(type);
   auto found = heapTypeIds_.find(key);
   if (found != heapTypeIds_.end()) return found->second;
-  const unsigned id = 256 + static_cast<unsigned>(heapTypes_.size());
+  const unsigned base = package_ != nullptr ? package_->heapBase : 256;
+  const unsigned id = base + static_cast<unsigned>(heapTypes_.size());
   heapTypeIds_[key] = id;
   auto *infoTy = llvm::StructType::get(ctx_, {i64_, ptr_, ptr_, ptr_});
   auto *info = new llvm::GlobalVariable(mod_, infoTy, true, llvm::GlobalValue::PrivateLinkage,

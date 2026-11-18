@@ -314,6 +314,17 @@ target_link_libraries(package_tests PRIVATE thesis_lib)
 add_test(NAME package COMMAND package_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 set_tests_properties(package PROPERTIES TIMEOUT 300)
 
+# 6.8 增量编译：多包夹具上的按包构建。
+#
+# 夹具在临时目录里自建（`app` 依赖 `lib`），源码会被改，所以不能碰仓库里的
+# fixtures；缓存目录也换成临时目录，不写用户的 `%LOCALAPPDATA%\thesis\cache`。
+# 断言的是 `build --stats` 的命中行、可执行文件输出、以及热缓存复用下来的
+# `.obj` 与全量构建同名 `.obj` 逐字节相同（exe 不比较：COFF 头里有时间戳）。
+add_executable(incremental_tests tests/incremental.cpp)
+target_link_libraries(incremental_tests PRIVATE thesis_lib)
+add_test(NAME incremental COMMAND incremental_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(incremental PROPERTIES TIMEOUT 300)
+
 # 5.5 供应链：`thesis audit` 的能力汇总，以及 `add` 升级时的新增能力提示。
 #
 # 和 `package_tests` 同形状：

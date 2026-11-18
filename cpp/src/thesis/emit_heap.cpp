@@ -94,7 +94,8 @@ unsigned Emitter::listHeapType(const Ty &element) {
   const std::string key = "list:" + valueTypeKey(element);
   auto found = heapTypeIds_.find(key);
   if (found != heapTypeIds_.end()) return found->second;
-  const unsigned id = 256 + static_cast<unsigned>(heapTypes_.size());
+  const unsigned base = package_ != nullptr ? package_->heapBase : 256;
+  const unsigned id = base + static_cast<unsigned>(heapTypes_.size());
   heapTypeIds_[key] = id;
   auto *infoTy = llvm::StructType::get(ctx_, {i64_, ptr_, ptr_, ptr_});
   auto *info = new llvm::GlobalVariable(mod_, infoTy, true, llvm::GlobalValue::PrivateLinkage,
@@ -141,7 +142,8 @@ unsigned Emitter::environmentHeapType(const std::vector<Ty> &captures) {
     fields.push_back(type.isUnit() ? i8_ : llvmType(type));
   }
   auto found = heapTypeIds_.find(key); if (found != heapTypeIds_.end()) return found->second;
-  const unsigned id = 256 + static_cast<unsigned>(heapTypes_.size()); heapTypeIds_[key] = id;
+  const unsigned base = package_ != nullptr ? package_->heapBase : 256;
+  const unsigned id = base + static_cast<unsigned>(heapTypes_.size()); heapTypeIds_[key] = id;
   auto *infoTy = llvm::StructType::get(ctx_, {i64_, ptr_, ptr_, ptr_});
   auto *info = new llvm::GlobalVariable(mod_, infoTy, true, llvm::GlobalValue::PrivateLinkage, nullptr,
       "__thesis_heap_" + std::to_string(id)); heapTypes_.push_back(info);
@@ -166,33 +168,111 @@ unsigned Emitter::environmentHeapType(const std::vector<Ty> &captures) {
 void Emitter::emitModuleTypes() {
   auto *arrayTy = llvm::ArrayType::get(ptr_, heapTypes_.size());
   std::vector<llvm::Constant *> entries(heapTypes_.begin(), heapTypes_.end());
-  auto *table = new llvm::GlobalVariable(mod_, arrayTy, true, llvm::GlobalValue::PrivateLinkage,
-      llvm::ConstantArray::get(arrayTy, entries), "__thesis_heap_entries");
+  auto *entriesArray = llvm::ConstantArray::get(arrayTy, entries);
+
+  if (package_ == nullptr) {
+    // 单模块（旧）路径：一张私有表 + 一个私有模块描述 + 唯一的 provider。
+    auto *table = new llvm::GlobalVariable(mod_, arrayTy, true, llvm::GlobalValue::PrivateLinkage,
+        entriesArray, "__thesis_heap_entries");
+    auto *moduleTy = llvm::StructType::get(ctx_, {i32_, i32_, i32_, i32_, ptr_});
+    auto *module = new llvm::GlobalVariable(mod_, moduleTy, true, llvm::GlobalValue::PrivateLinkage,
+        llvm::ConstantStruct::get(moduleTy, {llvm::ConstantInt::get(i32_, 1),
+          llvm::ConstantInt::get(i32_, 256), llvm::ConstantInt::get(i32_, heapTypes_.size()),
+          llvm::ConstantInt::get(i32_, 0), table}), "__thesis_heap_module");
+    auto *getter = llvm::Function::Create(llvm::FunctionType::get(ptr_, {}, false),
+        llvm::GlobalValue::ExternalLinkage, "__thesis_module_types", mod_);
+    llvm::IRBuilder<> get(llvm::BasicBlock::Create(ctx_, "entry", getter)); get.CreateRet(module);
+    auto *provider = llvm::Function::Create(llvm::FunctionType::get(ptr_, {i32_}, false),
+        llvm::GlobalValue::ExternalLinkage, "thesis_type_info", mod_);
+    llvm::Value *id = &*provider->arg_begin();
+    auto *entry = llvm::BasicBlock::Create(ctx_, "entry", provider);
+    auto *builtin = llvm::BasicBlock::Create(ctx_, "builtin", provider);
+    auto *dynamic = llvm::BasicBlock::Create(ctx_, "dynamic", provider);
+    auto *valid = llvm::BasicBlock::Create(ctx_, "valid", provider);
+    auto *invalid = llvm::BasicBlock::Create(ctx_, "invalid", provider);
+    llvm::IRBuilder<> out(entry);
+    out.CreateCondBr(out.CreateICmpULT(id, llvm::ConstantInt::get(i32_, 256)), builtin, dynamic);
+    out.SetInsertPoint(builtin);
+    out.CreateRet(out.CreateCall(mod_.getFunction("thesis_builtin_type_info"), {id}));
+    out.SetInsertPoint(dynamic); auto *index = out.CreateSub(id, llvm::ConstantInt::get(i32_, 256));
+    out.CreateCondBr(out.CreateICmpULT(index, llvm::ConstantInt::get(i32_, heapTypes_.size())), valid, invalid);
+    out.SetInsertPoint(valid);
+    auto *address = out.CreateInBoundsGEP(arrayTy, table, {llvm::ConstantInt::get(i32_, 0), index});
+    out.CreateRet(out.CreateLoad(ptr_, address));
+    out.SetInsertPoint(invalid); out.CreateRet(llvm::Constant::getNullValue(ptr_));
+    return;
+  }
+
+  // 6.8 按包路径：每个包导出一张 `{ count, entries }` 表，编号区间互不重叠
+  // （`heapBase = 256 + 包下标 * kHeapStride`）。只有入口包发 provider：
+  // 它按「id 落在哪个包的区间」分派到那个包的表。运行期的
+  // `thesis_type_info(heap_type)` 是**一个** C 符号，所以这张分派表必须
+  // 覆盖全部包 —— 否则跨包传一个 `List`，接收方会把编号解释成自己的类型。
+  const unsigned index = package_->index;
+  if (package_->heapStride != 0 && heapTypes_.size() > package_->heapStride)
+    throw ThesisError("包内动态堆类型超过 " + std::to_string(package_->heapStride) +
+                      " 个，堆类型编号会和下一个包的区间重叠")
+        .withHint("把 emit.h 里 EmitScope::heapStride 调大（6.8 的包编号步长）");
+  const std::string entriesName = "__thesis_heap_entries_" + std::to_string(index);
+  const std::string tableName = "__thesis_heap_table_" + std::to_string(index);
+  auto *privateEntries = new llvm::GlobalVariable(mod_, arrayTy, true,
+      llvm::GlobalValue::PrivateLinkage, entriesArray, entriesName);
+  auto *tableTy = llvm::StructType::get(ctx_, {i32_, ptr_});
+  auto *ownTable = new llvm::GlobalVariable(mod_, tableTy, true,
+      llvm::GlobalValue::ExternalLinkage,
+      llvm::ConstantStruct::get(tableTy, {llvm::ConstantInt::get(i32_, heapTypes_.size()),
+          privateEntries}),
+      tableName);
+
+  if (!package_->entry) return;
+
+  // 入口包的旧 getter（JIT 用）返回本包自己的表，保持形状不变。
   auto *moduleTy = llvm::StructType::get(ctx_, {i32_, i32_, i32_, i32_, ptr_});
   auto *module = new llvm::GlobalVariable(mod_, moduleTy, true, llvm::GlobalValue::PrivateLinkage,
       llvm::ConstantStruct::get(moduleTy, {llvm::ConstantInt::get(i32_, 1),
         llvm::ConstantInt::get(i32_, 256), llvm::ConstantInt::get(i32_, heapTypes_.size()),
-        llvm::ConstantInt::get(i32_, 0), table}), "__thesis_heap_module");
+        llvm::ConstantInt::get(i32_, 0), privateEntries}), "__thesis_heap_module");
   auto *getter = llvm::Function::Create(llvm::FunctionType::get(ptr_, {}, false),
       llvm::GlobalValue::ExternalLinkage, "__thesis_module_types", mod_);
   llvm::IRBuilder<> get(llvm::BasicBlock::Create(ctx_, "entry", getter)); get.CreateRet(module);
+
   auto *provider = llvm::Function::Create(llvm::FunctionType::get(ptr_, {i32_}, false),
       llvm::GlobalValue::ExternalLinkage, "thesis_type_info", mod_);
   llvm::Value *id = &*provider->arg_begin();
   auto *entry = llvm::BasicBlock::Create(ctx_, "entry", provider);
   auto *builtin = llvm::BasicBlock::Create(ctx_, "builtin", provider);
-  auto *dynamic = llvm::BasicBlock::Create(ctx_, "dynamic", provider);
-  auto *valid = llvm::BasicBlock::Create(ctx_, "valid", provider);
   auto *invalid = llvm::BasicBlock::Create(ctx_, "invalid", provider);
+  auto *firstCheck = llvm::BasicBlock::Create(ctx_, "check", provider);
   llvm::IRBuilder<> out(entry);
-  out.CreateCondBr(out.CreateICmpULT(id, llvm::ConstantInt::get(i32_, 256)), builtin, dynamic);
+  out.CreateCondBr(out.CreateICmpULT(id, llvm::ConstantInt::get(i32_, 256)), builtin, firstCheck);
   out.SetInsertPoint(builtin);
   out.CreateRet(out.CreateCall(mod_.getFunction("thesis_builtin_type_info"), {id}));
-  out.SetInsertPoint(dynamic); auto *index = out.CreateSub(id, llvm::ConstantInt::get(i32_, 256));
-  out.CreateCondBr(out.CreateICmpULT(index, llvm::ConstantInt::get(i32_, heapTypes_.size())), valid, invalid);
-  out.SetInsertPoint(valid);
-  auto *address = out.CreateInBoundsGEP(arrayTy, table, {llvm::ConstantInt::get(i32_, 0), index});
-  out.CreateRet(out.CreateLoad(ptr_, address));
+
+  llvm::BasicBlock *check = firstCheck;
+  for (size_t i = 0; i < package_->tables.size(); ++i) {
+    const EmitScope::Table &desc = package_->tables[i];
+    auto *table = mod_.getGlobalVariable(desc.symbol, /*AllowInternal=*/true);
+    if (table == nullptr) {
+      table = new llvm::GlobalVariable(mod_, tableTy, true, llvm::GlobalValue::ExternalLinkage,
+                                       nullptr, desc.symbol);
+    }
+    auto *next = (i + 1 < package_->tables.size())
+        ? llvm::BasicBlock::Create(ctx_, "check", provider) : invalid;
+    out.SetInsertPoint(check);
+    auto *idx = out.CreateSub(id, llvm::ConstantInt::get(i32_, desc.base), "heap.index");
+    auto *count = out.CreateLoad(i32_, out.CreateStructGEP(tableTy, table, 0, "heap.count"));
+    auto *hit = llvm::BasicBlock::Create(ctx_, "hit", provider);
+    out.CreateCondBr(out.CreateICmpULT(idx, count), hit, next);
+    out.SetInsertPoint(hit);
+    auto *data = out.CreateLoad(ptr_, out.CreateStructGEP(tableTy, table, 1, "heap.data"));
+    auto *slot = out.CreateInBoundsGEP(ptr_, data, idx, "heap.slot");
+    out.CreateRet(out.CreateLoad(ptr_, slot));
+    check = next;
+  }
+  if (package_->tables.empty()) {
+    out.SetInsertPoint(firstCheck);
+    out.CreateBr(invalid);
+  }
   out.SetInsertPoint(invalid); out.CreateRet(llvm::Constant::getNullValue(ptr_));
 }
 
