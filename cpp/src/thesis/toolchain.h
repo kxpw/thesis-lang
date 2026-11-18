@@ -32,6 +32,11 @@ struct Toolchain {
   /// `名字.lib` 查找。
   void link(const std::string &objPath, const std::string &exePath,
             const std::vector<std::string> &libraries = {}) const;
+
+  /// 6.8：多个目标文件 → 可执行文件。顺序由调用方决定（依赖优先）。
+  /// 单目标那条 `link` 就是它的一元形式，参数和诊断完全一致。
+  void linkObjects(const std::vector<std::string> &objPaths, const std::string &exePath,
+                   const std::vector<std::string> &libraries = {}) const;
 };
 
 /// 子进程的输出。

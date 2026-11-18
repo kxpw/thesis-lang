@@ -231,6 +231,9 @@ void Emitter::emitTestDriver(const std::vector<ExampleSpec> &examples, const std
 }
 
 void Emitter::emitCFunctions() {
+  // 6.8：一个程序只有一个 `main`。非入口包的目标文件里不能有它，否则链接器
+  // 会报重复符号；入口包的定义照旧。
+  if (package_ != nullptr && !package_->entry) return;
   if (mod_.getFunction("main")) return;
   // 入口的 C 形状是 `i32 @main(i32 argc, ptr argv)`（ROADMAP 2.2）。
   //

@@ -64,8 +64,10 @@ std::string llvmName(const std::string &name) { return name == "main" ? "thesis_
 
 namespace emit_detail {
 
-Emitter::Emitter(const Program &program, const Typed &typed, llvm::Module &module)
-    : program_(program), typed_(typed), mod_(module), ctx_(module.getContext()) {
+Emitter::Emitter(const Program &program, const Typed &typed, llvm::Module &module,
+                 const EmitScope *scope)
+    : program_(program), typed_(typed), mod_(module), ctx_(module.getContext()),
+      package_(scope) {
   i64_ = llvm::Type::getInt64Ty(ctx_);
   doubleTy_ = llvm::Type::getDoubleTy(ctx_);
   i1_ = llvm::Type::getInt1Ty(ctx_);
@@ -117,11 +119,15 @@ void Emitter::collectFunctions() {  for (const Decl &d : program_.decls) {
     const Ty ret = typed_.fnRet.count(index) ? typed_.fnRet.at(index) : Ty(Ty::Unit);
     llvm::Type *rt = ret.isUnit() ? voidTy_ : llvmType(ret);
     llvm::FunctionType *ft = llvm::FunctionType::get(rt, params, false);
-    // 用户函数一律 internal:一个 .ths 是一个翻译单元,模块里唯一的外部符号
-    // 是 C 的 main。链接性就是过程间优化:internal 之后优化器才敢内联、
-    // 才敢把没人调的函数删掉。
-    llvm::Function *f = llvm::Function::Create(ft, llvm::GlobalValue::InternalLinkage,
-                                               llvmName(d.fn.name), mod_);
+    // 单模块路径：用户函数一律 internal —— 一个 .ths 是一个翻译单元，模块里
+    // 唯一的外部符号是 C 的 main；internal 之后优化器才敢内联、才敢删没人调的。
+    //
+    // 按包路径（6.8）：本包定义的函数必须对外可见（别的包直接 call 它），
+    // 别的包的函数在这里只发声明。这条是**有代价**的，见 specs/PHASE-6.8：
+    // 跨包内联和跨包无调删除都没有了，换的是「未变包不重新出码」。
+    llvm::GlobalValue::LinkageTypes linkage = llvm::GlobalValue::InternalLinkage;
+    if (package_ != nullptr) linkage = llvm::GlobalValue::ExternalLinkage;
+    llvm::Function *f = llvm::Function::Create(ft, linkage, llvmName(d.fn.name), mod_);
     fns_[d.fn.name] = f;
   }
   collectExternals();
@@ -446,6 +452,9 @@ void Emitter::emitGlobalConsts() {
 
   for (const Decl &d : program_.decls) {
     if (d.kind != Decl::Const) continue;
+    // 6.8 按包发射：只发本包和更早的依赖包的常量。函数体只会引用这些；
+    // 后面包的常量在这个模块里是死数据，发出来只会白白依赖它的初值。
+    if (package_ != nullptr && !package_->consts.count(d.co.name)) continue;
     llvm::Type *t = llvmType(d.co.value.ty);
     if (t == voidTy_) continue;
     llvm::Constant *c = constant(d.co.value);
@@ -467,11 +476,18 @@ void Emitter::run(const std::vector<ExampleSpec> &examples, const std::string &t
   collectFunctions();
   // 最后使用转移的形参收养是**全程序**性质（调用点决定被调方形参要不要接过
   // 一份所有权），必须在发函数体之前一次算好。发射期只查集合。
+  //
+  // 6.8：按包发射时仍然用全程序的收养结果。收养集合是**接口的一部分**
+  // （它决定调用点交不交出那一份引用），所以它进了包的接口哈希；改函数体
+  // 若改变了某个导出形参的收养状态，依赖方会重编（见 run.cpp 的
+  // `interfaceFingerprint`）。
   adoptedParams_ = ownedParams(program_);
   // 顶层 const 要在函数体之前发:引用它们的地方可能在任何函数里。
   emitGlobalConsts();
   for (const Decl &d : program_.decls) {
-    if (d.kind == Decl::Fn && d.fn.typeParams.empty()) emitFunction(d.fn);
+    if (d.kind != Decl::Fn || !d.fn.typeParams.empty()) continue;
+    if (package_ != nullptr && !package_->ownedFunctions.count(d.fn.name)) continue;
+    emitFunction(d.fn);
   }
   if (!examples.empty()) emitTestDriver(examples, testResultPath);
   emitCFunctions();
@@ -482,8 +498,8 @@ void Emitter::run(const std::vector<ExampleSpec> &examples, const std::string &t
 
 void emitProgram(const Program &program, const Typed &typed,
                  const std::vector<ExampleSpec> &examples, llvm::Module &module,
-                 const std::string &testResultPath, bool leakCheck) {
-  emit_detail::Emitter emitter(program, typed, module);
+                 const std::string &testResultPath, bool leakCheck, const EmitScope *scope) {
+  emit_detail::Emitter emitter(program, typed, module, scope);
   emitter.run(examples, testResultPath, leakCheck);
 }
 

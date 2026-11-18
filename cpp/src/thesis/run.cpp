@@ -29,6 +29,7 @@
 #include "thesis/emit.h"
 #include "thesis/host.h"
 #include "thesis/jit.h"
+#include "thesis/last_use.h"
 #include "thesis/out.h"
 #include "thesis/parser.h"
 #include "thesis/toolchain.h"
@@ -591,6 +592,339 @@ bool cacheStore(const std::string &key, const std::filesystem::path &artifact) {
   std::filesystem::copy_file(artifact, dir / (key + ".exe"),
                              std::filesystem::copy_options::overwrite_existing, ec);
   return !ec;
+}
+
+/* ---------- 按包增量构建（ROADMAP 6.8） ---------- */
+
+namespace {
+
+/// 路径比较用的最小规范化：`ownerFile` 是 `generic_string()`（正斜杠），
+/// 包根来自 `weakly_canonical`（Windows 上是反斜杠）。逐段比较时统一成小写正斜杠。
+std::string foldComponent(const std::filesystem::path &component) {
+  std::string text = component.string();
+  for (char &c : text) {
+    if (c == '\\') c = '/';
+    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+  }
+  return text;
+}
+
+/// `file` 是否在 `root` 之下（逐段比较，和字符串前缀匹配不同：
+/// `F:/a/bc` 不在 `F:/a/b` 之下）。
+bool underRoot(const std::filesystem::path &file, const std::filesystem::path &root) {
+  auto f = file.begin();
+  for (auto r = root.begin(); r != root.end(); ++r, ++f) {
+    if (f == file.end() || foldComponent(*f) != foldComponent(*r)) return false;
+  }
+  return true;
+}
+
+/// 类型引用（含泛型实参、函数返回列表）的稳定文本：`typeRefKey(A<List<Int>>)`。
+std::string typeRefKey(const TypeRef &t) {
+  std::string out = std::to_string(t.name.size()) + ":" + t.name + "<";
+  for (const TypeRef &a : t.args) out += typeRefKey(a) + ",";
+  out += ">(";
+  for (const TypeRef &r : t.ret) out += typeRefKey(r) + ",";
+  return out + ")";
+}
+
+/// 接口哈希只需要「值变了哈希就变」，不需要是合法源码：
+/// 节点种类 + 字面量 + 已解析的名字，递归展开子节点。
+std::string exprKey(const Expr &e) {
+  std::string out = std::to_string(static_cast<int>(e.kind));
+  switch (e.kind) {
+    case ExprKind::Int: out += ":" + std::to_string(e.intValue); break;
+    case ExprKind::Float: {
+      char buf[64];
+      std::snprintf(buf, sizeof buf, ":%.17g", e.floatValue);
+      out += buf;
+      break;
+    }
+    case ExprKind::Bool: out += e.boolValue ? ":1" : ":0"; break;
+    default: out += ":" + e.text; break;
+  }
+  out += "(";
+  for (const Expr &c : e.children) out += exprKey(c) + ",";
+  return out + ")";
+}
+
+/// 一个函数对**别的包**可见的那部分：符号、形参/返回类型、默认值、泛型实例的
+/// 类型实参、以及本函数哪些形参在调用点会被收养（最后一个决定调用方交不交出
+/// 那一份引用）。函数体不进这里 —— 改函数体只重编自己那个包。
+std::string fnInterfaceKey(const FnDecl &f,
+                           const std::set<std::pair<std::string, size_t>> &adopted) {
+  std::string out = f.name + ";";
+  for (const Param &p : f.params) {
+    out += typeRefKey(p.ty);
+    if (p.hasDefault) out += "=" + exprKey(p.defaultExpr);
+    out += ",";
+  }
+  out += "->" + (f.hasRet ? typeRefKey(f.ret) : std::string("Unit"));
+  if (!f.typeArgs.empty()) {
+    out += ";args:";
+    for (const TypeRef &a : f.typeArgs) out += typeRefKey(a) + ",";
+  }
+  out += ";adopt:";
+  for (auto it = adopted.lower_bound({f.name, 0});
+       it != adopted.end() && it->first == f.name; ++it) {
+    out += std::to_string(it->second) + ",";
+  }
+  return out;
+}
+
+std::string declInterfaceKey(const Decl &d,
+                             const std::set<std::pair<std::string, size_t>> &adopted) {
+  switch (d.kind) {
+    case Decl::Fn:
+      return "fn:" + fnInterfaceKey(d.fn, adopted);
+    case Decl::Enum: {
+      std::string out = "enum:" + d.en.name + ";";
+      for (const VariantDecl &v : d.en.variants) {
+        out += v.name + "(";
+        for (const Param &p : v.params) {
+          out += typeRefKey(p.ty);
+          if (p.hasDefault) out += "=" + exprKey(p.defaultExpr);
+          out += ",";
+        }
+        out += ");";
+      }
+      return out;
+    }
+    case Decl::Const:
+      return "const:" + d.co.name + ":" + (d.co.hasAnno ? typeRefKey(d.co.anno) : "?") +
+             "=" + exprKey(d.co.value);
+    case Decl::Trait: {
+      std::string out = "trait:" + d.tr.name + ";";
+      for (const FnDecl &m : d.tr.methods) out += fnInterfaceKey(m, {}) + ";";
+      return out;
+    }
+    case Decl::External:
+      return "extern:" + d.ext.fn.name + ":" + d.ext.library + ":" + d.ext.symbol + ";" +
+             fnInterfaceKey(d.ext.fn, adopted);
+    case Decl::Implementation:
+      return "impl:" + d.implementation.trait.name + "->" + typeRefKey(d.implementation.target);
+    case Decl::Import:
+      return {};
+  }
+  return {};
+}
+
+/// 一个包的构建计划。字段都在 `buildExecutablePackages` 里一次算好，
+/// 后面的「查缓存 / 出码 / 链接」只看它。
+struct PackagePlan {
+  std::filesystem::path root;
+  std::filesystem::path entry;
+  std::string name;
+  /// 本包定义的函数（只有这些会发出函数体；其余用户函数只留声明）。
+  std::set<std::string> functions;
+  std::string contentKey;
+  std::string interfaceKey;
+  std::string key;
+  bool hit = false;
+  std::filesystem::path object;
+};
+
+std::filesystem::path packageCacheFile(const std::string &name) {
+  return cacheDirectory() / name;
+}
+
+bool packageCacheHit(const std::filesystem::path &path) {
+  std::error_code ec;
+  return std::filesystem::is_regular_file(path, ec) && !ec;
+}
+
+/// 把临时目标文件复制进缓存。缓存是优化，不是正确性依赖：失败不抛。
+void packageCacheStore(const std::filesystem::path &key, const std::filesystem::path &obj) {
+  if (!cacheEnabled()) return;
+  std::error_code ec;
+  const auto dir = cacheDirectory();
+  std::filesystem::create_directories(dir, ec);
+  if (ec) return;
+  std::filesystem::copy_file(obj, packageCacheFile(key.string()),
+                             std::filesystem::copy_options::overwrite_existing, ec);
+}
+
+}  // namespace
+
+PackageBuildResult buildExecutablePackages(Compiled &compiled, const PackageGraph &graph) {
+  if (graph.entries.size() < 2 || graph.entries.size() != graph.roots.size())
+    throw ThesisError("按包构建只用于多包项目")
+        .withHint("单个包继续走整程序单模块的构建路径（`thesis build` 会自动选）");
+  Program &program = compiled.program;
+
+  // 1. 类型推断整程序跑一次：泛型特化、trait 降级、形参收养都是全程序性质，
+  //    拆包之后它们仍然是同一份结论（`specs/verifications/PHASE-6.8.md`）。
+  const Source src(compiled.file, compiled.lines);
+  Typed typed = inferTypes(program, /*requireExhaustive=*/true, {}, &src);
+  compiled.warnings.insert(compiled.warnings.end(), typed.warnings.begin(), typed.warnings.end());
+
+  const size_t count = graph.entries.size();
+  const size_t entryIndex = count - 1;
+  std::vector<PackagePlan> plans(count);
+  for (size_t i = 0; i < count; ++i) {
+    plans[i].root = graph.roots[i];
+    plans[i].entry = graph.entries[i];
+    plans[i].name = graph.roots[i].filename().string();
+    if (plans[i].name.empty()) plans[i].name = "pkg" + std::to_string(i);
+  }
+
+  // 2. 声明 → 包。`ownerFile` 是 `imports.cpp` 记下的源文件；泛型特化复制源声明
+  //    的字段，trait 降级出来的方法继承 impl 的归属（`types_generics.cpp`）。
+  //    真没有归属的（理论上只剩合成声明）算入口包。
+  std::vector<size_t> owner(program.decls.size(), entryIndex);
+  for (size_t i = 0; i < program.decls.size(); ++i) {
+    const Decl &d = program.decls[i];
+    if (d.kind == Decl::Import || d.ownerFile.empty()) continue;
+    const std::filesystem::path file(d.ownerFile);
+    for (size_t p = 0; p < count; ++p) {
+      if (!underRoot(file, plans[p].root)) continue;
+      owner[i] = p;
+      break;
+    }
+  }
+
+  // 3. 本包函数集合 + 接口摘要。接口摘要按包累积，函数体完全不进去。
+  const auto adopted = ownedParams(program);
+  for (size_t i = 0; i < program.decls.size(); ++i) {
+    const Decl &d = program.decls[i];
+    const size_t p = owner[i];
+    if (d.kind == Decl::Fn && d.fn.typeParams.empty()) plans[p].functions.insert(d.fn.name);
+    plans[p].interfaceKey += declInterfaceKey(d, adopted) + "\n";
+  }
+  for (PackagePlan &plan : plans) plan.interfaceKey = hex64(fnv1a(plan.interfaceKey));
+
+  // 顶层常量的发射范围：自己的和更早的包（函数体只会引用这些）。
+  std::vector<std::set<std::string>> constsUpTo(count);
+  for (size_t i = 0; i < program.decls.size(); ++i) {
+    const Decl &d = program.decls[i];
+    if (d.kind != Decl::Const) continue;
+    for (size_t p = owner[i]; p < count; ++p) constsUpTo[p].insert(d.co.name);
+  }
+
+  // 4. 包内容哈希：和 4.2 的内容寻址同一个口径（整棵包根目录的规范化清单）。
+  for (PackagePlan &plan : plans) plan.contentKey = contentHashOfTree(plan.root);
+
+  // 5. 全局符号集合。每个包模块都会给全部声明留一个声明位（只有自己那份有
+  //    函数体）；声明本身出不了目标文件数据，但把它进键可以让「别的包新增了
+  //    一个符号」也保守地触发重编，代价小、不会漏。
+  std::string symbols;
+  for (const Decl &d : program.decls) {
+    if (d.kind == Decl::Import) continue;
+    symbols += d.name() + ";";
+  }
+  const std::string symbolKey = hex64(fnv1a(symbols));
+
+  // 6. 缓存键 = 包内容 + 拓扑序里不晚于自己的包接口 + 全局符号集 +
+  //    编译器自检 / 平台 / 链接参数。`THESIS_CACHE=off` 时下面会全部当未命中。
+  for (size_t i = 0; i < count; ++i) {
+    std::uint64_t h = fnv1a(selfIdentity());
+    h = fnv1a(";os:" + platformTag(), h);
+    h = fnv1a(";link:" + linkFingerprint(), h);
+    h = fnv1a(";mode:pkg-exe-v1", h);
+    h = fnv1a(";content:" + plans[i].contentKey, h);
+    for (size_t j = 0; j <= i; ++j) h = fnv1a(";iface:" + plans[j].interfaceKey, h);
+    h = fnv1a(";symbols:" + symbolKey, h);
+    std::string own;
+    for (const std::string &name : plans[i].functions) own += name + ";";
+    h = fnv1a(";own:" + own, h);
+    plans[i].key = hex64(h);
+  }
+
+  // 7. 整个可执行文件的键：全部包键 + 链接参数。全部命中时不重链。
+  const std::string exeKey = [&] {
+    std::uint64_t h = fnv1a("thesis-pkg-exe-v1");
+    for (const PackagePlan &plan : plans) h = fnv1a(";" + plan.key, h);
+    h = fnv1a(";link:" + linkFingerprint(), h);
+    return hex64(h);
+  }();
+  const std::filesystem::path cachedExe = packageCacheFile("pkg-" + exeKey + ".exe");
+
+  PackageBuildResult result;
+  result.packages.resize(count);
+  for (size_t i = 0; i < count; ++i) {
+    PackageBuildInfo &info = result.packages[i];
+    info.root = plans[i].root;
+    info.entry = plans[i].entry.string();
+    info.key = plans[i].key;
+  }
+
+  // 目标文件按包缓存。命中的包直接复用缓存里的 `.obj`。
+  for (PackagePlan &plan : plans) {
+    plan.object = packageCacheFile("pkg-" + plan.key + ".obj");
+    plan.hit = cacheEnabled() && packageCacheHit(plan.object);
+  }
+  for (size_t i = 0; i < count; ++i) result.packages[i].hit = plans[i].hit;
+
+  if (cacheEnabled() && packageCacheHit(cachedExe)) {
+    result.exe = cachedExe.string();
+    return result;
+  }
+
+  std::unique_ptr<BuildDirGuard> cleanup;
+  std::filesystem::path dir = makeBuildDir("thesis-build-");
+  cleanup = std::make_unique<BuildDirGuard>(dir);
+
+  // 8. 未命中的包：单独发一个模块、出一个目标文件。
+  static const std::vector<ExampleSpec> noExamples;
+  std::vector<std::string> objects;
+  objects.reserve(count);
+  for (size_t i = 0; i < count; ++i) {
+    PackagePlan &plan = plans[i];
+    if (plan.hit) {
+      objects.push_back(plan.object.string());
+      continue;
+    }
+    llvm::LLVMContext ctx;
+    llvm::Module mod("thesis", ctx);
+    EmitScope scope;
+    scope.packageMode = true;
+    scope.entry = i == entryIndex;
+    scope.index = static_cast<unsigned>(i);
+    scope.heapBase = 256 + static_cast<unsigned>(i) * scope.heapStride;
+    scope.ownedFunctions = plan.functions;
+    scope.consts = constsUpTo[i];
+    for (size_t j = 0; j < count; ++j) {
+      scope.tables.push_back({256 + static_cast<unsigned>(j) * scope.heapStride,
+                              "__thesis_heap_table_" + std::to_string(j)});
+    }
+    emitProgram(program, typed, noExamples, mod, {}, false, &scope);
+    const std::filesystem::path obj = dir / (plan.name + "-" + std::to_string(i) + ".obj");
+    try {
+      emitObjectFile(mod, obj.string());
+    } catch (ThesisError &e) {
+      const std::filesystem::path irPath = dir / (plan.name + "-" + std::to_string(i) + ".ll");
+      std::ofstream out(irPath, std::ios::binary);
+      out << moduleToIR(mod);
+      // 留现场：目标文件出不来时 IR 是唯一的第一手证据（和整程序路径一致）。
+      cleanup->keep();
+      e.hint += "；生成的 IR 留在 " + irPath.string();
+      throw;
+    }
+    objects.push_back(obj.string());
+    packageCacheStore(std::filesystem::path("pkg-" + plan.key + ".obj"), obj);
+  }
+
+  // 9. 链接。顺序按拓扑序（依赖在前），对常见链接器没有影响，但保持确定性。
+  const std::filesystem::path exe = exePathFor(dir, "prog");
+  try {
+    Toolchain::find().linkObjects(objects, exe.string(), collectLibraries(program));
+  } catch (ThesisError &e) {
+    cleanup->keep();
+    e.hint += "；目标文件留在 " + dir.string();
+    throw;
+  }
+  if (cacheEnabled()) {
+    std::error_code ec;
+    std::filesystem::create_directories(cacheDirectory(), ec);
+    if (!ec)
+      std::filesystem::copy_file(exe, cachedExe,
+                                 std::filesystem::copy_options::overwrite_existing, ec);
+  }
+  // 成功路径把目录留给调用方：`cmdBuild` 要把 exe 拷到 `build/`，拷完才
+  // `discardBuild`。这里提前析构会把刚链接好的 exe 一起删掉。
+  cleanup->keep();
+  result.exe = exe.string();
+  return result;
 }
 
 int runInJit(Compiled &compiled, const std::vector<std::string> &programArgs) {

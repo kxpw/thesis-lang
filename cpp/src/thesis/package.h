@@ -11,7 +11,12 @@ namespace thesis {
 struct PackageGraph {
   std::filesystem::path root;
   std::filesystem::path entry;
+  /// 依赖优先的包入口清单（拓扑序：被依赖的在前）。
   std::vector<std::filesystem::path> entries;
+  /// 与 `entries` 一一对应的包根目录（`thesis.toml` 所在目录）。
+  /// 6.8 按包增量构建用它把「声明属于哪个包」和「包源码有哪些文件」分开算：
+  /// 入口文件只回答导出面，包根回答内容边界。
+  std::vector<std::filesystem::path> roots;
 };
 
 // Resolve a .ths file unchanged, or a package directory/manifest to a stable

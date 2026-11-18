@@ -111,6 +111,9 @@ void Impl::prepareTraits() {
       if (!exists) {
         Decl f; f.fn = method; f.fn.sourceName = method.name; f.fn.name = symbol;
         f.fn.examples.clear();
+        // 6.8：trait 方法降级出来的函数属于**写 impl 的那个包**——按包发射时
+        // 只有它会把这个函数体发出来；别的包只留一个外部声明去调它。
+        f.ownerFile = d.ownerFile;
         program.decls.push_back(std::move(f));
       }
       for (auto &example : method.examples) {

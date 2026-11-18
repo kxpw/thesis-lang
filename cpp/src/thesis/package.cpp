@@ -157,7 +157,7 @@ LocalManifest readManifest(const fs::path &file) {
 }
 
 void visit(const fs::path &manifestFile, const fs::path &workspace, std::vector<fs::path> &order,
-           std::vector<fs::path> &stack, std::set<fs::path> &done) {
+           std::vector<fs::path> &roots, std::vector<fs::path> &stack, std::set<fs::path> &done) {
   const fs::path key = realPath(manifestFile);
   if (!contained(key, workspace)) throw ThesisError("包依赖越界: " + key.string());
   if (std::find(stack.begin(), stack.end(), key) != stack.end())
@@ -177,11 +177,12 @@ void visit(const fs::path &manifestFile, const fs::path &workspace, std::vector<
     const fs::path manifest = root / "thesis.toml";
     if (!fs::is_directory(root) || !fs::is_regular_file(manifest))
       throw ThesisError("依赖不是本地包: " + dep.first);
-    visit(manifest, workspace, order, stack, done);
+    visit(manifest, workspace, order, roots, stack, done);
   }
   stack.pop_back();
   done.insert(key);
   order.push_back(entry);
+  roots.push_back(m.root);
 }
 
 /* ---------- 依赖 / manifest 的错误 ---------- */
@@ -853,18 +854,18 @@ namespace thesis {
 PackageGraph resolvePackage(const fs::path &target) {
   std::error_code ec;
   if (fs::is_regular_file(target, ec) && target.extension() == ".ths")
-    return {target.parent_path(), target, {target}};
+    return {target.parent_path(), target, {target}, {target.parent_path()}};
   fs::path manifest = target;
   if (fs::is_directory(target, ec)) manifest /= "thesis.toml";
   if (manifest.filename() != "thesis.toml")
     throw ThesisError("不是 .ths 文件或 thesis.toml: " + target.string());
   manifest = realPath(manifest);
   const fs::path root = manifest.parent_path();
-  std::vector<fs::path> order, stack;
+  std::vector<fs::path> order, roots, stack;
   std::set<fs::path> done;
   // ponytail: workspace is the top-level package's parent; add an explicit workspace manifest if wider roots are needed.
-  visit(manifest, root.parent_path(), order, stack, done);
-  return {root, order.back(), std::move(order)};
+  visit(manifest, root.parent_path(), order, roots, stack, done);
+  return {root, order.back(), std::move(order), std::move(roots)};
 }
 
 /* ---------- 7.2 单文件脚本：文件头的依赖声明 ---------- */

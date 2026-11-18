@@ -430,6 +430,13 @@ struct Decl {
   enum Kind { Fn, Enum, Const, Import, Trait, Implementation, External };
   Kind kind = Fn;
   bool isPublic = false;
+  /// 这条声明来自哪个源文件（弱规范的绝对路径，`imports.cpp` 里的 `canon`）。
+  ///
+  /// 6.8 的按包增量构建用它把声明分给包：`canonicalIdentity` 已经带了文件名，
+  /// 但 `const` / `impl` / `extern` 三类没有它，只靠名字分不出包。空串表示
+  /// 「不是从文件里读出来的」——泛型特化会从源声明复制这个字段，trait 方法
+  /// 由推断期补发时显式继承 impl 的归属；剩下的空串一律算入口包。
+  std::string ownerFile;
   FnDecl fn;
   EnumDecl en;
   ConstDecl co;

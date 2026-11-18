@@ -440,6 +440,7 @@ struct Loader {
       if (d.kind == Decl::Import) continue;
       const auto s = own.at(d.name());
       const auto identity = canon.generic_string() + "#" + d.name();
+      d.ownerFile = canon.generic_string();
       if (d.kind == Decl::Fn) d.fn.canonicalIdentity = identity;
       if (d.kind == Decl::Enum) d.en.canonicalIdentity = identity;
       resolver.decl(d);
