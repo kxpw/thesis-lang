@@ -200,6 +200,14 @@ Typed thesis::inferTypes(Program &program, bool requireExhaustive, const Constra
           .withHint("句柄只在函数里活：`let conn = net_accept(net, listener)`，"
                     "用完 `net_close`；顶层只放地址、端口这类普通数据");
     }
+    // specs/foreign-handle-design.md：C 句柄同样不能活到文件顶层的 const ——
+    // 没有哪一行代码负责把它传回释放函数，泄漏会变成整份程序的寿命。
+    if (containsForeignHandle(vt)) {
+      throw impl.err(DiagCode::ForeignHandleMisplaced,
+                     "顶层 const " + c.name + " 不能是 C 句柄 " + vt.displayName(), c.line)
+          .withHint("句柄在拿到它的函数里用完并传回释放函数（例如 `free`）；"
+                    "顶层只放普通数据");
+    }
     if (c.hasAnno) {
       const Ty at = impl.resolve(c.anno);
       if (!resultCompatible(vt, at)) {

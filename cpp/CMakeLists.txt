@@ -331,6 +331,16 @@ target_link_libraries(ffi_tests PRIVATE thesis_lib zlib_compat)
 add_dependencies(ffi_tests ffi_crash_support)
 add_test(NAME ffi COMMAND ffi_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
+# 4.1 的 ForeignHandle 切片（specs/foreign-handle-design.md）：C 侧分配的不透明
+# 句柄经 extern fn 创建、透传、使用、释放。`ffi_handle_support` 是只做这几件事的
+# 最小 C 库；`ffi_handle_tests` 生成 .ths 并断言 example 通过、非法位置被拒。
+add_library(ffi_handle_support STATIC tests/support/ffi_handle_support.cpp)
+add_executable(ffi_handle_tests tests/ffi_handle.cpp)
+target_link_libraries(ffi_handle_tests PRIVATE thesis_lib)
+add_dependencies(ffi_handle_tests ffi_handle_support)
+add_test(NAME ffi_handle COMMAND ffi_handle_tests $<TARGET_FILE:thesis>
+         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
 # 4.2 包管理：内容哈希的规范化口径、thesis.toml / thesis.lock 的解析与生成，
 # 以及 add / fetch / api-diff / docs 四条命令的端到端行为。
 #

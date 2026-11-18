@@ -22,7 +22,7 @@
 | 真关键字 | **29** | `lexer.cpp` 的 `kKeywords` |
 | 为报错保留的外来写法 | **14** | `kForeignAdvice` |
 | 为将来保留 | **3** | `kReservedWords` |
-| 内建类型名与能力名 | 19 + 7 | `imports.cpp` 的 `builtins`、`ty.cpp` 的 `isCapabilityName` |
+| 内建类型名与能力名 | 20 + 7 | `imports.cpp` 的 `builtins`、`ty.cpp` 的 `isCapabilityName` |
 | 构造名（不是关键字） | 4 | `imports.cpp` 的 `builtin()` |
 
 ROADMAP-DETAIL §9 还有两处同类陈旧，一并记在这里：它把 `Map` / `Set` 写在
@@ -213,7 +213,7 @@ ROADMAP-DETAIL §9 还有两处同类陈旧，一并记在这里：它把 `Map` 
 
 ### 5.1 当前清单
 
-**内建类型名（19 个）**
+**内建类型名（20 个）**
 
 | # | 名字 | 引入 | 说明 |
 |---:|---|---|---|
@@ -236,6 +236,7 @@ ROADMAP-DETAIL §9 还有两处同类陈旧，一并记在这里：它把 `Map` 
 | 17 | `Task` | 6.1 | `Task<T>`，`spawn` 的结果类型（不透明句柄） |
 | 18 | `Listener` | 6.2 | 已 bind + listen 的套接字（资源，不参与引用计数） |
 | 19 | `Connection` | 6.2 | 已连接的套接字（资源，不参与引用计数） |
+| 20 | `ForeignHandle` | 4.1（ForeignHandle 切片） | C 侧不透明句柄（不可解引用/比较/打印，C 侧释放） |
 
 **能力名（7 个）**
 

@@ -64,6 +64,12 @@ struct Ty {
                 ///< （`ptr`），不是引用计数对象——它的寿命就是创建它的函数，
                 ///< 由函数出口序列 join + 销毁（concurrency-syntax-design 规则三/五）。
                 ///< `element` 就是 `T`：`join` 返回它。
+    ForeignHandle, ///< C 侧的不透明句柄（specs/foreign-handle-design.md）：
+                ///< 运行期是一个 `ptr`，thesis 侧**不可解引用、不可比较、不可打印**。
+                ///< 它不是引用计数对象，也不由运行时释放——谁分配谁释放，释放的办法
+                ///< 是再把它传回一个 `extern fn`（例如 `free`）。只能裸露地出现：
+                ///< `let` 绑定、形参、返回类型、实参；装进容器 / 枚举字段 / 闭包都是
+                ///< `T0480`。出现在签名里就要求该函数带 `Foreign` 形参（`T0479`）。
   };
 
   Kind kind = Unit;
@@ -108,6 +114,9 @@ struct Ty {
   /// 资源句柄类型（ROADMAP 6.2）：`Listener` / `Connection`。第二类值，
   /// 不逃逸出所在函数（见 `ResourceEscapes`）。
   bool isResource() const { return kind == Resource; }
+  /// C 侧不透明句柄（specs/foreign-handle-design.md）。和资源句柄的区别：
+  /// 它**可以**作为返回值（C 侧分配的对象能活过创建它的函数），但只能裸露出现。
+  bool isForeignHandle() const { return kind == ForeignHandle; }
   /// Collection reuses enumName for its name and fields for type arguments.
   static Ty collection(std::string name, std::vector<Ty> args);
   static bool isCollectionName(const std::string &name);

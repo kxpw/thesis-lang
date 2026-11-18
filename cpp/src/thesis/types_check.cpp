@@ -404,6 +404,22 @@ void implCheckFn(Impl &impl, FnDecl &f) {
         .withHint("任务句柄只能在创建它的函数里 join：在函数体里 join 出结果，"
                   "返回那个值；要并行，就把工作放进这个函数自己的 spawn");
   }
+  // specs/foreign-handle-design.md 规则二：签名里出现 C 句柄（形参或返回类型）的
+  // 函数必须带 `Foreign` 形参。句柄背后是一个外部对象，碰它就是在碰外部世界；
+  // 签名上没有 `Foreign` 就等于「纯函数偷偷操作了 C 侧状态」。
+  // 允许多个句柄形参；`Foreign` 本身只要求出现一次。
+  bool mentionsHandle = containsForeignHandle(ret);
+  for (const Param &p : f.params) {
+    const Ty parameterType = impl.resolve(p.ty);
+    mentionsHandle = mentionsHandle || containsForeignHandle(parameterType);
+  }
+  if (mentionsHandle && !fnHasCapability(f, "Foreign")) {
+    throw impl.err(DiagCode::ForeignHandleNeedsForeign,
+                   "函数 " + f.name + " 的签名里有 C 句柄 ForeignHandle，但没有 `Foreign` 形参",
+                   f.line)
+        .withHint("加一个 `Foreign` 形参（惯例叫 `ffi`）并往下传："
+                  "`fn " + f.name + "(ffi: Foreign, …)`；句柄只能从拿到 `Foreign` 的地方来");
+  }
   // 形参允许**裸露的**句柄（`fn serve_once(net: Net, conn: Connection)` 是正写法），
   // 但不允许把它装进 `Result` / `Option` / 列表再递进来 —— 那已经是容器逃逸。
   for (const Param &p : f.params) {
@@ -414,6 +430,13 @@ void implCheckFn(Impl &impl, FnDecl &f) {
                      p.line)
           .withHint("句柄形参要裸露地写：`" + p.name + ": Listener` 或 "
                     "`" + p.name + ": Connection`");
+    }
+    if (containsForeignHandle(parameterType) && !parameterType.isForeignHandle()) {
+      throw impl.err(DiagCode::ForeignHandleMisplaced,
+                     "形参 " + p.name + " 把 C 句柄装进了 " + parameterType.displayName(),
+                     p.line)
+          .withHint("句柄形参要裸露地写：`" + p.name + ": ForeignHandle`；"
+                    "容器里的句柄没有唯一的释放点");
     }
   }
   checkEntrySignature(impl, f, ret);
@@ -522,7 +545,10 @@ void checkExternalSignature(Impl &impl, const ExternalDecl &ext, size_t /*index*
   }
   const auto whitelisted = [](const Ty &t) {
     return t.kind == Ty::Int || t.kind == Ty::Float || t.kind == Ty::Bool ||
-           t.kind == Ty::Bytes || t.kind == Ty::Text;
+           t.kind == Ty::Bytes || t.kind == Ty::Text ||
+           // specs/foreign-handle-design.md：不透明指针也是唯一、无歧义的 C 表示
+           // （`void*`），所以它进白名单。它只能裸露出现，容器形态在 resolve 就拒了。
+           t.kind == Ty::ForeignHandle;
   };
   for (size_t i = 1; i < f.params.size(); ++i) {
     const Ty t = impl.resolve(f.params[i].ty);
@@ -531,19 +557,23 @@ void checkExternalSignature(Impl &impl, const ExternalDecl &ext, size_t /*index*
                      "外部函数 " + f.name + " 的第 " + std::to_string(i + 1) + " 个形参是 " +
                          t.displayName() + "，不能跨到 C 侧",
                      f.params[i].line)
-          .withHint("跨界类型只有 `Int`、`Float`、`Bool`、`Bytes`、`Text`；要传结构化数据，"
-                    "先在 thesis 侧拆成这五种的组合，或改用只收这五种的包装函数");
+          .withHint("跨界类型只有 `Int`、`Float`、`Bool`、`Bytes`、`Text`、"
+                    "`ForeignHandle`；要传结构化数据，"
+                    "先在 thesis 侧拆成这几种的组合，或改用只收这几种的包装函数");
     }
   }
   if (f.hasRet) {
     const Ty ret = impl.resolve(f.ret);
-    if (!whitelisted(ret)) {
+    // `-> Unit` 映射到 C 的 `void`：释放函数（`free` / `destroy`）没有返回值，
+    // 而句柄的释放点必须是签名的一部分，所以这里放行 Unit（仅返回位置）。
+    if (!ret.isUnit() && !whitelisted(ret)) {
       throw impl.err(DiagCode::ForeignTypeNotAllowed,
                      "外部函数 " + f.name + " 的返回类型是 " + ret.displayName() +
                          "，不能跨到 C 侧",
                      f.line)
-          .withHint("跨界类型只有 `Int`、`Float`、`Bool`、`Bytes`、`Text`；要返回结构化数据，"
-                    "先在 C 侧把它拆成这五种的组合");
+          .withHint("跨界类型只有 `Int`、`Float`、`Bool`、`Bytes`、`Text`、"
+                    "`ForeignHandle`（返回位置还允许 `Unit`，对应 C 的 `void`）；"
+                    "要返回结构化数据，先在 C 侧把它拆成这几种的组合");
     }
   }
 }

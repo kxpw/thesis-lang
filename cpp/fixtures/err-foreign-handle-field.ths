@@ -1,0 +1,2 @@
+enum Holder
+  Make(h: ForeignHandle)

@@ -21,6 +21,9 @@ bool maybeRc(const Ty &type) {
     // 资源句柄不参与引用计数：`net_close` 才是它的释放点，转移分析这里
     // 保守地「不转移」只会少优化，不会提前释放 —— 和能力的理由一样。
     case Ty::Resource: return false;
+    // C 句柄同样不参与引用计数：释放点是传回 extern fn，转移分析不能把它
+    // 当成可提前处理的可转移值。
+    case Ty::ForeignHandle: return false;
     default: return true;
   }
 }

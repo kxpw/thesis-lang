@@ -123,6 +123,12 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
             .withHint("句柄只能出现在 let、形参、实参和 match 绑定位置；"
                       "列表会活得比句柄的作用域长，`net_close` 就找不到唯一的调用点");
       }
+      if (elem.isForeignHandle()) {
+        throw impl.err(DiagCode::ForeignHandleMisplaced,
+                       "C 句柄 ForeignHandle 不能放进列表", e.line)
+            .withHint("句柄是不透明指针，不能装进集合；要保存一组 C 对象，"
+                      "让 C 侧管理数组，thesis 侧只留普通数据");
+      }
       for (size_t i = 1; i < e.children.size(); ++i) {
         const Ty at = implInfer(impl, e.childAt(i), scope, itemExpected);
         // 先出现的那一个说了算 —— 但只在不矛盾的时候。空列表元素
@@ -326,6 +332,14 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
           throw impl.err(DiagCode::ResourceEscapes,
                          "闭包不能捕获任务句柄 " + captured.displayName(), e.line)
               .withHint("在创建任务的函数里 join 掉它；闭包只捕获普通值");
+        }
+        // specs/foreign-handle-design.md：闭包可以活过函数返回，捕获 C 句柄
+        // 等于让「谁把它传回释放函数」没有答案。句柄只能顺着形参往下传。
+        if (captured.isForeignHandle()) {
+          throw impl.err(DiagCode::ForeignHandleMisplaced,
+                         "闭包不能捕获 C 句柄 ForeignHandle", e.line)
+              .withHint("把句柄作为形参直接传给需要的函数，用完传回释放函数；"
+                        "闭包只捕获普通值");
         }
       }
       e.captures = std::move(caps);

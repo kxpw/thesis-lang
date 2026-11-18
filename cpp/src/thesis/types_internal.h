@@ -197,6 +197,25 @@ bool resultCompatible(const Ty &a, const Ty &b);
 Ty containerType(const Ty &type);
 std::optional<Ty> mergeBranches(const Ty &a, const Ty &b);
 
+/// 递归地问「这个类型里有没有 C 侧不透明句柄」（`ForeignHandle`）。
+///
+/// 用在两个地方：函数签名里出现了它就要有 `Foreign` 形参（`T0479`），以及
+/// 「只能裸露出现」的各个位置（容器、枚举字段、闭包、顶层 const，`T0480`）。
+/// 和 `containsResourceType` 分开是因为句柄**允许**做返回值——规则不一样，
+/// 共用一个谓词会让两边的判据纠缠在一起。
+inline bool containsForeignHandle(const Ty &type) {
+  if (type.isForeignHandle()) return true;
+  if (type.element && containsForeignHandle(*type.element)) return true;
+  if (type.ok && containsForeignHandle(*type.ok)) return true;
+  if (type.err && containsForeignHandle(*type.err)) return true;
+  for (const Ty &field : type.fields)
+    if (containsForeignHandle(field)) return true;
+  for (const Ty &parameter : type.params)
+    if (containsForeignHandle(parameter)) return true;
+  if (type.ret && containsForeignHandle(*type.ret)) return true;
+  return false;
+}
+
 /// Infer an expression and write its type back to the AST node.
 Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected = nullptr);
 

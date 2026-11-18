@@ -1,0 +1,9 @@
+extern fn make_handle(ffi: Foreign, s: Text) -> ForeignHandle
+  library "msvcrt"
+  symbol "_strdup"
+
+fn show(ffi: Foreign, out: Console, s: Text) -> Unit
+  intent "打印一个 C 句柄：句柄没有可打印的内容。"
+  let h = make_handle(ffi, s)
+  println(out, h)
+  otherwise → ()
