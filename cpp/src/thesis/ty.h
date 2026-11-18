@@ -119,7 +119,7 @@ struct Ty {
   /// 能力类型。名字存在 `enumName` 里（和 Collection 同一处）。
   static Ty capability(std::string name);
 
-  /// 资源句柄的名字：`Listener` / `Connection`（6.2 只有这两个）。
+  /// 资源句柄的名字：`Listener` / `Connection` / `FileReader` / `FileWriter`。
   /// 这张表同样是 specs/reserved-words.md §5 的机器镜像。
   static const std::vector<std::string> &resourceNames();
   static bool isResourceName(const std::string &name);

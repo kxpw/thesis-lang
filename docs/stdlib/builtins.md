@@ -6,7 +6,7 @@ thesis 内建函数的唯一事实来源。由 tools/gen_stdlib_docs.py 生成 b
 
 每条给出签名、能力、一句话说明，以及至少一条 `调用 => 期望`。例子里的 `=>` 右边是**跑出来的值**：`cpp/tests/stdlib_docs.cpp` 会把每条例子放进合成的 `.ths` 里过 `thesis check` 与 `thesis test`。能力函数用 `fake_*` 代替真实环境（`fake_console()` / `fake_fs()` / `fake_env()` / `fake_clock(0)` / `fake_process()` / `fake_net()`）。返回资源句柄（`Listener` / `Connection`）或 `Bytes` 的条目写成 `Ok(<Listener>)` / `Ok(<Bytes>)` 这种形状：它们没有可打印的字面量（`T0475`；`Bytes` 没有字面量语法），那一格只是它在类型上的样子，具体断言由条目的 `probe` 把 `Result` 折成可打印的值完成。
 
-共 98 条正文、23 个显式排除的名字。
+共 109 条正文、24 个显式排除的名字。
 
 ## println
 
@@ -133,6 +133,160 @@ fs_list(fs, "d") => Ok(["a.txt", "b.txt"])
 ```text
 fs_exists(fs, "a.txt") => true
 fs_exists(fs, "a.txt") => false
+```
+
+## fs_open_read
+
+**签名**：`fs_open_read(fs: Fs, path: Text) -> Result<FileReader, IoError>`
+
+**能力**：`Fs`。以参数 `fs: Fs` 传入，调用方决定用真实环境还是 `fake_fs()`。
+
+**做什么**：打开文件用于分段读；句柄用 fs_close 关闭。路径不存在是 NotFound。
+
+**例子**：
+
+```text
+fs_open_read(fs, "a.txt") => Ok(<FileReader>)
+```
+
+## fs_open_write
+
+**签名**：`fs_open_write(fs: Fs, path: Text) -> Result<FileWriter, IoError>`
+
+**能力**：`Fs`。以参数 `fs: Fs` 传入，调用方决定用真实环境还是 `fake_fs()`。
+
+**做什么**：打开文件用于流式写；已有内容被清空，文件不存在时创建。
+
+**例子**：
+
+```text
+fs_open_write(fs, "a.txt") => Ok(<FileWriter>)
+```
+
+## fs_open_append
+
+**签名**：`fs_open_append(fs: Fs, path: Text) -> Result<FileWriter, IoError>`
+
+**能力**：`Fs`。以参数 `fs: Fs` 传入，调用方决定用真实环境还是 `fake_fs()`。
+
+**做什么**：打开文件用于追加；已有内容保留，文件不存在时创建。
+
+**例子**：
+
+```text
+fs_open_append(fs, "a.txt") => Ok(<FileWriter>)
+```
+
+## fs_read_chunk
+
+**签名**：`fs_read_chunk(fs: Fs, reader: FileReader, max_bytes: Int) -> Result<Bytes, IoError>`
+
+**能力**：`Fs`。以参数 `fs: Fs` 传入，调用方决定用真实环境还是 `fake_fs()`。
+
+**做什么**：从当前偏移读至多 max_bytes 字节；0 字节表示 EOF（和 net_recv 一致），max_bytes <= 0 是 Invalid。
+
+**例子**：
+
+```text
+fs_read_chunk(fs, reader, 100) => Ok(<5 bytes>)
+```
+
+## fs_read_line
+
+**签名**：`fs_read_line(fs: Fs, reader: FileReader) -> Result<Option<Text>, IoError>`
+
+**能力**：`Fs`。以参数 `fs: Fs` 传入，调用方决定用真实环境还是 `fake_fs()`。
+
+**做什么**：读一行（不含换行）；EOF 是 Ok(None)，空行是 Ok(Some("")），非法 UTF-8 是 Err(Invalid)。
+
+**例子**：
+
+```text
+fs_read_line(fs, reader) => Ok(Some("one"))
+```
+
+## fs_write_bytes
+
+**签名**：`fs_write_bytes(fs: Fs, writer: FileWriter, bytes: Bytes) -> Result<Unit, IoError>`
+
+**能力**：`Fs`。以参数 `fs: Fs` 传入，调用方决定用真实环境还是 `fake_fs()`。
+
+**做什么**：把一段字节写到当前偏移；不要求单条记录原子，关闭时一定落盘。
+
+**例子**：
+
+```text
+fs_write_bytes(fs, writer, text_bytes("hi")) => Ok(())
+```
+
+## fs_close
+
+**签名**：`fs_close(fs: Fs, handle: FileReader) -> Unit`
+
+**能力**：`Fs`。以参数 `fs: Fs` 传入，调用方决定用真实环境还是 `fake_fs()`。
+
+**做什么**：关闭读或写句柄；幂等，重复关闭是无操作（和 net_close 一致）。
+
+**例子**：
+
+```text
+fs_close(fs, reader) => ()
+```
+
+## fs_remove
+
+**签名**：`fs_remove(fs: Fs, path: Text) -> Result<Unit, IoError>`
+
+**能力**：`Fs`。以参数 `fs: Fs` 传入，调用方决定用真实环境还是 `fake_fs()`。
+
+**做什么**：删除文件或空目录；不存在是 NotFound。
+
+**例子**：
+
+```text
+fs_remove(fs, "a.txt") => Ok(())
+```
+
+## fs_rename
+
+**签名**：`fs_rename(fs: Fs, from: Text, to: Text) -> Result<Unit, IoError>`
+
+**能力**：`Fs`。以参数 `fs: Fs` 传入，调用方决定用真实环境还是 `fake_fs()`。
+
+**做什么**：改名或移动；源不存在是 NotFound。
+
+**例子**：
+
+```text
+fs_rename(fs, "a.txt", "b.txt") => Ok(())
+```
+
+## fs_mkdir
+
+**签名**：`fs_mkdir(fs: Fs, path: Text) -> Result<Unit, IoError>`
+
+**能力**：`Fs`。以参数 `fs: Fs` 传入，调用方决定用真实环境还是 `fake_fs()`。
+
+**做什么**：建目录；已存在不是错误。
+
+**例子**：
+
+```text
+fs_mkdir(fs, "d") => Ok(())
+```
+
+## fs_stat
+
+**签名**：`fs_stat(fs: Fs, path: Text) -> Result<FileStat, IoError>`
+
+**能力**：`Fs`。以参数 `fs: Fs` 传入，调用方决定用真实环境还是 `fake_fs()`。
+
+**做什么**：路径的大小与类型（目录的 size 是 0）；不存在是 NotFound。
+
+**例子**：
+
+```text
+fs_stat(fs, "a.txt") => Ok(FileStat.FileStat(3, false))
 ```
 
 ## env_get
@@ -1482,6 +1636,7 @@ len(floatarray_bytes_view(floatarray_from_list([1.0, 2.0]))) => 16
 | `fake_console_input` | 假能力构造器：只用于 example 的输入，预置 read_line 的返回行。 |
 | `fake_fs` | 假能力构造器：只用于 example 的输入（空文件系统）。 |
 | `fake_fs_file` | 假能力构造器：只用于 example 的输入，预置一个文件。 |
+| `fake_fs_bytes` | 假能力构造器（测试用），不是标准库函数：往假 Fs 里放任意字节，用来构造 Text 装不下的内容（例如非法 UTF-8）。 |
 | `fake_env` | 假能力构造器：只用于 example 的输入（空环境）。 |
 | `fake_env_var` | 假能力构造器：只用于 example 的输入，预置一条环境变量。 |
 | `fake_clock` | 假能力构造器：只用于 example 的输入，给一个固定时刻。 |

@@ -315,11 +315,15 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
         // 6.2：资源句柄同理。闭包可以活过函数返回，捕获句柄等于让
         // 「谁在什么时候关它」失去唯一的答案（specs/net-design.md §1）。
         if (captured.isResource()) {
+          // 关句柄的函数名随资源种类不同（网络句柄 `net_close`、文件句柄
+          // `fs_close`）；提示里写错名字会把人引到不存在的函数上。
+          const std::string shown = captured.displayName();
+          const char *close = shown.rfind("File", 0) == 0 ? "fs_close" : "net_close";
           throw impl.err(DiagCode::ResourceEscapes,
                          "闭包不能捕获资源句柄 " + captured.displayName(), e.line)
               .withHint("句柄只能出现在 let、形参、实参和 match 绑定位置："
                         "把 " + captured.displayName() +
-                        " 作为形参直接传给需要的函数，用完 net_close");
+                        " 作为形参直接传给需要的函数，用完 " + close);
         }
         // 6.1：句柄的寿命就是创建它的函数，闭包可以活得更久（T0475）。
         if (containsTaskResource(captured)) {

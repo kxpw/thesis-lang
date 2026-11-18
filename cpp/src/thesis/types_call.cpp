@@ -490,8 +490,9 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
     // 并把同一个句柄递回去。其它假能力构造器都没有参数（`fake_clock` 取一个起始时刻）；
     // `fake_process_result(proc, 命令, 退出码, stdout, stderr)` 是 4.5 加的 5 个参数；
     // `fake_env_var(env, 名字, 值)` 是 7.6 加的 3 个参数。
-    const size_t want = name == "fake_fs_file" ? 3 : (name == "fake_console_input" ? 2 :
-                        (name == "fake_clock" ? 1 : (name == "fake_process_result" ? 5 :
+    const size_t want = name == "fake_fs_file" || name == "fake_fs_bytes" ? 3
+                        : (name == "fake_console_input" ? 2
+                        : (name == "fake_clock" ? 1 : (name == "fake_process_result" ? 5 :
                         (name == "fake_env_var" ? 3 : 0))));
     if (argc != want) {
       throw impl.err(DiagCode::WrongArgCount,
@@ -676,6 +677,151 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
       if (implInfer(impl, e.argAt(1), scope, &textType).kind != Ty::Text)
         throw impl.err(DiagCode::ArgTypeMismatch, "fs_exists 的路径需要 Text", e.line);
       result = Ty(Ty::Bool);
+      return result;
+    }
+    if (name == "fs_open_read" || name == "fs_open_write" || name == "fs_open_append") {
+      // `fs_open_read(fs, path)  -> Result<FileReader, IoError>`
+      // `fs_open_write(fs, path) -> Result<FileWriter, IoError>`（覆盖）
+      // `fs_open_append(fs, path)-> Result<FileWriter, IoError>`（创建/追加）
+      if (argc != 2)
+        throw impl.err(DiagCode::WrongArgCount, name + " 需要 2 个参数", e.line);
+      const Ty fsType = implInfer(impl, e.argAt(0), scope);
+      if (!fsType.isCapability() || fsType.displayName() != "Fs")
+        throw impl.err(DiagCode::ArgTypeMismatch,
+                       name + " 的第一个参数需要 Fs 能力，给的是 " + fsType.displayName(),
+                       e.line);
+      const Ty textType(Ty::Text);
+      if (implInfer(impl, e.argAt(1), scope, &textType).kind != Ty::Text)
+        throw impl.err(DiagCode::ArgTypeMismatch, name + " 的路径需要 Text", e.line);
+      result = Ty::result(Ty::resource(name == "fs_open_read" ? "FileReader" : "FileWriter"),
+                          Ty::variant("IoError", ""));
+      return result;
+    }
+    if (name == "fs_read_chunk") {
+      // `fs_read_chunk(fs, reader, max_bytes) -> Result<Bytes, IoError>`
+      if (argc != 3)
+        throw impl.err(DiagCode::WrongArgCount, "fs_read_chunk 需要 3 个参数", e.line);
+      const Ty fsType = implInfer(impl, e.argAt(0), scope);
+      if (!fsType.isCapability() || fsType.displayName() != "Fs")
+        throw impl.err(DiagCode::ArgTypeMismatch,
+                       "fs_read_chunk 的第一个参数需要 Fs 能力，给的是 " +
+                           fsType.displayName(),
+                       e.line);
+      const Ty reader = implInfer(impl, e.argAt(1), scope);
+      if (!resourceIs(reader, "FileReader"))
+        throw impl.err(DiagCode::ArgTypeMismatch,
+                       "fs_read_chunk 的第二个参数需要 FileReader，给的是 " +
+                           reader.displayName(),
+                       e.line)
+            .withHint("读句柄来自 fs_open_read：`let reader = fs_open_read(fs, path)`");
+      if (implInfer(impl, e.argAt(2), scope).kind != Ty::Int)
+        throw impl.err(DiagCode::ArgTypeMismatch, "fs_read_chunk 的上限需要 Int", e.line);
+      result = Ty::result(Ty(Ty::Bytes), Ty::variant("IoError", ""));
+      return result;
+    }
+    if (name == "fs_read_line") {
+      // `fs_read_line(fs, reader) -> Result<Option<Text>, IoError>`
+      // EOF 是 `Ok(None)`、空行是 `Ok(Some(""))`；两者必须分开。
+      if (argc != 2)
+        throw impl.err(DiagCode::WrongArgCount, "fs_read_line 需要 2 个参数", e.line);
+      const Ty fsType = implInfer(impl, e.argAt(0), scope);
+      if (!fsType.isCapability() || fsType.displayName() != "Fs")
+        throw impl.err(DiagCode::ArgTypeMismatch,
+                       "fs_read_line 的第一个参数需要 Fs 能力，给的是 " +
+                           fsType.displayName(),
+                       e.line);
+      const Ty reader = implInfer(impl, e.argAt(1), scope);
+      if (!resourceIs(reader, "FileReader"))
+        throw impl.err(DiagCode::ArgTypeMismatch,
+                       "fs_read_line 的第二个参数需要 FileReader，给的是 " +
+                           reader.displayName(),
+                       e.line)
+            .withHint("读句柄来自 fs_open_read：`let reader = fs_open_read(fs, path)`");
+      result = Ty::result(Ty::option(Ty(Ty::Text)), Ty::variant("IoError", ""));
+      return result;
+    }
+    if (name == "fs_write_bytes") {
+      // `fs_write_bytes(fs, writer, bytes) -> Result<Unit, IoError>`
+      if (argc != 3)
+        throw impl.err(DiagCode::WrongArgCount, "fs_write_bytes 需要 3 个参数", e.line);
+      const Ty fsType = implInfer(impl, e.argAt(0), scope);
+      if (!fsType.isCapability() || fsType.displayName() != "Fs")
+        throw impl.err(DiagCode::ArgTypeMismatch,
+                       "fs_write_bytes 的第一个参数需要 Fs 能力，给的是 " +
+                           fsType.displayName(),
+                       e.line);
+      const Ty writer = implInfer(impl, e.argAt(1), scope);
+      if (!resourceIs(writer, "FileWriter"))
+        throw impl.err(DiagCode::ArgTypeMismatch,
+                       "fs_write_bytes 的第二个参数需要 FileWriter，给的是 " +
+                           writer.displayName(),
+                       e.line)
+            .withHint("写句柄来自 fs_open_write / fs_open_append："
+                      "`let writer = fs_open_write(fs, path)`");
+      const Ty bytesType = implInfer(impl, e.argAt(2), scope);
+      if (bytesType.kind != Ty::Bytes)
+        throw impl.err(DiagCode::ArgTypeMismatch,
+                       "fs_write_bytes 的负载需要 Bytes，给的是 " + bytesType.displayName(),
+                       e.line)
+            .withHint("文本先过 text_bytes：`fs_write_bytes(fs, writer, text_bytes(s))`");
+      result = Ty::result(Ty(Ty::Unit), Ty::variant("IoError", ""));
+      return result;
+    }
+    if (name == "fs_close") {
+      // `fs_close(fs, handle) -> Unit`：Reader 或 Writer 都接受；幂等，
+      // 所以和 `net_close` 一样不为「关不上」开错误支。
+      if (argc != 2)
+        throw impl.err(DiagCode::WrongArgCount, "fs_close 需要 2 个参数", e.line);
+      const Ty fsType = implInfer(impl, e.argAt(0), scope);
+      if (!fsType.isCapability() || fsType.displayName() != "Fs")
+        throw impl.err(DiagCode::ArgTypeMismatch,
+                       "fs_close 的第一个参数需要 Fs 能力，给的是 " + fsType.displayName(),
+                       e.line);
+      const Ty handle = implInfer(impl, e.argAt(1), scope);
+      if (!resourceIs(handle, "FileReader") && !resourceIs(handle, "FileWriter"))
+        throw impl.err(DiagCode::ArgTypeMismatch,
+                       "fs_close 的第二个参数需要 FileReader 或 FileWriter，给的是 " +
+                           handle.displayName(),
+                       e.line)
+            .withHint("fs_close 只关文件句柄：`fs_close(fs, reader)` / "
+                      "`fs_close(fs, writer)`；网络句柄用 net_close");
+      result = Ty(Ty::Unit);
+      return result;
+    }
+    if (name == "fs_remove" || name == "fs_mkdir" || name == "fs_stat") {
+      // `fs_remove(fs, path) -> Result<Unit, IoError>`
+      // `fs_mkdir(fs, path)  -> Result<Unit, IoError>`
+      // `fs_stat(fs, path)   -> Result<FileStat, IoError>`
+      if (argc != 2)
+        throw impl.err(DiagCode::WrongArgCount,
+                       name + " 需要 2 个参数，给了 " + std::to_string(argc) + " 个",
+                       e.line);
+      const Ty fsType = implInfer(impl, e.argAt(0), scope);
+      if (!fsType.isCapability() || fsType.displayName() != "Fs")
+        throw impl.err(DiagCode::ArgTypeMismatch,
+                       name + " 的第一个参数需要 Fs 能力，给的是 " + fsType.displayName(),
+                       e.line);
+      const Ty textType(Ty::Text);
+      if (implInfer(impl, e.argAt(1), scope, &textType).kind != Ty::Text)
+        throw impl.err(DiagCode::ArgTypeMismatch, name + " 的路径需要 Text", e.line);
+      result = Ty::result(name == "fs_stat" ? Ty::variant("FileStat", "") : Ty(Ty::Unit),
+                          Ty::variant("IoError", ""));
+      return result;
+    }
+    if (name == "fs_rename") {
+      // `fs_rename(fs, from, to) -> Result<Unit, IoError>`
+      if (argc != 3)
+        throw impl.err(DiagCode::WrongArgCount, "fs_rename 需要 3 个参数", e.line);
+      const Ty fsType = implInfer(impl, e.argAt(0), scope);
+      if (!fsType.isCapability() || fsType.displayName() != "Fs")
+        throw impl.err(DiagCode::ArgTypeMismatch,
+                       "fs_rename 的第一个参数需要 Fs 能力，给的是 " + fsType.displayName(),
+                       e.line);
+      const Ty textType(Ty::Text);
+      for (size_t i = 1; i < argc; ++i)
+        if (implInfer(impl, e.argAt(i), scope, &textType).kind != Ty::Text)
+          throw impl.err(DiagCode::ArgTypeMismatch, "fs_rename 的路径需要 Text", e.line);
+      result = Ty::result(Ty(Ty::Unit), Ty::variant("IoError", ""));
       return result;
     }
     if (isNetBuiltinName(name)) {

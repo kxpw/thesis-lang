@@ -485,6 +485,13 @@ if(WIN32)
   target_link_libraries(thesis_collections PUBLIC ws2_32)
 endif()
 
+# ---- 流式文件 I/O：文件句柄（`FileReader` / `FileWriter`）----
+#
+# 仍然按「追加」的规矩：只加一个发射文件，上面两张清单一行不动。
+# 运行期原语落在已有的 `runtime/capability.cpp`（和 `fs_read` 同一张家表），
+# 不新开运行时文件：真假 Fs 的分流逻辑本来就只在那儿有一份。
+target_sources(thesis_lib PRIVATE src/thesis/emit_fs_stream.cpp)
+
 # ROADMAP 7.6 的验收：
 #   * `path_match` 的正反例（纯内建，例子可以逐条钉语义）；
 #   * `env_get(env, name)` 的真假两条路（真进程环境 / 假宿主表）；

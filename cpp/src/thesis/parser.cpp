@@ -263,6 +263,26 @@ Decl makeNetErrorDecl() {
   return d;
 }
 
+/// `FileStat`：`fs_stat` 的结果（流式文件 I/O 包）。单变体枚举就是「记录」：
+/// 大小（字节）+ 是不是目录。用户自己声明了同名枚举就不注入。
+Decl makeFileStatDecl() {
+  Decl d;
+  d.kind = Decl::Enum;
+  d.en.name = "FileStat";
+  VariantDecl v;
+  v.name = "FileStat";
+  Param size;
+  size.name = "size";
+  size.ty.name = "Int";
+  Param isDir;
+  isDir.name = "is_dir";
+  isDir.ty.name = "Bool";
+  v.params.push_back(std::move(size));
+  v.params.push_back(std::move(isDir));
+  d.en.variants.push_back(std::move(v));
+  return d;
+}
+
 }  // namespace
 
 Program Parser::parseProgram() {
@@ -360,7 +380,11 @@ Program Parser::parseProgram() {
   // 调用点不一定写出 `IoError`（比如 `fs_list(fs, "a")` 直接进 `match`），
   // 但它们的名字一定会出现。所以名字表要和 `isIoBuiltinName` 保持同步。
   static const char *const kIoBuiltins[] = {"fs_read",     "fs_read_bytes", "fs_write",
-                                            "fs_append",   "fs_list",       "fs_exists"};
+                                            "fs_append",   "fs_list",       "fs_exists",
+                                            "fs_open_read", "fs_open_write", "fs_open_append",
+                                            "fs_read_chunk", "fs_read_line", "fs_write_bytes",
+                                            "fs_close",    "fs_remove",     "fs_rename",
+                                            "fs_mkdir",    "fs_stat"};
   bool needsIoError = false;
   for (const Token &t : toks_) {
     if (t.text() == "IoError") {
@@ -381,6 +405,22 @@ Program Parser::parseProgram() {
       break;
     }
   if (needsIoError && !hasIoError) program.decls.push_back(makeIoErrorDecl());
+  // `FileStat` 是 `fs_stat` 的结果类型（流式文件 I/O 包）。和 IoError 同一套
+  // 按需注入：见到 `fs_stat` 或类型名才合成，用户自己写了同名枚举就不注入。
+  bool needsFileStat = false;
+  for (const Token &t : toks_) {
+    if (t.text() == "FileStat" || t.text() == "fs_stat") {
+      needsFileStat = true;
+      break;
+    }
+  }
+  bool hasFileStat = false;
+  for (const Decl &d : program.decls)
+    if (d.kind == Decl::Enum && d.en.name == "FileStat") {
+      hasFileStat = true;
+      break;
+    }
+  if (needsFileStat && !hasFileStat) program.decls.push_back(makeFileStatDecl());
   // `TextError` 同理：`text_from_bytes` 的失败支需要一个具名枚举。
   bool needsTextError = false;
   for (const Token &t : toks_) {

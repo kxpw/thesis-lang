@@ -199,7 +199,10 @@ Ty Ty::capability(std::string name) {
 }
 
 const std::vector<std::string> &Ty::resourceNames() {
-  static const std::vector<std::string> names = {"Listener", "Connection"};
+  // 前两个是 6.2 的网络句柄；`FileReader` / `FileWriter` 是流式文件 I/O 的
+  // 两个文件句柄（`fs_open_read` / `fs_open_write|append` 的结果）。
+  static const std::vector<std::string> names = {"Listener", "Connection", "FileReader",
+                                                 "FileWriter"};
   return names;
 }
 

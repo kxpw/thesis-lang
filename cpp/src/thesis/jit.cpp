@@ -304,6 +304,19 @@ llvm::orc::SymbolMap runtimeSymbols(llvm::orc::ExecutionSession &es,
   add("thesis_fs_append_raw", reinterpret_cast<void *>(&thesis_fs_append_raw));
   add("thesis_fs_list_raw", reinterpret_cast<void *>(&thesis_fs_list_raw));
   add("thesis_fs_exists_raw", reinterpret_cast<void *>(&thesis_fs_exists_raw));
+  // 流式文件 I/O：文件句柄的打开/读块/读行/写块/关闭与三个变更 + stat。
+  // 和上面同一条规矩 —— 名单要和 `runtime/capability.h` 逐条对齐。
+  add("thesis_fake_fs_put_bytes", reinterpret_cast<void *>(&thesis_fake_fs_put_bytes));
+  add("thesis_fs_open_raw", reinterpret_cast<void *>(&thesis_fs_open_raw));
+  add("thesis_fs_read_chunk_raw", reinterpret_cast<void *>(&thesis_fs_read_chunk_raw));
+  add("thesis_fs_read_line_raw", reinterpret_cast<void *>(&thesis_fs_read_line_raw));
+  add("thesis_fs_write_bytes_raw", reinterpret_cast<void *>(&thesis_fs_write_bytes_raw));
+  add("thesis_fs_close_raw", reinterpret_cast<void *>(&thesis_fs_close_raw));
+  add("thesis_fs_handle_path", reinterpret_cast<void *>(&thesis_fs_handle_path));
+  add("thesis_fs_remove_raw", reinterpret_cast<void *>(&thesis_fs_remove_raw));
+  add("thesis_fs_rename_raw", reinterpret_cast<void *>(&thesis_fs_rename_raw));
+  add("thesis_fs_mkdir_raw", reinterpret_cast<void *>(&thesis_fs_mkdir_raw));
+  add("thesis_fs_stat_raw", reinterpret_cast<void *>(&thesis_fs_stat_raw));
   add("thesis_read_line_raw", reinterpret_cast<void *>(&thesis_read_line_raw));
   add("thesis_fake_console_new", reinterpret_cast<void *>(&thesis_fake_console_new));
   add("thesis_fake_console_input", reinterpret_cast<void *>(&thesis_fake_console_input));

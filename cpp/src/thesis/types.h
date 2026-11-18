@@ -99,6 +99,11 @@ bool resultTagOf(const Expr &e, bool &isOk);
 inline bool isIoBuiltinName(const std::string &name) {
   return name == "println" || name == "fs_read" || name == "fs_read_bytes" ||
       name == "fs_write" || name == "fs_append" || name == "fs_list" || name == "fs_exists" ||
+      // 流式文件 I/O：句柄的打开/读块/读行/写块/关闭，以及三个文件系统变更。
+      name == "fs_open_read" || name == "fs_open_write" || name == "fs_open_append" ||
+      name == "fs_read_chunk" || name == "fs_read_line" || name == "fs_write_bytes" ||
+      name == "fs_close" || name == "fs_remove" || name == "fs_rename" ||
+      name == "fs_mkdir" || name == "fs_stat" ||
       name == "read_line" || name == "eprintln" ||
       // ROADMAP 4.5：子进程（`Process`）。名字早就占在能力表里
       // （capability-design.md §1、ROADMAP-DETAIL §9），这里把它接上真实现。
@@ -151,8 +156,8 @@ inline bool isFakeNetHandleBuiltin(const std::string &name) {
 /// 也不需要能力形参——这正是 example 能拿假能力的原因。
 inline bool isFakeCapabilityBuiltin(const std::string &name) {
   return name == "fake_console" || name == "fake_console_input" || name == "fake_fs" ||
-      name == "fake_fs_file" || name == "fake_env" || name == "fake_clock" ||
-      name == "fake_foreign" ||
+      name == "fake_fs_file" || name == "fake_fs_bytes" || name == "fake_env" ||
+      name == "fake_clock" || name == "fake_foreign" ||
       // 4.5：假 `Process`。`fake_process()` 造一个空的假句柄（任何命令都 Denied），
       // `fake_process_result(proc, 命令, 退出码, stdout, stderr)` 预置一条记录。
       name == "fake_process" || name == "fake_process_result" ||
@@ -168,7 +173,7 @@ inline bool isFakeCapabilityBuiltin(const std::string &name) {
 }
 
 inline std::string capabilityOfFakeBuiltin(const std::string &name) {
-  if (name == "fake_fs" || name == "fake_fs_file") return "Fs";
+  if (name == "fake_fs" || name == "fake_fs_file" || name == "fake_fs_bytes") return "Fs";
   if (name == "fake_env" || name == "fake_env_var") return "Env";
   if (name == "fake_clock") return "Clock";
   if (name == "fake_foreign") return "Foreign";
@@ -179,7 +184,11 @@ inline std::string capabilityOfFakeBuiltin(const std::string &name) {
 
 inline std::string capabilityOfIoBuiltin(const std::string &name) {
   if (name == "fs_read" || name == "fs_read_bytes" || name == "fs_write" ||
-      name == "fs_append" || name == "fs_list" || name == "fs_exists")
+      name == "fs_append" || name == "fs_list" || name == "fs_exists" ||
+      name == "fs_open_read" || name == "fs_open_write" || name == "fs_open_append" ||
+      name == "fs_read_chunk" || name == "fs_read_line" || name == "fs_write_bytes" ||
+      name == "fs_close" || name == "fs_remove" || name == "fs_rename" ||
+      name == "fs_mkdir" || name == "fs_stat")
     return "Fs";
   // ROADMAP 6.7：`replay_fs` 碰文件系统（读磁带），所以它自己也要 `Fs`；
   // `replay_console` 要 `Console`。它们返回的是能力值，但在能力规则里

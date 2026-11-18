@@ -391,11 +391,19 @@ void implCheckFn(Impl &impl, FnDecl &f) {
   // 一个函数（specs/net-design.md §1）。`net_*` 的 `Result<Listener, …>` 是唯一
   // 例外，而那是内建签名，不经过这里。
   if (f.hasRet && containsResourceType(ret)) {
+    // 提示里要写出「用什么关句柄」：网络句柄是 `net_close`，文件句柄是
+    // `fs_close`，指错函数名比不给提示更糟。
+    const std::string shown = ret.displayName();
+    const bool fileHandle =
+        shown.find("FileReader") != std::string::npos || shown.find("FileWriter") != std::string::npos;
     throw impl.err(DiagCode::ResourceEscapes,
                    "函数 " + f.name + " 不能返回资源句柄 " + ret.displayName(), f.line)
-        .withHint("句柄只能出现在 let、形参、实参和 match 绑定位置：在这一层把它用完"
-                  "（net_accept / net_recv / net_send / net_close），或者把端口号、"
-                  "服务结果这类普通数据值交出去");
+        .withHint(fileHandle ? "句柄只能出现在 let、形参、实参和 match 绑定位置：在这一层把它用完"
+                               "（fs_read_chunk / fs_read_line / fs_write_bytes / fs_close），"
+                               "或者把读到的内容、写出的结果这类普通数据值交出去"
+                             : "句柄只能出现在 let、形参、实参和 match 绑定位置：在这一层把它用完"
+                               "（net_accept / net_recv / net_send / net_close），或者把端口号、"
+                               "服务结果这类普通数据值交出去");
   }
   // 6.1 规则十：任务句柄是资源，寿命必须等于创建它的函数 —— 返回它就活过了签名。
   if (containsTaskResource(ret)) {

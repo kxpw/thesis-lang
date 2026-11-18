@@ -213,7 +213,7 @@ ROADMAP-DETAIL §9 还有两处同类陈旧，一并记在这里：它把 `Map` 
 
 ### 5.1 当前清单
 
-**内建类型名（19 个）**
+**内建类型名（21 个）**
 
 | # | 名字 | 引入 | 说明 |
 |---:|---|---|---|
@@ -236,6 +236,8 @@ ROADMAP-DETAIL §9 还有两处同类陈旧，一并记在这里：它把 `Map` 
 | 17 | `Task` | 6.1 | `Task<T>`，`spawn` 的结果类型（不透明句柄） |
 | 18 | `Listener` | 6.2 | 已 bind + listen 的套接字（资源，不参与引用计数） |
 | 19 | `Connection` | 6.2 | 已连接的套接字（资源，不参与引用计数） |
+| 20 | `FileReader` | 阶段 6 附加包 | 流式读句柄（`fs_open_read` 的结果；资源，不参与引用计数） |
+| 21 | `FileWriter` | 阶段 6 附加包 | 流式写句柄（`fs_open_write` / `fs_open_append` 的结果；资源） |
 
 **能力名（7 个）**
 
@@ -261,7 +263,8 @@ ROADMAP-DETAIL §9 还有两处同类陈旧，一并记在这里：它把 `Map` 
   `Decimal` / `BigInt` / `FloatArray` 是 7.4。
 - 能力名是 2.1 的六种（`Console` / `Fs` / `Env` / `Clock` / `Net` / `Process`），
   4.1 加了 `Foreign`；`Net` 在 2.1 只是类型名，6.2 起有实现（阻塞 IPv4 TCP）。
-- `Task` 是 6.1、`Listener` / `Connection` 是 6.2 加的类型名。
+- `Task` 是 6.1、`Listener` / `Connection` 是 6.2 加的类型名；`FileReader` /
+  `FileWriter` 是阶段 6 附加包（流式文件 I/O）加的两个文件句柄类型名。
 
 ### 5.3 G8 方向性
 
