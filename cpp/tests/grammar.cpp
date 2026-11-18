@@ -3,7 +3,7 @@
 // 两件事：
 //   1. 直接读 ROADMAP-DETAIL §2 的 ```text 文法块，收集所有 `name := ...` 的定义，
 //      断言每一条都在下面的表里——文法加了产生式却没人用，测试就红。
-//   2. 每条产生式给一个最小程序：必须能 parse（`spawn`/`extern` 是保留词，断言被拒）。
+//   2. 每条产生式给一个最小程序：必须能 parse。
 //
 // 这里只到语法层（parse），不推断、不发射——标准④说的是「产生式被用到」。
 #include <algorithm>
@@ -29,7 +29,7 @@ int checks = 0;
 struct Row {
   const char *production;
   const char *source;
-  bool parses;  // false = 这条产生式现在还是保留词（spawn），必须被拒
+  bool parses;  // false = 这条产生式现在还是保留词，必须被拒
 };
 
 const char *kFull = R"THS(enum Box<T>
@@ -94,7 +94,8 @@ const Row kRows[] = {
     {"pattern", kFull, true},
     {"typeArgs", kFull, true},
     {"import", kImport, true},
-    {"spawn", "fn f() -> Unit\n  intent \"x\"\n  otherwise → spawn(1)\n", false},
+    // `spawn` 在 6.1 落地成表达式：`spawn 调用` 只允许做 `let` 初值。
+    {"spawn", "fn f() -> Unit\n  intent \"x\"\n  let t = spawn g()\n  let x = join(t)\n  otherwise → ()\n\nfn g() -> Int\n  intent \"y\"\n  otherwise → 1\n", true},
     // `externDecl` 在 4.1 落地：现在能解析（子句可选，`Foreign` 首参是类型层的规则）。
     {"externDecl", "extern fn c_fn(ffi: Foreign, x: Int) -> Int\n", true},
 };

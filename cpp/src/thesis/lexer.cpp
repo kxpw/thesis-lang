@@ -17,7 +17,12 @@ namespace {
                                    "let",    "const",  "match",   "not",    "import",
                                    "as",     "while",  "for",     "in",     "break",
                                    "continue", "pub", "trait", "impl",   "extern",
-                                   "library", "symbol"};
+                                   "library", "symbol",
+                                   // 6.1：`spawn` 从保留词升格。设计稿
+                                   // （specs/concurrency-syntax-design.md 规则一）
+                                   // 定的是「`spawn 调用` 是表达式」，所以它在文法里
+                                   // 有真角色，不能继续只是占名。
+                                   "spawn"};
 
   // 别的语言的习惯写法。它们在 thesis 里没有语法，但**必须是关键字**：
   // 被当成普通名字时，读者得到的只是「没有定义的名字」，而不是那句能照着改的话。
@@ -58,8 +63,9 @@ namespace {
 
   // 保留给后面阶段的关键字（ROADMAP §10 第 7 条）。先占住名字，
   // 将来加语法时就不会和用户已经写下的名字冲突。
-  // `extern` 已在 4.1 落地成真关键字（调 C 库），从这张表移出。
-  const char *const kReservedWords[] = {"spawn", "derive", "select", "type", "where"};
+  // `extern` 已在 4.1 落地成真关键字（调 C 库），`spawn` 已在 6.1 落地（结构化并发），
+  // 两者都从这张表移出。
+  const char *const kReservedWords[] = {"derive", "select", "type", "where"};
 
 /// 顺序重要:长的放前面("=>" 要在 "=" 之前,"->" 要在 "-" 之前)。
 /// 每一项同时备好码点形式,匹配时按码点比。

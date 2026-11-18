@@ -162,6 +162,9 @@ llvm::Type *Emitter::llvmType(const Ty &t) {
     case Ty::FloatArray:
       // 这两个上堆（载荷大小可变），所以是托管指针，走 1.4 的对象头。
       return ptr_;
+    case Ty::Task:
+      // 任务句柄是一个不透明指针：它不是受管对象，不参与引用计数。
+      return ptr_;
   }
   return voidTy_;
 }

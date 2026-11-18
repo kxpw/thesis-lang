@@ -292,6 +292,9 @@ void Emitter::emitGlobalConsts() {
       // 所以 `BigInt` 的常量走「不支持」这一支 —— 和 `List` 的非空常量同一条路。
       case Ty::Decimal: case Ty::BigInt: case Ty::FloatArray:
         return std::nullopt;
+      // 6.1：任务句柄不是常量（它的寿命就是函数体），常量折叠没有它的事。
+      case Ty::Task:
+        return std::nullopt;
     }
     return std::nullopt;
   };

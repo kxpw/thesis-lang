@@ -83,6 +83,17 @@ struct Impl {
   /// 作用域是逐层传参的,而「哪些名字可写」在整个函数里是常量。
   std::set<std::string> assignable;
   std::set<const Expr *> collectionUpdateRoots;
+  /// 6.1：`spawn` 只能做 `let` 的初值。这个指针指向**当前正在推断的那条初值**，
+  /// `spawn` 只在 `&e == spawnInitializer` 时才合法（否则 T0476）。
+  ///
+  /// 为什么不是传一个 bool：`implInfer` 的递归调用层数很多，一个布尔量会漏进
+  /// 实参、分支值、条件里；「就是这一节点」写成一个身份比较，漏不出去。
+  const Expr *spawnInitializer = nullptr;
+  /// 当前函数里由 `spawn` 绑出来的名字 → 行号（规则五：绑了就得用）。
+  std::map<std::string, size_t> taskHandles;
+  /// `taskHandles` 里已经「用过」的名字：`join` / `join_until` 的第一实参，
+  /// 或者作为实参传给了别的函数。
+  std::set<std::string> consumedTasks;
   /// 当前函数里**用 `const` 声明过**的名字。它和 `assignable` 不互补:
   /// 既不在 `assignable` 也不在这里的,是形参和捕获值。
   ///
@@ -168,6 +179,10 @@ std::optional<Ty> mergeBranches(const Ty &a, const Ty &b);
 Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected = nullptr);
 
 Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected);
+/// 6.1：这个类型里有没有任务句柄（`Task<T>`，任意深度）。资源是二等值：
+/// 句柄只能做 `let` / 形参的最外层类型，别处出现就是 `T0475`。
+bool containsTaskResource(const Ty &type);
+void requireNoTaskNesting(Impl &impl, const Ty &inner, size_t line, const std::string &where);
 /// ROADMAP 7.4 的内建签名表（`types_numeric.cpp`）。名字名单在
 /// `numeric_builtins.h`，签名在这里，文档在 `cpp/docs/numeric.md`。
 Ty numericBuiltinResult(Impl &impl, Expr &e, const Scope &scope, const std::string &name,

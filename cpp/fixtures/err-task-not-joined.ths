@@ -1,0 +1,8 @@
+fn f() -> Int
+  intent "被 spawn 的纯函数。"
+  otherwise → 1
+
+fn g() -> Int
+  intent "绑出来的任务句柄既没 join、也没往下传。"
+  let t = spawn f()
+  otherwise → 0

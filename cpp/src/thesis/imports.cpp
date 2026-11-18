@@ -21,7 +21,7 @@ const std::vector<std::string> &builtinTypeNames() {
   static const std::vector<std::string> names = {
       "Unit",   "Int",   "Float", "Bool",     "Text",  "Path",    "Bytes",
       "Result", "Option", "List", "Map",      "Set",   "Fn",      "Decimal",
-      "BigInt", "FloatArray",     "Console",  "Fs",    "Env",     "Clock",
+      "BigInt", "FloatArray",     "Task",     "Console",  "Fs",    "Env",     "Clock",
       "Net",    "Process",        "Foreign"};
   return names;
 }
@@ -99,7 +99,9 @@ const std::set<std::string> &builtinNameSet() {
       "now_seconds", "now_millis", "sleep_seconds", "format_time",
       // ROADMAP 7.6：路径匹配（**纯**内建，不进 `isIoBuiltinName`：它只比较两个
       // Text）与假 `Env` 的预置器。`env_get` 上面已经有了，7.6 只改它的签名。
-      "path_match", "fake_env_var"};
+      "path_match", "fake_env_var",
+      // 6.1：结构化并发的两个内建（`spawn` 是关键字，不在这张表里）。
+      "join", "join_until"};
   return names;
 }
 
@@ -158,9 +160,12 @@ struct Resolver {
     if (t.name == "Option" && t.args.size() != 1)
       throw error(DiagCode::ArgTypeMismatch, "Option 需要一个类型参数", t.line, file);
     if (t.name == "Result" && t.args.size() != 2) throw error(DiagCode::ResultArity, "Result 需要两个类型参数", t.line, file);
+    if (t.name == "Task" && t.args.size() != 1)
+      throw error(DiagCode::ArgTypeMismatch, "Task 需要一个类型参数：Task<Int>", t.line, file)
+          .withHint("Task<T> 的 T 就是被 spawn 的那次调用的返回类型，join 之后拿到的就是它");
     if (t.name == "Fn" && t.ret.size() != 1) throw error(DiagCode::FnTypeArity, "Fn 需要返回类型", t.line, file);
     if (isBuiltinType(t.name) && t.name != "List" && t.name != "Option" &&
-        t.name != "Result" && t.name != "Fn" && !t.args.empty())
+        t.name != "Result" && t.name != "Fn" && t.name != "Task" && !t.args.empty())
       throw error(DiagCode::ArgTypeMismatch, "基础类型 " + t.name + " 不能带类型实参", t.line, file)
           .withHint("Int / Bool / Text / Unit / Float / Path 都是单个类型，没有参数");
     if (names.count(t.name) || (!isBuiltinType(t.name) && !Ty::isCollectionName(t.name))) {

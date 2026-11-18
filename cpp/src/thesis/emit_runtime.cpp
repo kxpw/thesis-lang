@@ -62,6 +62,12 @@ void Emitter::emitRuntime() {
   declare("thesis_test_only", i64_, {});
   declare("thesis_alloc", ptr_, {i32_, i64_});
   declare("thesis_retain", ptr_, {ptr_}); declare("thesis_release", voidTy_, {ptr_});
+  // 6.1：三态计数与任务运行期（runtime/task.cpp）。
+  declare("thesis_share", voidTy_, {ptr_});
+  declare("thesis_task_context_new", ptr_, {i64_});
+  declare("thesis_spawn", ptr_, {ptr_, ptr_, i64_, ptr_});
+  declare("thesis_join", ptr_, {ptr_});
+  declare("thesis_task_destroy", voidTy_, {ptr_});
   declare("thesis_drain", voidTy_, {}); declare("thesis_live_objects", i64_, {}); declare("thesis_live_bytes", i64_, {});
   declare("thesis_builtin_type_info", ptr_, {i32_});
   declare("thesis_list_alloc", ptr_, {i32_, i64_, i64_});

@@ -305,6 +305,12 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
               .withHint("能力只能往下传：把 " + captured.displayName() +
                         " 作为形参直接传给需要的函数，不要拿进闭包；这样闭包保持纯");
         }
+        // 6.1：句柄的寿命就是创建它的函数，闭包可以活得更久（T0475）。
+        if (containsTaskResource(captured)) {
+          throw impl.err(DiagCode::ResourceEscapes,
+                         "闭包不能捕获任务句柄 " + captured.displayName(), e.line)
+              .withHint("在创建任务的函数里 join 掉它；闭包只捕获普通值");
+        }
       }
       e.captures = std::move(caps);
       result = Ty::closure(std::move(ps), body);
@@ -389,6 +395,38 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
     case ExprKind::Call:
       result = inferCall(impl, e, scope, expected);
       break;
+    case ExprKind::Spawn: {
+      // 规则二：`spawn` 只能写在 `let` 的初值位置。`spawnInitializer` 由
+      // `checkStmt` 在推断那条初值之前设好，别的任何位置（实参、分支值、条件、
+      // `const` 初值、循环体里的绑定、example）都还是 null → T0476。
+      if (&e != impl.spawnInitializer) {
+        throw impl.err(DiagCode::TaskNotConsumed,
+                       "spawn 只能写在 let 的初值位置", e.line)
+            .withHint("写成 `let 名字 = spawn f(实参)`；实参、分支值、条件、const 初值或 "
+                      "example 里的 spawn 都不行");
+      }
+      // 规则一：值是 `Task<T>`，`T` 就是那次调用的返回类型 —— 不用注解。
+      const Ty inner = implInfer(impl, e.childAt(0), scope);
+      if (inner.isUnit()) {
+        throw impl.err(DiagCode::TaskNotConsumed,
+                       "被 spawn 的调用没有返回值（Unit），绑不住任务的结果", e.line)
+            .withHint("spawn 一个返回 Unit 的调用没有意义：那一步本来就不产生值，直接调用它");
+      }
+      // 6.1 A 期只支持「直接调用一个用户函数」：任务的入口要能独立发射成一个
+      // 只收 ctx 的 thunk，闭包/内建/外部函数没有这个形状（见 specs/verifications/PHASE-6.1.md）。
+      const Expr &target = e.childAt(0).callee();
+      bool external = false;
+      for (const Decl &d : impl.program.decls)
+        if (d.kind == Decl::External && d.ext.fn.name == target.text) { external = true; break; }
+      if (target.kind != ExprKind::Ident || !impl.fnSig.count(target.text) || external) {
+        throw impl.err(DiagCode::TaskNotConsumed,
+                       "spawn 的操作数必须直接调用一个用户函数", e.line)
+            .withHint("6.1 的任务入口只支持 `spawn 函数名(实参)`；闭包、内建和 `extern fn` "
+                      "先写成一个普通用户函数再 spawn");
+      }
+      result = Ty::task(inner);
+      break;
+    }
     case ExprKind::Field: {
       Expr &target = e.childAt(0);
       if (target.kind == ExprKind::Ident && scope.count(target.text)) {

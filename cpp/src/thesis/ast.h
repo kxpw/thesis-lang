@@ -72,7 +72,11 @@ enum class ExprKind {
   /// 循环体每轮重新绑定一次,所以名字的生命期是那一轮。形状和 `Assign` 一样
   /// (名字在 `text`,`children[0]` 是初值),发射出来也都是「store 到那个槽」,
   /// 分成两种 kind 是为了让**类型层**能分辨:前者查表、后者建表。
-  Bind
+  Bind,
+  /// `spawn 调用`（6.1）：结构化并发的任务启动。`children[0]` 是被 spawn 的
+  /// 那次调用；它是一个表达式，值是 `Task<T>`，`T` 就是那次调用的返回类型。
+  /// 只能出现在 `let` 的初值位置（`T0476`）。
+  Spawn
 };
 
 /// JS 版 AST 里每种节点的 `kind` 字段。
@@ -245,6 +249,8 @@ Expr mkField(Expr target, std::string name, size_t line);
 Expr mkProj(Expr target, std::string field, size_t line);
 Expr mkMatch(Expr subject, std::vector<MatchArm> arms, size_t line);
 Expr mkWhile(Expr cond, std::vector<Expr> body, size_t line);
+/// `spawn 调用`（6.1）：任务启动表达式，值是 `Task<T>`。
+Expr mkSpawn(Expr call, size_t line);
 /// `for 名字 in 起点..终点`:两端都是 `Int` 表达式,名字是循环变量。
 Expr mkFor(std::string name, Expr from, Expr to, std::vector<Expr> body, size_t line);
 Expr mkBreak(size_t line);

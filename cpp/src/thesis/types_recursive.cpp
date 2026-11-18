@@ -124,7 +124,10 @@ void registerEnumShape(Impl &impl, size_t index) {
     VariantInfo info;
     info.hasFields = !variant.params.empty();
     for (const auto &parameter : variant.params) {
-      info.fields.push_back(impl.resolve(parameter.ty));
+      Ty field = impl.resolve(parameter.ty);
+      // 6.1：任务句柄不能当枚举 / 记录的字段（资源是二等值，T0475）。
+      requireNoTaskNesting(impl, field, declaration.line, "枚举字段");
+      info.fields.push_back(std::move(field));
       info.fieldNames.push_back(parameter.name);
     }
     impl.variantInfo[{declaration.name, variant.name}] = std::move(info);

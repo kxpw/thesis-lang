@@ -315,6 +315,14 @@
     {
       "code": 1,
       "command": "check",
+      "diag_code": "T0477",
+      "name": "err-join-not-task.ths",
+      "stderr": "fixtures/err-join-not-task.ths:3:1: join 的参数是 Int，不是任务句柄\n  hint: 只能 join 同一个函数里 `let 名字 = spawn f(…)` 绑出来的句柄，或者一个 Task<T> 形参\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
       "diag_code": "T0301",
       "name": "err-let-duplicate.ths",
       "stderr": "fixtures/err-let-duplicate.ths:3:1: 局部名字 n 和同作用域里已有的名字重复\n  hint: 改一个名字:形参、let 和 const 在同一个作用域里共用一张名字表\n",
@@ -499,6 +507,14 @@
     {
       "code": 1,
       "command": "check",
+      "diag_code": "T0476",
+      "name": "err-spawn-arg.ths",
+      "stderr": "fixtures/err-spawn-arg.ths:7:1: spawn 只能写在 let 的初值位置\n  hint: 写成 `let 名字 = spawn f(实参)`；实参、分支值、条件、const 初值或 example 里的 spawn 都不行\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
       "diag_code": "T0446",
       "name": "err-statement-not-value.ths",
       "stderr": "fixtures/err-statement-not-value.ths:5:11: 关键字 while 是语句，不能放在这里\n    let x = while true\n            ^\n  hint: 循环不产生值：它只把名字往前推。把循环写在分支之前，让它在 `let` 建立的名字上做功，再在分支里读结果\n",
@@ -519,6 +535,22 @@
       "name": "err-tab-indent.ths",
       "stderr": "fixtures/err-tab-indent.ths:4:1: 不能用制表符缩进\n    intent \"tab。\"\n  ^\n  hint: 把 tab 换成两个空格\n",
       "stdout": ""
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0475",
+      "name": "err-task-escapes.ths",
+      "stderr": "fixtures/err-task-escapes.ths:5:1: 函数 leak 不能返回任务句柄 Task<Int>\n  hint: 任务句柄只能在创建它的函数里 join：在函数体里 join 出结果，返回那个值；要并行，就把工作放进这个函数自己的 spawn\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0476",
+      "name": "err-task-not-joined.ths",
+      "stderr": "fixtures/err-task-not-joined.ths:7:1: 任务句柄 t 绑了但没人用\n  hint: 在函数返回前用 `join(t)` 取结果，或者把 t 作为实参传给别的函数\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
     },
     {
       "code": 1,

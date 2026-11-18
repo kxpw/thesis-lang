@@ -96,6 +96,9 @@ llvm::Value *Emitter::emitExprRaw(const Expr &e) {
     case ExprKind::Bind:
       emitBind(e);
       return nullptr;
+    case ExprKind::Spawn:
+      // 6.1：启动任务，值是不透明句柄（`Task<T>` = ptr）。
+      return emitSpawn(e);
   }
   bug("没有处理的表达式种类");
 }

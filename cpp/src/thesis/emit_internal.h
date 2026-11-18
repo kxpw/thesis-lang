@@ -266,6 +266,29 @@ class Emitter {
   void emitAssign(const Expr &e);
   void emitBind(const Expr &e);
 
+  /* ---------- 6.1 结构化并发（emit_tasks.cpp） ---------- */
+
+  /// `spawn 调用`：把实参按值拷进堆上的上下文，标共享，启动一个线程。
+  /// 返回值是不透明句柄（`Task<T>`）。
+  llvm::Value *emitSpawn(const Expr &e);
+  /// `join(句柄)`：等待任务结束，取回结果的一份引用。
+  llvm::Value *emitJoin(const Expr &e);
+  /// 每条托管边调一次 `thesis_share` 的 visitor（`__thesis_edge_share`）。
+  llvm::Function *shareVisitor();
+  /// 把一个值（地址）的对象图标成共享。
+  void markShared(llvm::Value *address, const Ty &type);
+  /// 某个 `spawn` 结点的工作线程入口 thunk。
+  llvm::Function *taskBodyFor(const Expr &spawn);
+  /// 某个 `spawn` 结点的缓存结果析构（没有托管结果时返回 null）。
+  llvm::Function *taskResultDropFor(const Expr &spawn);
+  std::map<const Expr *, llvm::Function *> taskBodies_;
+  std::map<const Expr *, llvm::Function *> taskDrops_;
+  llvm::Function *shareVisitor_ = nullptr;
+  size_t taskCounter_ = 0;
+  /// 当前函数里由 `spawn` 绑出来的任务句柄槽 → 句柄销毁时的结果析构函数。
+  /// 句柄的寿命就是函数体：出口逐条 `thesis_task_destroy`（规则三/五）。
+  std::vector<std::pair<llvm::AllocaInst *, llvm::Function *>> taskHandleSlots_;
+
   /* ---------- 语句与循环 ---------- */
 
   void emitBlock(const Expr &block);

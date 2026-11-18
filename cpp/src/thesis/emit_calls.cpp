@@ -91,6 +91,16 @@ llvm::Value *Emitter::emitCallRaw(const Expr &e) {
   if (callee.kind == ExprKind::Ident) {
     const std::string &name = callee.text;
     if (name == "Ok" || name == "Err") return emitCtor(e, name == "Ok");
+    // 6.1 规则一：`join` 是内建（不是关键字），用户同名函数优先。
+    if (!fns_.count(name) && name == "join") return emitJoin(e);
+    if (!fns_.count(name) && name == "join_until") {
+      throw ThesisError("join_until 在 6.1 A 期还没有实现")
+          .withCode(DiagCode::UnknownFunction)
+          .withFile(program_.file)
+          .at(e.line, 1)
+          .withHint("6.1 先用 join（不设超时）；join_until 需要带截止时刻的等待与取消，"
+                    "留给通道/取消那一期，见 specs/verifications/PHASE-6.1.md");
+    }
     if (name == "float_from_int" || name == "int_from_float" ||
         name == "text_from_float" || name == "text_to_float") return emitFloatBuiltin(e, name);
     // ROADMAP 7.4：三个数值类型的全部内建（`emit_numeric.cpp`）。

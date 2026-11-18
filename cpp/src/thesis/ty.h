@@ -55,6 +55,10 @@ struct Ty {
                 ///< `ptr`，指向 `{ i64 个数, i64 容量, double 元素[] }`
                 ///< （`THESIS_HEAP_FLOATARRAY`）。元素是裸 `double`，不是装箱的
                 ///< `Float`——这就是它单独存在的理由（一次遍历没有一次引用计数）。
+    Task,    ///< `Task<T>`（6.1）：`spawn` 的结果类型。运行期是一个不透明句柄
+                ///< （`ptr`），不是引用计数对象——它的寿命就是创建它的函数，
+                ///< 由函数出口序列 join + 销毁（concurrency-syntax-design 规则三/五）。
+                ///< `element` 就是 `T`：`join` 返回它。
   };
 
   Kind kind = Unit;
@@ -120,6 +124,8 @@ struct Ty {
   static Ty closure(std::vector<Ty> params, Ty ret);
   /// `List<T>`。元素类型未知时用 `elementUnknown` 标出来。
   static Ty list(Ty elem);
+  /// `Task<T>`：`spawn` 的结果类型（6.1）。
+  static Ty task(Ty result);
   /// `[]` —— 还没有元素类型的空列表。
   static Ty emptyList();
 

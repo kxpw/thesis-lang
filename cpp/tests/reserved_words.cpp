@@ -230,12 +230,13 @@ int main() {
   expect(advice.message != nullptr && advice.hint != nullptr,
          "`if` 的 advice 必须同时有 message 与 hint");
 
+  // 6.1：`spawn` 已从保留词升格为真关键字（`spawn 调用` 是表达式）。
   expect(thesis::isKeyword("spawn"), "isKeyword(\"spawn\") 应为 true");
-  expect(thesis::isReservedWord("spawn"), "isReservedWord(\"spawn\") 应为 true");
-  expect(thesis::wordClassOf("spawn") == thesis::WordClass::ReservedForFuture,
-         "wordClassOf(\"spawn\") 应为 ReservedForFuture");
+  expect(!thesis::isReservedWord("spawn"), "isReservedWord(\"spawn\") 应为 false（6.1 升格为真关键字）");
+  expect(thesis::wordClassOf("spawn") == thesis::WordClass::Keyword,
+         "wordClassOf(\"spawn\") 应为 Keyword");
   expect(!thesis::foreignKeywordAdvice("spawn", advice),
-         "foreignKeywordAdvice(\"spawn\") 应为 false（它是为将来保留，不是外来写法）");
+         "foreignKeywordAdvice(\"spawn\") 应为 false（它是真关键字，不是外来写法）");
 
   expect(!thesis::isKeyword("Some"), "Some 不是关键字");
   expect(!thesis::isKeyword("None"), "None 不是关键字");

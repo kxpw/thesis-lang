@@ -25,6 +25,8 @@ bool typeComesFromNowhere(const Expr &e) {
   if (e.kind == ExprKind::Ident && e.text == "None") return true;
   if (e.kind == ExprKind::List && e.children.empty()) return true;
   if (e.kind == ExprKind::Call) return true;
+  // `spawn` 的结果类型来自被调函数的返回类型，注解仍然是多余的。
+  if (e.kind == ExprKind::Spawn) return true;
   // 分支表达式与闭包的类型可能带着未定的分支/参数，不冒险。
   if (e.kind == ExprKind::When || e.kind == ExprKind::Match) return true;
   if (e.kind == ExprKind::Closure) return true;
@@ -130,7 +132,16 @@ void checkStmt(Impl &impl, Stmt &s, Scope &scope, LoopEnv &env, bool topLevel) {
     }
     impl.localNames.insert(s.name);
     const Ty annotation = s.hasAnno ? impl.resolve(s.anno) : Ty();
+    // 规则二：`spawn` 只允许做**函数体那一层** `let` 的初值；`const` 初值和
+    // 循环体里的绑定都不行（任务寿命 = 函数体，循环体可能跑 0 次或很多次）。
+    const bool spawnLet =
+        s.kind == Stmt::Let && topLevel && s.expr.kind == ExprKind::Spawn;
+    const Expr *savedSpawnInitializer = impl.spawnInitializer;
+    if (spawnLet) impl.spawnInitializer = &s.expr;
     const Ty vt = implInfer(impl, s.expr, scope, s.hasAnno ? &annotation : nullptr);
+    impl.spawnInitializer = savedSpawnInitializer;
+    // 规则五：记下这个名字，函数体检收尾时核对它至少被 join / 传参一次。
+    if (spawnLet && vt.kind == Ty::Task) impl.taskHandles[s.name] = s.line;
     requireKnown(impl, s.expr);
     if (vt.isUnit()) {
       throw impl.err(DiagCode::LetValueIsUnit,
@@ -358,6 +369,10 @@ void implCheckFn(Impl &impl, FnDecl &f) {
     FnScope(Impl &i, const FnDecl &fn) : impl(i), saved(i.currentFn) { impl.currentFn = &fn; }
     ~FnScope() { impl.currentFn = saved; }
   } fnScope(impl, f);
+  // 6.1：每个函数独立核对自己的任务句柄，上一轮留下的集合不能漏进来。
+  impl.spawnInitializer = nullptr;
+  impl.taskHandles.clear();
+  impl.consumedTasks.clear();
 
   const Ty ret = impl.fnSig.count(f.name) ? impl.fnSig[f.name].ret : Ty(Ty::Unit);
   // 规则二（逃逸）：能力不能作为返回值 —— 否则调用者持有了一个签名没说从哪来的
@@ -370,6 +385,13 @@ void implCheckFn(Impl &impl, FnDecl &f) {
                    "函数 " + f.name + " 不能返回能力 " + ret.displayName(), f.line)
         .withHint("能力只能往下传：在拿到它的函数里用完，不要把能力交出去；"
                   "若想交出「做了什么」的结果，就返回那个数据");
+  }
+  // 6.1 规则十：任务句柄是资源，寿命必须等于创建它的函数 —— 返回它就活过了签名。
+  if (containsTaskResource(ret)) {
+    throw impl.err(DiagCode::ResourceEscapes,
+                   "函数 " + f.name + " 不能返回任务句柄 " + ret.displayName(), f.line)
+        .withHint("任务句柄只能在创建它的函数里 join：在函数体里 join 出结果，"
+                  "返回那个值；要并行，就把工作放进这个函数自己的 spawn");
   }
   checkEntrySignature(impl, f, ret);
   // 参数作用域。先铺顶层常量,再让形参和局部覆盖 —— 这就是「内层优先」:
@@ -433,6 +455,19 @@ void implCheckFn(Impl &impl, FnDecl &f) {
   }
 
   if (impl.requireExhaustive) checkResultExhaustive(impl, f, ret);
+
+  // 6.1 规则五：每个 `spawn` 绑出来的名字至少要被 `join` / `join_until` 一次，
+  // 或者作为实参传下去。漏了不会出错，只会把结果默默丢掉 —— 那是静默错误。
+  for (const auto &entry : impl.taskHandles) {
+    if (impl.consumedTasks.count(entry.first)) continue;
+    const std::string name = entry.first;
+    throw impl.err(DiagCode::TaskNotConsumed,
+                   "任务句柄 " + name + " 绑了但没人用", entry.second)
+        .withHint("在函数返回前用 `join(" + name + ")` 取结果，或者把 " + name +
+                  " 作为实参传给别的函数");
+  }
+  impl.taskHandles.clear();
+  impl.consumedTasks.clear();
 }
 
 void Impl::checkFn(FnDecl &f) {

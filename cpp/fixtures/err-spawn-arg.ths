@@ -1,0 +1,7 @@
+fn f() -> Int
+  intent "被 spawn 的纯函数。"
+  otherwise → 1
+
+fn g() -> Int
+  intent "spawn 只能写在 let 的初值位置，不能当实参。"
+  otherwise → join(spawn f())

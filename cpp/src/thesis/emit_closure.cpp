@@ -41,9 +41,10 @@ llvm::Function *Emitter::thunkFor(const Expr &closure) {
   auto savedContinues = std::move(continueStack_); auto savedLoop = std::move(loopOwned_);
   auto savedBreakOwned = std::move(breakOwned_); const Ty savedReturn = returnType_;
   auto savedMovable = std::move(movableReads_); auto savedParamRoots = std::move(paramRoots_);
+  auto savedHandles = std::move(taskHandleSlots_);
   scope_.clear(); slots_.clear(); slotTy_.clear(); writable_.clear(); scopeStack_.clear();
   lifetimeFrames_.clear(); evalFrames_.clear(); breakStack_.clear(); continueStack_.clear();
-  loopOwned_.clear(); breakOwned_.clear(); returnType_ = result;
+  loopOwned_.clear(); breakOwned_.clear(); returnType_ = result; taskHandleSlots_.clear();
   // 闭包体是**另一个函数**：捕获没有出让方（环境里那一份归闭包所有），
   // 形参也不是收养来的。所以 thunk 里不转移，两个集合清空更省得推理。
   movableReads_.clear(); paramRoots_.clear();
@@ -76,6 +77,7 @@ llvm::Function *Emitter::thunkFor(const Expr &closure) {
   breakStack_ = std::move(savedBreaks); continueStack_ = std::move(savedContinues);
   loopOwned_ = std::move(savedLoop); breakOwned_ = std::move(savedBreakOwned); returnType_ = savedReturn;
   movableReads_ = std::move(savedMovable); paramRoots_ = std::move(savedParamRoots);
+  taskHandleSlots_ = std::move(savedHandles);
   return function;
 }
 }  // namespace thesis::emit_detail
