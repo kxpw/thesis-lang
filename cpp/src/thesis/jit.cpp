@@ -11,6 +11,7 @@
 #include "../../runtime/text_ops.h"
 #include "../../runtime/list_ops.h"
 #include "../../runtime/bytes.h"
+#include "../../runtime/numeric.h"
 #include "../../runtime/float.h"
 #include "../../runtime/collections.h"
 #include "../../runtime/capability.h"
@@ -154,6 +155,7 @@ llvm::orc::SymbolMap runtimeSymbols(llvm::orc::ExecutionSession &es,
   add("thesis_text_capacity", reinterpret_cast<void *>(&thesis_text_capacity));
   // `Bytes` 上的按字节访问（ROADMAP 2.6）。
   add("thesis_bytes_at", reinterpret_cast<void *>(&thesis_bytes_at));
+  add("thesis_bytes_length", reinterpret_cast<void *>(&thesis_bytes_length));
   add("thesis_bytes_slice", reinterpret_cast<void *>(&thesis_bytes_slice));
   add("thesis_text_from_codepoint", reinterpret_cast<void *>(&thesis_text_from_codepoint));
   // 列表与映射的读侧算法（ROADMAP 2.5）。
@@ -165,6 +167,47 @@ llvm::orc::SymbolMap runtimeSymbols(llvm::orc::ExecutionSession &es,
   add("thesis_list_sort_by", reinterpret_cast<void *>(&thesis_list_sort_by));
   add("thesis_map_keys", reinterpret_cast<void *>(&thesis_map_keys));
   add("thesis_map_values", reinterpret_cast<void *>(&thesis_map_values));
+  // 数值原语（ROADMAP 7.4）：`Decimal`（值进出，两个机器字）、`BigInt` 与
+  // `FloatArray`（托管指针，走统一对象头）。JIT 是链接器的替代品，所以这条
+  // 名单必须和 `runtime/numeric.h` 的导出逐条对齐——漏一条的表现是
+  // 「Symbols not found」，不是构建期错误。
+  add("thesis_decimal_parse", reinterpret_cast<void *>(&thesis_decimal_parse));
+  add("thesis_decimal_from_int", reinterpret_cast<void *>(&thesis_decimal_from_int));
+  add("thesis_decimal_to_int", reinterpret_cast<void *>(&thesis_decimal_to_int));
+  add("thesis_text_from_decimal", reinterpret_cast<void *>(&thesis_text_from_decimal));
+  add("thesis_format_decimal", reinterpret_cast<void *>(&thesis_format_decimal));
+  add("thesis_decimal_add", reinterpret_cast<void *>(&thesis_decimal_add));
+  add("thesis_decimal_sub", reinterpret_cast<void *>(&thesis_decimal_sub));
+  add("thesis_decimal_mul", reinterpret_cast<void *>(&thesis_decimal_mul));
+  add("thesis_decimal_div", reinterpret_cast<void *>(&thesis_decimal_div));
+  add("thesis_decimal_negate", reinterpret_cast<void *>(&thesis_decimal_negate));
+  add("thesis_decimal_compare", reinterpret_cast<void *>(&thesis_decimal_compare));
+  add("thesis_decimal_round", reinterpret_cast<void *>(&thesis_decimal_round));
+  add("thesis_bigint_from_int", reinterpret_cast<void *>(&thesis_bigint_from_int));
+  add("thesis_bigint_from_text", reinterpret_cast<void *>(&thesis_bigint_from_text));
+  add("thesis_text_from_bigint", reinterpret_cast<void *>(&thesis_text_from_bigint));
+  add("thesis_format_bigint", reinterpret_cast<void *>(&thesis_format_bigint));
+  add("thesis_bigint_compare", reinterpret_cast<void *>(&thesis_bigint_compare));
+  add("thesis_bigint_equal", reinterpret_cast<void *>(&thesis_bigint_equal));
+  add("thesis_bigint_add", reinterpret_cast<void *>(&thesis_bigint_add));
+  add("thesis_bigint_sub", reinterpret_cast<void *>(&thesis_bigint_sub));
+  add("thesis_bigint_mul", reinterpret_cast<void *>(&thesis_bigint_mul));
+  add("thesis_bigint_negate", reinterpret_cast<void *>(&thesis_bigint_negate));
+  add("thesis_bigint_div", reinterpret_cast<void *>(&thesis_bigint_div));
+  add("thesis_bigint_rem", reinterpret_cast<void *>(&thesis_bigint_rem));
+  add("thesis_bigint_to_int", reinterpret_cast<void *>(&thesis_bigint_to_int));
+  add("thesis_floatarray_new", reinterpret_cast<void *>(&thesis_floatarray_new));
+  add("thesis_floatarray_from_list", reinterpret_cast<void *>(&thesis_floatarray_from_list));
+  add("thesis_floatarray_to_list_typed",
+      reinterpret_cast<void *>(&thesis_floatarray_to_list_typed));
+  add("thesis_floatarray_len", reinterpret_cast<void *>(&thesis_floatarray_len));
+  add("thesis_floatarray_get", reinterpret_cast<void *>(&thesis_floatarray_get));
+  add("thesis_floatarray_set_take", reinterpret_cast<void *>(&thesis_floatarray_set_take));
+  add("thesis_floatarray_slice", reinterpret_cast<void *>(&thesis_floatarray_slice));
+  add("thesis_floatarray_sum", reinterpret_cast<void *>(&thesis_floatarray_sum));
+  add("thesis_floatarray_mean", reinterpret_cast<void *>(&thesis_floatarray_mean));
+  add("thesis_format_floatarray", reinterpret_cast<void *>(&thesis_format_floatarray));
+  add("thesis_floatarray_bytes_view", reinterpret_cast<void *>(&thesis_floatarray_bytes_view));
   add("thesis_trap", reinterpret_cast<void *>(&thesis_trap));
   add("thesis_stack_init", reinterpret_cast<void *>(&thesis_stack_init));
   add("thesis_stack_check", reinterpret_cast<void *>(&thesis_stack_check));
