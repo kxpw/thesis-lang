@@ -14,7 +14,7 @@ python -B main.py [argv…]        # cwd = 铺好 fixtures 的工作目录
 ## 2. 硬要求
 
 - **每个函数都要有类型标注**（参数与返回值），模块顶部写 `from __future__ import annotations`；
-- **每个函数都要有至少一条 doctest**，写在函数自己的 docstring 里，形状是：
+- **每个解题函数都要有至少一条 doctest**（工具函数建议也写），写在函数自己的 docstring 里，形状是：
 
   ```python
   def count_lines(text: str) -> int:

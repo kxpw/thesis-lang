@@ -36,6 +36,8 @@ THRESHOLDS = {
     "equivalent_max_width_pp": 10.0,
     # 次要门槛：修复轮数的配对差值中位数（thesis − 对照）必须优于这个数才配叫「更好」
     "rounds_median_advantage": 0.0,
+    # 配对少于这个数时，任何判定一律降为「不确定」（benchmark-design.md §6.1）
+    "min_pairs": 200,
     # bootstrap 次数与置信水平
     "bootstrap": 10000,
     "confidence": 0.95,
@@ -112,9 +114,12 @@ def bootstrap_ci(values: list[float], rounds: int, confidence: float, seed: int)
     return (low, high)
 
 
-def describe(mean: float, low: float, high: float) -> str:
+def describe(mean: float, low: float, high: float, pairs: int) -> str:
     if math.isnan(mean):
         return "no_data"
+    # 样本不够就什么都不判：区间在 n 小的时候不可信（benchmark-design.md §6.1）
+    if pairs < THRESHOLDS["min_pairs"]:
+        return "inconclusive"
     if low > THRESHOLDS["better_lower_bound_pp"]:
         verdict = "better"
     elif high < -THRESHOLDS["worse_upper_bound_pp"]:
@@ -200,7 +205,7 @@ def summarize(results_path: Path | str, langs: list[str] | None = None,
                     entry["median_diff"] = round(statistics.median(diffs), 3) if diffs else None
                     entry["verdict"] = "not_applicable"
                 else:
-                    entry["verdict"] = describe(mean, low, high) if diffs else "no_data"
+                    entry["verdict"] = describe(mean, low, high, len(diffs)) if diffs else "no_data"
                 summary["comparisons"].append(entry)
 
     # 3. 对外的一句话结论：对**主对照**的 pass@1 判定 + 轮数门槛
