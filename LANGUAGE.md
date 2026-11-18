@@ -678,7 +678,41 @@ fn array_sum() -> Float
 以及一个把 `FloatArray` 的布局和 `cblas_dgemm` 的列主序缓冲区对上的适配层
 （形状与接入计划见[数值设计稿](specs/numeric-design.md) §5）。
 
-### 3.5.10 还没做
+### 3.5.10 单文件脚本：`#!dep`（7.2）
+
+一个 `.ths` 文件可以直接跑，依赖写在**文件头部的注释**里：
+
+```thesis
+#!dep https://github.com/kxpw/thesis-textkit rev=3f2a1c0e5b7d9f2a4c6e8b0d2f4a6c8e0b2d4f6a hash=sha256:9c1e2a3f4b5c6d7e8f9012345678abcdef0123456789abcdef012345678abcdef0
+
+fn main(out: Console) -> Unit
+  intent "算一下：half(9) + triple(4)。"
+  otherwise → println(out, text_from_int(half(9) + triple(4)))
+```
+
+```
+$ thesis run tool.ths
+16
+```
+
+- **`#!dep` 是注释，不是新语法。** 词法层对 `#` 的处理就是「吃到行尾」，
+  所以这门语言的文法一个字节都没改 —— 脚本仍然是「`main` 加函数」，
+  没有顶层语句，也没有第二种程序形态。
+- **形状是定死的**：`#!dep <git 地址> rev=<40 位小写十六进制> hash=sha256:<64 位小写十六进制> [as <键名>]`。
+  `rev` 和 `hash` 都必填（包有 `thesis add` 回写，脚本头没有生成器）。
+- **它只在「头部区」里有效**：从第一行起、到第一个不是注释也不是空行的行为止。
+  写在 `fn` 之后报 `T0473` —— 依赖清单得能一眼看完。
+- **依赖的公开名字直接可用**，不需要为它写 `import`。这和 `thesis.toml` 项目的
+  本地依赖是同一条规则；`as` 只用来区分撞名的键，不是导入别名。
+- **第二次运行不联网**：依赖按内容哈希存在 `.thesis/packages/<hash>/` 里
+  （和包管理同一套），命中时重新算一遍哈希核对。`--offline` 的语义与
+  `thesis fetch --offline` 一致：没命中就报 `T0471`，不偷偷联网。
+
+现行规则见[脚本文档](cpp/docs/scripts.md)；理由在
+[设计稿](specs/single-file-script-design.md)。这一版**不做** shebang 执行、
+多文件脚本、版本求解。
+
+### 3.5.11 还没做
 
 独立 `namespace` 声明、向上引用 `../` 的导入、`match` 分支条件、命名实参、远程 registry 与版本求解、JIT 的 IPC 边界。这些不在当前语法里，写出来会有带码的诊断。
 
