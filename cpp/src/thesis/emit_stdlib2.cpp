@@ -54,8 +54,13 @@ llvm::Value *Emitter::emitProcessResult(const Expr &e) {
 
   const Ty &resultTy = e.ty;
   llvm::StructType *st = resultStruct(resultTy);
-  const EnumLayout &outLayout = layoutOf("ProcessOutput");
-  const EnumLayout &errLayout = layoutOf("ProcessError");
+  // 名字从结果类型来：导入模块里的它们是 `$m0$ProcessOutput` / `$m0$ProcessError`。
+  const std::string outName =
+      resultTy.ok != nullptr ? resultTy.ok->enumName : std::string("ProcessOutput");
+  const std::string errName =
+      resultTy.err != nullptr ? resultTy.err->enumName : std::string("ProcessError");
+  const EnumLayout &outLayout = layoutOf(outName);
+  const EnumLayout &errLayout = layoutOf(errName);
   const std::vector<unsigned> &outLanes = outLayout.indices.at("ProcessOutput");
   const auto outTag = outLayout.tags.at("ProcessOutput");
   const unsigned commandLane = errLayout.indices.at("Denied").front();
@@ -71,7 +76,7 @@ llvm::Value *Emitter::emitProcessResult(const Expr &e) {
   // 成功支：`Ok(ProcessOutput(command, code, stdout, stderr))`。
   // 三个负载各自持有一份引用（运行期给的），直接装进去，不再 retain。
   builder_.SetInsertPoint(okBlock);
-  llvm::Value *payload = llvm::Constant::getNullValue(slotType("ProcessOutput"));
+  llvm::Value *payload = llvm::Constant::getNullValue(slotType(outName));
   payload = builder_.CreateInsertValue(payload, llvm::ConstantInt::get(i64_, outTag), 0,
                                        "out.tag");
   payload = builder_.CreateInsertValue(payload, command, outLanes.at(0), "out.command");
@@ -102,7 +107,7 @@ llvm::Value *Emitter::emitProcessResult(const Expr &e) {
   tag = builder_.CreateSelect(builder_.CreateICmpEQ(reason, llvm::ConstantInt::get(i64_, 2)),
                               llvm::ConstantInt::get(i64_, errLayout.tags.at("InvalidOutput")),
                               tag, "err.output");
-  llvm::Value *slot = llvm::Constant::getNullValue(slotType("ProcessError"));
+  llvm::Value *slot = llvm::Constant::getNullValue(slotType(errName));
   slot = builder_.CreateInsertValue(slot, tag, 0, "err.slot.tag");
   slot = builder_.CreateInsertValue(slot, command, commandLane, "err.slot.command");
   llvm::Value *variant = llvm::Constant::getNullValue(errLayout.type);
@@ -206,7 +211,9 @@ llvm::Value *Emitter::emitClockFormat(const Expr &e) {
 
   const Ty &resultTy = e.ty;
   llvm::StructType *st = resultStruct(resultTy);
-  const EnumLayout &layout = layoutOf("TimeError");
+  const std::string errName =
+      resultTy.err != nullptr ? resultTy.err->enumName : std::string("TimeError");
+  const EnumLayout &layout = layoutOf(errName);
   const unsigned instantLane = layout.indices.at("InvalidInstant").front();
   const unsigned formatLane = layout.indices.at("InvalidFormat").front();
 
@@ -235,7 +242,7 @@ llvm::Value *Emitter::emitClockFormat(const Expr &e) {
       formatBlock, instantBlock);
 
   builder_.SetInsertPoint(formatBlock);
-  llvm::Value *formatVariant = variantFor("TimeError", "InvalidFormat", pattern, formatLane);
+  llvm::Value *formatVariant = variantFor(errName, "InvalidFormat", pattern, formatLane);
   llvm::Value *formatErr = llvm::Constant::getNullValue(st);
   formatErr = builder_.CreateInsertValue(formatErr, llvm::ConstantInt::get(i8_, 0), 0, "err.tag");
   formatErr = builder_.CreateInsertValue(formatErr, formatVariant, 2, "err.value");
@@ -243,7 +250,7 @@ llvm::Value *Emitter::emitClockFormat(const Expr &e) {
   llvm::BasicBlock *formatEnd = builder_.GetInsertBlock();
 
   builder_.SetInsertPoint(instantBlock);
-  llvm::Value *instantVariant = variantFor("TimeError", "InvalidInstant", seconds, instantLane);
+  llvm::Value *instantVariant = variantFor(errName, "InvalidInstant", seconds, instantLane);
   llvm::Value *instantErr = llvm::Constant::getNullValue(st);
   instantErr =
       builder_.CreateInsertValue(instantErr, llvm::ConstantInt::get(i8_, 0), 0, "err.tag");

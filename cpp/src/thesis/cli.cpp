@@ -2435,7 +2435,14 @@ std::vector<std::string> stripFlags(const std::vector<std::string> &argv, ErrorF
   const std::string prefix = "--error-format=";
   const std::string shortPrefix = "--format=";
   std::vector<std::string> rest;
-  for (const std::string &a : argv) {
+  for (size_t i = 0; i < argv.size(); ++i) {
+    const std::string &a = argv[i];
+    // `--` 之后原样交给子命令：`thesis run 工具 -- group --key r f.csv`。
+    // 不切这一刀，程序自己的 `--key` 会被这一层当成未知选项（2.2 的待定缺口）。
+    if (a == "--") {
+      for (size_t j = i + 1; j < argv.size(); ++j) rest.push_back(argv[j]);
+      break;
+    }
     if (a.rfind(prefix, 0) == 0 || a.rfind(shortPrefix, 0) == 0) {
       const bool shortForm = a.rfind(shortPrefix, 0) == 0;
       const std::string value = a.substr((shortForm ? shortPrefix : prefix).size());

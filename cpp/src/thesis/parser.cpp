@@ -381,10 +381,11 @@ Program Parser::parseProgram() {
       break;
     }
   if (needsIoError && !hasIoError) program.decls.push_back(makeIoErrorDecl());
-  // `TextError` 同理：`text_from_bytes` 的失败支需要一个具名枚举。
+  // `TextError` 同理：`text_from_bytes` / `text_from_codepoint` 的失败支需要一个具名枚举。
   bool needsTextError = false;
   for (const Token &t : toks_) {
-    if (t.text() == "TextError" || t.text() == "text_from_bytes") {
+    if (t.text() == "TextError" || t.text() == "text_from_bytes" ||
+        t.text() == "text_from_codepoint") {
       needsTextError = true;
       break;
     }

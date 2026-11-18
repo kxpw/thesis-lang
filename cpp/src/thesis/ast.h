@@ -348,6 +348,9 @@ struct FnDecl {
   std::string genericOrigin;
   std::vector<TypeRef> typeArgs;
   std::string sourceName;
+  /// 导入层给模块私有声明加的名字前缀（`$m0$`）；入口包为空。
+  /// 内建调用的错误类型在这里合成，必须跟着同一个前缀走（见 types_call.cpp）。
+  std::string modulePrefix;
   std::vector<Param> params;
   bool hasRet = false;
   TypeRef ret;

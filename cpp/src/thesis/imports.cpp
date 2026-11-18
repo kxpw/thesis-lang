@@ -470,7 +470,14 @@ struct Loader {
       if (d.kind == Decl::Fn) d.fn.canonicalIdentity = identity;
       if (d.kind == Decl::Enum) d.en.canonicalIdentity = identity;
       resolver.decl(d);
-      if (d.kind == Decl::Fn) { d.fn.sourceName = d.fn.name; d.fn.name = s.name; }
+      if (d.kind == Decl::Fn) {
+        d.fn.sourceName = d.fn.name;
+        // 内建错误类型的合成（types_call.cpp）要带上同一个模块前缀。
+        d.fn.modulePrefix = s.name.size() > d.fn.name.size()
+                                ? s.name.substr(0, s.name.size() - d.fn.name.size())
+                                : std::string();
+        d.fn.name = s.name;
+      }
       else if (d.kind == Decl::Enum) d.en.name = s.name;
       else if (d.kind == Decl::Trait) { d.tr.canonicalIdentity = identity; d.tr.name = s.name; }
       else if (d.kind == Decl::Implementation) d.implementation.name = s.name;

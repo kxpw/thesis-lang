@@ -27,6 +27,13 @@ void rejectPrintedResource(Impl &impl, const Ty &type, size_t line) {
                 "（`net_local_port` 的结果）而不是句柄本身");
 }
 
+/// 预置错误枚举在本模块里的名字。导入层会给模块私有声明加 `$mN$` 前缀
+/// （imports.cpp），而内建调用的结果类型是在这里合成的 —— 前缀必须跟着走，
+/// 否则类型层指向一个不存在的枚举名，发射器找不到布局。
+std::string builtinEnumName(Impl &impl, const char *base) {
+  return impl.currentFn != nullptr ? impl.currentFn->modulePrefix + base : std::string(base);
+}
+
 }  // namespace
 
 Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
@@ -520,7 +527,7 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
       throw impl.err(DiagCode::WrongArgCount, "text_from_codepoint 需要 1 个参数", e.line);
     if (implInfer(impl, e.argAt(0), scope).kind != Ty::Int)
       throw impl.err(DiagCode::ArgTypeMismatch, "text_from_codepoint 需要 Int 码点", e.line);
-    result = Ty::result(Ty(Ty::Text), Ty::variant("TextError", ""));
+    result = Ty::result(Ty(Ty::Text), Ty::variant(builtinEnumName(impl, "TextError"), ""));
     return result;
   }
   if (name == "bytes_at" || name == "bytes_slice") {
@@ -566,7 +573,7 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
       const Ty bytesTy = implInfer(impl, e.argAt(0), scope);
       if (bytesTy.kind != Ty::Bytes)
         throw impl.err(DiagCode::ArgTypeMismatch, "text_from_bytes 需要 Bytes", e.line);
-      result = Ty::result(Ty(Ty::Text), Ty::variant("TextError", ""));
+      result = Ty::result(Ty(Ty::Text), Ty::variant(builtinEnumName(impl, "TextError"), ""));
       return result;
     }
     for (size_t i = 0; i < argc; ++i)
@@ -578,7 +585,7 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
     else if (name == "text_starts_with" || name == "text_ends_with") result = Ty(Ty::Bool);
     else if (name == "text_find") result = Ty::option(Ty(Ty::Int));
     else if (name == "text_bytes") result = Ty(Ty::Bytes);
-    else result = Ty::result(Ty(Ty::Text), Ty::variant("TextError", ""));
+    else result = Ty::result(Ty(Ty::Text), Ty::variant(builtinEnumName(impl, "TextError"), ""));
     return result;
   }
   if (isIoBuiltinName(name)) {
@@ -627,7 +634,7 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
       if (implInfer(impl, e.argAt(1), scope, &textType).kind != Ty::Text)
         throw impl.err(DiagCode::ArgTypeMismatch, name + " 的路径需要 Text", e.line);
       result = Ty::result(name == "fs_read" ? Ty(Ty::Text) : Ty(Ty::Bytes),
-                          Ty::variant("IoError", ""));
+                          Ty::variant(builtinEnumName(impl, "IoError"), ""));
       return result;
     }
     if (name == "fs_write" || name == "fs_append") {
@@ -644,7 +651,7 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
         throw impl.err(DiagCode::ArgTypeMismatch, name + " 的路径需要 Text", e.line);
       if (implInfer(impl, e.argAt(2), scope, &textType).kind != Ty::Text)
         throw impl.err(DiagCode::ArgTypeMismatch, name + " 的内容需要 Text", e.line);
-      result = Ty::result(Ty(Ty::Unit), Ty::variant("IoError", ""));
+      result = Ty::result(Ty(Ty::Unit), Ty::variant(builtinEnumName(impl, "IoError"), ""));
       return result;
     }
     if (name == "fs_list") {
@@ -659,7 +666,7 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
       const Ty textType(Ty::Text);
       if (implInfer(impl, e.argAt(1), scope, &textType).kind != Ty::Text)
         throw impl.err(DiagCode::ArgTypeMismatch, "fs_list 的目录需要 Text", e.line);
-      result = Ty::result(Ty::list(Ty(Ty::Text)), Ty::variant("IoError", ""));
+      result = Ty::result(Ty::list(Ty(Ty::Text)), Ty::variant(builtinEnumName(impl, "IoError"), ""));
       return result;
     }
     if (name == "fs_exists") {
@@ -703,7 +710,7 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
                        e.line)
             .withHint("Net 从函数的形参表里来：`fn serve(net: Net)`，由 main 往下传");
       const Ty textType(Ty::Text);
-      const Ty errorType = Ty::variant("NetError", "");
+      const Ty errorType = Ty::variant(builtinEnumName(impl, "NetError"), "");
       if (name == "net_listen" || name == "net_connect") {
         if (implInfer(impl, e.argAt(1), scope, &textType).kind != Ty::Text)
           throw impl.err(DiagCode::ArgTypeMismatch, name + " 的主机需要 Text", e.line);
@@ -797,7 +804,8 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
       const Ty textType(Ty::Text);
       if (implInfer(impl, e.argAt(1), scope, &textType).kind != Ty::Text)
         throw impl.err(DiagCode::ArgTypeMismatch, "run_process 的命令需要 Text", e.line);
-      result = Ty::result(Ty::variant("ProcessOutput", ""), Ty::variant("ProcessError", ""));
+      result = Ty::result(Ty::variant(builtinEnumName(impl, "ProcessOutput"), ""),
+                          Ty::variant(builtinEnumName(impl, "ProcessError"), ""));
       return result;
     }
     if (name == "now_seconds" || name == "now_millis" || name == "sleep_seconds" ||
@@ -829,7 +837,7 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
         const Ty textType(Ty::Text);
         if (implInfer(impl, e.argAt(2), scope, &textType).kind != Ty::Text)
           throw impl.err(DiagCode::ArgTypeMismatch, "format_time 的格式串需要 Text", e.line);
-        result = Ty::result(Ty(Ty::Text), Ty::variant("TimeError", ""));
+        result = Ty::result(Ty(Ty::Text), Ty::variant(builtinEnumName(impl, "TimeError"), ""));
       } else {
         result = Ty(Ty::Int);
       }

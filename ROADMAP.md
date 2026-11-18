@@ -127,7 +127,7 @@ thesis 现在是一个人加 AI。所以这份路线图**不写日期**，只写
 | 标准 API 的 fallback 参数 | 去掉，统一返回 `Option` | 哨兵值正是「错误是值」要消灭的东西 | **已做**（1.9） |
 | `None` 的写法 | 表达式里只留 `None`；`none` / `None()` / `Option.None` 报错并给出改法；`match` 的模式里仍写全名 `Option.None` | 同一件事的第二种写法会让人以为它们有区别；模式位置是变体位置，不是表达式 | **已做**（1.10） |
 | 返回类型 | 必填，不返回值也要写 `-> Unit` | 漏写时读者分不清「没有结果」和「忘了写」，而后者会让错误推到调用点 | **已做**（1.10） |
-| 别的语言的习惯写法 | `if` / `return` / `null` / `try` 等进关键字表，各给一句本语言的替代；`spawn` / `extern` / `derive` / `select` / `type` / `where` 先预留 | 模型和人都会按习惯写；报错要能照着改，而且不能是「看不懂的 token」 | **已做**（1.10） |
+| 别的语言的习惯写法 | `if` / `return` / `null` / `try` 等进关键字表，各给一句本语言的替代；`extern`、`spawn`、`derive` 先预留后转正（4.1 / 6.1 / 6.4），`select` / `type` / `where` 仍在预留 | 模型和人都会按习惯写；报错要能照着改，而且不能是「看不懂的 token」 | **已做**（1.10） |
 | I/O | 显式能力参数 | 同时回答「有 I/O 的函数怎么写 `example`」 | 2.1 |
 | 包注册表 | 做 | 要竞争就必须有 | 4.2 |
 | 与 Python 互通 | **不做**（2026-11-11 裁决）。不进语言，也不进标准库 | 它会把 Python 的环境问题一起带进来，而那正是这门语言要替用户免掉的 | — |
@@ -236,11 +236,11 @@ thesis 适合这条路，靠的是三个性质（第二个要等 1.8）：
 |---|---|---|---|
 | 0 | 止血 | 审计里的崩溃和悬垂全部变成正确结果或带码的诊断 | 4/5 完成 |
 | 1 | 兑现核心 | 六条原则在编译器里都成立；规格与实现一致 | **14/14 完成（1.0–1.13），阶段 1 出口已过** |
-| 2 | 第一个真实程序 | 三个 300 行以上的命令行工具，三个平台 | **已开工：10/11 有状态（2.1—2.6 完成，2.7 部分，2.9、2.10 完成，2.11 已实现）；2.8 未开始。出口未过** |
+| 2 | 第一个真实程序 | 三个 300 行以上的命令行工具，三个平台 | **已开工：10/11 有状态（2.1—2.6 完成，2.7 部分，2.9、2.10 完成，2.11 已实现）；2.8 未开始。出口的三个工具完成 3/3（[tools/lines.ths](tools/lines.ths)，90 条 example；[examples/json_tool.ths](examples/json_tool.ths)，106 条 example；[examples/csv_tool.ths](examples/csv_tool.ths)，123 条 example），但只在 Windows 上跑过。出口未过** |
 | 3 | 验证卖点 | 公开一个对照数字；不更好就回头 | **已开工：5/6 完成（3.1–3.5）；3.6 未开始。3.3 代码完成但出口需人工（见 §7）；3.5 的「跑真模型」需要 API key，没有跑。**出口未过**（核心句「公开一个数字」还差 3.6）** |
-| 4 | 生态 | 外人发布了一个包 | **已开工：4/6 完成（4.1、4.2、4.3、4.4 设计稿）；4.5、4.6 未开始。出口未过**（出口是「有外人用它写出并发布了一个包」，需要外部用户） |
-| 5 | 1.0 | 规格冻结，兼容承诺 | **工作包 5/5 完成（5.1–5.5）；出口未过**。出口要「阶段 2 的三个工具不改一行地通过 1.0 的编译器」，而那三个工具从未写出（2.7 部分、2.8 未开始）；「规格里没有尚未落地」与「§10 每一条有决定」两件已由 5.1 落地，兼容条文要等打 `1.0` 标签才正式生效 |
-| 6 | 第二个战场：网络服务 | 注册表服务端用 thesis 写，连续运行 90 天内存走平 | 未开始 |
+| 4 | 生态 | 外人发布了一个包 | **已开工：4/6 完成（4.1–4.4，4.4 为设计稿）+ 1 部分（4.5：子进程与时间可用，HTTP / 正则未做）；4.6 未开始。出口未过**（出口是「有外人用它写出并发布了一个包」，需要外部用户） |
+| 5 | 1.0 | 规格冻结，兼容承诺 | **工作包 5/5 完成（5.1–5.5）；出口未过**。出口要「阶段 2 的三个工具不改一行地通过 1.0 的编译器」，三个工具现在都已写出（`lines.ths`、`json_tool.ths`、`csv_tool.ths`），但都还没在 1.0 的编译器上过一遍，且只在 Windows 实跑（2.7 部分、2.8 未开始）；「规格里没有尚未落地」与「§10 每一条有决定」两件已由 5.1 落地，兼容条文要等打 `1.0` 标签才正式生效 |
+| 6 | 第二个战场：网络服务 | 注册表服务端用 thesis 写，连续运行 90 天内存走平 | **已开工：5/8 完成（6.2、6.4、6.5、6.7、6.8）+ 2 部分（6.1、6.6）+ 1 切片（6.3）；出口未过**（注册表服务端未写，90 天外部运行无法在本机验证） |
 | 7 | 第三个战场：脚本与数据 | 从零到跑起来不慢于 Python；有人用它换掉了现有脚本 | **工作包全部完成：6/6（7.1–7.6）；出口未过**。7.1 秒开（`thesis run` 75–88 ms，基线 3.96 s）、7.2 单文件脚本、7.3 交互（43.5 ms）、7.4 数值、7.5 表格数据（1 GB vs Python 2.72×）、7.6 自动化（`tools/build.ths` 真跑通，Windows）。**出口要的两件事都还没满足**：①「没装过 thesis 的人从零到跑出结果不比 Python 长」需要外部人实测；②「有作者之外的人用它换掉了一个在用的脚本」需要外部用户。另外 7.5 的 Parquet/Arrow 未实现（本机无 Arrow，且 4.1 白名单装不下 `ArrowArray`） |
 | 8 | 平台广度 | 同一份程序不改一行跑在三个桌面平台和 WebAssembly 上 | 未开始 |
 | 9 | 可持续 | §1.2 的五条判据全部成立 | 未开始 |
@@ -307,6 +307,36 @@ thesis 适合这条路，靠的是三个性质（第二个要等 1.8）：
 **出口**：用 thesis 写出三个各 300 行以上的命令行工具（建议：行/词统计与查找、JSON 查询与格式化、CSV 汇总），
 每个函数都有通过的 example，三个平台都能装、能跑。写的过程中卡住的地方逐条记下来——那是阶段 3 之前最后一次便宜的改语言机会。
 
+**首个工具已落地（2026-11-19）**：[tools/lines.ths](tools/lines.ths) **355 行**、**90 条 example 全过**、
+格式化器不改写。`count` 出行/词/码点/字节（多文件补 total），`find` 支持 `-i` / `-v` / `-c`；
+`main` 返回 `Result`，错误带文件名与底层 `IoError`。缺口：只读文件不读 stdin、查找是字面量不是正则
+（4.5 未实现）、只在 Windows 实跑。
+
+**第二个工具已落地（2026-11-19）**：[examples/json_tool.ths](examples/json_tool.ths) **451 行**、
+**106 条 example**（`thesis test` 报 248 条，含所导入 `examples/json.ths` 的 142 条）全过、格式化器不改写。
+`format` 缩进打印（对象键排序，与解析顺序解耦；`-c` 压缩），`query` 走点路径 `a.b.0.*`，命中逐行打印、
+无命中给 `Missing`。**没有另抄一份解析器**：`import json (Json, JsonError, json_parse, json_text)`
+直接复用 2.6 的库。复用逼出一个真缺陷：导入层给模块私有声明加 `$mN$` 前缀，而内建调用
+（`fs_read` 的 `IoError`、`text_from_bytes` 的 `TextError`）的错误类型是在类型层按硬编码名字合成的，
+前缀一加就指向不存在的枚举。修法是 `FnDecl::modulePrefix` + 类型层合成时带上它，发射器一律从结果类型
+取枚举名（`types_call.cpp`、`emit_text.cpp`、`emit_calls.cpp`、`emit_net.cpp`、`emit_stdlib2.cpp`），
+顺带补上 `text_from_codepoint` 漏掉的 `TextError` 注入；全量 `ctest` 45/45。工具放在 `examples/`
+而不是 `tools/`：导入路径不许 `..`（`导入路径越界`），`tools/` 看不见 `examples/`。
+缺口：路径只有点语法（字段名带 `.` 写不出来）、`*` 只展开当前层（没有递归下降）、键排序是有意的、只在 Windows 实跑。
+
+**第三个工具已落地（2026-11-19）**：[examples/csv_tool.ths](examples/csv_tool.ths) **516 行**、
+**123 条 example**（`thesis test` 报 367 条，含所导入 `examples/tabular.ths` 的 244 条）全过、格式化器不改写。
+`head [-n N]`、`stats <文件…>`（每文件一行 `路径\t行\t列\theader`）、
+`group --key <列> [--value <列>] [--agg count|sum|max|min] <文件>`，`help`。
+同样没有另抄解析器：
+`import tabular (…)` 直接复用 2.5 的库，CSV 的引号、换行与 `RaggedRow` 诊断全由它给。
+聚合先按 Int 提升试，失败再退到 Decimal（输出固定 4 位小数），`count` 不需要 `--value`；
+分组键排序打印，与输入顺序解耦。错误是值：`CsvError.Usage` / `Io(路径, IoError)` / `Table(路径, TabularError)`，
+`main` 返回 `Result`，退出码 0/1。**顺带关掉一个 2.2 的缺口**：`thesis run` 外层会把程序自己的
+`--key` 当成未知选项，现在 `--` 之后原样转发（分隔符本身不转发），并加了两条 CLI 断言。
+工具与库并列放在 `examples/`：导入路径不许 `..`。缺口：只读文件不读 stdin、输出只走 Console
+（没有 `--output`）、只支持逗号分隔、只在 Windows 实跑。
+
 ### 阶段 3：验证卖点
 
 | # | 工作包 | 内容 | 依赖 | 规模 |
@@ -338,7 +368,7 @@ thesis 适合这条路，靠的是三个性质（第二个要等 1.8）：
 
 | # | 工作包 | 内容 |
 |---|---|---|
-| 5.1 | 规格冻结 | 语法、语义、诊断码、标准库各自的兼容承诺写成条文；之后诊断码的含义不再允许改（§9 的 `T0402` 是最后一次） | **完成（2026-11-19）**。四项全落地：[compatibility.md](specs/compatibility.md)（306 行 / 58 条：G/S/D/L/I/T）、[reserved-words.md](specs/reserved-words.md)（**27 个真关键字 + 14 个外来写法 + 5 个预留词**，与 `lexer.cpp` 双向断言，纠正了 ROADMAP-DETAIL §9 的过时计数）、[freeze-decisions.md](specs/freeze-decisions.md)（§10 十二条逐条决定）、[regression-corpus/](specs/regression-corpus/)（**47 份**现有公开代码，`ctest -R corpus` 全部编译）。**边界**：条文要等打 `1.0` 标签才正式生效；语料只保证「还编译」，不判行为（T4）。[验收](specs/verifications/PHASE-5.1.md) |
+| 5.1 | 规格冻结 | 语法、语义、诊断码、标准库各自的兼容承诺写成条文；之后诊断码的含义不再允许改（§9 的 `T0402` 是最后一次） | **完成（2026-11-19）**。四项全落地：[compatibility.md](specs/compatibility.md)（306 行 / 58 条：G/S/D/L/I/T）、[reserved-words.md](specs/reserved-words.md)（**29 个真关键字 + 14 个外来写法 + 3 个预留词**，与 `lexer.cpp` 双向断言，纠正了 ROADMAP-DETAIL §9 的过时计数）、[freeze-decisions.md](specs/freeze-decisions.md)（§10 十二条逐条决定）、[regression-corpus/](specs/regression-corpus/)（**47 份**现有公开代码，`ctest -R corpus` 全部编译）。**边界**：条文要等打 `1.0` 标签才正式生效；语料只保证「还编译」，不判行为（T4）。[验收](specs/verifications/PHASE-5.1.md) |
 | 5.2 | 提案流程 | §4 的两问做成模板；每条新语法一份设计稿，格式照 [const-design.md](const-design.md) | **完成（2026-11-19）**。[proposal-process.md](specs/proposal-process.md)（触发条件指向 compatibility.md 的 I 清单、七个步骤、状态机）、[TEMPLATE.md](specs/proposals/TEMPLATE.md)、真实提案 [0001-move-keyword.md](specs/proposals/0001-move-keyword.md)（`move x`，**结论：拒绝**，自动 last-use 已经够，不再加第二种写法）；[design-rulings.md](design-rulings.md) 新增 §10。[验收](specs/verifications/PHASE-5.2.md) |
 | 5.3 | 性能基线 | 与 Go、Python 的几个基准并排公布；做「唯一所有者免计」（[memory-design.md](memory-design.md) §3.4） | **完成（2026-11-19）**。**8 组**同算法基准（启动 / 整数循环 / 递归 / List / Map·Set / 文本 / JSON / CSV），seed 20261119 固定输入，三语言校验和一致才计时；首份基线 [baseline-2026-11-19.json](specs/perf/baseline-2026-11-19.json) + [并排表](specs/perf/README.md)。thesis 快于 Python 的 7 项（int_loop 0.06×、recursion 0.09×…），**慢的 1 项 `map_set` 2.76×**；`--compare/--threshold 5/--explain` 是 5% 回归门。② 由 `ctest -R ir_scalar` 钉住（6 个纯标量函数计数调用全 0）+ 2.10 的 D=0.00 次/追加。**边界**：只在本机 Windows；同提交重测有 17/24 项超 5%（三语言同向漂移），噪声下字面 0% 不可复现。[验收](specs/verifications/PHASE-5.3.md) |
 | 5.4 | 文档 | 教程、标准库参考、从 Python / Go 过来的对照指南；官网的例子可搜索 | **完成（2026-11-19）**。教程 / 从 Python / 从 Go 三份指南，仓库 **92** 个 `thesis` 代码块全部过 `check`（`docs_blocks`）；标准库参考由 `thesis docs` 从 `intent` + `example` 生成，编译器枚举 **106** 个内建名 = **91** 条正文 + **15** 条显式排除，**106** 条 example 过 `check` 与 `test`，`gen_stdlib_docs.py --check` 逐字节比对 6 页。**缺口**：官网例子搜索未做（没有站点）；按库页面只覆盖 json / tabular / matrix / traits / math。另发现 `Result<Bytes, E>` 的 example 会让 `check` 段错误——已在合流时修掉（`0b08675`：emit_runtime 漏声明 `thesis_format_bytes` + JIT 符号缺两项 + 正夹具）。[验收](specs/verifications/PHASE-5.4.md) |
@@ -354,7 +384,7 @@ Go 和 Node 的地盘。这里要的不是「能写一个 HTTP 服务」，而�
 |---|---|---|---|---|
 | 6.1 | 并发落地（A 期） | 一对一线程、共享状态与原子路径、跨任务标记、mimalloc、确定性调度器（[设计](concurrency-memory-design.md) §12 第 8 步）。结构化的任务（子任务不会活过父任务）、取消、超时（经 `Clock` 能力）。值语义下任务之间没有共享的可变状态，所以不需要锁，也没有数据竞争这一类 bug | 4.4 | ⚠️ **部分完成（2026-11-19）**：`spawn`/`join`（一对一线程）、三态引用计数（正=线程本地、负=共享、0=永久）、`thesis_share` 跨任务标记、单线程零原子计数（原语级计数器）落地；`examples/concurrency.ths`。**未做**：M:N 调度、确定性调度器、虚拟栈、TSan（MSVC 无）、mimalloc、取消与超时、通道、`join_until` 运行期。五条验收标准逐条状态见[验收](specs/verifications/PHASE-6.1.md) |
 | 6.2 | 网络能力 | `Net`：TCP、TLS、HTTP 服务端。监听哪个端口、能连哪些主机，从签名和 `main` 里看得出来 | 4.1、6.1 | ✅ **完成（2026-11-19），TLS / HTTP/2 / 连接池未实现**。阻塞 IPv4 TCP（`net_listen`/`accept`/`connect`/`send`/`recv`/`close`/`local_port`）+ `Listener`/`Connection` 资源 + 新诊断 `T0475 ResourceEscapes`；假 `Net` 四个构造器；[examples/net-http.ths](examples/net-http.ths) 最小 HTTP/1.1（24 例）。真套接字只有 Windows 分支实跑过。[验收](specs/verifications/PHASE-6.2.md) |
-| 6.3 | 高并发（B 期） | M:N 调度、预留虚拟栈、安全点、I/O 轮询（[设计](concurrency-memory-design.md) §8.2、§12 第 9 步）；进程级数据冻结成永久、分批释放；只读传参不动计数与「唯一所有者免计」；泄漏检测进 CI（每个测试结束时活对象数回到基线）。阶段 1 留下的每一处「有界泄漏」在这里必须清零——长命进程里没有「有界」 | 1.4、5.3 | ⚠️ **切片完成，B 期未完成（2026-11-21）**：活对象基线进 CTest（`live_baseline` 130 例 / `release_scale` 11 例）、十万节点/大集合/闭包链的迭代释放与 RSS 走平；调度器设计 [mn-scheduler-design.md](specs/mn-scheduler-design.md) + 纯 C++ 原型 1→16 线程 10.63×。**10 万连接、p99 上限、「换调度器前后 6.1 测试不变」都没有语言运行时实测**。[验收](specs/verifications/PHASE-6.3.md) |
+| 6.3 | 高并发（B 期） | M:N 调度、预留虚拟栈、安全点、I/O 轮询（[设计](concurrency-memory-design.md) §8.2、§12 第 9 步）；进程级数据冻结成永久、分批释放；只读传参不动计数与「唯一所有者免计」；泄漏检测进 CI（每个测试结束时活对象数回到基线）。阶段 1 留下的每一处「有界泄漏」在这里必须清零——长命进程里没有「有界」 | 1.4、5.3 | ⚠️ **切片完成，B 期未完成（2026-11-19）**：活对象基线进 CTest（`live_baseline` 130 例 / `release_scale` 11 例）、十万节点/大集合/闭包链的迭代释放与 RSS 走平；调度器设计 [mn-scheduler-design.md](specs/mn-scheduler-design.md) + 纯 C++ 原型 1→16 线程 10.63×。**10 万连接、p99 上限、「换调度器前后 6.1 测试不变」都没有语言运行时实测**。[验收](specs/verifications/PHASE-6.3.md) |
 | 6.4 | 派生 | 没有宏，JSON 编解码、相等、打印、数据库行映射怎么来：编译器内建「按类型结构派生」，只做这几样固定的事（§10 第 3 条） | 4.3 | ✅ **完成（2026-11-19），Json 只有设计**。`enum … derive Eq, Show`：`Eq` 与 `==` 同一 helper、`Show` 与 example 报告同一渲染器；`derive Json` 报 `T0478`（`T0475` 被 6.2 的 `ResourceEscapes` 占用后改号）。[examples/derive.ths](examples/derive.ths)。[验收](specs/verifications/PHASE-6.4.md) |
 | 6.5 | 可观测 | 日志、指标、追踪都是能力；运行时陷阱和未处理的 `Err` 带调用栈；错误带上下文的标准写法（§10 第 9 条） | 4.6 | ✅ **完成（2026-11-19）**。线程局部 64 帧环形帧表（`thesis_frame_push/pop/line`）补齐 4.6 的「调用栈第三行」；`Result` 出口 `thesis_err_note` 记录最先出错的深链；[examples/log.ths](examples/log.ths)（12 例）与 [examples/error_context.ths](examples/error_context.ths)（5 例）。**未做**：`.ths` 行号进 LLVM `!dbg`（调试器断点仍是 4.6 的另一半）。[验收](specs/verifications/PHASE-6.5.md) |
 | 6.6 | 部署 | 静态链接的单个可执行文件；交叉编译到 Linux；最小容器镜像 | 2.8 | ⚠️ **部分完成（2026-11-19）**：`thesis build --static` 实测（372,224 字节，导入表只有 `KERNEL32.dll`）；`deploy/` 的依赖审计、WSL sysroot 交叉脚本在；容器镜像**只有脚本**；「Linux 产物通过全部测试」**阻塞**（WSL 的 clang 19 ≠ 23）。[验收](specs/verifications/PHASE-6.6.md) |
@@ -588,7 +618,7 @@ Python 的地盘。Python 赢在「想到就能跑」，不赢在语言本身；
 | 4 | **包怎么命名** | `thesis.toml` / `thesis.lock` 与 git 依赖全名（4.2）；注册表索引那一半未做 | 从第一天就用带来源的全名（像 Go 的导入路径），不做全局的短名抢注 | **已定（4.2）** |
 | 5 | **能力的粒度** | 七种能力已落地：`Console`、`Fs`、`Env`、`Clock`、`Net`、`Process`、`Foreign`（`Net` 名字先占、实现待 6.x） | 少而粗：文件、网络、控制台、环境、时钟、子进程这一级。太细会让签名变长（原则 03），太粗没有审计价值 | **已定（2.1）** |
 | 6 | **语言怎么演进** | `thesis.toml` 从 4.2 起带 `edition`，当前唯一取值 `"2027"` | `thesis.toml` 从 4.2 起带 `edition` 字段，哪怕当时只有一个取值 | **已定（4.2）** |
-| 7 | **关键字** | **27** 个真关键字 + 14 个外来写法 + 5 个为将来保留；内建名不是关键字（[保留字表](specs/reserved-words.md)） | 把将来可能要用的词现在就保留下来，免得日后和用户的名字冲突 | **已定（5.1）** |
+| 7 | **关键字** | **29** 个真关键字 + 14 个外来写法 + 3 个为将来保留；内建名不是关键字（[保留字表](specs/reserved-words.md)） | 把将来可能要用的词现在就保留下来，免得日后和用户的名字冲突 | **已定（5.1）** |
 | 8 | **example 的形态** | 已定为唯一形态：「调用 ⇒ 期望值」；要先准备数据就用顶层 `const` 与假能力，不做表格 / `forall` | 需要设计稿：一组输入的表格写法、「对所有输入都成立」的性质写法、要先准备数据的例子。每加一种都要过 §4 | **已定（5.1）** |
 | 9 | **错误的上下文** | 约定已定；4.6 未做，调用栈第三行仍空着 | 约定用变体的字段带上原因（`Config.Read(cause: IoError)`）；调用栈由运行时在陷阱和 `main` 返回 `Err` 时给出，不进类型 | **已定（5.1）** |
 | 10 | **编译单元** | 类型推断仍整程序一次；6.8 起按包发射/出码并缓存（类型推断的拆分未做） | 以包为单元；包的接口是它的签名、`intent` 和 `example`——这三样本来就是给人看的接口 | **已定（5.1）** |

@@ -664,7 +664,8 @@ llvm::Value *Emitter::emitFsResult(const Expr &e, const std::string &name) {
 
   const Ty &resultTy = e.ty;
   llvm::StructType *st = resultStruct(resultTy);
-  const EnumLayout &layout = layoutOf("IoError");
+  const std::string errName = resultTy.err != nullptr ? resultTy.err->enumName : std::string("IoError");
+  const EnumLayout &layout = layoutOf(errName);
   const unsigned pathLane = layout.indices.at("NotFound").front();
 
   auto *okBlock = llvm::BasicBlock::Create(ctx_, "fs.ok", fn);
@@ -701,7 +702,7 @@ llvm::Value *Emitter::emitFsResult(const Expr &e, const std::string &name) {
   tag = builder_.CreateSelect(builder_.CreateICmpEQ(code, llvm::ConstantInt::get(i64_, 0)),
                               llvm::ConstantInt::get(i64_, layout.tags.at("NotFound")), tag,
                               "err.tag");
-  llvm::Value *slot = llvm::Constant::getNullValue(slotType("IoError"));
+  llvm::Value *slot = llvm::Constant::getNullValue(slotType(errName));
   slot = builder_.CreateInsertValue(slot, tag, 0, "err.slot.tag");
   slot = builder_.CreateInsertValue(slot, path, pathLane, "err.slot.path");
   llvm::Value *io = llvm::Constant::getNullValue(layout.type);
