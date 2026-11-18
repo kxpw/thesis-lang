@@ -11,6 +11,15 @@ std::optional<Ty> binaryResult(const std::string &op, const Ty &lt, const Ty &rt
     if (op == "<" || op == "<=" || op == ">" || op == ">=") return Ty(Ty::Bool);
     return std::nullopt;
   }
+  // ROADMAP 7.4：`Decimal` 的四则与比较。和 `Float` 同一张形状表，但**没有 `%`**
+  // ——定点余数没有广泛共识的含义（specs/numeric-design.md §2.7）。
+  // 和 `Int` / `Float` 混用仍然落空，报 T0411：没有隐式转换（ROADMAP §9 第 7 条）。
+  if (lt.kind == Ty::Decimal && rt.kind == Ty::Decimal) {
+    if (op == "+" || op == "-" || op == "*" || op == "/") return Ty(Ty::Decimal);
+    if (op == "<" || op == "<=" || op == ">" || op == ">=") return Ty(Ty::Bool);
+    return std::nullopt;
+  }
+  // `BigInt` 的四则是函数不是运算符（`bigint_add` 等），所以这里刻意什么都不放。
   if (op == "+") {
     if (lt.kind == Ty::Int && rt.kind == Ty::Int) return Ty(Ty::Int);
     if (lt.kind == Ty::Text && rt.kind == Ty::Text) return Ty(Ty::Text);

@@ -59,9 +59,9 @@ Ty Impl::resolve(const TypeRef &t) {
     auto it = enumTypes.find(t.name);
     return it == enumTypes.end() ? Ty::variant(t.name, "") : it->second;
   }
-  if (!t.args.empty() && (t.name == "Int" || t.name == "Float" || t.name == "Bool" || t.name == "Text" || t.name == "Unit" || t.name == "Path" || t.name == "Bytes"))
+  if (!t.args.empty() && (t.name == "Int" || t.name == "Float" || t.name == "Bool" || t.name == "Text" || t.name == "Unit" || t.name == "Path" || t.name == "Bytes" || t.name == "Decimal" || t.name == "BigInt" || t.name == "FloatArray"))
     throw genericErr(DiagCode::ArgTypeMismatch, "基础类型 " + t.name + " 不能带类型实参", t.line,
-                     "Int / Bool / Text / Unit / Float / Path 都是单个类型，没有参数");
+                     "Int / Bool / Text / Unit / Float / Path / Decimal / BigInt / FloatArray 都是单个类型，没有参数");
   if (Ty::isCapabilityName(t.name)) {
     if (!t.args.empty())
       throw genericErr(DiagCode::ArgTypeMismatch, "能力类型 " + t.name + " 不能带类型实参", t.line,
@@ -82,6 +82,11 @@ Ty Impl::resolve(const TypeRef &t) {
   // （ROADMAP 2.3 / 2.6）：任意字节序。2.3 只在运行期用它，2.6 起
   // 它也是一个可以在源码里写出来的类型名（ /  的参数）。
   if (t.name == "Bytes") return Ty(Ty::Bytes);
+  // ROADMAP 7.4 的三个数值类型（specs/numeric-design.md §2.1 / §3.1 / §4.1）。
+  // `Decimal` / `BigInt` / `FloatArray` 都是具名类型，不带类型参数。
+  if (t.name == "Decimal") return Ty(Ty::Decimal);
+  if (t.name == "BigInt") return Ty(Ty::BigInt);
+  if (t.name == "FloatArray") return Ty(Ty::FloatArray);
 
   if (t.name == "Option") {
     if (t.args.size() != 1) throw err(DiagCode::ArgTypeMismatch, "Option 需要一个类型参数", t.line);

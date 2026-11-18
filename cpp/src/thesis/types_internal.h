@@ -168,6 +168,10 @@ std::optional<Ty> mergeBranches(const Ty &a, const Ty &b);
 Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected = nullptr);
 
 Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected);
+/// ROADMAP 7.4 的内建签名表（`types_numeric.cpp`）。名字名单在
+/// `numeric_builtins.h`，签名在这里，文档在 `cpp/docs/numeric.md`。
+Ty numericBuiltinResult(Impl &impl, Expr &e, const Scope &scope, const std::string &name,
+                        size_t argc);
 Ty inferEquality(Impl &impl, Expr &e, const Scope &scope);
 Ty inferCollectionCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected);
 Ty inferCollectionFor(Impl &impl, Expr &e, const Scope &scope);

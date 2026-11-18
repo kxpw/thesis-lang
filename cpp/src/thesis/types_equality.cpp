@@ -106,6 +106,13 @@ std::string incomparable(Impl &impl, const Ty &t, const std::string &path,
     if (floatKey) *floatKey = true;
     return path + " -> Float (NaN 不适合作为集合键)";
   }
+  // ROADMAP 7.4：`FloatArray` 的元素是 `Float`，所以含它的键同样拒绝。
+  // 判据不是「它是数组」，而是「它的元素是 NaN 不等于自己的那种数」——
+  // 和 Float 那条是同一条理由（specs/numeric-design.md §4.4）。
+  if (key && t.kind == Ty::FloatArray) {
+    if (floatKey) *floatKey = true;
+    return path + " -> FloatArray (元素是 Float，NaN 不适合作为集合键)";
+  }
   if (t.kind == Ty::Closure) return path + " -> Fn (闭包)";
   if (t.kind == Ty::List || t.kind == Ty::Option) {
     if (t.elementUnknown || !t.element)

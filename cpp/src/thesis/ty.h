@@ -44,6 +44,17 @@ struct Ty {
                 ///< 一样是一个 `ptr`：8 字节长度 + 字节 + 结尾 NUL。和 `Text` 的差别只在
                 ///< **语义**：`Text` 是合法 UTF-8，`Bytes` 什么都不保证。2.4 再给两者的
                 ///< 转换（`text_bytes` / `text_from_bytes`）。
+    Decimal, ///< 十进制定点数（ROADMAP 7.4）：scale 固定 4 位、i128 缩放整数。
+                ///< 运行期是 `{ i64, i64 }` 两个机器字，**不产生引用计数边**——
+                ///< 它是纯值，和 `Float` 同性质。表示唯一，所以 `==` 是良定义的
+                ///< 等价关系，可以做 `Map` 的键（见 specs/numeric-design.md §2）。
+    BigInt,  ///< 任意精度整数（ROADMAP 7.4）：运行期是一个 `ptr`，指向
+                ///< `{ i64 limb 个数, i64 符号, uint32_t limbs[] }`。大小不定，只能
+                ///< 上堆，所以走 1.4 的统一对象头（`THESIS_HEAP_BIGINT`）。
+    FloatArray, ///< 定型数值数组（ROADMAP 7.4）：连续的 `double`。运行期是一个
+                ///< `ptr`，指向 `{ i64 个数, i64 容量, double 元素[] }`
+                ///< （`THESIS_HEAP_FLOATARRAY`）。元素是裸 `double`，不是装箱的
+                ///< `Float`——这就是它单独存在的理由（一次遍历没有一次引用计数）。
   };
 
   Kind kind = Unit;

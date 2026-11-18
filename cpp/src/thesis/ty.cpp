@@ -212,6 +212,9 @@ const char *Ty::llvmName() const {
     case List: return "ptr";
     case Capability: return "ptr";
     case Option: return "{ i8, typed payload }";
+    case Decimal: return "{ i64, i64 }";
+    case BigInt: return "ptr";
+    case FloatArray: return "ptr";
   }
   return "void";
 }
@@ -262,6 +265,9 @@ std::string Ty::displayName() const {
                                                    : element->displayName()) +
              ">";
     case Capability: return enumName;
+    case Decimal: return "Decimal";
+    case BigInt: return "BigInt";
+    case FloatArray: return "FloatArray";
   }
   return "Unit";
 }
