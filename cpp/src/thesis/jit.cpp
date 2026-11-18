@@ -17,6 +17,7 @@
 #include "../../runtime/path_match.h"
 #include "../../runtime/env.h"
 #include "../../runtime/net.h"
+#include "../../runtime/regex.h"
 #include "../../runtime/float.h"
 #include "../../runtime/collections.h"
 #include "../../runtime/capability.h"
@@ -278,6 +279,10 @@ llvm::orc::SymbolMap runtimeSymbols(llvm::orc::ExecutionSession &es,
   add("thesis_net_send_raw", reinterpret_cast<void *>(&thesis_net_send_raw));
   add("thesis_net_recv_raw", reinterpret_cast<void *>(&thesis_net_recv_raw));
   add("thesis_net_close_raw", reinterpret_cast<void *>(&thesis_net_close_raw));
+  // 独立工作包：线性时间正则（解析 + Thompson 构造 + Pike VM）。
+  add("thesis_regex_match_raw", reinterpret_cast<void *>(&thesis_regex_match_raw));
+  add("thesis_regex_find_raw", reinterpret_cast<void *>(&thesis_regex_find_raw));
+  add("thesis_regex_replace_raw", reinterpret_cast<void *>(&thesis_regex_replace_raw));
   // thesis_type_info is defined by IR for AOT. Native runtime calls in this host
   // resolve through runtime_types_host.cpp; never absolute-register its name.
   add("thesis_collection_new_typed", reinterpret_cast<void *>(&thesis_collection_new_typed));

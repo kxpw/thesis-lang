@@ -6,7 +6,7 @@ thesis 内建函数的唯一事实来源。由 tools/gen_stdlib_docs.py 生成 b
 
 每条给出签名、能力、一句话说明，以及至少一条 `调用 => 期望`。例子里的 `=>` 右边是**跑出来的值**：`cpp/tests/stdlib_docs.cpp` 会把每条例子放进合成的 `.ths` 里过 `thesis check` 与 `thesis test`。能力函数用 `fake_*` 代替真实环境（`fake_console()` / `fake_fs()` / `fake_env()` / `fake_clock(0)` / `fake_process()` / `fake_net()`）。返回资源句柄（`Listener` / `Connection`）或 `Bytes` 的条目写成 `Ok(<Listener>)` / `Ok(<Bytes>)` 这种形状：它们没有可打印的字面量（`T0475`；`Bytes` 没有字面量语法），那一格只是它在类型上的样子，具体断言由条目的 `probe` 把 `Result` 折成可打印的值完成。
 
-共 98 条正文、23 个显式排除的名字。
+共 101 条正文、23 个显式排除的名字。
 
 ## println
 
@@ -1465,6 +1465,54 @@ floatarray_mean(floatarray_from_list([1.0, 2.0, 3.0])) => 2.0
 
 ```text
 len(floatarray_bytes_view(floatarray_from_list([1.0, 2.0]))) => 16
+```
+
+## regex_match
+
+**签名**：`regex_match(pattern: Text, text: Text) -> Result<Bool, RegexError>`
+
+**能力**：无（纯函数）。
+
+**做什么**：整串匹配：整段文本都要被 pattern 吃掉；加了 `^`/`$` 也只是同一件事。引擎自带（Thompson 构造 + Pike VM），最坏 O(n·m)，没有 ReDoS。
+
+**例子**：
+
+```text
+regex_match("a[0-9]+", "a42") => Ok(true)
+regex_match("a[0-9]+", "a42!") => Ok(false)
+regex_match("(", "x") => Err(RegexError.InvalidPattern("(", 0))
+```
+
+## regex_find
+
+**签名**：`regex_find(pattern: Text, text: Text) -> Result<Option<RegexMatch>, RegexError>`
+
+**能力**：无（纯函数）。
+
+**做什么**：找第一处匹配；下标按码点，`groups` 是捕获组 1..n 的文本，没参与的组是空串。
+
+**例子**：
+
+```text
+regex_find("([a-z]+)-([0-9]+)", "id: ab-12") => Ok(Some(RegexMatch.RegexMatch(4, 9, ["ab", "12"])))
+regex_find("[0-9]+", "abc") => Ok(None)
+regex_find("a**", "aaa") => Err(RegexError.InvalidPattern("a**", 2))
+```
+
+## regex_replace
+
+**签名**：`regex_replace(pattern: Text, text: Text, to: Text) -> Result<Text, RegexError>`
+
+**能力**：无（纯函数）。
+
+**做什么**：替换所有不重叠的匹配；`$0`–`$9` 取捕获组，`$$` 是字面 `$`。
+
+**例子**：
+
+```text
+regex_replace("(\\w+)@(\\w+)", "bob@a", "$2:$1") => Ok("a:bob")
+regex_replace("[0-9]+", "a1b22", "<$0>") => Ok("a<1>b<22>")
+regex_replace("(", "x", "y") => Err(RegexError.InvalidPattern("(", 0))
 ```
 
 ## 不收录的名字

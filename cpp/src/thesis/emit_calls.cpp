@@ -223,6 +223,9 @@ llvm::Value *Emitter::emitCallRaw(const Expr &e) {
     }
     if (!fns_.count(name) && (name == "bytes_at" || name == "bytes_slice" || name == "text_from_codepoint"))
       return emitTextOp(e, name);
+    if (!fns_.count(name) &&
+        (name == "regex_match" || name == "regex_find" || name == "regex_replace"))
+      return emitRegex(e, name);
     if (!fns_.count(name) && name == "text_lines") {
       // 纯函数：按行拆成 `List<Text>`。堆类型参数是发射器为 `List<Text>` 生成的，
       // 运行期靠它把每个元素的引用计数接上。

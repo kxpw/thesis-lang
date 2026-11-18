@@ -86,6 +86,9 @@ const std::set<std::string> &builtinNameSet() {
       "text_bytes", "text_from_bytes",
       // ROADMAP 2.6：Bytes 上的按字节访问。
       "bytes_at", "bytes_slice", "text_from_codepoint",
+      // 正则三内建（**纯**内建，不进 `isIoBuiltinName`：它们只读两个 Text）。
+      // 引擎是自写的 Thompson + Pike VM，保证线性时间（见 runtime/regex.h）。
+      "regex_match", "regex_find", "regex_replace",
       "float_from_int", "int_from_float", "text_from_float", "text_to_float",
       // ROADMAP 7.4：三个数值类型的全部内建。名单的唯一来源是
       // `numeric_builtins.h` —— 这里用 `isNumericBuiltinName` 查，不再抄一遍，

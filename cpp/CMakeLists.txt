@@ -140,6 +140,8 @@ set_tests_properties(regex PROPERTIES TIMEOUT 120)
 
 add_library(thesis_lib STATIC ${THESIS_FRONTEND_SOURCES} ${THESIS_COMPAT_SOURCES})
 add_dependencies(thesis_lib thesis_collections)
+# 独立工作包：三个正则内建的 `Result<…, RegexError>` 组装（见上文注释）。
+target_sources(thesis_lib PRIVATE src/thesis/emit_regex.cpp)
 # 运行时(.lib)同时以两种身份存在:
 #   1. 链接期给**产物**用的路径(THESIS_COLLECTIONS_RUNTIME,给 toolchain 的 clang 链接);
 #   2. 链进 thesis_lib 本身 —— jit.cpp 要拿运行时函数的地址注册给 JIT,
