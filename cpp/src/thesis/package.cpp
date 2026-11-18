@@ -866,4 +866,222 @@ PackageGraph resolvePackage(const fs::path &target) {
   visit(manifest, root.parent_path(), order, stack, done);
   return {root, order.back(), std::move(order)};
 }
+
+/* ---------- 7.2 单文件脚本：文件头的依赖声明 ---------- */
+
+namespace {
+
+/// `#!dep` 的诊断。行号指到声明那一行，文件名是脚本自己。
+///
+/// 为什么单独一个码（`T0473`）而不是复用 `T0468`（`ManifestField`）：后者的说明整段
+/// 在讲 `thesis.toml` 的 schema。把一份**脚本**的头指向那段说明，读者会去找一个
+/// 不存在的 `thesis.toml`（设计稿 §8）。
+[[noreturn]] void scriptError(const std::string &file, size_t line, const std::string &message,
+                              const std::string &hint) {
+  ThesisError e(message);
+  e.withCode(DiagCode::ScriptDependency).withFile(file).at(line, 1).withHint(hint);
+  throw e;
+}
+
+/// 一行是不是「空白或注释」。`#` 后面的东西一律不看 —— 这正是词法层对注释的处理，
+/// 所以头部区的判定和「什么东西算代码」是同一个事实，不会各说各的。
+bool blankOrComment(const std::string &line) {
+  for (const char c : line) {
+    if (c == ' ' || c == '\t' || c == '\r') continue;
+    return c == '#';
+  }
+  return true;
+}
+
+/// 行首（允许前置空格）是不是恰好 `#!dep` **后面跟一个分隔符**。
+///
+/// `#!deps` / `#!depot` 不算：`dep` 后面必须是行的空白开头，否则那是另一个词。
+/// 不做这条检查，`#!dependency …` 会被当成一条坏掉的声明，而不是一句普通注释。
+bool startsScriptDep(const std::string &line, size_t &afterKeyword) {
+  size_t i = 0;
+  while (i < line.size() && (line[i] == ' ' || line[i] == '\t')) ++i;
+  static const char kKeyword[] = "#!dep";
+  const size_t n = sizeof(kKeyword) - 1;
+  if (line.size() < i + n || line.compare(i, n, kKeyword) != 0) return false;
+  const size_t next = i + n;
+  afterKeyword = next;
+  return next >= line.size() || line[next] == ' ' || line[next] == '\t';
+}
+
+/// 一行 `#!dep …` 的**内容**（`#!dep` 之后的部分）切成字段。
+///
+/// 只按单空格 / 多空格切，不做引号与续行：设计稿 §7 明确「一行一条、字段之间
+/// 一个空格」，宽松的空白规则要一份完整的词法，换不来什么。
+std::vector<std::string> splitFields(const std::string &text, size_t from) {
+  std::vector<std::string> fields;
+  size_t i = from;
+  while (i < text.size()) {
+    while (i < text.size() && (text[i] == ' ' || text[i] == '\t' || text[i] == '\r')) ++i;
+    if (i >= text.size()) break;
+    const size_t begin = i;
+    while (i < text.size() && text[i] != ' ' && text[i] != '\t' && text[i] != '\r') ++i;
+    fields.push_back(text.substr(begin, i - begin));
+  }
+  return fields;
+}
+
+bool allLowerHex(const std::string &s, size_t width) {
+  if (s.size() != width) return false;
+  for (const char c : s) {
+    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+  }
+  return true;
+}
+
+/// 依赖键的字符集：字母、数字、`_`、`-`。和 `identifier()` 同一口径 —— 它要能
+/// 直接写进 `import <键名>` 并当别名用。
+bool keyName(const std::string &s) { return identifier(s); }
+
+}  // namespace
+
+std::string scriptDependencyKey(const std::string &url) {
+  std::string last = url;
+  while (!last.empty() && (last.back() == '/' || last.back() == '\\')) last.pop_back();
+  for (size_t i = last.size(); i > 0; --i) {
+    const char c = last[i - 1];
+    if (c == '/' || c == '\\' || c == ':') {
+      last = last.substr(i);
+      break;
+    }
+  }
+  if (last.size() > 4 && last.compare(last.size() - 4, 4, ".git") == 0) last.resize(last.size() - 4);
+  std::string key;
+  for (const char c : last) {
+    const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                    c == '_' || c == '-';
+    key.push_back(ok ? c : '_');
+  }
+  if (key.empty() || (key[0] >= '0' && key[0] <= '9')) key = "dep_" + key;
+  return key;
+}
+
+ScriptHeader readScriptHeader(const std::string &text, const std::string &file) {
+  ScriptHeader header;
+  std::set<std::string> seen;
+  bool appeared = false;  ///< 见到过第一条 `#!dep`（之后的 `#!dep` 仍算头部）
+  bool left = false;      ///< 头部区已经结束
+  size_t line = 0;
+  size_t at = 0;
+  // 头部区结束的**判定点**：一旦遇到既不是空行也不是注释的行，后面的 `#!dep`
+  // 就落在头部之外。设计稿 §3.4：依赖清单必须一眼看完。
+  while (at <= text.size()) {
+    const size_t nl = text.find('\n', at);
+    const size_t end = nl == std::string::npos ? text.size() : nl;
+    std::string raw = text.substr(at, end - at);
+    ++line;
+    at = nl == std::string::npos ? text.size() + 1 : nl + 1;
+    // 第一行的 BOM：不加这一句，`#!dep` 就成了 `\xEF\xBB\xBF#!dep`，那条声明会
+    // 被静默当成一句看不懂的注释。
+    if (line == 1 && raw.size() >= 3 && raw.compare(0, 3, "\xEF\xBB\xBF") == 0) raw.erase(0, 3);
+
+    const bool blank = blankOrComment(raw);
+    if (!blank && !appeared && !left) {
+      left = true;
+      header.headerEndLine = line - 1;
+    }
+
+    size_t after = 0;
+    if (!startsScriptDep(raw, after)) {
+      if (!blank && !left && !appeared) {
+        left = true;
+        header.headerEndLine = line - 1;
+      }
+      continue;
+    }
+
+    if (left) {
+      scriptError(file, line, "第 " + std::to_string(line) + " 行的 #!dep 不在文件头部",
+                  "把依赖声明移到文件开头连续的注释区里（第一个 fn / enum / const 之前）；"
+                  "一份脚本的依赖清单要能一眼看完");
+    }
+    appeared = true;
+
+    const std::vector<std::string> fields = splitFields(raw, after);
+    if (fields.empty())
+      scriptError(file, line, "#!dep 后面什么也没有",
+                  "写成 #!dep <git 地址> rev=<40 位提交号> hash=sha256:<64 位十六进制>，"
+                  "两条都写全；rev 和 hash 可以由 thesis add 在一个项目目录里跑出来，再抄进来");
+    ScriptDependency dep;
+    dep.line = line;
+    dep.git = fields[0];
+    if (dep.git.find_first_of(" \t") != std::string::npos)
+      scriptError(file, line, "#!dep 的地址里有空白：" + dep.git,
+                  "仓库路径里不能有空格：把仓库放到没有空格的目录，或者用一个不带空格的地址");
+    if (dep.git.empty())
+      scriptError(file, line, "#!dep 的地址是空的", "第一个字段写 git 地址");
+
+    bool sawRev = false, sawHash = false, sawKey = false;
+    for (size_t i = 1; i < fields.size(); ++i) {
+      const std::string &f = fields[i];
+      const size_t eq = f.find('=');
+      if (f == "as") {
+        if (sawKey)
+          scriptError(file, line, "as 写了两次", "只写一个 as <键名>");
+        if (i + 1 >= fields.size())
+          scriptError(file, line, "as 后面要跟一个键名",
+                      "写成 … as textkit；键名只能用字母、数字、_ 和 -");
+        dep.key = fields[++i];
+        dep.explicitKey = true;
+        sawKey = true;
+        if (!keyName(dep.key))
+          scriptError(file, line, "as 的键名不合法: " + dep.key,
+                      "键名只能用字母、数字、_ 和 -（它会被当作 import 的别名用）");
+        continue;
+      }
+      if (eq == std::string::npos)
+        scriptError(file, line, "#!dep 里不认识的字段: " + f,
+                    "只认 rev=<提交>、hash=sha256:<十六进制>、as <键名>；"
+                    "每个字段写成 键=值，键和值之间不要空格");
+      const std::string name = f.substr(0, eq);
+      const std::string value = f.substr(eq + 1);
+      if (name == "rev") {
+        if (sawRev) scriptError(file, line, "rev 写了两次", "只写一个 rev=");
+        if (!allLowerHex(value, 40))
+          scriptError(file, line, "rev 必须是 40 位小写十六进制提交号，给的是 " + value,
+                      "分支名和 tag 都不是钉死的版本；用 thesis add <git 地址> 在一个项目目录里"
+                      "解析出完整提交号，再抄进来");
+        dep.rev = value;
+        sawRev = true;
+      } else if (name == "hash") {
+        if (sawHash) scriptError(file, line, "hash 写了两次", "只写一个 hash=");
+        const std::string hex = stripHashPrefix(value);
+        if (hex.empty())
+          scriptError(file, line, "hash 必须写成 sha256:<64 位十六进制>，给的是 " + value,
+                      "哈希的口径见 specs/package-manager-design.md §3；手动写全，脚本头没有生成器回写");
+        if (!allLowerHex(hex, 64))
+          scriptError(file, line, "hash 必须是 64 位小写十六进制，给的是 " + value,
+                      "用 thesis add 算出来的那一串小写十六进制");
+        dep.hash = value;
+        sawHash = true;
+      } else if (name == "registry") {
+        scriptError(file, line, "注册表依赖这一版还不支持: " + value,
+                    "现在只支持 git 地址 + 钉死的 rev 和 hash；注册表索引是 4.2 之后的工作");
+      } else {
+        scriptError(file, line, "#!dep 里不认识的键: " + name,
+                    "只认 rev=、hash=、as；写成 #!dep <地址> rev=<40 位> hash=sha256:<64 位>");
+      }
+    }
+    if (!sawRev)
+      scriptError(file, line, "这一条 #!dep 缺 rev=",
+                  "写成 rev=<40 位小写十六进制提交号>；它和 hash 一样都是必填 —— 脚本头没有生成器回写");
+    if (!sawHash)
+      scriptError(file, line, "这一条 #!dep 缺 hash=",
+                  "写成 hash=sha256:<64 位小写十六进制>；它和 rev 一样都是必填");
+    if (!dep.explicitKey) dep.key = scriptDependencyKey(dep.git);
+    if (dep.key.empty())
+      scriptError(file, line, "从地址推不出键名，加一个 as <键名>", "写成 … as textkit");
+    if (!seen.insert(dep.key).second)
+      scriptError(file, line, "依赖键 " + dep.key + " 声明了两次",
+                  "两个依赖不能同名：给其中一个加 as <另一个名字>；"
+                  "同名时工具不裁决用哪一个（这一版没有版本求解）");
+    header.deps.push_back(std::move(dep));
+  }
+  return header;
+}
+
 }  // namespace thesis

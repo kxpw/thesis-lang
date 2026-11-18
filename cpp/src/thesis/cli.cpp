@@ -156,23 +156,157 @@ Compiled load(const fs::path &target) {
   return loadImports(graph.entries, graph.entry);
 }
 
+/* ---------- 7.2 单文件脚本 ----------
+ *
+ * 设计稿：specs/single-file-script-design.md。这里只留结论。
+ *
+ * 一个 `.ths` 文件的头部可以写依赖（`#!dep …`，见 package.cpp 的
+ * `readScriptHeader`）。这一节把那些声明变成**可导入的模块**：
+ *
+ *   声明 → 缓存目录（内容寻址）→ 依赖的 src/main.ths → 一个别名
+ *
+ * 缓存用 4.2 的 `.thesis/packages/<hash>/`，取件用 4.2 的 `fetchGitVerifyOnly`，
+ * 哈希不符报 4.2 的 `T0470`，离线和 4.2 的 `T0471` 同义。7.2 没有另起一套
+ * 取件路径 —— 它只是把「读哪个文件里的声明」换成了脚本头。
+ */
+
+/// 脚本 + 它的依赖解析结果。
+struct ResolvedScript {
+  fs::path file;                       ///< 脚本自己的绝对路径
+  ScriptHeader header;                 ///< 头部里读出来的声明
+  std::vector<fs::path> depEntries;    ///< 每个依赖的 src/main.ths（顺序同 header.deps）
+  std::vector<std::string> depKeys;    ///< 对应的键名（= import 的别名）
+};
+
+/// 缓存根：从脚本所在目录往上找第一个已有的 `.thesis`；都没有就用脚本旁边的。
+///
+/// 为什么往上找而不是固定「脚本旁边」：一个脚本放在项目里时，它在 `tools/gen.ths`，
+/// 而 `.thesis/` 在项目根 —— 用项目根那一份才有「同一个依赖只存一份」的效果。
+/// 找不到就落在脚本旁边，这样从任意目录跑同一个脚本，缓存位置也一致（跟着脚本走）。
+fs::path scriptCacheRoot(const fs::path &file) {
+  std::error_code ec;
+  fs::path at = fs::absolute(file, ec).lexically_normal();
+  if (ec) throw ThesisError("无法解析路径 " + file.string() + ": " + ec.message());
+  at = at.parent_path();
+  for (int depth = 0; depth < 64; ++depth) {
+    if (fs::is_directory(at / ".thesis", ec)) return at;
+    if (!at.has_parent_path() || at.parent_path() == at) break;
+    at = at.parent_path();
+  }
+  ec.clear();
+  return fs::absolute(file, ec).lexically_normal().parent_path();
+}
+
+/// 一个依赖目录的入口（`src/main.ths`）。取不到就报 `T0474`。
+///
+/// 「不是包」这个错误必须单独一条诊断：git 取到了、哈希也对，但这个仓库根本不是
+/// 一个 thesis 包 —— 这时候 `T0470`/`T0472` 都是错的方向（设计稿 §8）。
+fs::path dependencyEntry(const fs::path &dir, const ScriptDependency &dep,
+                         const std::string &scriptFile) {
+  const fs::path entry = dir / "src" / "main.ths";
+  std::error_code ec;
+  if (!fs::is_regular_file(entry, ec)) {
+    throw ThesisError("脚本声明的依赖 " + dep.key + " 不是一个 thesis 包，里面没有 src/main.ths")
+        .withCode(DiagCode::ScriptDependencyMissing)
+        .withFile(scriptFile)
+        .at(dep.line, 1)
+        .withHint("依赖的仓库根目录要有 src/main.ths；地址 " + dep.git +
+                  " 可能指错了仓库，或者那个提交里还没有这个文件");
+  }
+  return entry;
+}
+
+/// 把脚本头的每一条声明解释成一个磁盘上的包根目录。
+///
+/// 定义在 4.2 那一节里（`cacheDir` / `ScratchDir` / `fetchGitVerifyOnly` 都在那儿，
+/// 而这一节在它们前面）。三段，每段一句：
+///   1. 缓存里有 `<hash>/` → 重算哈希核对（`T0470`），命中；
+///   2. 没命中且 `offline` → `T0471`；
+///   3. 没命中 → 取件到临时目录、核对哈希、通过才落进缓存。
+///
+/// 第 3 段和 `cmdFetch` 的第 3 段是同一件事，共用 `fetchGitVerifyOnly`：脚本没有
+/// 自己的取件语义，它只是换了个「声明从哪来」。
+std::vector<fs::path> fetchScriptDependencies(const ResolvedScript &script, bool offline);
+
+/// 读脚本、解释依赖。`offline` 为真时不联网。
+ResolvedScript resolveScript(const fs::path &file, bool offline) {
+  std::error_code ec;
+  const fs::path abs = fs::absolute(file, ec).lexically_normal();
+  if (ec) throw ThesisError("无法解析路径 " + file.string() + ": " + ec.message());
+  std::ifstream in(abs, std::ios::binary);
+  if (!in) throw ThesisError("读不了文件:打开 " + abs.string() + " 失败").withFile(abs.string());
+  std::ostringstream buffer;
+  buffer << in.rdbuf();
+  ResolvedScript script;
+  script.file = abs;
+  script.header = readScriptHeader(buffer.str(), label(abs));
+  const std::vector<fs::path> roots = fetchScriptDependencies(script, offline);
+  for (size_t i = 0; i < script.header.deps.size(); ++i) {
+    const ScriptDependency &dep = script.header.deps[i];
+    script.depEntries.push_back(dependencyEntry(roots[i], dep, label(abs)));
+    script.depKeys.push_back(dep.key);
+  }
+  return script;
+}
+
+/// 这个 `.ths` 文件有没有依赖声明？没有就完全走老路径（一个字节都不变）。
+///
+/// 为什么先问一句而不是「读头部 → 空就照旧」：`#!dep` 只有在头部区里才有效，
+/// 而**绝大多数** `.ths`（examples/、fixtures/）根本没有这一行。先扫一遍
+/// 能让它们连一次头部解析都不付。
+///
+/// **扫全文，不是只扫头部。** 这一点是踩出来的：只扫头部时，一个写在 `fn` 之后
+/// 的 `#!dep` 会让这里返回 false，于是 `loadTarget` 走老路径，而设计稿 §3.4
+/// 承诺「头部之外的 `#!dep` 报 T0473」—— 那条诊断永远到不了。粗筛的条件必须是
+/// 「文件里有没有 `#!dep`」，而不是「头部里有没有」：**筛宽了只会多解析一次，
+/// 筛窄了会漏诊断。**
+///
+/// 代价是一次全文读。但 `load` 本来就要读这个文件，而且这里只做一次子串查找。
+bool hasScriptDependencies(const fs::path &file) {
+  std::ifstream in(file, std::ios::binary);
+  if (!in) return false;
+  std::ostringstream buffer;
+  buffer << in.rdbuf();
+  return buffer.str().find("#!dep") != std::string::npos;
+}
+
 /* ---------- check ---------- */
 
 /// 定义在 `collectExamples` 后面:它要先收集每条 example 的调用。
 void checkProgram(Compiled &compiled);
 
-int cmdCheck(const std::vector<std::string> &targets, const Style &st, std::ostream &out,
-             ErrorFormat format) {
+/// 读一个目标（单文件或包目录），按需解释脚本头。
+///
+/// 为什么 `check` 也要取件：脚本里的 `#!dep` 决定了它有哪些名字。不取件，一个
+/// 完全正确的脚本会因为 `half` 未定义而失败 —— 那是把人往错方向带的诊断。
+/// `--offline` 让这一步只碰磁盘（`resolveScript` 里判）。
+Compiled loadTarget(const fs::path &file, bool offline) {
+  if (file.extension() != ".ths" || !hasScriptDependencies(file)) return load(file);
+  const ResolvedScript script = resolveScript(file, offline);
+  // 依赖先入表（`entries` 里排在脚本前面），脚本自己是 entry。这正是
+  // `loadImports` 对 `thesis.toml` 项目做的事：非 entry 的包**不带名字前缀**地
+  // 导出，所以依赖的公开名字在脚本里直接可用（设计稿 §5.1）。
+  std::vector<fs::path> entries = script.depEntries;
+  entries.push_back(script.file);
+  return loadImports(entries, script.file);
+}
+
+int cmdCheck(const std::vector<std::string> &targets, bool offline, const Style &st,
+             std::ostream &out, ErrorFormat format) {
   size_t ok = 0;
   size_t warnings = 0;
   size_t failed = 0;
 
   for (const fs::path &file : filesFor(targets)) {
-    Compiled compiled = load(file);
-    // 推断、发射、校验都跑一遍,只是不出码不链接。`check` 承诺的是「这份程序
-    // 能编译」,所以它走的必须是 `test` 那条路径的全部前半段 —— 包括每条 example
-    // 的调用:期望值打印不出来之类的问题只有发了驱动才会暴露。
+    // `load` 自己也可能抛（脚本头的 T0473、取件的 T0470/T0471/T0472）——
+    // 逐文件继续的承诺要求它也在 try 里。以前它在外面，是因为那时它只会
+    // 因为「文件读不了」失败，而那正是要把整条命令停下来的情况。
+    Compiled compiled;
     try {
+      compiled = loadTarget(file, offline);
+      // 推断、发射、校验都跑一遍,只是不出码不链接。`check` 承诺的是「这份程序
+      // 能编译」,所以它走的必须是 `test` 那条路径的全部前半段 —— 包括每条 example
+      // 的调用:期望值打印不出来之类的问题只有发了驱动才会暴露。
       checkProgram(compiled);
     } catch (ThesisError &e) {
       failed += 1;
@@ -437,11 +571,11 @@ int cmdBuild(const std::string &target, const Style &st, std::ostream &out) {
 
 /* ---------- run ---------- */
 
-int cmdRun(const std::string &file, const std::vector<std::string> &programArgs, const Style &st,
-           std::ostream &out, const std::string &arg0) {
+int cmdRun(const std::string &file, bool offline, const std::vector<std::string> &programArgs,
+           const Style &st, std::ostream &out, const std::string &arg0) {
   // IPC authentication and JIT stream handling are not release-ready.
   requireToolchain();
-  Compiled compiled = load(fs::path(file));
+  Compiled compiled = loadTarget(fs::path(file), offline);
   for (const Warning &w : compiled.warnings) {
     out << st.dim("warning:") << " " << w.message << "\n";
   }
@@ -775,6 +909,126 @@ FetchedDependency fetchGitVerifyOnly(const std::string &url, const std::string &
   }
   if (ec) throw ThesisError("读取取件目录失败: " + ec.message());
   return {rev, contentHashOfTree(destination)};
+}
+
+/// 7.2：把脚本头的每一条声明解释成一个磁盘上的包根目录。
+///
+/// 放在这一节（而不是上面的 7.2 那一节）的原因是它只用到 4.2 的三样东西：
+/// `cacheDir` / `ScratchDir` / `fetchGitVerifyOnly`。把它留在这里，脚本路径和
+/// `cmdFetch` 的取件路径就是**同一段代码**——「第二次运行不联网」和「fetch 重复跑
+/// 不联网」不会是两条各自演化的逻辑。
+///
+/// 三段：
+///   1. 缓存里有 `<hash>/` → 重算一遍内容哈希核对（`T0470`），命中；
+///   2. 没命中且 `offline` → `T0471`，**不偷偷联网**；
+///   3. 没命中 → 取到临时目录、核对、通过才落进缓存（先核对后落盘）。
+std::vector<fs::path> fetchScriptDependencies(const ResolvedScript &script, bool offline) {
+  std::vector<fs::path> roots;
+  const fs::path cacheRoot = scriptCacheRoot(script.file);
+  for (const ScriptDependency &dep : script.header.deps) {
+    const fs::path dir = cacheDir(cacheRoot, dep.hash);
+    std::error_code ec;
+    if (fs::is_directory(dir, ec)) {
+      // 命中也重新算一遍：缓存目录被改过、磁盘坏了，只有这一步能发现。
+      const std::string actual = contentHashOfTree(dir);
+      if (actual != dep.hash) {
+        throw ThesisError("缓存里的依赖和脚本头声明的哈希不符：" + dep.key)
+            .withCode(DiagCode::HashMismatch)
+            .withFile(dir.generic_string())
+            .at(dep.line, 1)
+            .withHint("脚本头 " + dep.hash + "，磁盘上 " + actual + "；删掉 " + dir.generic_string() +
+                      " 再联网跑一次 thesis run");
+      }
+      roots.push_back(dir);
+      continue;
+    }
+    if (offline) {
+      throw ThesisError("离线，且缓存里没有脚本声明的依赖 " + dep.key)
+          .withCode(DiagCode::OfflineCacheMiss)
+          .withFile(script.file.string())
+          .at(dep.line, 1)
+          .withHint("离线只用已经在磁盘上的东西：联网跑一次 thesis run，或者在一个项目目录里 "
+                    "thesis add " + dep.git + " 把源码取进 .thesis/packages/");
+    }
+    // 先取到**临时**目录核对，通过了才落进缓存 —— 缓存目录一旦存在就是
+    // 「这些字节可信」（4.2 设计稿 §4.2 的原话，脚本沿用）。
+    ScratchDir scratch;
+    const fs::path landing = scratch.path / "landing";
+    const FetchedDependency got = fetchGitVerifyOnly(dep.git, dep.rev, landing);
+    if (got.hash != dep.hash) {
+      throw ThesisError("取到的依赖和脚本头声明的哈希不符：" + dep.key)
+          .withCode(DiagCode::HashMismatch)
+          .withFile(dep.git)
+          .at(dep.line, 1)
+          .withHint("脚本头 " + dep.hash + "，取到的是 " + got.hash +
+                    "；来源被改写，或者脚本头的 rev / hash 抄错了");
+    }
+    fs::create_directories(dir.parent_path(), ec);
+    if (ec) throw ThesisError("无法建立缓存目录 " + dir.parent_path().string() + ": " + ec.message());
+    fs::remove_all(dir, ec);
+    ec.clear();
+    fs::rename(landing, dir, ec);
+    if (ec) {
+      ec.clear();
+      fs::copy(landing, dir, fs::copy_options::recursive, ec);
+      if (ec) throw ThesisError("无法写入缓存 " + dir.string() + ": " + ec.message());
+    }
+    roots.push_back(dir);
+  }
+  return roots;
+}
+
+/* ---------- scripts（7.2） ---------- */
+
+/// `thesis scripts <文件或目录>`
+///
+/// 只回答一个问题：**这个脚本要什么依赖，它们现在在不在磁盘上。**
+/// 不编译、不取件、不联网 —— 所以 `--offline` 在这里没有意义（给了就报错，不静默忽略）。
+///
+/// 为什么这条命令值得存在：`run` 会顺带把整份程序编一遍，而「我的依赖取到了吗」
+/// 是一个便宜得多的问题。CI 里它是 `run` 之前的一步；出问题时它区分
+/// 「依赖没取到」和「代码编不过」。
+int cmdScripts(const std::vector<std::string> &targets, const Style &st, std::ostream &out,
+               ErrorFormat format) {
+  size_t withDeps = 0, total = 0, missing = 0;
+  for (const fs::path &file : filesFor(targets)) {
+    ++total;
+    if (file.extension() != ".ths" || !hasScriptDependencies(file)) continue;
+    ++withDeps;
+    // 只读头部：不调 `resolveScript`（那会取件）。解析失败照样逐文件继续。
+    ScriptHeader header;
+    std::string shown = label(file);
+    try {
+      std::ifstream in(file, std::ios::binary);
+      if (!in) throw ThesisError("读不了文件:打开 " + file.string() + " 失败").withFile(shown);
+      std::ostringstream buffer;
+      buffer << in.rdbuf();
+      header = readScriptHeader(buffer.str(), shown);
+    } catch (ThesisError &e) {
+      out << st.red("bad") << "   " << shown << "\n";
+      std::cerr << render(e, format) << "\n";
+      continue;
+    }
+    std::error_code ec;
+    const fs::path cacheRoot = scriptCacheRoot(file);
+    out << st.green("ok") << "    " << shown << "\n";
+    for (const ScriptDependency &dep : header.deps) {
+      const fs::path dir = cacheDir(cacheRoot, dep.hash);
+      const bool cached = fs::is_directory(dir, ec);
+      if (!cached) ++missing;
+      out << "      " << (cached ? st.green("缓存") : st.red("缺失")) << "  " << dep.key << "  "
+          << st.dim(dep.rev.substr(0, 12) + "…") << "\n";
+      out << "            " << st.dim(dep.git) << "\n";
+      out << "            " << st.dim(dep.hash) << "\n";
+    }
+  }
+  if (withDeps == 0) {
+    out << (total == 0 ? std::string("没有 .ths 文件") : std::string("没有脚本头依赖")) << "\n";
+    return 0;
+  }
+  out << "\n" << withDeps << " 个脚本：" << (missing == 0 ? "依赖都在缓存里" : std::to_string(missing) + " 个依赖不在缓存里") << "\n";
+  // 缺失不算失败：`scripts` 是查询，不是校验。要失败用 `run --offline`。
+  return 0;
 }
 
 /// `thesis add <git 地址> [--rev=<提交>]`
@@ -1607,8 +1861,10 @@ std::vector<std::string> stripFlags(const std::vector<std::string> &argv, ErrorF
       leakCheck = true;
       continue;
     }
-    // `--offline` 是 fetch / add 的选项，但它落在这两个子命令自己的参数解析里
-    // （`cmdFetch` / `cmdAdd` 各自认）。这里只是**放行**，不然会被当成未知选项。
+    // `--offline` 落到子命令自己的参数解析里（`cmdFetch` / `cmdAdd` 各自认；
+    // 7.2 起 `run` / `check` 也认，见 `runCli`）。这里只是**放行**，不然会被当成
+    // 未知选项 —— `run` 的文件之后可能还有程序参数，而 `--offline` 在那之后
+    // 是**程序**的选项，不该被这一层吃掉。
     if (a == "--offline") {
       rest.push_back(a);
       continue;
@@ -1687,15 +1943,24 @@ const char *const kUsage =
     "  docs     由公开函数的 intent 和 example 生成包页面（不需要另写文档）\n"
     "           thesis docs [<包路径>] [--output-format=markdown|html] [--out <文件>]\n"
     "\n"
+    "单文件脚本（依赖写在文件头 #!dep，见 cpp/docs/scripts.md）:\n"
+    "  run      文件头的 #!dep 里的依赖按内容哈希取用/命中缓存，再跑 main\n"
+    "           thesis run [--offline] <脚本.ths> [程序参数…]\n"
+    "  scripts  只列脚本头的依赖和缓存命中情况，不编译、不取件\n"
+    "           thesis scripts <文件或目录>\n"
+    "\n"
     "选项:\n"
     "  --error-format=human|short|json   诊断怎么打印（默认 human）\n"
     "  --format=human|short|json         同上（ROADMAP 3.1 的机器接口名字）\n"
     "  --leak-check                      test 逐例检查对象数和字节数回到基线\n"
-    "  --offline                         fetch 只用磁盘上已有的东西（add 不接受）\n"
+    "  --offline                         fetch / run / check 只用磁盘上已有的依赖\n"
+    "                                    （add 和 scripts 不接受）\n"
     "\n"
     "例子:\n"
     "  thesis test examples/\n"
     "  thesis run  examples/main.ths\n"
+    "  thesis run  --offline tool.ths\n"
+    "  thesis scripts tool.ths\n"
     "  thesis emit examples/greet.ths\n"
     "  thesis check --error-format=json examples/bad.ths\n"
     "  thesis add https://github.com/kxpw/thesis-json\n"
@@ -1730,11 +1995,52 @@ int runCli(const std::vector<std::string> &argv, std::ostream &out, ErrorFormat 
   }
 
   if (cmd == "format") return cmdFormat(args, out);
-  if (cmd == "check") return cmdCheck(args, st, out, errorFormat);
+  // `--offline` 在 run / check / scripts 上是一个**选项**，在 fetch / add 上由那两条
+  // 命令各自解析（stripFlags 只是放行，见下）。这里在分派前摘掉：
+  //
+  //   * `run` 只认**文件之前**的那一个 —— 文件之后的参数要原样交给被构建的程序
+  //     （ROADMAP 2.2 标准①），把 `--offline` 从那里吃掉就等于改程序看到的东西。
+  //   * `check` / `scripts` 没有程序参数，任意位置都收。
+  bool offline = false;
+  if (cmd == "run") {
+    while (!args.empty() && args.front() == "--offline") {
+      offline = true;
+      args.erase(args.begin());
+    }
+    if (args.empty()) {
+      std::cerr << kUsage << "\n";
+      return 1;
+    }
+  } else if (cmd == "check" || cmd == "scripts") {
+    for (size_t i = 0; i < args.size();) {
+      if (args[i] != "--offline") {
+        ++i;
+        continue;
+      }
+      offline = true;
+      args.erase(args.begin() + i);
+    }
+    if (args.empty()) {
+      std::cerr << kUsage << "\n";
+      return 1;
+    }
+  }
+
+  if (cmd == "check") return cmdCheck(args, offline, st, out, errorFormat);
   if (cmd == "test") return cmdTest(args, st, out, errorFormat, leakCheck);
   if (cmd == "build") return cmdBuild(args[0], st, out);
   if (cmd == "run")
-    return cmdRun(args[0], std::vector<std::string>(args.begin() + 1, args.end()), st, out, arg0);
+    return cmdRun(args[0], offline, std::vector<std::string>(args.begin() + 1, args.end()), st, out,
+                  arg0);
+  if (cmd == "scripts") {
+    // `scripts` 只读头部、不取件，所以 `--offline` 没有意义。明确拒绝比静默忽略好：
+    // 一个「看起来会改变的开关」被忽略，会让人以为自己验的是离线路径。
+    if (offline)
+      throw ThesisError("thesis scripts 不接受 --offline")
+          .withHint("scripts 本来就不联网：它只读脚本头、看缓存里有没有那个内容哈希。"
+                    "要验证离线能不能跑，用 thesis run --offline <脚本>");
+    return cmdScripts(args, st, out, errorFormat);
+  }
   if (cmd == "tokens") return cmdTokens(args[0], st, out);
   if (cmd == "ast") return cmdAst(args[0], out);
   if (cmd == "emit") return cmdEmit(args[0], out);
