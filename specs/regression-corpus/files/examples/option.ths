@@ -1,0 +1,184 @@
+enum Failure
+  Missing
+
+const GLOBAL_OPTION: Option<Text> = Some("global")
+const GLOBAL_COPY: Option<Text> = GLOBAL_OPTION
+const GLOBAL_NONE: Option<Text> = None
+const GLOBAL_TEXT = "text"
+const GLOBAL_ENUM = Failure.Missing
+
+fn pick(n: Int) -> Option<Int>
+  intent "Keep positive values."
+  when n > 0 → Some(n)
+  otherwise  → None
+
+fn unwrap_or(value: Option<Int>) -> Int
+  intent "Read an optional integer with a fallback."
+  example unwrap_or(Some(7)) => 7
+  example unwrap_or(None) => 0
+  otherwise → match value
+    Option.Some(x) → x
+    Option.None → 0
+
+fn option_add(n: Int) -> Option<Int>
+  intent "Add only when the input is present; absence is its own arm."
+  otherwise → match pick(n)
+    Option.Some(value) → Some(value + 2)
+    Option.None → None
+
+fn option_values() -> Int
+  intent "Infer None from annotations and parameters."
+  example option_values() => 14
+  let empty: Option<Int> = None
+  let selected = when true → Some(4) otherwise → None
+  otherwise → unwrap_or(empty) + unwrap_or(selected) + unwrap_or(option_add(8))
+
+fn nested(n: Int) -> Option<Int>
+  intent "Open nested options one arm at a time."
+  otherwise → match Some(pick(n))
+    Option.None → None
+    Option.Some(inner) → match inner
+      Option.None → None
+      Option.Some(a) → match pick(2)
+        Option.None → None
+        Option.Some(b) → Some(a + b)
+
+fn option_inc(n: Int) -> Option<Int>
+  intent "Add one to a present value."
+  otherwise → match pick(n)
+    Option.Some(value) → Some(value + 1)
+    Option.None → None
+
+fn closure_option(n: Int) -> Int
+  intent "A closure hands the optional result back to its caller."
+  example closure_option(0) => 30
+  example closure_option(5) => 36
+  let apply = |input: Int| → option_inc(input)
+  otherwise → 30 + unwrap_or(apply(n))
+
+fn checked(n: Int) -> Result<Int, Failure>
+  intent "Keep the existing Result representation."
+  when n > 0 → Ok(n)
+  otherwise  → Err(Failure.Missing)
+
+fn result_add(n: Int) -> Result<Int, Failure>
+  intent "Every failure exit is an arm; the error is passed on by name."
+  example result_add(0) => Err(Failure.Missing)
+  example result_add(4) => Ok(7)
+  otherwise → match checked(n)
+    Result.Err(e) → Err(e)
+    Result.Ok(value) → when value > 2 → Ok(value + 3) otherwise → Ok(0)
+
+fn result_sum(a: Int, b: Int) -> Result<Int, Failure>
+  intent "Two steps can fail; the second is opened inside the first's success arm."
+  example result_sum(1, 2) => Ok(3)
+  example result_sum(0, 2) => Err(Failure.Missing)
+  example result_sum(1, 0) => Err(Failure.Missing)
+  otherwise → match checked(a)
+    Result.Err(e) → Err(e)
+    Result.Ok(x) → match checked(b)
+      Result.Err(e2) → Err(e2)
+      Result.Ok(y) → Ok(x + y)
+
+fn result_or(n: Int) -> Int
+  intent "A caller that handles the failure instead of passing it on."
+  example result_or(5) => 5
+  example result_or(0) => 0
+  otherwise → match checked(n)
+    Result.Ok(value) → value
+    Result.Err(_) → 0
+
+fn typed_payload() -> Text
+  intent "Keep text payloads typed."
+  example typed_payload() => "hello"
+  let value: Option<Text> = Some("hello")
+  otherwise → match value
+    Option.Some(text) → text
+    Option.None → "missing"
+
+fn nested_values() -> Int
+  intent "Exercise nested success and failure paths."
+  example nested_values() => 5
+  otherwise → unwrap_or(nested(3)) + unwrap_or(nested(0))
+
+fn optional_bool(value: Bool) -> Option<Bool>
+  intent "Keep false as a present payload."
+  example optional_bool(false) => Some(false)
+  example optional_bool(true) => Some(true)
+  otherwise → Some(value)
+
+fn optional_text(value: Text) -> Option<Text>
+  intent "Construct an optional value from a parameter."
+  example optional_text("hello") => Some("hello")
+  otherwise → Some(value)
+
+fn optional_list(value: List<Int>) -> Option<List<Int>>
+  intent "Print the whole optional list on one line."
+  example optional_list([1, 2]) => Some([1, 2])
+  example optional_list([]) => Some([])
+  otherwise → Some(value)
+
+fn optional_enum(value: Failure) -> Option<Failure>
+  intent "Keep an enum payload in its original representation."
+  example optional_enum(Failure.Missing) => Some(Failure.Missing)
+  otherwise → Some(value)
+
+fn optional_nested() -> Option<Option<Int>>
+  intent "Print nested presence tags."
+  example optional_nested() => Some(Some(3))
+  otherwise → Some(Some(3))
+
+fn absent_text() -> Option<Text>
+  intent "Infer None from the return annotation."
+  example absent_text() => None
+  otherwise → None
+
+fn absent_arg(value: Option<Bool>) -> Option<Bool>
+  intent "Infer None from the parameter annotation."
+  example absent_arg(None) => None
+  otherwise → value
+
+fn capture_globals() -> Text
+  intent "Capture global options, text and enums with their checked types."
+  example capture_globals() => "globaltext"
+  let read = || → when GLOBAL_ENUM == Failure.Missing → GLOBAL_COPY otherwise → GLOBAL_NONE
+  otherwise → match read()
+    Option.Some(value) → value + GLOBAL_TEXT
+    Option.None → "missing"
+
+fn capture_payloads(value: Option<List<Int>>, text: Text, flag: Bool, code: Failure) -> Int
+  intent "Keep parameter and nested closure captures typed."
+  example capture_payloads(Some([2, 3]), "hello", true, Failure.Missing) => 2
+  example capture_payloads(None, "hello", true, Failure.Missing) => 0
+  let outer = || → (|| → when flag and text == "hello" and code == Failure.Missing → value otherwise → None)()
+  otherwise → match outer()
+    Option.Some(items) → len(items)
+    Option.None → 0
+
+fn closure_result(n: Int) -> Result<Int, Failure>
+  intent "A closure returns the Result of the function it calls."
+  example closure_result(0) => Err(Failure.Missing)
+  example closure_result(4) => Ok(7)
+  let apply = |input: Int| → result_add(input)
+  otherwise → apply(n)
+
+fn different_payload(n: Int) -> Option<Bool>
+  intent "Absence stays absent even when the payload type changes."
+  example different_payload(0) => None
+  example different_payload(5) => Some(true)
+  otherwise → match pick(n)
+    Option.Some(value) → Some(value > 0)
+    Option.None → None
+
+fn expression_cfg(n: Int) -> Option<Int>
+  intent "Choose a value in an arm after the option has been opened."
+  example expression_cfg(0) => None
+  example expression_cfg(1) => Some(2)
+  example expression_cfg(3) => Some(4)
+  otherwise → match pick(n)
+    Option.None → None
+    Option.Some(value) → when value > 2 → pick(4) otherwise → pick(2)
+
+fn main(out: Console) -> Unit
+  intent "Print one completion line."
+  otherwise → println(out, "finished")

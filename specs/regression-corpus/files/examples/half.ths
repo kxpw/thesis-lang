@@ -1,0 +1,12 @@
+enum DivideError
+  Odd
+
+fn half(n: Int) -> Result<Int, DivideError>
+
+  intent "把整数除以二；奇数返回错误，不做四舍五入。"
+  example half(4) => Ok(2)
+  example half(3) => Err(DivideError.Odd)
+  example half(10) => Ok(5)
+
+  when n % 2 == 1 → Err(DivideError.Odd)
+  otherwise       → Ok(n / 2)

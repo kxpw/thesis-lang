@@ -1,0 +1,8 @@
+fn total(n: Int) -> Int
+  intent "绑一个中间结果，再让两条分支都用它。"
+  example total(3) => 12
+  example total(0) => 0
+  example total(-1) => 0
+  let square = n * n
+  when n > 0 → square + n
+  otherwise  → square + n

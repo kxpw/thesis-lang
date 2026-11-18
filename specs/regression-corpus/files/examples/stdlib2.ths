@@ -1,0 +1,105 @@
+# ROADMAP 4.5「标准库第二层」：子进程。设计见 specs/stdlib2-design.md §2。
+#
+# 这个文件里**每一条 example 都不会真的起进程**：假 `Process` 要么拒绝执行
+# （`fake_process()` 里没有任何命令的记录），要么走预置的结果
+# （`fake_process_result(proc, 命令, 退出码, stdout, stderr)`）。
+# 真路径的对照验收在 cpp/tests/stdlib2.cpp 里（那里才真的起进程）。
+
+fn exit_code(proc: Process, command: Text) -> Result<Int, ProcessError>
+  intent "跑一条命令，只看退出码。非零退出码是命令的正常回答，不是 Err。"
+  example exit_code(fake_process_result(fake_process(), "echo hi", 0, "hi\n", ""), "echo hi") => Ok(0)
+  example exit_code(fake_process_result(fake_process(), "false", 1, "", ""), "false") => Ok(1)
+  otherwise → match run_process(proc, command)
+    Result.Ok(output) → Ok(output.code)
+    Result.Err(e) → Err(e)
+
+fn stdout_of(proc: Process, command: Text) -> Result<Text, ProcessError>
+  intent "只要 stdout；命令没跑起来时 Err 原样传出去。"
+  example stdout_of(fake_process_result(fake_process(), "greet", 0, "hello\n", ""), "greet") => Ok("hello\n")
+  otherwise → match run_process(proc, command)
+    Result.Ok(output) → Ok(output.stdout)
+    Result.Err(e) → Err(e)
+
+fn stderr_of(proc: Process, command: Text) -> Result<Text, ProcessError>
+  intent "stderr 是单独捕获的，不和 stdout 混在一起。"
+  example stderr_of(fake_process_result(fake_process(), "noisy", 0, "out\n", "warn\n"), "noisy") => Ok("warn\n")
+  otherwise → match run_process(proc, command)
+    Result.Ok(output) → Ok(output.stderr)
+    Result.Err(e) → Err(e)
+
+fn error_message(command: Text, e: ProcessError) -> Text
+  intent "命令根本没跑起来时的一句话：三种失败各说各的。"
+  example error_message("compile", ProcessError.Denied("compile")) => "compile denied"
+  example error_message("compile", ProcessError.SpawnFailed("compile")) => "compile spawn failed"
+  example error_message("compile", ProcessError.InvalidOutput("compile")) => "compile output is not UTF-8"
+  otherwise → match e
+    ProcessError.Denied(_) → command + " denied"
+    ProcessError.SpawnFailed(_) → command + " spawn failed"
+    ProcessError.InvalidOutput(_) → command + " output is not UTF-8"
+
+fn code_message(command: Text, output: ProcessOutput) -> Text
+  intent "退出码是 0 就算成功；否则把 stderr 带出来。"
+  example code_message("compile", ProcessOutput.ProcessOutput("compile", 0, "ok\n", "")) => ""
+  example code_message("link", ProcessOutput.ProcessOutput("link", 2, "", "bad\n")) => "link failed: bad\n"
+  when output.code == 0 → ""
+  otherwise             → command + " failed: " + output.stderr
+
+fn step_message(command: Text, result: Result<ProcessOutput, ProcessError>) -> Text
+  intent "把一步命令的结果压成一句话；空串表示成功。"
+  example step_message("compile", Ok(ProcessOutput.ProcessOutput("compile", 0, "ok\n", ""))) => ""
+  example step_message("compile", Err(ProcessError.Denied("compile"))) => "compile denied"
+  otherwise → match result
+    Result.Err(e) → error_message(command, e)
+    Result.Ok(output) → code_message(command, output)
+
+fn collected_text(result: Result<ProcessOutput, ProcessError>) -> Text
+  intent "取成功支的 stdout；失败支给空串（失败已经被上一步处理过了）。"
+  example collected_text(Ok(ProcessOutput.ProcessOutput("compile", 0, "ok1\n", ""))) => "ok1\n"
+  example collected_text(Err(ProcessError.Denied("compile"))) => ""
+  otherwise → match result
+    Result.Ok(output) → output.stdout
+    Result.Err(_) → ""
+
+fn link_step(proc: Process, first: Text) -> Text
+  intent "第二步：失败就报第二步，成功就把两条输出接起来。"
+  example link_step(fake_process_result(fake_process(), "link", 0, "ok2\n", ""), "ok1\n") => "ok1\nok2\n"
+  example link_step(fake_process_result(fake_process(), "link", 1, "", "bad\n"), "ok1\n") => "link failed: bad\n"
+  let link = run_process(proc, "link")
+  let message = step_message("link", link)
+  when text_len(message) > 0 → message
+  otherwise                  → first + collected_text(link)
+
+fn build_two_steps(proc: Process) -> Text
+  intent "7.6 的形状：第一条命令失败就不跑第二条，成功则把两次输出接起来。"
+  example build_two_steps(fake_process_result(fake_process_result(fake_process(), "compile", 0, "ok1\n", ""), "link", 0, "ok2\n", "")) => "ok1\nok2\n"
+  example build_two_steps(fake_process_result(fake_process(), "compile", 2, "", "syntax error\n")) => "compile failed: syntax error\n"
+  example build_two_steps(fake_process()) => "compile denied"
+  let compile = run_process(proc, "compile")
+  let message = step_message("compile", compile)
+  when text_len(message) > 0 → message
+  otherwise                  → link_step(proc, collected_text(compile))
+
+fn now_read(clock: Clock) -> Int
+  intent "假时钟从一个固定时刻开始，读它不依赖这台机器的墙上时钟。"
+  example now_read(fake_clock(1000)) => 1000
+  example now_read(fake_clock(0)) => 0
+  otherwise → now_seconds(clock)
+
+fn now_millis_read(clock: Clock) -> Int
+  intent "毫秒是秒的一千倍。"
+  example now_millis_read(fake_clock(1000)) => 1000000
+  otherwise → now_millis(clock)
+
+fn tick(clock: Clock) -> Int
+  intent "睡一秒，返回睡醒之后的读数（不是 Unit：语言没有语句位置的 Unit 调用）。"
+  example tick(fake_clock(5)) => 6
+  otherwise → sleep_seconds(clock, 1)
+
+fn stamp(clock: Clock) -> Result<Text, TimeError>
+  intent "按格式打印一个 Unix 秒；假时钟让结果与机器时区无关。"
+  example stamp(fake_clock(0)) => Ok("1970-01-01")
+  otherwise → format_time(clock, 0, "%Y-%m-%d")
+
+fn main(out: Console) -> Unit
+  intent "只打印一句话：入口刻意不带 Process，所以这个文件跑起来也起不了进程。"
+  otherwise → println(out, "stdlib2: 子进程的 example 全部走假 Process")

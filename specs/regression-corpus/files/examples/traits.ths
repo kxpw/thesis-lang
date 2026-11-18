@@ -1,0 +1,29 @@
+trait Measure
+  fn measure(self: Self) -> Int
+
+impl Measure for Int
+  fn measure(self: Int) -> Int
+    intent "Return the integer unchanged."
+    otherwise → self
+
+enum Reading
+  Value(value: Int)
+
+impl Measure for Reading
+  fn measure(self: Reading) -> Int
+    intent "Extract the numeric reading."
+    otherwise → match self
+      Reading.Value(value) → value
+
+fn measured<T: Measure>(value: T) -> Int
+  intent "Call the implementation selected for T."
+  otherwise → Measure.measure(value)
+
+fn combined() -> Int
+  intent "Exercise static dispatch for integers and a user enum."
+  example combined() => 42
+  otherwise → measured(20) + measured(Reading.Value(22))
+
+fn main(out: Console) -> Unit
+  intent "Display the static dispatch result."
+  otherwise → println(out, combined())

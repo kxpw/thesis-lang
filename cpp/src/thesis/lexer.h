@@ -81,6 +81,31 @@ bool foreignKeywordAdvice(const std::string &word, KeywordAdvice &out);
 /// 保留给后面阶段的关键字（ROADMAP §10 第 7 条）：现在不能当名字。
 bool isReservedWord(const std::string &word);
 
+/* ---------- 词表（specs/reserved-words.md 的机器可读镜像） ----------
+ *
+ * 5.1 的保留字表定稿要求文档与 `lexer.cpp` **逐词一致**。
+ * `tests/reserved_words.cpp` 解析那份文档的表格，和下面三个集合做双向断言；
+ * 所以这里是唯一一份可以被测试看见的词表，添加/删除词时两边一起改。
+ *
+ * 这三个函数只读，返回的向量在进程生命周期内不变；词法行为不受影响。
+ */
+enum class WordClass {
+  None,             ///< 不是关键字，可以当普通标识符
+  Keyword,          ///< 真关键字：`kKeywords`
+  ForeignAdvice,    ///< 为报错保留的外来写法：`kForeignAdvice`
+  ReservedForFuture ///< 为将来语法保留：`kReservedWords`
+};
+
+/// 真关键字（27 个，含 4.1 的 `extern` / `library` / `symbol`）。
+const std::vector<std::string> &keywordWords();
+/// 别的语言的习惯写法（14 个）：只在报错时出现，从不合法。
+const std::vector<std::string> &foreignAdviceWords();
+/// 为将来保留（5 个）：现在不能当名字。
+const std::vector<std::string> &reservedWords();
+
+/// 一个词属于哪一类。`isKeyword` = 这三类里的任意一类。
+WordClass wordClassOf(const std::string &word);
+
 /// 某个 token 类型的名字。语法报错时「这里应该是 X」的 X 来自**期望的**类型,
 /// 不是读到的那个,所以需要一个不依赖 Token 实例的版本。
 const char *tokenKindName(TokenKind kind);

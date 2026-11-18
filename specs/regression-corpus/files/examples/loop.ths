@@ -1,0 +1,72 @@
+fn sum_to(n: Int) -> Int
+  intent "从 1 一直加到 n：用 while 手推下标。"
+  example sum_to(0) => 0
+  example sum_to(3) => 6
+  example sum_to(10) => 55
+  let total = 0
+  let i = 1
+  while i <= n
+    total = total + i
+    i = i + 1
+  otherwise → total
+
+fn sum_range(n: Int) -> Int
+  intent "同样的和，改用 for 数下标：起点含、终点不含。"
+  example sum_range(0) => 0
+  example sum_range(3) => 3
+  example sum_range(4) => 6
+  let total = 0
+  for i in 0..n
+    total = total + i
+  otherwise → total
+
+fn first_power_over(limit: Int) -> Int
+  intent "第一个超过 limit 的 2 的幂。"
+  example first_power_over(1) => 2
+  example first_power_over(10) => 16
+  example first_power_over(0) => 1
+  let value = 1
+  while value <= limit
+    value = value * 2
+  otherwise → value
+
+fn first_step(n: Int) -> Int
+  intent "break 只跳最近的一层：第一轮就停下来。"
+  example first_step(100) => 1
+  example first_step(0) => 0
+  let walked = 0
+  for i in 0..n
+    walked = walked + 1
+    break
+  otherwise → walked
+
+fn inner_runs_once(n: Int) -> Int
+  intent "嵌套：内层 break 不影响外层，外层照走满。"
+  example inner_runs_once(2) => 2
+  example inner_runs_once(5) => 5
+  let outer = 0
+  for i in 0..n
+    for j in 0..3
+      outer = outer + 1
+      break
+  otherwise → outer
+
+fn skip_tail(n: Int) -> Int
+  intent "continue 之后本轮剩下的语句不再执行：100 那一行永远走不到。"
+  example skip_tail(3) => 9
+  let total = 0
+  for i in 0..n
+    for j in 0..3
+      total = total + 1
+      continue
+      total = total + 100
+  otherwise → total
+
+fn block_let(n: Int) -> Int
+  intent "体里的 let 是那一轮的，外层的 let 照样能改。"
+  example block_let(4) => 2
+  let total = 0
+  for i in 0..n
+    let half = i / 2
+    total = total + half
+  otherwise → total

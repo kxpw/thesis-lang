@@ -173,9 +173,17 @@ bool Ty::isCollectionName(const std::string &name) {
   return name == "Map" || name == "Set";
 }
 
+const std::vector<std::string> &Ty::capabilityNames() {
+  static const std::vector<std::string> names = {"Console", "Fs",     "Env", "Clock",
+                                                 "Net",     "Process", "Foreign"};
+  return names;
+}
+
 bool Ty::isCapabilityName(const std::string &name) {
-  return name == "Console" || name == "Fs" || name == "Env" || name == "Clock" ||
-      name == "Net" || name == "Process" || name == "Foreign";
+  for (const std::string &capability : capabilityNames()) {
+    if (name == capability) return true;
+  }
+  return false;
 }
 
 Ty Ty::capability(std::string name) {

@@ -1,0 +1,16 @@
+const MAX: Int = 10
+const DOUBLE = MAX * 2
+
+fn total(n: Int) -> Int
+  intent "顶层的常量在整个文件里都看得见，本地常量只在函数里。"
+  example total(3) => 26
+  example total(20) => 23
+  const cap = DOUBLE + 3
+  when n > MAX → cap
+  otherwise    → n + cap
+
+fn cap_only(n: Int) -> Int
+  intent "本地 const 也算得出一个值，不必写成 let。"
+  example cap_only(1) => 42
+  const answer = MAX * 4 + 2
+  otherwise → n - n + answer

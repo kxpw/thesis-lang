@@ -1,0 +1,85 @@
+fn first_byte(one: Text) -> Int
+  intent "取第一个字节的数值；这是 `Bytes` 的按字节读取。"
+  example first_byte("A") => 65
+  example first_byte("你好") => 228
+  example first_byte("") => -1
+  otherwise → match bytes_at(text_bytes(one), 0)
+    Option.Some(b) → b
+    Option.None → -1
+
+fn byte_number(src: Bytes, at: Int) -> Int
+  intent "越界是 None，这里翻成 -1 只是函数内部的事。"
+  example byte_number(text_bytes("AB"), 1) => 66
+  example byte_number(text_bytes("AB"), 9) => -1
+  otherwise → match bytes_at(src, at)
+    Option.Some(b) → b
+    Option.None → -1
+
+fn byte_length(one: Text) -> Int
+  intent "`len` 对 `Bytes` 给的是**字节数**，对 `Text` 给的是码点数——两件事。"
+  example byte_length("abc") => 3
+  example byte_length("你好") => 6
+  example byte_length("") => 0
+  otherwise → len(text_bytes(one))
+
+fn codepoint_count(one: Text) -> Int
+  intent "同样是「你好」：字节 6 个，码点 2 个。"
+  example codepoint_count("abc") => 3
+  example codepoint_count("你好") => 2
+  otherwise → text_len(one)
+
+fn slice_length(src: Bytes, from: Int, to: Int) -> Int
+  intent "字节切片的长度：越界一律夹紧，起点在终点之后给 0。"
+  example slice_length(text_bytes("abcdef"), 1, 3) => 2
+  example slice_length(text_bytes("abcdef"), -5, 100) => 6
+  example slice_length(text_bytes("abcdef"), 3, 1) => 0
+  example slice_length(text_bytes(""), 0, 9) => 0
+  otherwise → len(bytes_slice(src, from, to))
+
+fn sliced_codepoints(one: Text, from: Int, to: Int) -> Int
+  intent "切一段字节再解回文本，数它有几个码点。"
+  example sliced_codepoints("你好世界", 0, 3) => 1
+  example sliced_codepoints("abcdef", 0, 2) => 2
+  example sliced_codepoints("abcdef", 4, 2) => 0
+  otherwise → match text_from_bytes(bytes_slice(text_bytes(one), from, to))
+    Result.Ok(head) → text_len(head)
+    Result.Err(cause) → -1
+
+fn split_codepoint_is_invalid(one: Text) -> Bool
+  intent "切在码点中间就不再是合法 UTF-8——这也是 `Bytes` 和 `Text` 的分界线。"
+  example split_codepoint_is_invalid("你好") => true
+  example split_codepoint_is_invalid("ab") => false
+  otherwise → match text_from_bytes(bytes_slice(text_bytes(one), 0, 1))
+    Result.Ok(head) → false
+    Result.Err(cause) → true
+
+fn letter(cp: Int) -> Text
+  intent "码点造字符：这是 `\\uXXXX` 那一类转义要用到的那一步。"
+  example letter(65) => "A"
+  example letter(20320) => "你"
+  otherwise → match text_from_codepoint(cp)
+    Result.Ok(one) → one
+    Result.Err(cause) → "?"
+
+fn letter_rejects(cp: Int) -> Bool
+  intent "代理对和超出 U+10FFFF 的码点不是合法字符。"
+  example letter_rejects(65) => false
+  example letter_rejects(55296) => true
+  example letter_rejects(1114112) => true
+  otherwise → match text_from_codepoint(cp)
+    Result.Ok(one) → false
+    Result.Err(cause) → true
+
+fn hex_digit_value(b: Int) -> Int
+  intent "十六进制一位的数值；不是十六进制给 -1。"
+  example hex_digit_value(48) => 0
+  example hex_digit_value(102) => 15
+  example hex_digit_value(71) => -1
+  when b >= 48 and b <= 57  → b - 48
+  when b >= 97 and b <= 102 → b - 87
+  when b >= 65 and b <= 70  → b - 55
+  otherwise                 → -1
+
+fn main(out: Console) -> Unit
+  intent "跑一遍字节访问，看实际输出。"
+  otherwise → println(out, text_from_int(byte_length("你好")))

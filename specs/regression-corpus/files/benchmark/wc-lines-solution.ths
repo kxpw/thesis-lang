@@ -1,0 +1,15 @@
+fn walk(con: Console, acc: Int) -> Int
+  intent "每次读一行加一，读到输入结束就交出累计值。"
+  example walk(fake_console_input(fake_console(), "one line"), 0) => 1
+  otherwise → match read_line(con)
+    Option.Some(line) → walk(con, acc + 1)
+    Option.None       → acc
+
+fn count_lines(con: Console) -> Int
+  intent "标准输入的行数；最后一段没有换行也算一行，空输入是 0。"
+  example count_lines(fake_console()) => 0
+  otherwise → walk(con, 0)
+
+fn main(con: Console) -> Unit
+  intent "打印行数。"
+  otherwise → println(con, text_from_int(count_lines(con)))

@@ -1,0 +1,19 @@
+# Result 是独立类型:成功和失败各占一支,运行时带一个 tag。
+#
+# 运行时是 { i8 标签, 成功值, 失败值 }:两支各有自己带类型的位置。
+# 成功支装别的类型(Text、列表、Option)见 result_payloads.ths。
+
+enum DivError
+  DivideByZero
+  Negative
+
+fn safeDiv(a: Int, b: Int) -> Result<Int, DivError>
+
+  intent "整数除法,零和负数各是一种失败,不抛异常也不返回哨兵值。"
+  example safeDiv(6, 3) => Ok(2)
+  example safeDiv(1, 0) => Err(DivError.DivideByZero)
+  example safeDiv(1, (-2)) => Err(DivError.Negative)
+
+  when b == 0         → Err(DivError.DivideByZero)
+  when a < 0 or b < 0 → Err(DivError.Negative)
+  otherwise           → Ok(a / b)

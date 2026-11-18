@@ -1,0 +1,12 @@
+fn stdlib(env: Env) -> Text
+  intent "Path 操作返回 Text；环境变量未设置是 None，用 match 给默认值。"
+  example stdlib(fake_env()) => "app.txt|fallback"
+  let path = path_join("build", "app.txt")
+  let value = match env_get(env, "THESIS_MISSING_STAGE2")
+    Option.Some(v) → v
+    Option.None → "fallback"
+  otherwise → path_name(path) + "|" + value
+
+fn main(out: Console, env: Env) -> Unit
+  intent "演示第二阶段最小标准库。"
+  otherwise → println(out, stdlib(env))
