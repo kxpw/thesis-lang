@@ -141,7 +141,7 @@ drop，然后释放。所以「发送者送出之后就不再管那份引用」�
 
 ## 6. 回归
 
-改动 34 个文件（+1320 / −57，含本记录与全部新增文件），其中新增 4 个源文件
+改动 34 个文件（+1324 / −57，含本记录与全部新增文件），其中新增 4 个源文件
 （`runtime/channel.cpp` / `channel.h` / `tests/concurrency.cpp` / `examples/channels.ths`）
 与 5 个夹具。相关的既有目标
 （`unit` / `memory` / `memory_jit` / `typed_examples` / `golden` / `corpus` / `cli` /
