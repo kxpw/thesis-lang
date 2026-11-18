@@ -1,5 +1,6 @@
 #include "thesis/run.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -58,7 +59,20 @@ namespace {
 struct Unit {
   llvm::LLVMContext ctx;
   std::unique_ptr<llvm::Module> mod;
+  /// `extern fn` 的 `library` 子句汇总出来的链接库名（4.1），已去重。
+  std::vector<std::string> libraries;
 };
+
+/// 从程序里收集所有 `extern fn` 的 `library` 子句，去重后返回。
+std::vector<std::string> collectLibraries(const Program &program) {
+  std::vector<std::string> out;
+  for (const Decl &d : program.decls) {
+    if (d.kind != Decl::External || d.ext.library.empty()) continue;
+    if (std::find(out.begin(), out.end(), d.ext.library) == out.end())
+      out.push_back(d.ext.library);
+  }
+  return out;
+}
 
 std::unique_ptr<Unit> buildModule(Compiled &compiled, const std::vector<ExampleSpec> &examples,
                                   const std::string &testResultPath = {}, bool leakCheck = false) {
@@ -72,6 +86,7 @@ std::unique_ptr<Unit> buildModule(Compiled &compiled, const std::vector<ExampleS
                              typed.warnings.end());
     auto unit = std::make_unique<Unit>();
     unit->mod = std::make_unique<llvm::Module>("thesis", unit->ctx);
+    unit->libraries = collectLibraries(compiled.program);
     emitProgram(compiled.program, typed, examples, *unit->mod, testResultPath, leakCheck);
     return unit;
   } catch (ThesisError &e) {
@@ -110,7 +125,7 @@ void toExecutable(Unit &unit, const std::filesystem::path &dir, const std::strin
 
     try {
     emitObjectFile(*unit.mod, objPath.string());
-    tc.link(objPath.string(), exeOut.string());
+    tc.link(objPath.string(), exeOut.string(), unit.libraries);
   } catch (ThesisError &e) {
     const std::string irText = moduleToIR(*unit.mod);
     std::ofstream out(irPath, std::ios::binary);

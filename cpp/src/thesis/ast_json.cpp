@@ -459,6 +459,28 @@ void decl(Out &o, const Decl &d) {
         Decl f; f.fn = method; decl(out, f);
       });
       lineField(o, &first, d.line());
+    } else if (d.kind == Decl::External) {
+      // `extern fn`（4.1）：签名照 fn，另外带 `library` / `symbol` 两条子句。
+      const ExternalDecl &e = d.ext;
+      o.field(&first, "name");
+      o.text(e.fn.name);
+      o.field(&first, "params");
+      params(o, e.fn.params);
+      o.field(&first, "ret");
+      if (e.fn.hasRet) {
+        typeRef(o, e.fn.ret);
+      } else {
+        o.raw("null");
+      }
+      o.field(&first, "library");
+      if (e.library.empty()) {
+        o.raw("null");
+      } else {
+        o.text(e.library);
+      }
+      o.field(&first, "symbol");
+      o.text(e.symbol.empty() ? e.fn.name : e.symbol);
+      lineField(o, &first, e.line);
     } else {
       const EnumDecl &e = d.en;
       o.field(&first, "name");

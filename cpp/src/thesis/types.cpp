@@ -145,11 +145,14 @@ Typed thesis::inferTypes(Program &program, bool requireExhaustive, const Constra
   analyzeRecursiveEnums(impl);
 
   // 函数签名:按名字索引,顺手记住它在 decls 里的位置。
+  // `extern fn`（4.1 调 C 库）也是函数签名，只是没有函数体：一并注册进 `fnSig`，
+  // 调用点才能像普通函数一样解析到它。规则一/二在这里检查。
   for (size_t i = 0; i < program.decls.size(); ++i) {
     const Decl &d = program.decls[i];
-    if (d.kind != Decl::Fn) continue;
-    const FnDecl &f = d.fn;
+    if (d.kind != Decl::Fn && d.kind != Decl::External) continue;
+    const FnDecl &f = d.kind == Decl::External ? d.ext.fn : d.fn;
     if (!f.typeParams.empty()) continue;
+    if (d.kind == Decl::External) checkExternalSignature(impl, d.ext, i);
     FnSig sig;
     sig.ret = f.hasRet ? impl.resolve(f.ret) : Ty(Ty::Unit);
     for (const Param &p : f.params) sig.params.push_back(impl.resolve(p.ty));

@@ -61,7 +61,9 @@ bool builtin(const std::string &name) {
       "bytes_at", "bytes_slice", "text_from_codepoint",
       "float_from_int", "int_from_float", "text_from_float", "text_to_float",
       // 假能力构造器：它们是内建，不是用户函数（specs/capability-design.md §1）。
-      "fake_console", "fake_console_input", "fake_fs", "fake_fs_file", "fake_env", "fake_clock"};
+      // `fake_foreign` 是 4.1 加的：外部函数的例子要传一个 `Foreign`，它是唯一来源。
+      "fake_console", "fake_console_input", "fake_fs", "fake_fs_file", "fake_env", "fake_clock",
+      "fake_foreign"};
   return names.count(name) || collectionBuiltin(name);
 }
 
@@ -107,8 +109,8 @@ struct Resolver {
     static const std::set<std::string> builtins = {"Unit", "Int", "Float", "Bool", "Text",
         "Path", "Bytes", "Result", "Option", "List", "Fn",
         // 能力类型也是内建的：它们只作为形参类型出现（能力名在其它位置是标签，
-        // 见 specs/capability-design.md §1）。
-        "Console", "Fs", "Env", "Clock", "Net", "Process"};
+        // 见 specs/capability-design.md §1）。`Foreign` 是 4.1 调 C 库的能力。
+        "Console", "Fs", "Env", "Clock", "Net", "Process", "Foreign"};
     // List 的类型参数个数有自己的一条码（T0444）：它说的是「`List` 只收一个元素
     // 类型」这件事，而不是「这个位置的实参类型不对」。两者混用会让读者以为
     // 元素类型写对了、只是位置不对。Option 没有这条码，仍然报 T0414。

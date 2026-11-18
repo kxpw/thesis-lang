@@ -3,6 +3,7 @@
 #include <csignal>
 #include <cstdlib>
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -144,6 +145,17 @@ std::string trimmed(const std::string &s) {
   return s.substr(b, e - b + 1);
 }
 
+/// `library` 子句是「名字」还是「路径」。路径原样交给链接器，名字走 `-l`。
+bool isLibraryPath(const std::string &lib) {
+  if (lib.find('/') != std::string::npos || lib.find('\\') != std::string::npos) return true;
+  const auto endsWith = [&](const char *suffix) {
+    const size_t n = std::strlen(suffix);
+    return lib.size() >= n && lib.compare(lib.size() - n, n, suffix) == 0;
+  };
+  return endsWith(".lib") || endsWith(".a") || endsWith(".so") || endsWith(".dylib") ||
+         endsWith(".obj") || endsWith(".o");
+}
+
 }  // namespace
 
 Toolchain Toolchain::find() {
@@ -164,12 +176,23 @@ Toolchain Toolchain::find() {
   return tc;
 }
 
-void Toolchain::link(const std::string &objPath, const std::string &exePath) const {
+void Toolchain::link(const std::string &objPath, const std::string &exePath,
+                     const std::vector<std::string> &libraries) const {
   std::vector<std::string> args = {"-o", exePath, objPath};
 #ifdef _WIN32
   // 陷阱需要栈预算；默认 1 MiB 的栈太紧，先把可执行文件的栈固定下来。
   args.push_back("-Wl,/STACK:16777216");
 #endif
+  // 4.1 调 C 库：`extern fn` 的 `library` 子句汇总成链接输入。
+  // 名字（`z`、`msvcrt`）走 `-l名字`；本身就是路径的（含分隔符或 `.lib` / `.a`
+  // 后缀）原样交给链接器 —— 测试要链接一个刚编出来的自建库时走这一条。
+  for (const std::string &lib : libraries) {
+    if (isLibraryPath(lib)) {
+      args.push_back(lib);
+    } else {
+      args.push_back("-l" + lib);
+    }
+  }
 #ifdef THESIS_COLLECTIONS_RUNTIME
   args.push_back(THESIS_COLLECTIONS_RUNTIME);
 #if defined(__APPLE__)
@@ -180,6 +203,25 @@ void Toolchain::link(const std::string &objPath, const std::string &exePath) con
 #endif
   ProcResult r = captureProcess(clang, args);
   if (r.code != 0) {
+    // 4.1：库里找不到时给一条带码的诊断，而不是把链接器的英文原样甩给读者。
+    // 判据是「链接器的报错里点名了某个库」——没点名就是别的问题（未定义符号之类），
+    // 那时沿用原来那条通用的「链接失败」。
+    if (!libraries.empty()) {
+      const std::string err = trimmed(r.stderrText);
+      std::string named;
+      for (const std::string &lib : libraries) {
+        if (err.find(lib) != std::string::npos) {
+          if (!named.empty()) named += "、";
+          named += lib;
+        }
+      }
+      if (!named.empty()) {
+        throw ThesisError("链接失败：找不到库 " + named + "\n" + err)
+            .withCode(DiagCode::ForeignLibraryNotFound)
+            .withHint("确认 extern fn 的 library 子句拼写；库不在标准搜索路径时，"
+                      "把它所在目录加进链接搜索路径");
+      }
+    }
     throw ThesisError("链接失败:\n" + trimmed(r.stderrText));
   }
 }

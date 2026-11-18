@@ -579,7 +579,44 @@ fn main(out: Console) -> Unit
 - **`main` 一般没有 `example`**：它拿的是真能力，返回值只是成败，没有可比较的东西；`check` 只给一条「没有 example」的提示。
 - **入口签名与退出码见 §3「程序入口」**；违规报 `T0463` `MainSignature`。
 
-### 3.5.8 还没做
+### 3.5.8 调 C 库：`extern fn`（4.1）
+
+外部函数声明写在**程序顶层**，和 `fn` / `enum` / `const` 同级。它声明一个 C 库里的函数，
+没有函数体：签名照 `fn` 写，另外带 `library`（可选，变成链接参数）和 `symbol`
+（可选，缺省就是函数名）两条子句。
+
+```thesis
+extern fn strlen_len(ffi: Foreign, s: Text) -> Int
+  library "msvcrt"
+  symbol "strlen"
+
+fn length_of(ffi: Foreign, s: Text) -> Int
+  intent "返回字符串的字节长度；走 C 标准库的 strlen。"
+  example length_of(fake_foreign(), "hello, world") => 12
+  example length_of(fake_foreign(), "") => 0
+  otherwise → strlen_len(ffi, s)
+```
+
+四条规矩：
+
+- **第一个形参必须是 `Foreign` 能力**（`T0464` `ForeignFirstParam`）。调 C 库是
+  「什么都可能发生」的口子，签名上要看得见。`Foreign` 和 `Fs` / `Console` 同一层：
+  只能从形参来、只能往下传，捕获进闭包、存进集合、放进枚举字段、作为返回值都是
+  `T0461` `CapabilityEscapes`。
+- **能跨过去的类型只有 `Int`、`Float`、`Bool`、`Bytes`、`Text`**（`T0465`
+  `ForeignTypeNotAllowed`）。这五种各有唯一、无歧义的 C 表示；枚举、集合、`Result`、
+  `Option`、闭包、能力都不能跨界。
+- **没有 `Foreign` 形参的函数里调外部函数是编译错误**（`T0466`
+  `ForeignCallWithoutCapability`）。和 `println` 要 `Console` 是同一条思路：
+  没有能力形参的函数是纯的，它的例子一定可重放。
+- **`library` 子句找不到对应的库时报 `T0467`** `ForeignLibraryNotFound`，
+  并点名缺的是哪个库。
+
+`Foreign` 形参**不传给 C**——C 函数不认识能力，它只是授权标记。`Text` / `Bytes` 跨过去
+是 `const char*`（指向托管值的字节，只在调用期间有效）；要长度就在 thesis 侧把长度作为
+单独的 `Int` 形参传。完整的类型映射与边界见 [cpp/docs/ffi.md](cpp/docs/ffi.md)。
+
+### 3.5.9 还没做
 
 独立 `namespace` 声明、向上引用 `../` 的导入、`match` 分支条件、命名实参、远程 registry 与版本求解、JIT 的 IPC 边界。这些不在当前语法里，写出来会有带码的诊断。
 

@@ -443,4 +443,51 @@ void Impl::checkFn(FnDecl &f) {
   implCheckFn(*this, f);
 }
 
+/// `extern fn` 的签名检查（4.1 调 C 库，specs/ffi-design.md §2 规则一、二）。
+///
+/// 规则一：第一个形参必须是 `Foreign`——调 C 库是「什么都可能发生」的口子，
+/// 签名上要看得见。规则二：第二个形参起、以及返回类型，只能落在跨界白名单
+/// `Int` / `Float` / `Bool` / `Bytes` / `Text` 里；其余类型没有无歧义的 C 表示。
+///
+/// 在签名注册那一步跑，而不是在函数体检查时跑：外部函数没有函数体，
+/// 它唯一的「体检」就是这条签名。
+void checkExternalSignature(Impl &impl, const ExternalDecl &ext, size_t /*index*/) {
+  const FnDecl &f = ext.fn;
+  if (f.params.empty() || f.params.front().ty.name != "Foreign" ||
+      !f.params.front().ty.args.empty()) {
+    const std::string shown = f.params.empty() ? "（没有形参）" : f.params.front().ty.name;
+    throw impl.err(DiagCode::ForeignFirstParam,
+                   "外部函数 " + f.name + " 的第一个形参必须是 `Foreign`，这里是 " + shown,
+                   f.line)
+        .withHint("在参数表最前面加一个 `Foreign` 形参（惯例叫 `ffi`），调用它时把它往下传；"
+                  "`main` 的形参里写 `Foreign` 就能拿到真的授权");
+  }
+  const auto whitelisted = [](const Ty &t) {
+    return t.kind == Ty::Int || t.kind == Ty::Float || t.kind == Ty::Bool ||
+           t.kind == Ty::Bytes || t.kind == Ty::Text;
+  };
+  for (size_t i = 1; i < f.params.size(); ++i) {
+    const Ty t = impl.resolve(f.params[i].ty);
+    if (!whitelisted(t)) {
+      throw impl.err(DiagCode::ForeignTypeNotAllowed,
+                     "外部函数 " + f.name + " 的第 " + std::to_string(i + 1) + " 个形参是 " +
+                         t.displayName() + "，不能跨到 C 侧",
+                     f.params[i].line)
+          .withHint("跨界类型只有 `Int`、`Float`、`Bool`、`Bytes`、`Text`；要传结构化数据，"
+                    "先在 thesis 侧拆成这五种的组合，或改用只收这五种的包装函数");
+    }
+  }
+  if (f.hasRet) {
+    const Ty ret = impl.resolve(f.ret);
+    if (!whitelisted(ret)) {
+      throw impl.err(DiagCode::ForeignTypeNotAllowed,
+                     "外部函数 " + f.name + " 的返回类型是 " + ret.displayName() +
+                         "，不能跨到 C 侧",
+                     f.line)
+          .withHint("跨界类型只有 `Int`、`Float`、`Bool`、`Bytes`、`Text`；要返回结构化数据，"
+                    "先在 C 侧把它拆成这五种的组合");
+    }
+  }
+}
+
 }  // namespace thesis::types_detail

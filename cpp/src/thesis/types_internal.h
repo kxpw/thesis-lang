@@ -184,6 +184,9 @@ void registerEnumShape(Impl &impl, size_t index);
 void analyzeRecursiveEnums(Impl &impl);
 void validateCollectionInputs(Impl &impl);
 void checkExample(Impl &impl, const FnDecl &owner, Example &example);
+/// `extern fn` 的签名检查（4.1 调 C 库）：第一个形参必须是 `Foreign`（`T0464`），
+/// 其余形参与返回类型必须落在跨界白名单里（`T0465`）。
+void checkExternalSignature(Impl &impl, const ExternalDecl &ext, size_t index);
 void requireExampleConstant(Impl &impl, const Expr &expression);
 void contextualize(Impl &impl, Expr &e, const Ty &target);
 void requireKnown(Impl &impl, const Expr &e);

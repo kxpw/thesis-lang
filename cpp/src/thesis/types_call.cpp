@@ -610,6 +610,21 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
   if (fn == impl.fnSig.end()) {
     throw impl.err(DiagCode::UnknownFunction, "没有定义的函数 " + name, e.line);
   }
+  // 规则三（4.1）：调用外部函数（`extern fn`）碰外部世界，所以当前函数必须在
+  // 形参表里带了 `Foreign`——和 I/O 内建要 `Fs` / `Console` 是同一条思路。
+  // 没有 `Foreign` 形参的函数是纯的，它的例子一定可重放，不能在里边调 C 库。
+  bool external = false;
+  for (const Decl &d : impl.program.decls)
+    if (d.kind == Decl::External && d.ext.fn.name == callee.text) { external = true; break; }
+  if (external && impl.currentFn != nullptr && !fnHasCapability(*impl.currentFn, "Foreign")) {
+    throw impl.err(DiagCode::ForeignCallWithoutCapability,
+                   "纯函数 " + impl.currentFn->name + " 不能调用外部函数 " + name +
+                       "：它要 `Foreign`",
+                   e.line)
+        .withHint("给 " + impl.currentFn->name + " 加一个 `Foreign` 形参（写 `" +
+                  impl.currentFn->name + "(ffi: Foreign, …)`）再往下传，"
+                  "或者把这一步移到已经有 `Foreign` 的 `main` 里");
+  }
   const std::vector<Ty> &params = fn->second.params;
   if (argc > params.size()) {
     throw impl.err(DiagCode::WrongArgCount,

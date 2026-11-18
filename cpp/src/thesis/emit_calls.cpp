@@ -345,6 +345,9 @@ llvm::Value *Emitter::emitCallRaw(const Expr &e) {
       llvm::Value *v = emitFunctionCall(e, fnIt->second);
       return v;
     }
+    // `extern fn`（4.1 调 C 库）：调用外部 C 符号，走专门的发射路径。
+    auto extIt = externalFns_.find(name);
+    if (extIt != externalFns_.end()) return emitExternalCall(e, extIt->second);
     bug("没有定义的函数 " + name);
   }
   if (callee.kind == ExprKind::Closure) {
@@ -418,6 +421,69 @@ llvm::Value *Emitter::emitFunctionCall(const Expr &e, llvm::Function *fn) {
     return nullptr;
   }
   return builder_.CreateCall(fn, args, "calltmp");
+}
+
+/// `extern fn`（4.1 调 C 库）的调用发射。
+///
+/// 跨界的每一步都是一次 ABI 约定（specs/ffi-design.md §3）：
+///   - 第一个形参是 `Foreign`，**不传给 C**——它只是授权标记，求值它好让检查层
+///     确认类型、确认没有逃逸，但不放进 C 调用的参数表；
+///   - `Int` → i64、`Float` → double 直接传；
+///   - `Bool` → i1 零扩展到 i32（C 的 `int`）；
+///   - `Text` / `Bytes` → `const char*`：`textData()` / `thesis_bytes_data` 解出指针。
+///     指针在调用期间有效——实参在调用点求值，值由调用方的作用域持有。
+///
+/// **外部调用走这条专门路径，是为了留出挂线程池的位置。** 运行时不知道 C 函数
+/// 会不会阻塞，按 `concurrency-memory-design.md` §8.3，它本应放到专门的阻塞线程池里
+/// 跑（和 Go 处理 cgo 的办法一样）。4.1 **不做线程池**，这里只留注释说明 6.1 会在这里挂。
+llvm::Value *Emitter::emitExternalCall(const Expr &e, const ExternalFn &ext) {
+  // 第一个实参是 `Foreign`：求值（副作用、类型检查都要走），但不传给 C。
+  if (e.argCount() > 0) emitArgument(e.argAt(0));
+
+  const FnDecl *decl = nullptr;
+  for (const Decl &d : program_.decls) {
+    if (d.kind != Decl::External) continue;
+    const std::string symbol = d.ext.symbol.empty() ? d.ext.fn.name : d.ext.symbol;
+    if (symbol == ext.symbol) { decl = &d.ext.fn; break; }
+  }
+  if (decl == nullptr) bug("找不到外部函数 " + ext.symbol + " 的签名");
+
+  std::vector<llvm::Value *> args;
+  const std::vector<Ty> &sig = typed_.fnParams.at(functionIndex(decl->name));
+  for (size_t i = 1; i < e.argCount(); ++i) {
+    const Ty t = sig.at(i);
+    llvm::Value *v = emitArgument(e.argAt(i)).ir;
+    if (t.kind == Ty::Bool) {
+      args.push_back(builder_.CreateZExt(v, i32_, "ffi.bool"));
+    } else if (t.kind == Ty::Text) {
+      args.push_back(textData(v));
+    } else if (t.kind == Ty::Bytes) {
+      args.push_back(builder_.CreateCall(
+          runtimeFn("thesis_bytes_data", llvm::FunctionType::get(ptr_, {ptr_}, false)), {v},
+          "bytes.data"));
+    } else {
+      args.push_back(v);
+    }
+  }
+  llvm::Type *ret = ext.fn->getReturnType();
+  // 验收③：调用前登记「现在正调哪个外部函数」。C 侧崩溃时崩溃处理器读这个槽，
+  // 报告里因此能写明是哪个外部函数；正常返回后清空。
+  auto *enter = runtimeFn("thesis_ffi_enter",
+                          llvm::FunctionType::get(voidTy_, {ptr_, ptr_, i64_, ptr_}, false));
+  builder_.CreateCall(enter, {rawStringConstant(ext.symbol), rawStringConstant(program_.file),
+                              llvm::ConstantInt::get(i64_, static_cast<long long>(e.line)),
+                              rawStringConstant(currentFunction_)});
+  auto *leave = runtimeFn("thesis_ffi_exit", llvm::FunctionType::get(voidTy_, {}, false));
+  if (ret->isVoidTy()) {
+    builder_.CreateCall(ext.fn, args);
+    builder_.CreateCall(leave, {});
+    return nullptr;
+  }
+  llvm::Value *result = builder_.CreateCall(ext.fn, args, "ffi.result");
+  builder_.CreateCall(leave, {});
+  const Ty retTy = typed_.fnRet.at(functionIndex(decl->name));
+  if (retTy.kind == Ty::Bool) return builder_.CreateTrunc(result, i1_, "ffi.bool.ret");
+  return result;
 }
 
 llvm::Value *Emitter::emitBuiltin(const Expr &e, const std::string &name) {

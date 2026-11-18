@@ -175,7 +175,7 @@ bool Ty::isCollectionName(const std::string &name) {
 
 bool Ty::isCapabilityName(const std::string &name) {
   return name == "Console" || name == "Fs" || name == "Env" || name == "Clock" ||
-      name == "Net" || name == "Process";
+      name == "Net" || name == "Process" || name == "Foreign";
 }
 
 Ty Ty::capability(std::string name) {
