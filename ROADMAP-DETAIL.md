@@ -3,7 +3,9 @@
 > [ROADMAP.md](ROADMAP.md) 说顺序和出口，这份说每个工作包**写出来长什么样**（语法）和**怎么算做完**（测试标准）。
 > 编号与 ROADMAP 一致：阶段 N 的第 M 个工作包写作 N.M。
 >
-> 基线是提交 `ec397c6`（2026-11-11）。文中的代码块分两种：
+> 基线是提交 `ec397c6`（2026-11-11）。**本文件保留的是提出各工作包时的语法与验收设计**；
+> 实时状态见 [ROADMAP.md](ROADMAP.md) §1.1 与 [specs/STATUS.md](specs/STATUS.md)。
+> 文中的代码块分两种：
 >
 > - ` ```thesis `：**现行**语法，今天的编译器能通过 `thesis check`，里面的 example 也通过（本文件里的这类代码块提交前都跑过）。
 > - ` ```thesis-sketch `：**拟定**的写法或行为：今天要么编不过，要么编得过但 example 不通过（1.2 那一块就是后者）。
@@ -37,13 +39,13 @@
 | L3 诊断快照 | `fixtures/` 下样本的 `check` 输出逐字节比对，另记诊断码 | 28 条 | — |
 | L4 特性回归 | `phase3` 131、`generic` 65、`iterator` 45、`module` 69、`formatter` 9104 项检查、`collections_runtime` | 有 | — |
 | L5 规则夹具 | `fixtures/phaseN/`：每条规则的反例，断言诊断码、JSON 形状、`check` 与 `test` 结论一致 | 11 个 | 0.5 |
-| L6 示例 | `examples/` 下的 `.ths`，`thesis test` | 29 个文件、195 条 | — |
+| L6 示例 | `examples/` 下的 `.ths`，`thesis test` | **44 个文件、1025 条**（2026-11-19） | — |
 | L7 文档代码块 | 文档里每个 ` ```thesis ` 块跑 `thesis check` | 没有 | 1.13 |
 | L8 性能预算 | 固定样本的耗时上限，超了就红 | 没有 | 2.9 |
 | L9 内存 | 每个测试结束时活对象数回到基线；压力样例 RSS 走平 | 只有集合句柄有（`thesis_collection_live`） | 1.4 |
 | L10 检查器 | 地址检查（ASan）、未定义行为检查（UBSan）、线程检查（TSan） | 只有运行时的 ASan 目标 | 1.4、6.1 |
 | L11 模糊测试 | 任意字节喂给词法、语法、格式化器，不许崩溃 | 没有 | 1.11 |
-| L12 平台矩阵 | 同一套测试在三个平台上跑 | 只有 Windows，没有 CI | 1.0、2.7 |
+| L12 平台矩阵 | 同一套测试在三个平台上跑 | Windows 本机 + `windows.yml` / `automation.yml` 两套 CI；ubuntu / macOS 本机没跑过 | 1.0、2.7 |
 | L13 一致性 | 规格的每条规则对应的 example 合集 | 没有 | 9.3 |
 
 ### 1.2 每个工作包的完成定义
@@ -58,9 +60,9 @@
 6. [ROADMAP.md](ROADMAP.md) §6 里对应的发现改成「已修」，状态表更新。
 7. 结束时工作区干净，文档里涉及的写法同步改完。
 
-### 1.3 今天的性能基线
+### 1.3 定 2.9 预算时的性能基线（`ec397c6`）
 
-本机实测（Release 构建，取中位数），用来定 2.9 的预算：
+本机实测（Release 构建，取中位数）。这张表是**历史快照**，是 2.9 预算的由来：
 
 | 样本 | 耗时 |
 |---|---|
@@ -69,7 +71,11 @@
 | `thesis check examples/`（29 个文件） | 108 ms |
 | `thesis test examples/`（195 条） | **24.4 s** |
 
-最后一行是个问题：每个文件单独编译、链接、起进程，平均 0.84 秒一个文件。它不挡任何出口，但会随示例数线性变慢，记在 2.9。
+最后一行是当时的问题：每个文件单独编译、链接、起进程，平均 0.84 秒一个文件。它不挡任何出口，但会随示例数线性变慢，记在 2.9。
+
+**2026-11-19 复测**（7.1 的编译缓存 + 进程内 JIT 落地后）：`thesis test examples` **44 个文件 / 1025 条**，
+冷缓存 **24.6 s**、热缓存 **0.9 s**；`thesis run examples/main.ths` **75–88 ms**（AOT 基线 3.96 s）。
+示例数涨到 5 倍，冷缓存时间没变——线性变慢的问题已经消掉。
 
 ---
 
@@ -892,12 +898,15 @@ let next = recv(jobs)
 
 ## 9. 关键字
 
+> **以 [specs/reserved-words.md](specs/reserved-words.md) 为准**（5.1 定稿，`ctest -R reserved` 双向断言）。
+> 下表是它的一行摘要；词表改动必须同时改 `lexer.cpp` 与那张表。
+
 | | 词 |
 |---|---|
-| 现有（24 个） | `fn` `intent` `example` `when` `otherwise` `enum` `true` `false` `and` `or` `let` `const` `match` `not` `import` `as` `while` `for` `in` `break` `continue` `pub` `trait` `impl` |
-| 将来要用，现在就保留 | `spawn`（4.4）、`extern`（4.1）、`derive`（4.3）、`select`、`type`、`where` |
-| 保留下来只为了报错（1.10） | `if` `else` `return` `null` `nil` `try` `catch` `throw` `var` `mut` `class` `struct` `async` `await` |
-| 内建的类型名 | `Int` `Float` `Bool` `Text` `Bytes` `Unit` `List` `Map` `Set` `Option` `Result` `Fn`，以及能力 `Console` `Fs` `Env` `Clock` `Net` `Process` `Foreign` |
+| 现有（**27** 个真关键字） | `fn` `intent` `example` `when` `otherwise` `enum` `true` `false` `and` `or` `let` `const` `match` `not` `import` `as` `while` `for` `in` `break` `continue` `pub` `trait` `impl` `extern` `library` `symbol` |
+| 为将来保留（5 个） | `spawn`（4.4 / 6.1）、`derive`（4.3 / 6.4）、`select`、`type`、`where` |
+| 保留下来只为了报错（14 个，1.10） | `if` `else` `return` `null` `nil` `try` `catch` `throw` `var` `mut` `class` `struct` `async` `await` |
+| 内建的类型名与能力名（16 + 7） | `Unit` `Int` `Float` `Bool` `Text` `Path` `Bytes` `Result` `Option` `List` `Map` `Set` `Fn` `Decimal` `BigInt` `FloatArray`，以及能力 `Console` `Fs` `Env` `Clock` `Net` `Process` `Foreign` |
 
 构造名 `Some`、`None`、`Ok`、`Err` 不是关键字。
 
