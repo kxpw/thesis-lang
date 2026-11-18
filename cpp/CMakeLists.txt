@@ -344,8 +344,8 @@ target_sources(thesis_lib PRIVATE src/thesis/workbench.cpp)
 # 这个目标本身也是「这条路上没有链接器」的证据。
 add_executable(workbench_tests tests/workbench.cpp)
 target_link_libraries(workbench_tests PRIVATE thesis_lib)
-add_test(NAME workbench COMMAND workbench_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-# ROADMAP 7.5：表格数据。`DataFrame` / CSV / 分组汇总，全部用 thesis 自己在
+add_dependencies(workbench_tests thesis)
+add_test(NAME workbench COMMAND workbench_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 # `examples/tabular.ths` 里写（既是库也是示例），所以这个目标做的是**端到端验收**：
 # 跑真 `thesis.exe`，断言 example 全过、往返一致、两条聚合路径同一个答案。
 #
