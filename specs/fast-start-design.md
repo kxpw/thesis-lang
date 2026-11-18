@@ -73,3 +73,118 @@ if (cmd == kJitHostCommand) throw ThesisError("JIT host disabled pending IPC aut
 发成 `i32 @main(i32 argc, ptr argv)`：`Unit` / `Ok` → 0，`Err(e)` → 渲染到 stderr 后 1；
 陷阱走 `thesis_trap` → `_Exit(70)`（`runtime/trap.cpp:50`）。所以 JIT 路径只要把 `main` 的返回值
 原样返回，三种退出码就和 AOT 一致。
+
+---
+
+## 1. 两条候选路径与取舍
+
+### 1.1 路径 A：进程内 JIT
+
+`thesis run` 直接把 IR 交给 LLVM ORC 执行，不起 clang/lld 子进程。`jit.cpp` 的 `JitSession`
+已经是一个可用的进程内执行器（`memory_jit_tests` 在用），关键改动只有三处：
+
+1. **`cmdRun` 改走 `JitSession`**：`load()` → `buildModule()`（前端 + 类型推断 + IR）→
+   `JitSession::runModule()`。不调 `buildExecutable()`，不起链接器，不起子进程。
+2. **递真的 `argc/argv`**：`jit.cpp:356` 现在递 `(0, nullptr)`，改成把 `cmdRun` 收到的
+   `programArgs` 递进去。`thesis run f.ths a b c` 要让程序的 `args: List<Text>` 拿到 `a b c`。
+3. **保留 `thesis run --build`（或 `--aot`）走原编译路径**：给需要真二进制（要分发、要独立进程）
+   的场景留出口。
+
+**代价与风险：**
+
+- **stdout/stderr 的捕获**：JIT 代码和宿主在同一个进程，程序的 `printf` 直接写宿主的 stdout。
+  `runInJit()`（`run.cpp:320`）现在已经处理了这一点——它调 `runInHost()`，由宿主把 fd 1/2 临时
+  指到临时文件再抓回来。但走进程内 JIT（不经宿主）时，程序输出直接到终端，**不需要抓**，
+  反而更简单。只要保证 `stdoutText().flush()` 的顺序对就行。
+- **崩溃隔离**：JIT 程序崩溃会带走宿主进程。`run` 的语义本来就是「程序的输出和退出码回到终端」，
+  程序崩溃时退出码本来就是异常的，宿主跟着死反而符合预期。`test` 不走这条路（要隔离），
+  所以不受影响。
+- **1.4 的「单闭合执行域」限制**：`jit.cpp:267` 拒绝在一个会话里装第二个模块。`thesis run`
+  每次新建一个会话、只装一个模块，在限制之内。
+
+### 1.2 路径 B：编译缓存
+
+按「源文件字节 + 编译器版本 + 目标平台 + 链接参数 + 命令模式」算 key，缓存链接产物（exe）。
+命中就跳过 IR 生成 + 链接，直接复用上次的 exe。
+
+**为什么缓存也能加速 `test` 的第四行预算**：`thesis test examples/` 现在 29 个文件各编译、
+链接、起进程一次，24.4 秒。缓存命中后，每个文件只剩「起进程跑 exe」，省掉 IR 生成 + 链接。
+但缓存只在**同一份源码重复跑**时命中，首次仍然要编译。所以缓存是 A 的兜底，也是 `test` 的
+增量加速，不是 `test` 全量加速的唯一手段。
+
+### 1.3 推荐：两个都做
+
+- **B 先做**：风险低、收益确定，且给 A 失败时留兜底。
+- **A 后做**：是 7.1 的核心目标（`run` 不再经过链接器）。
+- 两者互不冲突：`run` 默认走 A，缓存对 `run` 的 `--build` 路径和 `test`/`build` 生效。
+
+---
+
+## 2. 「改一行到看见结果 ≤ 100 ms」的精确定义
+
+**计时起点**：`thesis run <文件>` 进程启动（`main` 进入 `cliExitCode`）的那一刻。
+**计时终点**：程序第一行输出出现在终端（stdout 被刷新）的那一刻。
+
+**测量方法**：写一个脚本，循环执行：
+1. 改 `examples/greet.ths` 里的一个字面量（比如把 `"hello"` 改成 `"hello2"`）；
+2. 记录从 `thesis run` 启动到 stdout 出现第一行的时间；
+3. 把字面量改回来。
+
+跑 N ≥ 20 次，报中位数和 p95。**基线是 3.96 秒**（含链接）。
+
+**为什么是这个定义**：用户「改一行」的体感就是「敲下回车到看见输出」。进程启动到第一行输出
+覆盖了「编译 + 执行」的全部固定成本，正好是 7.1 要压的那部分。不把「编辑」的时间算进去
+（编辑是用户自己的动作，不在 `thesis` 的控制范围内）。
+
+---
+
+## 3. 缓存键与失效
+
+### 3.1 键的组成
+
+缓存键是一个 FNV-1a 哈希，输入按固定顺序拼接：
+
+| 成分 | 来源 | 为什么进键 |
+|---|---|---|
+| 缓存格式版本 | 常量 `kCacheVersion` | 缓存布局变了，旧条目作废 |
+| 编译器版本 | `LLVM_VERSION_STRING` | 换 LLVM 版本，IR 可能不同 |
+| 目标平台 | `_WIN32` / `__APPLE__` / Linux | 平台不同，产物不同 |
+| 命令模式 | `run` / `test` / `build` | 三种命令的产物用途不同 |
+| `leakCheck` | `test --leak-check` | 改变测试驱动的 IR |
+| 链接参数 | `-Wl,/STACK:...` + 运行时库路径 | 链接参数变了，产物不同 |
+| 每个输入文件 | `collectInputFiles()` 的清单 | 源文件字节（含 import）变了，产物不同 |
+
+### 3.2 输入文件清单
+
+`collectInputFiles(entry)` 递归收集：入口文件 + 它 `import` 的模块 + 传递 import。
+用 `weakly_canonical` 规范化路径、去重。解析失败时返回已经找到的文件（入口一定在列表里）。
+
+### 3.3 失效规则
+
+- **源文件变了**：文件字节进键，变了键就变，命中失效。**必须写测试**（见 §5）。
+- **缓存目录被删**：下次运行自动重建（查不到就重新编译 + 写缓存）。
+- **`THESIS_CACHE=off`**：整体关闭，行为与无缓存完全一致。
+- **`THESIS_CACHE_DIR`**：覆盖缓存目录位置（测试用）。
+
+### 3.4 缓存位置
+
+- 默认：`%LOCALAPPDATA%\thesis\cache`（Windows）/ `$XDG_CACHE_HOME/thesis` 或 `~/.cache/thesis`（POSIX）。
+- 可被 `THESIS_CACHE_DIR` 覆盖。
+- 可被 `thesis cache --clear` 清空，清空后下次运行自动重建。
+
+### 3.5 缓存产物
+
+缓存里存的是**链接后的 exe**（不是 IR 或 obj）。理由：`run`/`test`/`build` 最终要的都是
+可执行文件，缓存 exe 命中后可以直接起进程，省掉 IR 生成 + 对象文件生成 + 链接三步。
+
+---
+
+## 4. 已知不做
+
+- **不做增量编译**（6.8）：缓存是按「整个编译单元」的全量 key，不是按函数或包的增量。
+- **不做守护进程 / 常驻服务**：进程内 JIT 是「一次 `run` 一个进程」，不驻留。
+- **不做 cross-process warm cache 的分布式部分**：缓存是本机文件，不做网络同步。
+- **不改 `kJitHostCommand` / IPC 那条路**：进程内 JIT 不经过它，那条禁用逻辑留在原地。
+- **不做 `thesis test` 的全量并行编译**：2.9 第四行预算的「多文件并行」是另一条手段，
+  本包先做缓存，并行编译如果不够再单独立项。
+
