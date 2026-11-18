@@ -1,0 +1,15 @@
+const N = 5000000
+const MOD = 1000000007
+
+fn workload() -> Int
+  intent "整数循环：5,000,000 次取模累加。"
+  let acc = 0
+  let i = 0
+  while i < N
+    acc = (acc + i * 3 + 1) % MOD
+    i = i + 1
+  otherwise → acc
+
+fn main(out: Console) -> Unit
+  intent "跑整数循环基准并打印校验和。"
+  otherwise → println(out, workload())

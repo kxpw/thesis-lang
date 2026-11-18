@@ -1,0 +1,20 @@
+const N = 20000
+
+fn workload() -> Int
+  intent "两万行文本：生成、按逗号拆、按竖线拼、查子串，累计长度与位置。"
+  let total = 0
+  let i = 0
+  while i < N
+    let row = "row-" + text_from_int(i) + ",alpha," + text_from_int(i * 7)
+    let parts = text_split(row, ",")
+    let joined = text_join(parts, "|")
+    let found = match text_find(joined, "alpha")
+      Option.Some(at) → at
+      Option.None → 0
+    total = total + text_len(joined) + found
+    i = i + 1
+  otherwise → total
+
+fn main(out: Console) -> Unit
+  intent "跑文本处理基准并打印校验和。"
+  otherwise → println(out, workload())

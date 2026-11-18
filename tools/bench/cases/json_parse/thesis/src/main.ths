@@ -1,0 +1,76 @@
+enum Step
+  At(value: Int, next: Int)
+
+enum AppError
+  Io(cause: IoError)
+
+fn byte_or(src: Bytes, at: Int) -> Int
+  intent "取一个字节；越界给 -1（只在解析器内部用）。"
+  otherwise → match bytes_at(src, at)
+    Option.Some(b) → b
+    Option.None → -1
+
+fn is_digit(b: Int) -> Bool
+  intent "ASCII 数字。"
+  otherwise → b >= 48 and b <= 57
+
+fn is_space(b: Int) -> Bool
+  intent "JSON 的四种空白。"
+  otherwise → b == 32 or b == 10 or b == 13 or b == 9
+
+fn skip_space(src: Bytes, at: Int) -> Int
+  intent "跳过空白，返回第一个非空白字节的下标。"
+  let i = at
+  while is_space(byte_or(src, i))
+    i = i + 1
+  otherwise → i
+
+fn parse_number(src: Bytes, at: Int) -> Step
+  intent "解析一个十进制整数；返回数值与下一个下标。"
+  let negative = byte_or(src, at) == 45
+  let i = when negative → at + 1 otherwise → at
+  let value = 0
+  while is_digit(byte_or(src, i))
+    value = value * 10 + byte_or(src, i) - 48
+    i = i + 1
+  otherwise → Step.At(when negative → 0 - value otherwise → value, i)
+
+fn parse_string(src: Bytes, at: Int) -> Step
+  intent "解析一个字符串；返回解码后的长度与下一个下标。"
+  let i = at + 1
+  let length = 0
+  let done = false
+  while not done
+    let b = byte_or(src, i)
+    length = when b == 34 → length otherwise → length + 1
+    done = b == 34
+    i = when b == 92 → i + 2 otherwise → i + 1
+  otherwise → Step.At(length, i)
+
+fn parse_value(src: Bytes, at: Int) -> Step
+  intent "按第一个字节分派：引号是字符串，其余按数字。"
+  let i = skip_space(src, at)
+  otherwise → when byte_or(src, i) == 34 → parse_string(src, i) otherwise → parse_number(src, i)
+
+fn parse_array(src: Bytes, at: Int) -> Step
+  intent "解析一个平铺的 JSON 数组：元素是数字或字符串，校验和是两者之和。"
+  let i = skip_space(src, at + 1)
+  let total = 0
+  let more = true
+  while more
+    let step = parse_value(src, i)
+    total = total + step.value
+    let j = skip_space(src, step.next)
+    let b = byte_or(src, j)
+    more = b == 44
+    i = when b == 44 → j + 1 otherwise → j
+  otherwise → Step.At(total, i + 1)
+
+fn main(out: Console, fs: Fs, args: List<Text>) -> Result<Unit, AppError>
+  intent "读入基准数据文件，解析 JSON 数组并打印校验和。"
+  let path = match list_get(args, 0)
+    Option.Some(value) → value
+    Option.None → "missing"
+  otherwise → match fs_read(fs, path)
+    Result.Err(cause) → Err(AppError.Io(cause))
+    Result.Ok(text) → Ok(println(out, parse_array(text_bytes(text), 0).value))

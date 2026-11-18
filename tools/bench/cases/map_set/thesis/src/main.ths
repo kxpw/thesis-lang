@@ -1,0 +1,21 @@
+const N = 10000
+const KEYS = 5000
+
+fn workload() -> Int
+  intent "向 Map 与 Set 各写入一万次，再按 Map 的值求和。"
+  let m: Map<Int, Int> = map_new()
+  let s: Set<Int> = set_new()
+  let i = 0
+  while i < N
+    let k = i % KEYS
+    m = map_put(m, k, i)
+    s = set_add(s, k)
+    i = i + 1
+  let total = 0
+  for key, value in m
+    total = total + value
+  otherwise → total + len(m) * 1000000 + len(s)
+
+fn main(out: Console) -> Unit
+  intent "跑 Map/Set 基准并打印校验和。"
+  otherwise → println(out, workload())

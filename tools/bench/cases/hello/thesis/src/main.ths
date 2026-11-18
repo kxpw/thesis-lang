@@ -1,0 +1,3 @@
+fn main(out: Console) -> Unit
+  intent "启动基准：只打印一行就退出，测量进程启动加一行输出。"
+  otherwise → println(out, "hello, bench")
