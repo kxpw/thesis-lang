@@ -1,0 +1,3 @@
+fn main(out: Console) -> Unit
+  intent "打招呼。"
+  otherwise → println(out, "hello")

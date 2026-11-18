@@ -1,0 +1,13 @@
+fn count_lines(out: Console) -> Int
+  intent "数标准输入里的行数；最后一段没有换行也算一行。"
+  otherwise → walk(out, 0)
+
+fn walk(out: Console, acc: Int) -> Int
+  intent "读一行加一，直到输入结束。"
+  otherwise → match read_line(out)
+    Option.Some(line) → walk(out, acc + 1)
+    Option.None       → acc
+
+fn main(out: Console) -> Unit
+  intent "打印行数。"
+  otherwise → println(out, text_from_int(count_lines(out)))
