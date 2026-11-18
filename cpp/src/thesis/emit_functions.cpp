@@ -1,4 +1,5 @@
 #include "thesis/emit_internal.h"
+#include "thesis/last_use.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/Function.h"
 
@@ -150,9 +151,12 @@ void Emitter::emitFunction(const FnDecl &fn) {
   auto savedEvals = std::move(evalFrames_); auto savedBreaks = std::move(breakStack_);
   auto savedContinues = std::move(continueStack_); auto savedLoop = std::move(loopOwned_);
   auto savedBreakOwned = std::move(breakOwned_); const Ty savedReturn = returnType_;
+  auto savedMovable = std::move(movableReads_); auto savedParamRoots = std::move(paramRoots_);
   scope_.clear(); slots_.clear(); slotTy_.clear(); writable_.clear(); scopeStack_.clear();
   lifetimeFrames_.clear(); evalFrames_.clear(); breakStack_.clear(); continueStack_.clear();
-  loopOwned_.clear(); breakOwned_.clear();
+  loopOwned_.clear(); breakOwned_.clear(); paramRoots_.clear();
+  // 判据只依赖推断层写好的类型，所以在这里一次算完；发射期只查集合。
+  movableReads_ = movableReads(fn);
   auto *function = found->second;
   builder_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", function)); beginLifetime();
   currentFunction_ = fn.sourceName.empty() ? fn.name : fn.sourceName;
@@ -162,8 +166,20 @@ void Emitter::emitFunction(const FnDecl &fn) {
   const Ty result = typed_.fnRet.count(declaration) ? typed_.fnRet.at(declaration) : Ty(Ty::Unit);
   returnType_ = result; auto argument = function->arg_begin();
   for (size_t i = 0; i < fn.params.size(); ++i, ++argument) {
-    argument->setName(fn.params[i].name); scope_[fn.params[i].name] = &*argument;
-    slotTy_[fn.params[i].name] = typed_.fnParams.at(declaration).at(i);
+    const std::string &name = fn.params[i].name;
+    argument->setName(name); scope_[name] = &*argument;
+    const Ty &type = typed_.fnParams.at(declaration).at(i);
+    slotTy_[name] = type;
+    if (!adoptedParams_.count({fn.name, i}) || !needsRc(type)) continue;
+    // 形参收养：这一份引用归本帧所有。调用点在 `handOverArgument` 里已经把它
+    // 交过来了（可转移读交出捐赠者的那一份，其余 retain），所以这里只登记
+    // 释放点、不再 retain。帧退出时 `unwindLifetimes(0)` 释放它；若某次可转移
+    // 读又把它交了出去，`takeDonor` 已经把 `active` 清零，这里就会跳过。
+    auto *holder = createEntryAlloca(llvmType(type), "param.owned");
+    registerOwnedSlot(holder, type);
+    builder_.CreateStore(&*argument, holder);
+    builder_.CreateStore(llvm::ConstantInt::getTrue(ctx_), roots_.at(ownedSlots_.at(holder)).active);
+    paramRoots_[name] = ownedSlots_.at(holder);
   }
   for (const Stmt &statement : fn.prelude) {
     beginLifetime(true);
@@ -201,5 +217,6 @@ void Emitter::emitFunction(const FnDecl &fn) {
   lifetimeFrames_ = std::move(savedFrames); evalFrames_ = std::move(savedEvals);
   breakStack_ = std::move(savedBreaks); continueStack_ = std::move(savedContinues);
   loopOwned_ = std::move(savedLoop); breakOwned_ = std::move(savedBreakOwned); returnType_ = savedReturn;
+  movableReads_ = std::move(savedMovable); paramRoots_ = std::move(savedParamRoots);
 }
 }  // namespace thesis::emit_detail

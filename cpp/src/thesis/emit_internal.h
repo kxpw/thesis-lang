@@ -6,6 +6,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "llvm/IR/DerivedTypes.h"
@@ -135,6 +136,19 @@ class Emitter {
   llvm::AllocaInst *valueAddress(const EmitValue &value, const std::string &name);
   llvm::Value *takeUpdateSource(const Expr &call, const EmitValue &source);
   static bool isCollectionUpdate(const Expr &e);
+
+  /* ---------- 最后使用转移（ROADMAP 2.10） ---------- */
+
+  /// 一次读的捐赠者：可写绑定的槽 root，或者本函数收养的形参 root。
+  /// 闭包捕获没有槽也没有 root，返回 0（退回避让）。
+  TempId donorRoot(const std::string &name) const;
+  /// 这个表达式是可转移读、且捐赠者确实拥有一份引用时，返回它的 root。
+  TempId movableDonor(const Expr &e) const;
+  /// 把捐赠者的那一份引用交出去：槽清空、`active` 清零，于是作用域退出与
+  /// 后续赋值的 `dropValue(old)` 都不会再释放它。这正是三元组的第三项。
+  void takeDonor(TempId root);
+  /// 实参位置（被调方形参已收养）：交出一份真正属于被调方的引用。
+  llvm::Value *handOverArgument(const Expr &e);
 
   /* ---------- 表达式 ---------- */
 
@@ -300,6 +314,12 @@ class Emitter {
   TempId nextRoot_ = 1;
   bool leakCheck_ = false;
   AssignmentTransfer assignmentTransfer_;
+  /// 当前函数的可转移读（`last_use.h` 的 `movableReads`）。
+  std::set<const Expr *> movableReads_;
+  /// 当前函数收养的形参名 → 拥有其引用的 root（帧退出时释放）。
+  std::map<std::string, TempId> paramRoots_;
+  /// 全程序收养的形参：`(函数 IR 名, 形参下标)`（`last_use.h` 的 `ownedParams`）。
+  std::set<std::pair<std::string, size_t>> adoptedParams_;
 
   /* ---------- 当前函数的状态 ---------- */
 

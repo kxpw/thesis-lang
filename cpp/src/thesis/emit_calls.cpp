@@ -372,7 +372,13 @@ llvm::Value *Emitter::emitFunctionCall(const Expr &e, llvm::Function *fn) {
       break;
     }
   }
-  for (size_t i = 0; i < e.argCount(); ++i) args.push_back(emitArgument(e.argAt(i)).ir);
+  for (size_t i = 0; i < e.argCount(); ++i) {
+    // 被调方的这个形参被「收养」时，它会在帧退出时释放自己那一份，所以这里
+    // 必须交出一份真正属于被调方的引用：可转移读直接交出捐赠者那一份，
+    // 其余显式 retain（`handOverArgument`）。没被收养就保持原来的借用语义。
+    const bool adopted = decl != nullptr && adoptedParams_.count({decl->name, i});
+    args.push_back(adopted ? handOverArgument(e.argAt(i)) : emitArgument(e.argAt(i)).ir);
+  }
   if (decl && args.size() < decl->params.size()) {
     pushScope();
     scope_.clear();
@@ -384,7 +390,10 @@ llvm::Value *Emitter::emitFunctionCall(const Expr &e, llvm::Function *fn) {
       const Param &param = decl->params[i];
       if (i >= args.size()) {
         if (!param.hasDefault) bug("缺少必填参数 " + param.name);
-        args.push_back(emitExpr(param.defaultExpr));
+        llvm::Value *fallback = emitExpr(param.defaultExpr);
+        // 默认值不是任何捐赠者的最后一次读：被收养的形参需要一份自己的引用。
+        const bool adopted = adoptedParams_.count({decl->name, i});
+        args.push_back(adopted && needsRc(params[i]) ? copyValue(fallback, params[i]) : fallback);
       }
       scope_[param.name] = args[i];
       slotTy_[param.name] = params[i];

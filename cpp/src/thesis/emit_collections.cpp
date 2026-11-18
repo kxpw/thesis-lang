@@ -50,6 +50,20 @@ llvm::Value *Emitter::takeUpdateSource(const Expr &call, const EmitValue &source
     assignmentTransfer_ = {};
     return source.ir;
   }
+  // 最后使用转移（ROADMAP 2.10，§5.1 的认领点 1）：更新操作的源实参是捐赠者
+  // 在这条路径上的最后一次读，于是把捐赠者那一份引用直接交给运行期，
+  // 不再 `take()` → `copyValue()`。三元组的另外两项由 `takeDonor` 完成
+  // （槽清空 + `active` 清零），被调方/运行期消费这一份。
+  //
+  // 只对真的会消费一份引用的调用做：`call` 必须是集合更新调用。Text 拼接也
+  // 复用本函数，但它的左操作数是 `Binary` 节点，没有 `argAt(0)` 可言 ——
+  // 那个形状已经由 `assignmentTransfer_` 管，不在这里。
+  if (call.kind == ExprKind::Call && isCollectionUpdate(call) && call.argCount() > 0) {
+    if (const TempId donor = movableDonor(call.argAt(0))) {
+      takeDonor(donor);
+      return source.ir;
+    }
+  }
   // Ordinary pure calls preserve borrowed arguments, while owned temporaries move.
   return take(source);
 }
