@@ -1,0 +1,22 @@
+{
+  "id": "count-by-ext",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "counts",
+      "argv": [
+        "d"
+      ],
+      "stdout": "(none) 1\n.hidden 1\n.log 1\n.txt 2\n",
+      "exit": 0
+    },
+    {
+      "name": "single-ext",
+      "argv": [
+        "d/sub"
+      ],
+      "stdout": ".txt 1\n",
+      "exit": 0
+    }
+  ]
+}

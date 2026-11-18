@@ -1,0 +1,41 @@
+{
+  "id": "paste-lines",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "even",
+      "argv": [],
+      "stdin": "a\nb\nc\nd\n",
+      "stdout": "a\tb\nc\td\n",
+      "exit": 0
+    },
+    {
+      "name": "odd",
+      "argv": [],
+      "stdin": "a\nb\nc\n",
+      "stdout": "a\tb\nc\n",
+      "exit": 0
+    },
+    {
+      "name": "one",
+      "argv": [],
+      "stdin": "a\n",
+      "stdout": "a\n",
+      "exit": 0
+    },
+    {
+      "name": "empty",
+      "argv": [],
+      "stdin": "",
+      "stdout": "",
+      "exit": 0
+    },
+    {
+      "name": "no-final-newline",
+      "argv": [],
+      "stdin": "a\nb",
+      "stdout": "a\tb\n",
+      "exit": 0
+    }
+  ]
+}

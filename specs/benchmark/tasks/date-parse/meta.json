@@ -1,0 +1,21 @@
+{
+  "id": "date-parse",
+  "title": "日期规范化（ISO 与欧洲写法互相转换）",
+  "domains": [
+    "date",
+    "format"
+  ],
+  "difficulty": "medium",
+  "capabilities": [
+    "stdin"
+  ],
+  "timeout_sec": 10,
+  "required_fixtures": [],
+  "judged_by": "process",
+  "languages": [
+    "thesis",
+    "python",
+    "python-typed",
+    "go"
+  ]
+}

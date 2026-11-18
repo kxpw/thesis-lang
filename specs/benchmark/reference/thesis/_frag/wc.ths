@@ -1,0 +1,110 @@
+# thesis 参考实现：wc 类（5 个任务）
+#
+# 这五个任务的输入都来自**标准输入**。thesis 里读标准输入只有 `read_line(src: Console)`，
+# 所以每个程序都是：逐行读到 None ⇒ 用 `\n` 拼回整段文本 ⇒ 交给纯函数算 ⇒ 打印。
+#
+# 「读全部」这件事被抽成 `read_all`，它自己有 example（空输入 ⇒ 空串），
+# 其余函数都是纯函数，example 直接覆盖。
+
+enum WcError
+  Missing
+
+fn read_all(src: Console, acc: Text) -> Text
+  intent "把标准输入读完；输入结束是 None，空行是 Some(\"\")。"
+  example read_all(fake_console(), "") => ""
+  otherwise → match read_line(src)
+    Option.None → acc
+    Option.Some(line) → read_all(src, acc + line + "\n")
+
+fn lines_of(text: Text) -> List<Text>
+  intent "按换行切行；末尾没有换行的那段也算一行，末尾有换行时不额外产生空行。"
+  example lines_of("a\nb\n") => ["a", "b"]
+  example lines_of("a\nb") => ["a", "b"]
+  example lines_of("") => []
+  example lines_of("\n") => [""]
+  otherwise → text_lines(text)
+
+fn count_lines(text: Text) -> Int
+  intent "一行文本里有多少行。"
+  example count_lines("a\nb\n") => 2
+  example count_lines("a\nb") => 2
+  example count_lines("") => 0
+  example count_lines("\n") => 1
+  otherwise → len(lines_of(text))
+
+fn byte_len(text: Text) -> Int
+  intent "一行文本有多少个 UTF-8 字节。"
+  example byte_len("") => 0
+  example byte_len("abc") => 3
+  example byte_len("你好") => 6
+  otherwise → len(text_bytes(text))
+
+fn count_bytes(text: Text) -> Int
+  intent "整段文本的字节数（含换行）。"
+  example count_bytes("") => 0
+  example count_bytes("a\n") => 2
+  otherwise → byte_len(text)
+
+fn words_of(text: Text) -> List<Text>
+  intent "按空白切词；连续空白只算一次分隔，首尾空白不产生空词。"
+  example words_of("a b c") => ["a", "b", "c"]
+  example words_of("  a   b  ") => ["a", "b"]
+  example words_of("") => []
+  otherwise → only_words(raw_words(text))
+
+fn raw_words(text: Text) -> List<Text>
+  intent "先把制表符和换行换成空格，再按空格切开（会留下空段）。"
+  example raw_words("a  b") => ["a", "", "b"]
+  example raw_words("") => [""]
+  otherwise → text_split(text_replace(text_replace(text, "\t", " "), "\n", " "), " ")
+
+fn only_words(xs: List<Text>) -> List<Text>
+  intent "去掉空段。"
+  example only_words([]) => []
+  example only_words(["a", "", "b"]) => ["a", "b"]
+  let out: List<Text> = []
+  for w in xs
+    out = keep(out, w)
+  otherwise → out
+
+fn keep(out: List<Text>, w: Text) -> List<Text>
+  intent "非空就留下。"
+  example keep([], "") => []
+  example keep(["a"], "b") => ["a", "b"]
+  when text_len(w) == 0 → out
+  otherwise → list_append(out, w)
+
+fn count_words(text: Text) -> Int
+  intent "整段文本里有多少个词。"
+  example count_words("") => 0
+  example count_words("a b\nc") => 3
+  example count_words("   ") => 0
+  otherwise → len(only_words(words_of(text)))
+
+fn max_line_bytes(text: Text) -> Int
+  intent "最长那一行的字节数；空输入是 0。"
+  example max_line_bytes("") => 0
+  example max_line_bytes("a\nabc\nab\n") => 3
+  example max_line_bytes("你好\nab\n") => 6
+  let best = 0
+  for line in lines_of(text)
+    best = bigger(best, byte_len(line))
+  otherwise → best
+
+fn bigger(a: Int, b: Int) -> Int
+  intent "两个取大。"
+  example bigger(1, 2) => 2
+  example bigger(5, 2) => 5
+  when a > b → a
+  otherwise → b
+
+fn count_chars(text: Text) -> Int
+  intent "整段文本的字符数（码点）。"
+  example count_chars("") => 0
+  example count_chars("abc\n") => 4
+  example count_chars("你好\n") => 3
+  otherwise → text_len(text)
+
+fn main(src: Console, out: Console) -> Result<Unit, WcError>
+  intent "读标准输入，输出字节数。"
+  otherwise → Ok(println(out, text_from_int(count_bytes(read_all(src, "")))))

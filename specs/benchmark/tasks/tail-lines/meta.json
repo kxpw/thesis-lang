@@ -1,0 +1,22 @@
+{
+  "id": "tail-lines",
+  "title": "取最后 N 行（tail -n）",
+  "domains": [
+    "tail",
+    "text"
+  ],
+  "difficulty": "easy",
+  "capabilities": [
+    "stdin",
+    "args"
+  ],
+  "timeout_sec": 10,
+  "required_fixtures": [],
+  "judged_by": "process",
+  "languages": [
+    "thesis",
+    "python",
+    "python-typed",
+    "go"
+  ]
+}

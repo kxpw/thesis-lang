@@ -1,0 +1,55 @@
+{
+  "id": "collapse-blanks",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "two-blanks",
+      "argv": [],
+      "stdin": "a\n\n\nb\n",
+      "stdout": "a\n\nb\n",
+      "exit": 0
+    },
+    {
+      "name": "leading-blanks",
+      "argv": [],
+      "stdin": "\n\na\n",
+      "stdout": "\na\n",
+      "exit": 0
+    },
+    {
+      "name": "none",
+      "argv": [],
+      "stdin": "a\nb\n",
+      "stdout": "a\nb\n",
+      "exit": 0
+    },
+    {
+      "name": "empty",
+      "argv": [],
+      "stdin": "",
+      "stdout": "",
+      "exit": 0
+    },
+    {
+      "name": "all-blank",
+      "argv": [],
+      "stdin": "\n\n\n",
+      "stdout": "\n",
+      "exit": 0
+    },
+    {
+      "name": "trailing-blanks",
+      "argv": [],
+      "stdin": "a\n\n\n",
+      "stdout": "a\n\n",
+      "exit": 0
+    },
+    {
+      "name": "no-final-newline",
+      "argv": [],
+      "stdin": "a\n\n\nb",
+      "stdout": "a\n\nb\n",
+      "exit": 0
+    }
+  ]
+}

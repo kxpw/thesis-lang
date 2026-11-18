@@ -1,0 +1,41 @@
+{
+  "id": "sort-reverse",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "basic",
+      "argv": [],
+      "stdin": "b\na\nc\n",
+      "stdout": "c\nb\na\n",
+      "exit": 0
+    },
+    {
+      "name": "case",
+      "argv": [],
+      "stdin": "a\nB\n",
+      "stdout": "a\nB\n",
+      "exit": 0
+    },
+    {
+      "name": "empty",
+      "argv": [],
+      "stdin": "",
+      "stdout": "",
+      "exit": 0
+    },
+    {
+      "name": "prefix",
+      "argv": [],
+      "stdin": "a\nab\n",
+      "stdout": "ab\na\n",
+      "exit": 0
+    },
+    {
+      "name": "dups",
+      "argv": [],
+      "stdin": "a\nb\na\n",
+      "stdout": "b\na\na\n",
+      "exit": 0
+    }
+  ]
+}

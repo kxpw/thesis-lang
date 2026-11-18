@@ -1,0 +1,55 @@
+{
+  "id": "path-dirname",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "posix",
+      "argv": [],
+      "stdin": "a/b/c.txt\n",
+      "stdout": "a/b\n",
+      "exit": 0
+    },
+    {
+      "name": "trailing-slash",
+      "argv": [],
+      "stdin": "a/b/\n",
+      "stdout": "a\n",
+      "exit": 0
+    },
+    {
+      "name": "no-dir",
+      "argv": [],
+      "stdin": "x\n",
+      "stdout": ".\n",
+      "exit": 0
+    },
+    {
+      "name": "windows",
+      "argv": [],
+      "stdin": "a\\b\\c\n",
+      "stdout": "a\\b\n",
+      "exit": 0
+    },
+    {
+      "name": "one-level",
+      "argv": [],
+      "stdin": "a/x\n",
+      "stdout": "a\n",
+      "exit": 0
+    },
+    {
+      "name": "empty-input",
+      "argv": [],
+      "stdin": "",
+      "stdout": "",
+      "exit": 0
+    },
+    {
+      "name": "multi",
+      "argv": [],
+      "stdin": "a/b\nc\n",
+      "stdout": "a\n.\n",
+      "exit": 0
+    }
+  ]
+}

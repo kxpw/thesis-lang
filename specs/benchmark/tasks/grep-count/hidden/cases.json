@@ -1,0 +1,51 @@
+{
+  "id": "grep-count",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "two",
+      "argv": [
+        "a"
+      ],
+      "stdin": "a\nb\nab\n",
+      "stdout": "2\n",
+      "exit": 0
+    },
+    {
+      "name": "none",
+      "argv": [
+        "z"
+      ],
+      "stdin": "a\nb\n",
+      "stdout": "0\n",
+      "exit": 0
+    },
+    {
+      "name": "empty-input",
+      "argv": [
+        "a"
+      ],
+      "stdin": "",
+      "stdout": "0\n",
+      "exit": 0
+    },
+    {
+      "name": "empty-pattern",
+      "argv": [
+        ""
+      ],
+      "stdin": "a\nb\n",
+      "stdout": "2\n",
+      "exit": 0
+    },
+    {
+      "name": "case-sensitive",
+      "argv": [
+        "A"
+      ],
+      "stdin": "a\nA\naa\n",
+      "stdout": "1\n",
+      "exit": 0
+    }
+  ]
+}

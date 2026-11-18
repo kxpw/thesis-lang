@@ -1,0 +1,55 @@
+{
+  "id": "uniq-count-pairs",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "basic",
+      "argv": [],
+      "stdin": "a\na\nb\n",
+      "stdout": "2 a\n1 b\n",
+      "exit": 0
+    },
+    {
+      "name": "single",
+      "argv": [],
+      "stdin": "x\n",
+      "stdout": "1 x\n",
+      "exit": 0
+    },
+    {
+      "name": "empty",
+      "argv": [],
+      "stdin": "",
+      "stdout": "",
+      "exit": 0
+    },
+    {
+      "name": "blank-lines",
+      "argv": [],
+      "stdin": "\n\na\n",
+      "stdout": "2 \n1 a\n",
+      "exit": 0
+    },
+    {
+      "name": "all-same",
+      "argv": [],
+      "stdin": "q\nq\nq\n",
+      "stdout": "3 q\n",
+      "exit": 0
+    },
+    {
+      "name": "no-final-newline",
+      "argv": [],
+      "stdin": "a\nb\nb",
+      "stdout": "1 a\n2 b\n",
+      "exit": 0
+    },
+    {
+      "name": "spaces-in-line",
+      "argv": [],
+      "stdin": "x y\nx y\n",
+      "stdout": "2 x y\n",
+      "exit": 0
+    }
+  ]
+}

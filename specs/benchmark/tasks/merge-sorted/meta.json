@@ -1,0 +1,27 @@
+{
+  "id": "merge-sorted",
+  "title": "归并两段已排序的序列",
+  "domains": [
+    "data",
+    "sort",
+    "args"
+  ],
+  "difficulty": "medium",
+  "capabilities": [
+    "fs",
+    "args"
+  ],
+  "timeout_sec": 10,
+  "required_fixtures": [
+    "a.txt",
+    "b.txt",
+    "empty.txt"
+  ],
+  "judged_by": "process",
+  "languages": [
+    "thesis",
+    "python",
+    "python-typed",
+    "go"
+  ]
+}

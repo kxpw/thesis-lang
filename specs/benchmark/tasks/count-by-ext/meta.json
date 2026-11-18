@@ -1,0 +1,30 @@
+{
+  "id": "count-by-ext",
+  "title": "按扩展名统计文件数",
+  "domains": [
+    "fs",
+    "data",
+    "group"
+  ],
+  "difficulty": "medium",
+  "capabilities": [
+    "fs",
+    "args"
+  ],
+  "timeout_sec": 10,
+  "required_fixtures": [
+    "d/.hidden",
+    "d/README",
+    "d/a.txt",
+    "d/b.txt",
+    "d/c.log",
+    "d/sub/x.txt"
+  ],
+  "judged_by": "process",
+  "languages": [
+    "thesis",
+    "python",
+    "python-typed",
+    "go"
+  ]
+}

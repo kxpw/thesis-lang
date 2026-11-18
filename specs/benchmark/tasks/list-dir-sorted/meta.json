@@ -1,0 +1,28 @@
+{
+  "id": "list-dir-sorted",
+  "title": "列出目录里的文件名（排序、过滤后缀）",
+  "domains": [
+    "fs",
+    "path",
+    "argv"
+  ],
+  "difficulty": "easy",
+  "capabilities": [
+    "fs",
+    "args"
+  ],
+  "timeout_sec": 10,
+  "required_fixtures": [
+    "data/a.txt",
+    "data/b.txt",
+    "data/c.log",
+    "data/sub/inner.txt"
+  ],
+  "judged_by": "process",
+  "languages": [
+    "thesis",
+    "python",
+    "python-typed",
+    "go"
+  ]
+}

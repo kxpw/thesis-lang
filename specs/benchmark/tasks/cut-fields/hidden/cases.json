@@ -1,0 +1,69 @@
+{
+  "id": "cut-fields",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "second",
+      "argv": [
+        "2"
+      ],
+      "stdin": "a\tb\tc\n",
+      "stdout": "b\n",
+      "exit": 0
+    },
+    {
+      "name": "first",
+      "argv": [
+        "1"
+      ],
+      "stdin": "a\tb\nc\td\n",
+      "stdout": "a\nc\n",
+      "exit": 0
+    },
+    {
+      "name": "missing-field",
+      "argv": [
+        "3"
+      ],
+      "stdin": "a\tb\n",
+      "stdout": "\n",
+      "exit": 0
+    },
+    {
+      "name": "zero",
+      "argv": [
+        "0"
+      ],
+      "stdin": "a\tb\n",
+      "stdout": "\n",
+      "exit": 0
+    },
+    {
+      "name": "empty-input",
+      "argv": [
+        "1"
+      ],
+      "stdin": "",
+      "stdout": "",
+      "exit": 0
+    },
+    {
+      "name": "empty-fields",
+      "argv": [
+        "2"
+      ],
+      "stdin": "a\t\tb\n",
+      "stdout": "\n",
+      "exit": 0
+    },
+    {
+      "name": "no-final-newline",
+      "argv": [
+        "1"
+      ],
+      "stdin": "a\tb\nc",
+      "stdout": "a\nc\n",
+      "exit": 0
+    }
+  ]
+}

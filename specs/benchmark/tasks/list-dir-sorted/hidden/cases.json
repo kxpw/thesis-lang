@@ -1,0 +1,60 @@
+{
+  "id": "list-dir-sorted",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "txt-only",
+      "argv": [
+        "data",
+        ".txt"
+      ],
+      "stdout": "a.txt\nb.txt\n",
+      "exit": 0
+    },
+    {
+      "name": "all",
+      "argv": [
+        "data",
+        ""
+      ],
+      "stdout": "a.txt\nb.txt\nc.log\n",
+      "exit": 0
+    },
+    {
+      "name": "no-match",
+      "argv": [
+        "data",
+        ".md"
+      ],
+      "stdout": "",
+      "exit": 0
+    },
+    {
+      "name": "log-only",
+      "argv": [
+        "data",
+        ".log"
+      ],
+      "stdout": "c.log\n",
+      "exit": 0
+    },
+    {
+      "name": "subdir-listed",
+      "argv": [
+        "data/sub",
+        ".txt"
+      ],
+      "stdout": "inner.txt\n",
+      "exit": 0
+    },
+    {
+      "name": "missing-dir",
+      "argv": [
+        "nope",
+        ""
+      ],
+      "stdout": "",
+      "exit": 0
+    }
+  ]
+}

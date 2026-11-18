@@ -1,0 +1,22 @@
+{
+  "id": "summary-stats",
+  "title": "一行输出 计数/和/最小/最大/平均",
+  "domains": [
+    "data",
+    "number",
+    "aggregate"
+  ],
+  "difficulty": "medium",
+  "capabilities": [
+    "stdin"
+  ],
+  "timeout_sec": 10,
+  "required_fixtures": [],
+  "judged_by": "process",
+  "languages": [
+    "thesis",
+    "python",
+    "python-typed",
+    "go"
+  ]
+}

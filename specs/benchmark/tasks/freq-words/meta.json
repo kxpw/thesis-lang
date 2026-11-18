@@ -1,0 +1,22 @@
+{
+  "id": "freq-words",
+  "title": "词频统计（按次数倒序）",
+  "domains": [
+    "data",
+    "counting",
+    "sort"
+  ],
+  "difficulty": "medium",
+  "capabilities": [
+    "stdin"
+  ],
+  "timeout_sec": 10,
+  "required_fixtures": [],
+  "judged_by": "process",
+  "languages": [
+    "thesis",
+    "python",
+    "python-typed",
+    "go"
+  ]
+}

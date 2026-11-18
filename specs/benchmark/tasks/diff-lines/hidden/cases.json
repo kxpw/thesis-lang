@@ -1,0 +1,52 @@
+{
+  "id": "diff-lines",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "basic",
+      "argv": [
+        "a.txt",
+        "b.txt"
+      ],
+      "stdout": "x\nz\n",
+      "exit": 0
+    },
+    {
+      "name": "empty-second",
+      "argv": [
+        "a.txt",
+        "empty.txt"
+      ],
+      "stdout": "x\ny\nz\n",
+      "exit": 0
+    },
+    {
+      "name": "missing-second",
+      "argv": [
+        "a.txt",
+        "nope.txt"
+      ],
+      "stdout": "x\ny\nz\n",
+      "exit": 0
+    },
+    {
+      "name": "missing-first",
+      "argv": [
+        "nope.txt",
+        "b.txt"
+      ],
+      "stdout": "",
+      "exit": 1,
+      "stderr_nonempty": true
+    },
+    {
+      "name": "all-shared",
+      "argv": [
+        "b.txt",
+        "a.txt"
+      ],
+      "stdout": "w\n",
+      "exit": 0
+    }
+  ]
+}

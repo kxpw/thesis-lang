@@ -1,0 +1,48 @@
+{
+  "id": "uniq-consecutive",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "basic",
+      "argv": [],
+      "stdin": "a\na\nb\na\n",
+      "stdout": "a\nb\na\n",
+      "exit": 0
+    },
+    {
+      "name": "all-same",
+      "argv": [],
+      "stdin": "x\nx\nx\n",
+      "stdout": "x\n",
+      "exit": 0
+    },
+    {
+      "name": "no-dups",
+      "argv": [],
+      "stdin": "a\nb\n",
+      "stdout": "a\nb\n",
+      "exit": 0
+    },
+    {
+      "name": "empty",
+      "argv": [],
+      "stdin": "",
+      "stdout": "",
+      "exit": 0
+    },
+    {
+      "name": "blank-lines",
+      "argv": [],
+      "stdin": "\n\n\na\n",
+      "stdout": "\na\n",
+      "exit": 0
+    },
+    {
+      "name": "no-final-newline",
+      "argv": [],
+      "stdin": "a\na",
+      "stdout": "a\n",
+      "exit": 0
+    }
+  ]
+}

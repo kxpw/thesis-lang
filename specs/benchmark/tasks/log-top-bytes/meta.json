@@ -1,0 +1,24 @@
+{
+  "id": "log-top-bytes",
+  "title": "日志里字节数最大的几条路径",
+  "domains": [
+    "log",
+    "data",
+    "group",
+    "sort"
+  ],
+  "difficulty": "medium",
+  "capabilities": [
+    "stdin",
+    "args"
+  ],
+  "timeout_sec": 10,
+  "required_fixtures": [],
+  "judged_by": "process",
+  "languages": [
+    "thesis",
+    "python",
+    "python-typed",
+    "go"
+  ]
+}

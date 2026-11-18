@@ -1,0 +1,55 @@
+{
+  "id": "sum-column",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "two-cols",
+      "argv": [],
+      "stdin": "1\t2\n3\t4\n",
+      "stdout": "4\t6\n",
+      "exit": 0
+    },
+    {
+      "name": "negative",
+      "argv": [],
+      "stdin": "1\t-1\n",
+      "stdout": "1\t-1\n",
+      "exit": 0
+    },
+    {
+      "name": "ragged",
+      "argv": [],
+      "stdin": "1\t2\n3\n",
+      "stdout": "4\t2\n",
+      "exit": 0
+    },
+    {
+      "name": "single",
+      "argv": [],
+      "stdin": "5\n",
+      "stdout": "5\n",
+      "exit": 0
+    },
+    {
+      "name": "empty",
+      "argv": [],
+      "stdin": "",
+      "stdout": "\n",
+      "exit": 0
+    },
+    {
+      "name": "one-row",
+      "argv": [],
+      "stdin": "7\t8\t9\n",
+      "stdout": "7\t8\t9\n",
+      "exit": 0
+    },
+    {
+      "name": "spaces",
+      "argv": [],
+      "stdin": " 1 \t 2\n",
+      "stdout": "1\t2\n",
+      "exit": 0
+    }
+  ]
+}

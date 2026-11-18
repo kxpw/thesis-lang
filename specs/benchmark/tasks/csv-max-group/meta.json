@@ -1,0 +1,23 @@
+{
+  "id": "csv-max-group",
+  "title": "CSV 分组取最大值",
+  "domains": [
+    "data",
+    "csv",
+    "group"
+  ],
+  "difficulty": "medium",
+  "capabilities": [
+    "stdin",
+    "args"
+  ],
+  "timeout_sec": 10,
+  "required_fixtures": [],
+  "judged_by": "process",
+  "languages": [
+    "thesis",
+    "python",
+    "python-typed",
+    "go"
+  ]
+}

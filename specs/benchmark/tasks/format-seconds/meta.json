@@ -1,0 +1,21 @@
+{
+  "id": "format-seconds",
+  "title": "秒数格式化成人读时长",
+  "domains": [
+    "format",
+    "number"
+  ],
+  "difficulty": "medium",
+  "capabilities": [
+    "stdin"
+  ],
+  "timeout_sec": 10,
+  "required_fixtures": [],
+  "judged_by": "process",
+  "languages": [
+    "thesis",
+    "python",
+    "python-typed",
+    "go"
+  ]
+}

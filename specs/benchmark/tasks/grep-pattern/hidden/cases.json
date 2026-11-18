@@ -1,0 +1,78 @@
+{
+  "id": "grep-pattern",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "hit",
+      "argv": [
+        "wor"
+      ],
+      "stdin": "hello world\nbye\n",
+      "stdout": "hello world\n",
+      "exit": 0
+    },
+    {
+      "name": "no-hit",
+      "argv": [
+        "zzz"
+      ],
+      "stdin": "hello world\nbye\n",
+      "stdout": "",
+      "exit": 0
+    },
+    {
+      "name": "empty-pattern",
+      "argv": [
+        ""
+      ],
+      "stdin": "a\n\nb",
+      "stdout": "a\n\nb\n",
+      "exit": 0
+    },
+    {
+      "name": "case-sensitive",
+      "argv": [
+        "Wor"
+      ],
+      "stdin": "hello world\n",
+      "stdout": "",
+      "exit": 0
+    },
+    {
+      "name": "every-line",
+      "argv": [
+        "a"
+      ],
+      "stdin": "alpha\nbeta\ngamma\n",
+      "stdout": "alpha\nbeta\ngamma\n",
+      "exit": 0
+    },
+    {
+      "name": "empty-input",
+      "argv": [
+        "a"
+      ],
+      "stdin": "",
+      "stdout": "",
+      "exit": 0
+    },
+    {
+      "name": "chinese",
+      "argv": [
+        "世"
+      ],
+      "stdin": "你好世界\n再见\n",
+      "stdout": "你好世界\n",
+      "exit": 0
+    },
+    {
+      "name": "substring-inside-word",
+      "argv": [
+        "ell"
+      ],
+      "stdin": "hello\nhelp\n",
+      "stdout": "hello\n",
+      "exit": 0
+    }
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "id": "write-lines-filtered",
+  "title": "按行过滤并写到输出文件",
+  "domains": [
+    "fs",
+    "filter"
+  ],
+  "difficulty": "medium",
+  "capabilities": [
+    "fs",
+    "args"
+  ],
+  "timeout_sec": 10,
+  "required_fixtures": [
+    "drop.txt",
+    "in.txt",
+    "zh.txt"
+  ],
+  "judged_by": "process",
+  "languages": [
+    "thesis",
+    "python",
+    "python-typed",
+    "go"
+  ]
+}

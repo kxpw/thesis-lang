@@ -1,0 +1,63 @@
+{
+  "id": "run-length-decode",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "basic",
+      "argv": [],
+      "stdin": "a3b1\n",
+      "stdout": "aaab\n",
+      "exit": 0
+    },
+    {
+      "name": "empty-line",
+      "argv": [],
+      "stdin": "\n",
+      "stdout": "\n",
+      "exit": 0
+    },
+    {
+      "name": "unicode",
+      "argv": [],
+      "stdin": "你1好2\n",
+      "stdout": "你好好\n",
+      "exit": 0
+    },
+    {
+      "name": "bad-missing-count",
+      "argv": [],
+      "stdin": "ab\n",
+      "stdout": "",
+      "exit": 1,
+      "stdout_not_contains": "a"
+    },
+    {
+      "name": "bad-zero",
+      "argv": [],
+      "stdin": "a0\n",
+      "stdout": "",
+      "exit": 1
+    },
+    {
+      "name": "bad-trailing",
+      "argv": [],
+      "stdin": "a2b\n",
+      "stdout": "",
+      "exit": 1
+    },
+    {
+      "name": "bad-on-line-two",
+      "argv": [],
+      "stdin": "a1\nb\n",
+      "stdout": "",
+      "exit": 1
+    },
+    {
+      "name": "multi",
+      "argv": [],
+      "stdin": "x1\nz2\n",
+      "stdout": "x\nzz\n",
+      "exit": 0
+    }
+  ]
+}

@@ -1,0 +1,48 @@
+{
+  "id": "trim-lines",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "basic",
+      "argv": [],
+      "stdin": "  a  \n b\n",
+      "stdout": "a\nb\n",
+      "exit": 0
+    },
+    {
+      "name": "drops-blanks",
+      "argv": [],
+      "stdin": "\n  \na\n\n",
+      "stdout": "a\n",
+      "exit": 0
+    },
+    {
+      "name": "crlf",
+      "argv": [],
+      "stdin": "a\r\nb\r\n",
+      "stdout": "a\nb\n",
+      "exit": 0
+    },
+    {
+      "name": "empty",
+      "argv": [],
+      "stdin": "",
+      "stdout": "",
+      "exit": 0
+    },
+    {
+      "name": "inner-spaces",
+      "argv": [],
+      "stdin": "  a b  \n",
+      "stdout": "a b\n",
+      "exit": 0
+    },
+    {
+      "name": "tabs",
+      "argv": [],
+      "stdin": "\ta\t\n",
+      "stdout": "a\n",
+      "exit": 0
+    }
+  ]
+}

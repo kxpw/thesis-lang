@@ -1,0 +1,62 @@
+{
+  "id": "sort-lines",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "basic",
+      "argv": [],
+      "stdin": "b\na\nc\n",
+      "stdout": "a\nb\nc\n",
+      "exit": 0
+    },
+    {
+      "name": "case",
+      "argv": [],
+      "stdin": "a\nB\n",
+      "stdout": "B\na\n",
+      "exit": 0
+    },
+    {
+      "name": "prefix",
+      "argv": [],
+      "stdin": "ab\na\n",
+      "stdout": "a\nab\n",
+      "exit": 0
+    },
+    {
+      "name": "empty",
+      "argv": [],
+      "stdin": "",
+      "stdout": "",
+      "exit": 0
+    },
+    {
+      "name": "one",
+      "argv": [],
+      "stdin": "only\n",
+      "stdout": "only\n",
+      "exit": 0
+    },
+    {
+      "name": "dups",
+      "argv": [],
+      "stdin": "b\na\nb\n",
+      "stdout": "a\nb\nb\n",
+      "exit": 0
+    },
+    {
+      "name": "numbers-as-text",
+      "argv": [],
+      "stdin": "10\n9\n2\n",
+      "stdout": "10\n2\n9\n",
+      "exit": 0
+    },
+    {
+      "name": "no-final-newline",
+      "argv": [],
+      "stdin": "b\na",
+      "stdout": "a\nb\n",
+      "exit": 0
+    }
+  ]
+}

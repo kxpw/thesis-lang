@@ -1,0 +1,22 @@
+{
+  "id": "log-status-counts",
+  "title": "按 HTTP 状态码统计日志",
+  "domains": [
+    "log",
+    "data",
+    "counting"
+  ],
+  "difficulty": "medium",
+  "capabilities": [
+    "stdin"
+  ],
+  "timeout_sec": 10,
+  "required_fixtures": [],
+  "judged_by": "process",
+  "languages": [
+    "thesis",
+    "python",
+    "python-typed",
+    "go"
+  ]
+}

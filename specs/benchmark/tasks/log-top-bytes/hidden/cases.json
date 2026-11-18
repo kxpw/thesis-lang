@@ -1,0 +1,60 @@
+{
+  "id": "log-top-bytes",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "top2",
+      "argv": [
+        "2"
+      ],
+      "stdin": "t c GET /a 200 100\nt c GET /b 200 300\nt c GET /a 200 250\nt c GET /c 200 300\n",
+      "stdout": "/a 350\n/b 300\n",
+      "exit": 0
+    },
+    {
+      "name": "top1",
+      "argv": [
+        "1"
+      ],
+      "stdin": "t c GET /a 200 100\nt c GET /b 200 300\nt c GET /a 200 250\nt c GET /c 200 300\n",
+      "stdout": "/a 350\n",
+      "exit": 0
+    },
+    {
+      "name": "all",
+      "argv": [
+        "9"
+      ],
+      "stdin": "t c GET /a 200 100\nt c GET /b 200 300\nt c GET /a 200 250\nt c GET /c 200 300\n",
+      "stdout": "/a 350\n/b 300\n/c 300\n",
+      "exit": 0
+    },
+    {
+      "name": "zero",
+      "argv": [
+        "0"
+      ],
+      "stdin": "t c GET /a 200 100\nt c GET /b 200 300\nt c GET /a 200 250\nt c GET /c 200 300\n",
+      "stdout": "",
+      "exit": 0
+    },
+    {
+      "name": "empty",
+      "argv": [
+        "2"
+      ],
+      "stdin": "",
+      "stdout": "",
+      "exit": 0
+    },
+    {
+      "name": "tie-break",
+      "argv": [
+        "2"
+      ],
+      "stdin": "t c G /y 200 5\nt c G /z 200 5\n",
+      "stdout": "/y 5\n/z 5\n",
+      "exit": 0
+    }
+  ]
+}

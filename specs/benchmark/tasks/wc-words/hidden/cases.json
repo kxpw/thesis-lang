@@ -1,0 +1,62 @@
+{
+  "id": "wc-words",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "simple",
+      "argv": [],
+      "stdin": "a b c\n",
+      "stdout": "3\n",
+      "exit": 0
+    },
+    {
+      "name": "extra-spaces",
+      "argv": [],
+      "stdin": "  a   b  \n",
+      "stdout": "2\n",
+      "exit": 0
+    },
+    {
+      "name": "empty",
+      "argv": [],
+      "stdin": "",
+      "stdout": "0\n",
+      "exit": 0
+    },
+    {
+      "name": "only-spaces",
+      "argv": [],
+      "stdin": "   \n\t\n",
+      "stdout": "0\n",
+      "exit": 0
+    },
+    {
+      "name": "tabs",
+      "argv": [],
+      "stdin": "a\tb\tc\n",
+      "stdout": "3\n",
+      "exit": 0
+    },
+    {
+      "name": "newline-separated",
+      "argv": [],
+      "stdin": "a\nb\nc\n",
+      "stdout": "3\n",
+      "exit": 0
+    },
+    {
+      "name": "chinese-word",
+      "argv": [],
+      "stdin": "你好 世界\n",
+      "stdout": "2\n",
+      "exit": 0
+    },
+    {
+      "name": "one",
+      "argv": [],
+      "stdin": "hello",
+      "stdout": "1\n",
+      "exit": 0
+    }
+  ]
+}

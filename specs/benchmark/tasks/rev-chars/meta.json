@@ -1,0 +1,21 @@
+{
+  "id": "rev-chars",
+  "title": "每行内部字符倒序（rev）",
+  "domains": [
+    "text",
+    "unicode"
+  ],
+  "difficulty": "easy",
+  "capabilities": [
+    "stdin"
+  ],
+  "timeout_sec": 10,
+  "required_fixtures": [],
+  "judged_by": "process",
+  "languages": [
+    "thesis",
+    "python",
+    "python-typed",
+    "go"
+  ]
+}

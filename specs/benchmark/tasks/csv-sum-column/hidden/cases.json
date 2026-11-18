@@ -1,0 +1,69 @@
+{
+  "id": "csv-sum-column",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "sum",
+      "argv": [
+        "2"
+      ],
+      "stdin": "name,amount\na,10\nb,32\n",
+      "stdout": "42\n",
+      "exit": 0
+    },
+    {
+      "name": "header-only",
+      "argv": [
+        "2"
+      ],
+      "stdin": "name,amount\n",
+      "stdout": "0\n",
+      "exit": 0
+    },
+    {
+      "name": "empty",
+      "argv": [
+        "1"
+      ],
+      "stdin": "",
+      "stdout": "0\n",
+      "exit": 0
+    },
+    {
+      "name": "negative",
+      "argv": [
+        "2"
+      ],
+      "stdin": "x,y\na,-5\nb,3\n",
+      "stdout": "-2\n",
+      "exit": 0
+    },
+    {
+      "name": "short-row",
+      "argv": [
+        "2"
+      ],
+      "stdin": "x,y\na\nb,4\n",
+      "stdout": "4\n",
+      "exit": 0
+    },
+    {
+      "name": "spaces",
+      "argv": [
+        "2"
+      ],
+      "stdin": "x,y\na, 7 \n",
+      "stdout": "7\n",
+      "exit": 0
+    },
+    {
+      "name": "first-column",
+      "argv": [
+        "1"
+      ],
+      "stdin": "a,b\n3,9\n4,9\n",
+      "stdout": "7\n",
+      "exit": 0
+    }
+  ]
+}

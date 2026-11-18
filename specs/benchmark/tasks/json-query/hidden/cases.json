@@ -1,0 +1,114 @@
+{
+  "id": "json-query",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "nested-string",
+      "argv": [
+        "user.name"
+      ],
+      "stdin": "{\"user\": {\"name\": \"ada\", \"age\": 36}, \"items\": [1, 2], \"ok\": true, \"none\": null}\n",
+      "stdout": "ada\n",
+      "exit": 0
+    },
+    {
+      "name": "nested-int",
+      "argv": [
+        "user.age"
+      ],
+      "stdin": "{\"user\": {\"name\": \"ada\", \"age\": 36}, \"items\": [1, 2], \"ok\": true, \"none\": null}\n",
+      "stdout": "36\n",
+      "exit": 0
+    },
+    {
+      "name": "bool",
+      "argv": [
+        "ok"
+      ],
+      "stdin": "{\"user\": {\"name\": \"ada\", \"age\": 36}, \"items\": [1, 2], \"ok\": true, \"none\": null}\n",
+      "stdout": "true\n",
+      "exit": 0
+    },
+    {
+      "name": "null-value",
+      "argv": [
+        "none"
+      ],
+      "stdin": "{\"user\": {\"name\": \"ada\", \"age\": 36}, \"items\": [1, 2], \"ok\": true, \"none\": null}\n",
+      "stdout": "null\n",
+      "exit": 0
+    },
+    {
+      "name": "object",
+      "argv": [
+        "user"
+      ],
+      "stdin": "{\"user\": {\"name\": \"ada\", \"age\": 36}, \"items\": [1, 2], \"ok\": true, \"none\": null}\n",
+      "stdout": ".\n",
+      "exit": 0
+    },
+    {
+      "name": "array",
+      "argv": [
+        "items"
+      ],
+      "stdin": "{\"user\": {\"name\": \"ada\", \"age\": 36}, \"items\": [1, 2], \"ok\": true, \"none\": null}\n",
+      "stdout": ".\n",
+      "exit": 0
+    },
+    {
+      "name": "missing-key",
+      "argv": [
+        "nope"
+      ],
+      "stdin": "{\"user\": {\"name\": \"ada\", \"age\": 36}, \"items\": [1, 2], \"ok\": true, \"none\": null}\n",
+      "stdout": "null\n",
+      "exit": 1
+    },
+    {
+      "name": "path-through-scalar",
+      "argv": [
+        "ok.x"
+      ],
+      "stdin": "{\"user\": {\"name\": \"ada\", \"age\": 36}, \"items\": [1, 2], \"ok\": true, \"none\": null}\n",
+      "stdout": "null\n",
+      "exit": 1
+    },
+    {
+      "name": "compact",
+      "argv": [
+        "a"
+      ],
+      "stdin": "{\"a\":\"b\"}\n",
+      "stdout": "b\n",
+      "exit": 0
+    },
+    {
+      "name": "nested-deep",
+      "argv": [
+        "a.b.c"
+      ],
+      "stdin": "{\"a\":{\"b\":{\"c\":7}}}\n",
+      "stdout": "7\n",
+      "exit": 0
+    },
+    {
+      "name": "negative-int",
+      "argv": [
+        "n"
+      ],
+      "stdin": "{\"n\":-5}\n",
+      "stdout": "-5\n",
+      "exit": 0
+    },
+    {
+      "name": "empty-string",
+      "argv": [
+        "s"
+      ],
+      "stdin": "{\"s\":\"\"}\n",
+      "stdout": "\n",
+      "exit": 0
+    }
+  ]
+}

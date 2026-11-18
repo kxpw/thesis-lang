@@ -1,0 +1,51 @@
+{
+  "id": "find-by-suffix",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "txt",
+      "argv": [
+        "r",
+        ".txt"
+      ],
+      "stdout": "a.txt\nsub/c.txt\nsub/deep/d.txt\n",
+      "exit": 0
+    },
+    {
+      "name": "log",
+      "argv": [
+        "r",
+        ".log"
+      ],
+      "stdout": "b.log\nsub/e.log\n",
+      "exit": 0
+    },
+    {
+      "name": "all",
+      "argv": [
+        "r",
+        ""
+      ],
+      "stdout": "a.txt\nb.log\nsub/c.txt\nsub/deep/d.txt\nsub/e.log\n",
+      "exit": 0
+    },
+    {
+      "name": "none",
+      "argv": [
+        "r",
+        ".md"
+      ],
+      "stdout": "",
+      "exit": 0
+    },
+    {
+      "name": "from-sub",
+      "argv": [
+        "r/sub",
+        ".txt"
+      ],
+      "stdout": "c.txt\ndeep/d.txt\n",
+      "exit": 0
+    }
+  ]
+}

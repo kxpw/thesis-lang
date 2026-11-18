@@ -1,0 +1,22 @@
+{
+  "id": "join-paths",
+  "title": "把两段路径拼成一个（POSIX 规则）",
+  "domains": [
+    "path",
+    "text",
+    "args"
+  ],
+  "difficulty": "medium",
+  "capabilities": [
+    "args"
+  ],
+  "timeout_sec": 10,
+  "required_fixtures": [],
+  "judged_by": "process",
+  "languages": [
+    "thesis",
+    "python",
+    "python-typed",
+    "go"
+  ]
+}

@@ -1,0 +1,55 @@
+{
+  "id": "wc-chars",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "ascii",
+      "argv": [],
+      "stdin": "hello\n",
+      "stdout": "6\n",
+      "exit": 0
+    },
+    {
+      "name": "chinese",
+      "argv": [],
+      "stdin": "你好\n",
+      "stdout": "3\n",
+      "exit": 0
+    },
+    {
+      "name": "empty",
+      "argv": [],
+      "stdin": "",
+      "stdout": "0\n",
+      "exit": 0
+    },
+    {
+      "name": "emoji",
+      "argv": [],
+      "stdin": "😀\n",
+      "stdout": "2\n",
+      "exit": 0
+    },
+    {
+      "name": "accent",
+      "argv": [],
+      "stdin": "é\n",
+      "stdout": "2\n",
+      "exit": 0
+    },
+    {
+      "name": "mixed",
+      "argv": [],
+      "stdin": "a你b\n",
+      "stdout": "4\n",
+      "exit": 0
+    },
+    {
+      "name": "no-newline",
+      "argv": [],
+      "stdin": "你好",
+      "stdout": "2\n",
+      "exit": 0
+    }
+  ]
+}

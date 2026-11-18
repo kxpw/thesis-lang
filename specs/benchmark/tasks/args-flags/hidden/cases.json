@@ -1,0 +1,83 @@
+{
+  "id": "args-flags",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "mixed",
+      "argv": [
+        "b",
+        "--x=1",
+        "a",
+        "--y=2"
+      ],
+      "stdout": "--x=1\n--y=2\nb\na\n",
+      "exit": 0
+    },
+    {
+      "name": "sorted-options",
+      "argv": [
+        "--z=9",
+        "--a=1"
+      ],
+      "stdout": "--a=1\n--z=9\n",
+      "exit": 0
+    },
+    {
+      "name": "only-positions",
+      "argv": [
+        "a",
+        "b"
+      ],
+      "stdout": "a\nb\n",
+      "exit": 0
+    },
+    {
+      "name": "only-options",
+      "argv": [
+        "--k=v"
+      ],
+      "stdout": "--k=v\n",
+      "exit": 0
+    },
+    {
+      "name": "empty",
+      "argv": [],
+      "stdout": "",
+      "exit": 0
+    },
+    {
+      "name": "dash-without-equals",
+      "argv": [
+        "--verbose",
+        "f"
+      ],
+      "stdout": "--verbose\nf\n",
+      "exit": 0
+    },
+    {
+      "name": "empty-value",
+      "argv": [
+        "--k="
+      ],
+      "stdout": "--k=\n",
+      "exit": 0
+    },
+    {
+      "name": "equals-in-value",
+      "argv": [
+        "--k=a=b"
+      ],
+      "stdout": "--k=a=b\n",
+      "exit": 0
+    },
+    {
+      "name": "dup-option",
+      "argv": [
+        "--k=2",
+        "--k=1"
+      ],
+      "stdout": "--k=2\n--k=1\n",
+      "exit": 0
+    }
+  ]
+}

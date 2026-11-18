@@ -1,0 +1,51 @@
+{
+  "id": "grep-exclude",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "exclude",
+      "argv": [
+        "skip"
+      ],
+      "stdin": "keep\nskip me\nkeep too\n",
+      "stdout": "keep\nkeep too\n",
+      "exit": 0
+    },
+    {
+      "name": "nothing-matches",
+      "argv": [
+        "zzz"
+      ],
+      "stdin": "a\nb\n",
+      "stdout": "a\nb\n",
+      "exit": 0
+    },
+    {
+      "name": "empty-pattern",
+      "argv": [
+        ""
+      ],
+      "stdin": "a\nb\n",
+      "stdout": "",
+      "exit": 0
+    },
+    {
+      "name": "empty-input",
+      "argv": [
+        "x"
+      ],
+      "stdin": "",
+      "stdout": "",
+      "exit": 0
+    },
+    {
+      "name": "last-line-no-newline",
+      "argv": [
+        "b"
+      ],
+      "stdin": "a\nb",
+      "stdout": "a\n",
+      "exit": 0
+    }
+  ]
+}

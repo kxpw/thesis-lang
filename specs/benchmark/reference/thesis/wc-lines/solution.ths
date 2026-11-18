@@ -1,0 +1,39 @@
+# 数输入有多少行。
+#
+# 行的定义：以 \n 结尾的一段算一行；末尾没有 \n 的那一段也算一行；空输入是 0 行。
+
+enum CountError
+  Missing
+
+fn lines_of(text: Text) -> List<Text>
+  intent "按换行切行；末尾没有换行时那段也算一行，末尾有换行时不额外产生空行。"
+  example lines_of("a\nb\n") => ["a", "b"]
+  example lines_of("a\nb") => ["a", "b"]
+  example lines_of("") => []
+  otherwise → text_lines(text)
+
+fn count_text(text: Text) -> Int
+  intent "一行文本里有多少行。"
+  example count_text("a\nb\n") => 2
+  example count_text("a\nb") => 2
+  example count_text("") => 0
+  example count_text("\n") => 1
+  otherwise → len(lines_of(text))
+
+fn count_stdin(src: Console) -> Result<Int, CountError>
+  intent "把标准输入读完，返回行数。"
+  example count_stdin(fake_console()) => Ok(0)
+  otherwise → Ok(count_text(read_all(src, "", 0)))
+
+fn read_all(src: Console, acc: Text, count: Int) -> Text
+  intent "逐行读到底；输入结束是 None，空行是 Some(\"\")。"
+  example read_all(fake_console(), "", 0) => ""
+  otherwise → match read_line(src)
+    Option.None → acc
+    Option.Some(line) → read_all(src, acc + line + "\n", count + 1)
+
+fn main(src: Console, out: Console) -> Result<Unit, CountError>
+  intent "输出行数。"
+  otherwise → match count_stdin(src)
+    Result.Err(e) → Err(e)
+    Result.Ok(n) → Ok(println(out, text_from_int(n)))

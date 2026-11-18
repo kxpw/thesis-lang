@@ -1,0 +1,23 @@
+{
+  "id": "top-n",
+  "title": "取最大的前 N 个（top-N）",
+  "domains": [
+    "data",
+    "sort",
+    "args"
+  ],
+  "difficulty": "medium",
+  "capabilities": [
+    "stdin",
+    "args"
+  ],
+  "timeout_sec": 10,
+  "required_fixtures": [],
+  "judged_by": "process",
+  "languages": [
+    "thesis",
+    "python",
+    "python-typed",
+    "go"
+  ]
+}

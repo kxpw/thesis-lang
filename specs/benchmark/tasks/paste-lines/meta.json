@@ -1,0 +1,21 @@
+{
+  "id": "paste-lines",
+  "title": "相邻两行拼成一行（paste - -）",
+  "domains": [
+    "text",
+    "join"
+  ],
+  "difficulty": "easy",
+  "capabilities": [
+    "stdin"
+  ],
+  "timeout_sec": 10,
+  "required_fixtures": [],
+  "judged_by": "process",
+  "languages": [
+    "thesis",
+    "python",
+    "python-typed",
+    "go"
+  ]
+}

@@ -1,0 +1,27 @@
+{
+  "id": "diff-lines",
+  "title": "找出只在第一个文件里出现的行",
+  "domains": [
+    "data",
+    "set",
+    "fs"
+  ],
+  "difficulty": "medium",
+  "capabilities": [
+    "fs",
+    "args"
+  ],
+  "timeout_sec": 10,
+  "required_fixtures": [
+    "a.txt",
+    "b.txt",
+    "empty.txt"
+  ],
+  "judged_by": "process",
+  "languages": [
+    "thesis",
+    "python",
+    "python-typed",
+    "go"
+  ]
+}

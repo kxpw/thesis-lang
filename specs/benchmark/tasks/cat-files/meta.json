@@ -1,0 +1,26 @@
+{
+  "id": "cat-files",
+  "title": "按参数顺序拼接多个文件",
+  "domains": [
+    "fs",
+    "argv"
+  ],
+  "difficulty": "easy",
+  "capabilities": [
+    "fs",
+    "args"
+  ],
+  "timeout_sec": 10,
+  "required_fixtures": [
+    "a.txt",
+    "b.txt",
+    "c.txt"
+  ],
+  "judged_by": "process",
+  "languages": [
+    "thesis",
+    "python",
+    "python-typed",
+    "go"
+  ]
+}

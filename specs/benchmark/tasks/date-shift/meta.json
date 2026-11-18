@@ -1,0 +1,22 @@
+{
+  "id": "date-shift",
+  "title": "日期加天数（含闰年）",
+  "domains": [
+    "date",
+    "algorithm"
+  ],
+  "difficulty": "hard",
+  "capabilities": [
+    "stdin",
+    "args"
+  ],
+  "timeout_sec": 10,
+  "required_fixtures": [],
+  "judged_by": "process",
+  "languages": [
+    "thesis",
+    "python",
+    "python-typed",
+    "go"
+  ]
+}

@@ -1,0 +1,78 @@
+{
+  "id": "wrap-text",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "simple",
+      "argv": [
+        "5"
+      ],
+      "stdin": "aa bb cc\n",
+      "stdout": "aa bb\ncc\n",
+      "exit": 0
+    },
+    {
+      "name": "exact",
+      "argv": [
+        "5"
+      ],
+      "stdin": "aa bb\n",
+      "stdout": "aa bb\n",
+      "exit": 0
+    },
+    {
+      "name": "long-word",
+      "argv": [
+        "3"
+      ],
+      "stdin": "abcdef gh\n",
+      "stdout": "abcdef\ngh\n",
+      "exit": 0
+    },
+    {
+      "name": "empty",
+      "argv": [
+        "10"
+      ],
+      "stdin": "",
+      "stdout": "",
+      "exit": 0
+    },
+    {
+      "name": "spaces",
+      "argv": [
+        "3"
+      ],
+      "stdin": "  a   b  c  d \n",
+      "stdout": "a b\nc d\n",
+      "exit": 0
+    },
+    {
+      "name": "newlines-as-spaces",
+      "argv": [
+        "4"
+      ],
+      "stdin": "ab\ncd\nef\n",
+      "stdout": "ab\ncd\nef\n",
+      "exit": 0
+    },
+    {
+      "name": "one-word",
+      "argv": [
+        "1"
+      ],
+      "stdin": "hi\n",
+      "stdout": "hi\n",
+      "exit": 0
+    },
+    {
+      "name": "unicode-width",
+      "argv": [
+        "3"
+      ],
+      "stdin": "你好 世界\n",
+      "stdout": "你好\n世界\n",
+      "exit": 0
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "id": "run-length-encode",
+  "title": "行程编码（每行单独）",
+  "domains": [
+    "text",
+    "encode"
+  ],
+  "difficulty": "medium",
+  "capabilities": [
+    "stdin"
+  ],
+  "timeout_sec": 10,
+  "required_fixtures": [],
+  "judged_by": "process",
+  "languages": [
+    "thesis",
+    "python",
+    "python-typed",
+    "go"
+  ]
+}

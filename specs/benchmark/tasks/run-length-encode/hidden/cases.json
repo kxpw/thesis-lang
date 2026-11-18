@@ -1,0 +1,55 @@
+{
+  "id": "run-length-encode",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "basic",
+      "argv": [],
+      "stdin": "aaab\n",
+      "stdout": "a3b1\n",
+      "exit": 0
+    },
+    {
+      "name": "all-different",
+      "argv": [],
+      "stdin": "abc\n",
+      "stdout": "a1b1c1\n",
+      "exit": 0
+    },
+    {
+      "name": "empty-line",
+      "argv": [],
+      "stdin": "\n",
+      "stdout": "\n",
+      "exit": 0
+    },
+    {
+      "name": "unicode",
+      "argv": [],
+      "stdin": "你好好\n",
+      "stdout": "你1好2\n",
+      "exit": 0
+    },
+    {
+      "name": "single",
+      "argv": [],
+      "stdin": "x",
+      "stdout": "x1\n",
+      "exit": 0
+    },
+    {
+      "name": "long-run",
+      "argv": [],
+      "stdin": "aaaaaaaaaaaa\n",
+      "stdout": "a12\n",
+      "exit": 0
+    },
+    {
+      "name": "multiline",
+      "argv": [],
+      "stdin": "aa\nb\n",
+      "stdout": "a2\nb1\n",
+      "exit": 0
+    }
+  ]
+}

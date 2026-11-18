@@ -1,0 +1,156 @@
+# thesis 参考实现：文本类（cut / head / tail / tac / paste / rev / expand / collapse）
+#
+# 全部是纯函数：输入是一整段文本与几个整数参数，输出是结果列表或一段文本。
+
+fn cut_field(line: Text, which: Int) -> Text
+  intent "按制表符切，取第 which 段（从 1 开始）；没有这一段给空串。"
+  example cut_field("a\tb\tc", 2) => "b"
+  example cut_field("a\tb", 3) => ""
+  example cut_field("a\tb", 0) => ""
+  example cut_field("a\t\tb", 2) => ""
+  otherwise → when which < 1 → "" otherwise → text_at(text_split(line, "\t"), which - 1)
+
+fn cut_fields(text: Text, which: Int) -> List<Text>
+  intent "逐行取同一列。"
+  example cut_fields("a\tb\n", 2) => ["b"]
+  example cut_fields("", 1) => []
+  let out: List<Text> = []
+  for line in lines_of(text)
+    out = append_line(out, cut_field(line, which))
+  otherwise → out
+
+fn clamp(value: Int, low: Int, high: Int) -> Int
+  intent "把 value 夹进 [low, high]。"
+  example clamp(5, 1, 10) => 5
+  example clamp(-1, 0, 3) => 0
+  example clamp(99, 0, 3) => 3
+  when value < low → low
+  when value > high → high
+  otherwise → value
+
+fn cut_chars(line: Text, start: Int, stop: Int) -> Text
+  intent "取第 start 到第 stop 个字符（1 起、闭区间），按码点算，越界夹紧。"
+  example cut_chars("abcdef", 2, 4) => "bcd"
+  example cut_chars("abc", 2, 99) => "bc"
+  example cut_chars("abc", 5, 9) => ""
+  example cut_chars("你好世界", 1, 2) => "你好"
+  otherwise → slice_chars(line, start, stop)
+
+fn slice_chars(line: Text, start: Int, stop: Int) -> Text
+  intent "切片本体：先把两端夹进 [1, 长度]，再交给 text_slice。"
+  example slice_chars("abcdef", 2, 4) => "bcd"
+  example slice_chars("abc", 5, 9) => ""
+  let lo = clamp(start - 1, 0, text_len(line))
+  let hi = clamp(stop, 0, text_len(line))
+  otherwise → text_slice(line, lo, hi)
+
+fn cut_char_range(text: Text, start: Int, stop: Int) -> List<Text>
+  intent "逐行取同一段字符。"
+  example cut_char_range("abc\n", 1, 1) => ["a"]
+  example cut_char_range("", 1, 2) => []
+  let out: List<Text> = []
+  for line in lines_of(text)
+    out = append_line(out, cut_chars(line, start, stop))
+  otherwise → out
+
+fn take_first(lines: List<Text>, count: Int) -> List<Text>
+  intent "前 count 行；count 不大于 0 给空列表。"
+  example take_first(["a", "b", "c"], 2) => ["a", "b"]
+  example take_first(["a", "b"], 9) => ["a", "b"]
+  example take_first(["a"], 0) => []
+  let empty: List<Text> = []
+  when count < 1 → empty
+  otherwise → list_slice(lines, 0, count)
+
+fn take_last(lines: List<Text>, count: Int) -> List<Text>
+  intent "后 count 行；count 不大于 0 给空列表。"
+  example take_last(["a", "b", "c"], 2) => ["b", "c"]
+  example take_last(["a", "b"], 9) => ["a", "b"]
+  example take_last(["a"], -1) => []
+  let empty: List<Text> = []
+  when count < 1 → empty
+  otherwise → list_slice(lines, len(lines) - count, len(lines))
+
+fn paste_pairs(lines: List[Text]) -> List[Text]
+  intent "每两行用制表符拼成一行；奇数行时最后一行原样。"
+  example paste_pairs(["a", "b", "c", "d"]) => ["a\tb", "c\td"]
+  example paste_pairs(["a", "b", "c"]) => ["a\tb", "c"]
+  example paste_pairs([]) => []
+  example paste_pairs([]) => []
+  let out: List<Text> = []
+  let index = 0
+  while index < len(items)
+    out = append_line(out, paste_one(items, index))
+    index = index + 2
+  otherwise → out
+
+fn paste_one(lines: List[Text>, index: Int) -> Text
+  intent "从 index 起的两个行拼起来；后面没了就只留第一个。"
+  example paste_one(["a", "b"], 0) => "a\tb"
+  example paste_one(["a"], 0) => "a"
+  otherwise → match list_get(lines, index + 1)
+    Option.Some(second) → text_at(items, index) + "\t" + second
+    Option.None → text_at(items, index)
+
+fn reverse_chars(line: Text) -> Text
+  intent "一行里的字符顺序倒过来（按码点）。"
+  example reverse_chars("abc") => "cba"
+  example reverse_chars("你好") => "好你"
+  example reverse_chars("") => ""
+  otherwise → text_join(list_reverse(text_chars(line)), "")
+
+fn reverse_each_line(text: Text) -> List<Text>
+  intent "逐行字符倒序。"
+  example reverse_each_line("abc\ndef\n") => ["cba", "fed"]
+  let out: List<Text> = []
+  for line in lines_of(text)
+    out = append_line(out, reverse_chars(line))
+  otherwise → out
+
+fn spaces_to_stop(column: Int) -> Int
+  intent "从 column 列走到下一个 8 的倍数要几个空格。"
+  example spaces_to_stop(0) => 8
+  example spaces_to_stop(1) => 7
+  example spaces_to_stop(8) => 8
+  otherwise → 8 - column % 8
+
+enum TabState
+  TabState(column: Int, out: Text)
+
+fn expand_tabs(text: Text) -> Text
+  intent "把制表符展开成空格，按 8 列的停位；换行把列号归零。"
+  example expand_tabs("a\tb") => "a       b"
+  example expand_tabs("\tx") => "        x"
+  example expand_tabs("ab\ncd") => "ab\ncd"
+  let state = TabState.TabState(0, "")
+  for ch in text_chars(text)
+    state = tab_step(state, ch)
+  otherwise → state.out
+
+fn tab_step(state: TabState, ch: Text) -> TabState
+  intent "吃一个字符：制表符补空格到下一个停位，换行归零，其它列号加一。"
+  example tab_step(TabState.TabState(1, "a"), "b") => TabState.TabState(2, "ab")
+  example tab_step(TabState.TabState(0, ""), "\n") => TabState.TabState(0, "\n")
+  when ch == "\t" → TabState.TabState(state.column + spaces_to_stop(state.column), state.out + repeat_text(" ", spaces_to_stop(state.column)))
+  when ch == "\n" → TabState.TabState(0, state.out + ch)
+  otherwise → TabState.TabState(state.column + 1, state.out + ch)
+
+enum BlankState
+  BlankState(wasBlank: Bool, out: List<Text>)
+
+fn collapse_blanks(text: Text) -> List<Text>
+  intent "连续空行只留一行；非空行原样。"
+  example collapse_blanks("a\n\n\nb\n") => ["a", "", "b"]
+  example collapse_blanks("") => []
+  example collapse_blanks("\n\n\n") => [""]
+  let state = BlankState.BlankState(false, [])
+  for line in lines_of(text)
+    state = blank_step(state, line)
+  otherwise → state.out
+
+fn blank_step(state: BlankState, line: Text) -> BlankState
+  intent "空行且上一行也是空行就跳过，其它情况都收下。"
+  example blank_step(BlankState.BlankState(true, []), "") => BlankState.BlankState(true, [])
+  example blank_step(BlankState.BlankState(true, []), "a") => BlankState.BlankState(false, ["a"])
+  when state.wasBlank and text_len(line) == 0 → state
+  otherwise → BlankState.BlankState(text_len(line) == 0, append_line(state.out, line))
