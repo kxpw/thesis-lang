@@ -8,35 +8,39 @@
 #pragma once
 
 #include <string>
+#include <vector>
 
 namespace thesis {
 
 /// `Decimal` / `BigInt` / `FloatArray` 的全部内建函数名。
 ///
 /// 这张表就是 `cpp/docs/numeric.md` 里那张表 —— 加一个函数要同时加三处
-/// （这里、签名表、文档），tests/numeric.cpp 会核对。
+/// （这里、签名表、文档），tests/numeric.cpp 会核对。`builtinNames()` 也从这里
+/// 取名单（`tests/stdlib_docs.cpp` 的覆盖门），所以标准库参考不会静默漏掉一个。
+inline const std::vector<std::string> &numericBuiltinNames() {
+  static const std::vector<std::string> names = {
+      // Decimal
+      "decimal_from_text", "decimal_from_int", "text_from_decimal", "int_from_decimal",
+      "decimal_round",
+      // `Option<Decimal>` → `Decimal`。存在理由见 `types_numeric.cpp`：`Decimal` 没有
+      // 字面量，而 example 的期望值只能折叠内建，所以需要一个内建的「取出」。
+      "decimal_unwrap",
+      // BigInt
+      "bigint_from_int", "bigint_from_text", "text_from_bigint", "bigint_to_int",
+      "bigint_add", "bigint_sub", "bigint_mul", "bigint_div", "bigint_rem",
+      "bigint_negate", "bigint_compare",
+      // `Option<BigInt>` → `BigInt`，理由同 `decimal_unwrap`。
+      "bigint_unwrap",
+      // FloatArray
+      "floatarray_new", "floatarray_from_list", "floatarray_to_list", "floatarray_get",
+      "floatarray_set", "floatarray_slice", "floatarray_sum", "floatarray_mean",
+      "floatarray_bytes_view"};
+  return names;
+}
+
 inline bool isNumericBuiltinName(const std::string &name) {
-  // Decimal
-  if (name == "decimal_from_text" || name == "decimal_from_int") return true;
-  if (name == "text_from_decimal" || name == "int_from_decimal") return true;
-  if (name == "decimal_round") return true;
-  // `Option<Decimal>` → `Decimal`。存在理由见 `types_numeric.cpp`：`Decimal` 没有
-  // 字面量，而 example 的期望值只能折叠内建，所以需要一个内建的「取出」。
-  if (name == "decimal_unwrap") return true;
-  // BigInt
-  if (name == "bigint_from_int" || name == "bigint_from_text") return true;
-  if (name == "text_from_bigint" || name == "bigint_to_int") return true;
-  if (name == "bigint_add" || name == "bigint_sub" || name == "bigint_mul") return true;
-  if (name == "bigint_div" || name == "bigint_rem") return true;
-  if (name == "bigint_negate" || name == "bigint_compare") return true;
-  // `Option<BigInt>` → `BigInt`，理由同 `decimal_unwrap`。
-  if (name == "bigint_unwrap") return true;
-  // FloatArray
-  if (name == "floatarray_new" || name == "floatarray_from_list") return true;
-  if (name == "floatarray_to_list" || name == "floatarray_get") return true;
-  if (name == "floatarray_set" || name == "floatarray_slice") return true;
-  if (name == "floatarray_sum" || name == "floatarray_mean") return true;
-  if (name == "floatarray_bytes_view") return true;
+  for (const std::string &candidate : numericBuiltinNames())
+    if (candidate == name) return true;
   return false;
 }
 

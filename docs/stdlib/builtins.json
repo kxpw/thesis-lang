@@ -1,0 +1,1270 @@
+{
+  "schema_version": 1,
+  "about": "thesis 内建函数的唯一事实来源。由 tools/gen_stdlib_docs.py 生成 builtins.md；cpp/tests/stdlib_docs.cpp 核对编译器名单、本文件与生成页三者一致，并把每条 example 放进合成 .ths 里跑 check 与 test。",
+  "builtins": [
+    {
+      "name": "println",
+      "signature": "println(out: Console, text: Text) -> Unit",
+      "intent": "把一行文本写到控制台。",
+      "capability": "Console",
+      "examples": [
+        {
+          "call": "println(out, \"hello\")",
+          "expected": "()"
+        }
+      ]
+    },
+    {
+      "name": "eprintln",
+      "signature": "eprintln(out: Console, text: Text) -> Unit",
+      "intent": "把一行文本写到标准错误（不混进 stdout）。",
+      "capability": "Console",
+      "examples": [
+        {
+          "call": "eprintln(out, \"warn\")",
+          "expected": "()"
+        }
+      ]
+    },
+    {
+      "name": "read_line",
+      "signature": "read_line(out: Console) -> Option<Text>",
+      "intent": "读一行输入；输入结束是 None，空行是 Some(\"\")。",
+      "capability": "Console",
+      "examples": [
+        {
+          "fake": "fake_console_input(fake_console(), \"hi\")",
+          "call": "read_line(out)",
+          "expected": "Some(\"hi\")"
+        }
+      ]
+    },
+    {
+      "name": "fs_read",
+      "signature": "fs_read(fs: Fs, path: Text) -> Result<Text, IoError>",
+      "intent": "读整个文件为 Text；不是合法 UTF-8 是 Err。",
+      "capability": "Fs",
+      "examples": [
+        {
+          "fake": "fake_fs_file(fake_fs(), \"a.txt\", \"hello\")",
+          "call": "fs_read(fs, \"a.txt\")",
+          "expected": "Ok(\"hello\")"
+        }
+      ]
+    },
+    {
+      "name": "fs_read_bytes",
+      "signature": "fs_read_bytes(fs: Fs, path: Text) -> Result<Bytes, IoError>",
+      "intent": "读整个文件为 Bytes，原样保留字节；文件不存在是 NotFound。",
+      "capability": "Fs",
+      "examples": [
+        {
+          "call": "fs_read_bytes(fs, \"missing.txt\")",
+          "expected": "Err(IoError.NotFound(\"missing.txt\"))",
+          "probe": {
+            "type": "Bool",
+            "body": "match fs_read_bytes(fs, \"missing.txt\")\nResult.Ok(_) → true\nResult.Err(_) → false",
+            "expected": "false"
+          }
+        }
+      ]
+    },
+    {
+      "name": "fs_write",
+      "signature": "fs_write(fs: Fs, path: Text, text: Text) -> Result<Unit, IoError>",
+      "intent": "整文件写入（覆盖已有内容）；失败是具名错误。",
+      "capability": "Fs",
+      "examples": [
+        {
+          "call": "fs_write(fs, \"a.txt\", \"hello\")",
+          "expected": "Ok(())"
+        }
+      ]
+    },
+    {
+      "name": "fs_append",
+      "signature": "fs_append(fs: Fs, path: Text, text: Text) -> Result<Unit, IoError>",
+      "intent": "追加到文件末尾；文件不存在时创建。",
+      "capability": "Fs",
+      "examples": [
+        {
+          "fake": "fake_fs_file(fake_fs(), \"a.txt\", \"ab\")",
+          "call": "fs_append(fs, \"a.txt\", \"cd\")",
+          "expected": "Ok(())"
+        }
+      ]
+    },
+    {
+      "name": "fs_list",
+      "signature": "fs_list(fs: Fs, dir: Text) -> Result<List<Text>, IoError>",
+      "intent": "列目录里的文件名，按字节序；空目录是 Ok([])。",
+      "capability": "Fs",
+      "examples": [
+        {
+          "fake": "fake_fs_file(fake_fs_file(fake_fs(), \"d/b.txt\", \"1\"), \"d/a.txt\", \"2\")",
+          "call": "fs_list(fs, \"d\")",
+          "expected": "Ok([\"a.txt\", \"b.txt\"])"
+        }
+      ]
+    },
+    {
+      "name": "fs_exists",
+      "signature": "fs_exists(fs: Fs, path: Text) -> Bool",
+      "intent": "路径存在吗。这个问题本身不会失败，所以不返回 Result。",
+      "capability": "Fs",
+      "examples": [
+        {
+          "fake": "fake_fs_file(fake_fs(), \"a.txt\", \"x\")",
+          "call": "fs_exists(fs, \"a.txt\")",
+          "expected": "true"
+        },
+        {
+          "call": "fs_exists(fs, \"a.txt\")",
+          "expected": "false"
+        }
+      ]
+    },
+    {
+      "name": "env_get",
+      "signature": "env_get(env: Env, name: Text) -> Option<Text>",
+      "intent": "读环境变量；未设置是 None，设为空串是 Some(\"\")。",
+      "capability": "Env",
+      "examples": [
+        {
+          "fake": "fake_env_var(fake_env(), \"MODE\", \"fast\")",
+          "call": "env_get(env, \"MODE\")",
+          "expected": "Some(\"fast\")"
+        },
+        {
+          "call": "env_get(env, \"MODE\")",
+          "expected": "None"
+        }
+      ]
+    },
+    {
+      "name": "path_join",
+      "signature": "path_join(base: Text, child: Text) -> Path",
+      "intent": "拼路径；输出的分隔符统一成 `/`。",
+      "capability": null,
+      "example_type": "Text",
+      "examples": [
+        {
+          "call": "path_name(path_join(\"a\", \"b\"))",
+          "expected": "\"b\""
+        }
+      ]
+    },
+    {
+      "name": "path_name",
+      "signature": "path_name(path: Text) -> Text",
+      "intent": "路径的最后一段。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "path_name(\"dir/file.ths\")",
+          "expected": "\"file.ths\""
+        }
+      ]
+    },
+    {
+      "name": "path_match",
+      "signature": "path_match(pattern: Text, path: Text) -> Bool",
+      "intent": "通配符匹配：`?` 一个码点、`*` 一段、`**` 跨分隔符；两种分隔符一视同仁。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "path_match(\".llvm/clang+llvm-*\", \".llvm/clang+llvm-23.1.5-x86_64-pc-windows-msvc\")",
+          "expected": "true"
+        }
+      ]
+    },
+    {
+      "name": "len",
+      "signature": "len(value: List<T> / Map<K, V> / Set<T> / Bytes) -> Int",
+      "intent": "元素个数；对 Bytes 是字节数。它不接受 Text（Text 用 text_len，按码点算）。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "len([1, 2, 3])",
+          "expected": "3"
+        },
+        {
+          "call": "len(text_bytes(\"你好\"))",
+          "expected": "6"
+        }
+      ]
+    },
+    {
+      "name": "list_get",
+      "signature": "list_get(xs: List<T>, index: Int) -> Option<T>",
+      "intent": "按下标读；越界是 None，没有哨兵。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "list_get([\"a\", \"b\"], 1)",
+          "expected": "Some(\"b\")"
+        },
+        {
+          "call": "list_get([\"a\"], 9)",
+          "expected": "None"
+        }
+      ],
+      "example_type": "Option<Text>"
+    },
+    {
+      "name": "list_append",
+      "signature": "list_append(xs: List<T>, value: T) -> List<T>",
+      "intent": "追加一个元素，返回新列表；写在赋值右侧时唯一持有者就地增长。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "list_append([1], 2)",
+          "expected": "[1, 2]"
+        }
+      ],
+      "example_type": "List<Int>"
+    },
+    {
+      "name": "list_set",
+      "signature": "list_set(xs: List<T>, index: Int, value: T) -> List<T>",
+      "intent": "替换一个下标，返回新列表；越界时原样返回。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "list_set([1, 2], 0, 9)",
+          "expected": "[9, 2]"
+        },
+        {
+          "call": "list_set([1, 2], 9, 7)",
+          "expected": "[1, 2]"
+        }
+      ],
+      "example_type": "List<Int>"
+    },
+    {
+      "name": "list_slice",
+      "signature": "list_slice(xs: List<T>, from: Int, to: Int) -> List<T>",
+      "intent": "取 `[from, to)`；越界夹紧，from > to 给空列表。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "list_slice([1, 2, 3, 4], 1, 3)",
+          "expected": "[2, 3]"
+        }
+      ],
+      "example_type": "List<Int>"
+    },
+    {
+      "name": "list_concat",
+      "signature": "list_concat(left: List<T>, right: List<T>) -> List<T>",
+      "intent": "把两个同元素类型的列表接成一个新列表。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "list_concat([1], [2, 3])",
+          "expected": "[1, 2, 3]"
+        }
+      ],
+      "example_type": "List<Int>"
+    },
+    {
+      "name": "list_reverse",
+      "signature": "list_reverse(xs: List<T>) -> List<T>",
+      "intent": "反转列表，返回新列表。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "list_reverse([1, 2, 3])",
+          "expected": "[3, 2, 1]"
+        }
+      ],
+      "example_type": "List<Int>"
+    },
+    {
+      "name": "list_sort",
+      "signature": "list_sort(xs: List<T>) -> List<T>",
+      "intent": "稳定排序；只收 Int、Float、Text。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "list_sort([3, 1, 2])",
+          "expected": "[1, 2, 3]"
+        }
+      ],
+      "example_type": "List<Int>"
+    },
+    {
+      "name": "list_sort_by",
+      "signature": "list_sort_by(xs: List<T>, key: Fn<T> -> K) -> List<T>",
+      "intent": "按 key 稳定排序；键必须是 Int、Float 或 Text。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "list_sort_by([3, 1, 2], |x: Int| → x)",
+          "expected": "[1, 2, 3]"
+        }
+      ],
+      "example_type": "List<Int>"
+    },
+    {
+      "name": "list_has",
+      "signature": "list_has(xs: List<T>, value: T) -> Bool",
+      "intent": "按 `==` 的结构相等规则判断元素是否存在。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "list_has([\"a\", \"b\"], \"b\")",
+          "expected": "true"
+        }
+      ]
+    },
+    {
+      "name": "map_keys",
+      "signature": "map_keys(m: Map<K, V>) -> List<K>",
+      "intent": "按插入顺序返回键。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "map_keys(map_new(\"a\", 1))",
+          "expected": "[\"a\"]"
+        }
+      ],
+      "example_type": "List<Text>"
+    },
+    {
+      "name": "map_values",
+      "signature": "map_values(m: Map<K, V>) -> List<V>",
+      "intent": "按插入顺序返回值。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "map_values(map_new(\"a\", 7))",
+          "expected": "[7]"
+        }
+      ],
+      "example_type": "List<Int>"
+    },
+    {
+      "name": "map_new",
+      "signature": "map_new() -> Map<K, V>",
+      "intent": "空 Map；类型来自注解、上下文或一个样本（map_new(k, v)）。",
+      "capability": null,
+      "example_type": "Int",
+      "examples": [
+        {
+          "call": "len(map_new(\"a\", 1))",
+          "expected": "1"
+        }
+      ]
+    },
+    {
+      "name": "map_put",
+      "signature": "map_put(m: Map<K, V>, key: K, value: V) -> Map<K, V>",
+      "intent": "写入一个键，返回新 Map；同键覆盖并保持位置。",
+      "capability": null,
+      "example_type": "Map<Text, Int>",
+      "examples": [
+        {
+          "call": "map_put(map_new(), \"a\", 1)",
+          "expected": "map_new(\"a\", 1)"
+        }
+      ]
+    },
+    {
+      "name": "map_remove",
+      "signature": "map_remove(m: Map<K, V>, key: K) -> Map<K, V>",
+      "intent": "删掉一个键，返回新 Map；键不存在时原样返回。",
+      "capability": null,
+      "example_type": "Map<Text, Int>",
+      "examples": [
+        {
+          "call": "map_remove(map_new(\"a\", 1), \"a\")",
+          "expected": "map_new()"
+        }
+      ]
+    },
+    {
+      "name": "map_has",
+      "signature": "map_has(m: Map<K, V>, key: K) -> Bool",
+      "intent": "键在不在。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "map_has(map_new(\"a\", 1), \"a\")",
+          "expected": "true"
+        }
+      ]
+    },
+    {
+      "name": "map_get",
+      "signature": "map_get(m: Map<K, V>, key: K) -> Option<V>",
+      "intent": "按键读值；键不存在是 None。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "map_get(map_new(\"a\", 1), \"a\")",
+          "expected": "Some(1)"
+        },
+        {
+          "call": "map_get(map_new(\"a\", 1), \"b\")",
+          "expected": "None"
+        }
+      ],
+      "example_type": "Option<Int>"
+    },
+    {
+      "name": "set_new",
+      "signature": "set_new() -> Set<T>",
+      "intent": "空 Set；类型来自注解、上下文或一个样本（set_new(v)）。",
+      "capability": null,
+      "example_type": "Int",
+      "examples": [
+        {
+          "call": "len(set_new(1))",
+          "expected": "1"
+        }
+      ]
+    },
+    {
+      "name": "set_add",
+      "signature": "set_add(s: Set<T>, value: T) -> Set<T>",
+      "intent": "加入一个元素，返回新 Set；重复加入不产生新元素。",
+      "capability": null,
+      "example_type": "Set<Int>",
+      "examples": [
+        {
+          "call": "set_add(set_new(), 1)",
+          "expected": "set_new(1)"
+        }
+      ]
+    },
+    {
+      "name": "set_remove",
+      "signature": "set_remove(s: Set<T>, value: T) -> Set<T>",
+      "intent": "删掉一个元素，返回新 Set；不存在时原样返回。",
+      "capability": null,
+      "example_type": "Set<Int>",
+      "examples": [
+        {
+          "call": "set_remove(set_new(1), 1)",
+          "expected": "set_new()"
+        }
+      ]
+    },
+    {
+      "name": "set_has",
+      "signature": "set_has(s: Set<T>, value: T) -> Bool",
+      "intent": "元素在不在。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "set_has(set_new(1), 1)",
+          "expected": "true"
+        }
+      ]
+    },
+    {
+      "name": "text_len",
+      "signature": "text_len(text: Text) -> Int",
+      "intent": "码点个数：text_len(\"你好\") 是 2，不是 6 个字节。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "text_len(\"你好\")",
+          "expected": "2"
+        }
+      ]
+    },
+    {
+      "name": "text_slice",
+      "signature": "text_slice(text: Text, begin: Int, end: Int) -> Text",
+      "intent": "按码点取 `[begin, end)`；越界夹紧，begin > end 给空串。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "text_slice(\"abcdef\", 1, 3)",
+          "expected": "\"bc\""
+        }
+      ]
+    },
+    {
+      "name": "text_contains",
+      "signature": "text_contains(text: Text, part: Text) -> Bool",
+      "intent": "子串存在性；空串总在。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "text_contains(\"hello\", \"ell\")",
+          "expected": "true"
+        }
+      ]
+    },
+    {
+      "name": "text_from_int",
+      "signature": "text_from_int(value: Int) -> Text",
+      "intent": "整数转十进制文本；负数带 `-`。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "text_from_int(-12)",
+          "expected": "\"-12\""
+        }
+      ]
+    },
+    {
+      "name": "text_to_int",
+      "signature": "text_to_int(text: Text) -> Option<Int>",
+      "intent": "严格解析十进制整数；空白、0x、超出 64 位都是 None。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "text_to_int(\"42\")",
+          "expected": "Some(42)"
+        },
+        {
+          "call": "text_to_int(\" 42\")",
+          "expected": "None"
+        }
+      ]
+    },
+    {
+      "name": "text_lines",
+      "signature": "text_lines(text: Text) -> List<Text>",
+      "intent": "按 \\n 切行，\\r\\n 算一个分隔符，末尾换行不产生空行。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "text_lines(\"a\\nb\\n\")",
+          "expected": "[\"a\", \"b\"]"
+        }
+      ]
+    },
+    {
+      "name": "text_split",
+      "signature": "text_split(text: Text, sep: Text) -> List<Text>",
+      "intent": "按分隔符切开；空分隔符不切，开头和结尾的分隔符各产生一个空串。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "text_split(\"a,b\", \",\")",
+          "expected": "[\"a\", \"b\"]"
+        }
+      ]
+    },
+    {
+      "name": "text_join",
+      "signature": "text_join(parts: List<Text>, sep: Text) -> Text",
+      "intent": "用分隔符把若干段接起来；空列表是空串。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "text_join([\"a\", \"b\"], \"-\")",
+          "expected": "\"a-b\""
+        }
+      ]
+    },
+    {
+      "name": "text_trim",
+      "signature": "text_trim(text: Text) -> Text",
+      "intent": "去掉两端的 Unicode White_Space。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "text_trim(\"  hi\\t\")",
+          "expected": "\"hi\""
+        }
+      ]
+    },
+    {
+      "name": "text_starts_with",
+      "signature": "text_starts_with(text: Text, part: Text) -> Bool",
+      "intent": "前缀判断；空串是任何串的前缀。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "text_starts_with(\"hello\", \"he\")",
+          "expected": "true"
+        }
+      ]
+    },
+    {
+      "name": "text_ends_with",
+      "signature": "text_ends_with(text: Text, part: Text) -> Bool",
+      "intent": "后缀判断；空串是任何串的后缀。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "text_ends_with(\"hello\", \"lo\")",
+          "expected": "true"
+        }
+      ]
+    },
+    {
+      "name": "text_find",
+      "signature": "text_find(text: Text, part: Text) -> Option<Int>",
+      "intent": "第一次出现的位置，按码点算；找不到是 None。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "text_find(\"hello\", \"ll\")",
+          "expected": "Some(2)"
+        },
+        {
+          "call": "text_find(\"hello\", \"z\")",
+          "expected": "None"
+        }
+      ]
+    },
+    {
+      "name": "text_replace",
+      "signature": "text_replace(text: Text, from: Text, to: Text) -> Text",
+      "intent": "替换一切非重叠出现；空 from 不替换。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "text_replace(\"a-b-a\", \"a\", \"x\")",
+          "expected": "\"x-b-x\""
+        }
+      ]
+    },
+    {
+      "name": "text_upper",
+      "signature": "text_upper(text: Text) -> Text",
+      "intent": "转大写，用 simple case mapping（不做 ß → SS 这类全长映射）。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "text_upper(\"abc\")",
+          "expected": "\"ABC\""
+        }
+      ]
+    },
+    {
+      "name": "text_lower",
+      "signature": "text_lower(text: Text) -> Text",
+      "intent": "转小写，规则同 text_upper。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "text_lower(\"ABC\")",
+          "expected": "\"abc\""
+        }
+      ]
+    },
+    {
+      "name": "text_chars",
+      "signature": "text_chars(text: Text) -> List<Text>",
+      "intent": "每个码点一个 Text；个数等于 text_len。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "text_chars(\"ab\")",
+          "expected": "[\"a\", \"b\"]"
+        }
+      ]
+    },
+    {
+      "name": "text_bytes",
+      "signature": "text_bytes(text: Text) -> Bytes",
+      "intent": "原样取文本的字节，可以含 NUL；这是 Text 与 Bytes 的唯一边界。",
+      "capability": null,
+      "example_type": "Int",
+      "examples": [
+        {
+          "call": "len(text_bytes(\"abc\"))",
+          "expected": "3"
+        },
+        {
+          "call": "len(text_bytes(\"你好\"))",
+          "expected": "6"
+        }
+      ]
+    },
+    {
+      "name": "text_from_bytes",
+      "signature": "text_from_bytes(bytes: Bytes) -> Result<Text, TextError>",
+      "intent": "把字节解成 UTF-8 文本；非法序列是 InvalidUtf8(at)。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "text_from_bytes(text_bytes(\"abc\"))",
+          "expected": "Ok(\"abc\")"
+        }
+      ]
+    },
+    {
+      "name": "bytes_at",
+      "signature": "bytes_at(bytes: Bytes, index: Int) -> Option<Int>",
+      "intent": "读一个字节（0..255）；越界是 None。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "bytes_at(text_bytes(\"AB\"), 1)",
+          "expected": "Some(66)"
+        },
+        {
+          "call": "bytes_at(text_bytes(\"A\"), 9)",
+          "expected": "None"
+        }
+      ]
+    },
+    {
+      "name": "bytes_slice",
+      "signature": "bytes_slice(bytes: Bytes, from: Int, to: Int) -> Bytes",
+      "intent": "取字节区间 `[from, to)`；越界夹紧。",
+      "capability": null,
+      "example_type": "Int",
+      "examples": [
+        {
+          "call": "len(bytes_slice(text_bytes(\"abcdef\"), 1, 3))",
+          "expected": "2"
+        }
+      ]
+    },
+    {
+      "name": "text_from_codepoint",
+      "signature": "text_from_codepoint(cp: Int) -> Result<Text, TextError>",
+      "intent": "由一个码点造一个字符；代理对与超出 U+10FFFF 是错误。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "text_from_codepoint(65)",
+          "expected": "Ok(\"A\")"
+        }
+      ]
+    },
+    {
+      "name": "float_from_int",
+      "signature": "float_from_int(value: Int) -> Float",
+      "intent": "Int 转 Float（显式转换，没有隐式提升）。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "float_from_int(2)",
+          "expected": "2.0"
+        }
+      ]
+    },
+    {
+      "name": "int_from_float",
+      "signature": "int_from_float(value: Float) -> Option<Int>",
+      "intent": "向零截断；NaN、无穷、超出 i64 范围都是 None。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "int_from_float(3.9)",
+          "expected": "Some(3)"
+        },
+        {
+          "call": "int_from_float(1.0 / 0.0)",
+          "expected": "None"
+        }
+      ]
+    },
+    {
+      "name": "text_from_float",
+      "signature": "text_from_float(value: Float) -> Text",
+      "intent": "打印能读回同一有限值的最短文本；正负零保留符号。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "text_from_float(1.5)",
+          "expected": "\"1.5\""
+        },
+        {
+          "call": "text_from_float(-0.0)",
+          "expected": "\"-0\""
+        }
+      ]
+    },
+    {
+      "name": "text_to_float",
+      "signature": "text_to_float(text: Text) -> Option<Float>",
+      "intent": "严格解析十进制浮点；空格、尾随垃圾、溢出都是 None。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "text_to_float(\"1e3\")",
+          "expected": "Some(1000.0)"
+        },
+        {
+          "call": "text_to_float(\" 1.5\")",
+          "expected": "None"
+        }
+      ]
+    },
+    {
+      "name": "run_process",
+      "signature": "run_process(proc: Process, command: Text) -> Result<ProcessOutput, ProcessError>",
+      "intent": "经 shell 跑一条命令，分开捕获退出码、stdout、stderr；非零退出码是 Ok。",
+      "capability": "Process",
+      "examples": [
+        {
+          "fake": "fake_process_result(fake_process(), \"echo hi\", 0, \"hi\\n\", \"\")",
+          "call": "run_process(proc, \"echo hi\")",
+          "expected": "Ok(ProcessOutput.ProcessOutput(\"echo hi\", 0, \"hi\\n\", \"\"))"
+        }
+      ]
+    },
+    {
+      "name": "now_seconds",
+      "signature": "now_seconds(clock: Clock) -> Int",
+      "intent": "Unix 秒。",
+      "capability": "Clock",
+      "examples": [
+        {
+          "fake": "fake_clock(1000)",
+          "call": "now_seconds(clock)",
+          "expected": "1000"
+        }
+      ]
+    },
+    {
+      "name": "now_millis",
+      "signature": "now_millis(clock: Clock) -> Int",
+      "intent": "Unix 毫秒。",
+      "capability": "Clock",
+      "examples": [
+        {
+          "fake": "fake_clock(1000)",
+          "call": "now_millis(clock)",
+          "expected": "1000000"
+        }
+      ]
+    },
+    {
+      "name": "sleep_seconds",
+      "signature": "sleep_seconds(clock: Clock, seconds: Int) -> Int",
+      "intent": "睡 seconds 秒，返回睡醒后的读数（返回值让它可以当语句用）。",
+      "capability": "Clock",
+      "examples": [
+        {
+          "fake": "fake_clock(5)",
+          "call": "sleep_seconds(clock, 2)",
+          "expected": "7"
+        }
+      ]
+    },
+    {
+      "name": "format_time",
+      "signature": "format_time(clock: Clock, epoch_seconds: Int, format: Text) -> Result<Text, TimeError>",
+      "intent": "按 strftime 格式打印一个 Unix 秒；假 Clock 让结果与墙上时钟无关。",
+      "capability": "Clock",
+      "examples": [
+        {
+          "fake": "fake_clock(0)",
+          "call": "format_time(clock, 0, \"%Y-%m-%d\")",
+          "expected": "Ok(\"1970-01-01\")"
+        }
+      ]
+    },
+    {
+      "name": "decimal_from_text",
+      "signature": "decimal_from_text(text: Text) -> Option<Decimal>",
+      "intent": "解析十进制文本；整串消费，超过 4 位小数是 None。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "decimal_from_text(\"1.25\")",
+          "expected": "Some(decimal_unwrap(decimal_from_text(\"1.25\")))"
+        },
+        {
+          "call": "decimal_from_text(\"1.25000\")",
+          "expected": "None"
+        }
+      ]
+    },
+    {
+      "name": "decimal_from_int",
+      "signature": "decimal_from_int(value: Int) -> Option<Decimal>",
+      "intent": "整数转 Decimal；|n| > 1e14 时是 None。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "decimal_from_int(3)",
+          "expected": "Some(decimal_unwrap(decimal_from_text(\"3\")))"
+        }
+      ]
+    },
+    {
+      "name": "text_from_decimal",
+      "signature": "text_from_decimal(value: Decimal) -> Text",
+      "intent": "打印 Decimal：固定 4 位小数，没有负零。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "text_from_decimal(decimal_unwrap(decimal_from_text(\"-0.5\")))",
+          "expected": "\"-0.5000\""
+        }
+      ]
+    },
+    {
+      "name": "int_from_decimal",
+      "signature": "int_from_decimal(value: Decimal) -> Option<Int>",
+      "intent": "向零截断成 Int。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "int_from_decimal(decimal_unwrap(decimal_from_text(\"1.9\")))",
+          "expected": "Some(1)"
+        }
+      ]
+    },
+    {
+      "name": "decimal_round",
+      "signature": "decimal_round(value: Decimal, places: Int) -> Decimal",
+      "intent": "保留 places 位小数（0..4），四舍五入、远离零；超出范围原样返回。",
+      "capability": null,
+      "example_type": "Text",
+      "examples": [
+        {
+          "call": "text_from_decimal(decimal_round(decimal_unwrap(decimal_from_text(\"0.6650\")), 2))",
+          "expected": "\"0.6700\""
+        }
+      ]
+    },
+    {
+      "name": "decimal_unwrap",
+      "signature": "decimal_unwrap(value: Option<Decimal>) -> Decimal",
+      "intent": "把 Some 取出来，None 是运行期陷阱；只用来写编译期已知能构造的常量。",
+      "capability": null,
+      "example_type": "Text",
+      "examples": [
+        {
+          "call": "text_from_decimal(decimal_unwrap(decimal_from_text(\"1.25\")))",
+          "expected": "\"1.2500\""
+        }
+      ]
+    },
+    {
+      "name": "bigint_from_int",
+      "signature": "bigint_from_int(value: Int) -> BigInt",
+      "intent": "精确转成任意精度整数。",
+      "capability": null,
+      "example_type": "Text",
+      "examples": [
+        {
+          "call": "text_from_bigint(bigint_from_int(123))",
+          "expected": "\"123\""
+        }
+      ]
+    },
+    {
+      "name": "bigint_from_text",
+      "signature": "bigint_from_text(text: Text) -> Option<BigInt>",
+      "intent": "解析可选符号的十进制；不是数字是 None。",
+      "capability": null,
+      "example_type": "Text",
+      "examples": [
+        {
+          "call": "text_from_bigint(bigint_unwrap(bigint_from_text(\"123\")))",
+          "expected": "\"123\""
+        }
+      ]
+    },
+    {
+      "name": "text_from_bigint",
+      "signature": "text_from_bigint(value: BigInt) -> Text",
+      "intent": "最短十进制写法；零是 \"0\"。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "text_from_bigint(bigint_unwrap(bigint_from_text(\"-45\")))",
+          "expected": "\"-45\""
+        }
+      ]
+    },
+    {
+      "name": "bigint_to_int",
+      "signature": "bigint_to_int(value: BigInt) -> Option<Int>",
+      "intent": "装得进 i64 才有值。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "bigint_to_int(bigint_unwrap(bigint_from_text(\"42\")))",
+          "expected": "Some(42)"
+        }
+      ]
+    },
+    {
+      "name": "bigint_add",
+      "signature": "bigint_add(left: BigInt, right: BigInt) -> BigInt",
+      "intent": "精确加法，永不溢出。",
+      "capability": null,
+      "example_type": "Text",
+      "examples": [
+        {
+          "call": "text_from_bigint(bigint_add(bigint_unwrap(bigint_from_text(\"2\")), bigint_unwrap(bigint_from_text(\"3\"))))",
+          "expected": "\"5\""
+        }
+      ]
+    },
+    {
+      "name": "bigint_sub",
+      "signature": "bigint_sub(left: BigInt, right: BigInt) -> BigInt",
+      "intent": "精确减法，永不溢出。",
+      "capability": null,
+      "example_type": "Text",
+      "examples": [
+        {
+          "call": "text_from_bigint(bigint_sub(bigint_unwrap(bigint_from_text(\"2\")), bigint_unwrap(bigint_from_text(\"5\"))))",
+          "expected": "\"-3\""
+        }
+      ]
+    },
+    {
+      "name": "bigint_mul",
+      "signature": "bigint_mul(left: BigInt, right: BigInt) -> BigInt",
+      "intent": "精确乘法，永不溢出。",
+      "capability": null,
+      "example_type": "Text",
+      "examples": [
+        {
+          "call": "text_from_bigint(bigint_mul(bigint_unwrap(bigint_from_text(\"123\")), bigint_unwrap(bigint_from_text(\"456\"))))",
+          "expected": "\"56088\""
+        }
+      ]
+    },
+    {
+      "name": "bigint_div",
+      "signature": "bigint_div(left: BigInt, right: BigInt) -> Result<BigInt, BigIntError>",
+      "intent": "向零截断的整数除法；除零是 Err(BigIntError.DivideByZero)，不是陷阱。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "bigint_div(bigint_unwrap(bigint_from_text(\"1\")), bigint_unwrap(bigint_from_text(\"0\")))",
+          "expected": "Err(BigIntError.DivideByZero)"
+        },
+        {
+          "call": "bigint_div(bigint_unwrap(bigint_from_text(\"7\")), bigint_unwrap(bigint_from_text(\"2\")))",
+          "expected": "Ok(bigint_unwrap(bigint_from_text(\"3\")))"
+        }
+      ]
+    },
+    {
+      "name": "bigint_rem",
+      "signature": "bigint_rem(left: BigInt, right: BigInt) -> Result<BigInt, BigIntError>",
+      "intent": "余数，符号跟被除数；除零是值。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "bigint_rem(bigint_unwrap(bigint_from_text(\"7\")), bigint_unwrap(bigint_from_text(\"2\")))",
+          "expected": "Ok(bigint_unwrap(bigint_from_text(\"1\")))"
+        }
+      ]
+    },
+    {
+      "name": "bigint_negate",
+      "signature": "bigint_negate(value: BigInt) -> BigInt",
+      "intent": "取相反数。",
+      "capability": null,
+      "example_type": "Text",
+      "examples": [
+        {
+          "call": "text_from_bigint(bigint_negate(bigint_unwrap(bigint_from_text(\"7\"))))",
+          "expected": "\"-7\""
+        }
+      ]
+    },
+    {
+      "name": "bigint_compare",
+      "signature": "bigint_compare(left: BigInt, right: BigInt) -> Int",
+      "intent": "比较：小于给 -1，等于给 0，大于给 1。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "bigint_compare(bigint_unwrap(bigint_from_text(\"2\")), bigint_unwrap(bigint_from_text(\"5\")))",
+          "expected": "-1"
+        }
+      ]
+    },
+    {
+      "name": "bigint_unwrap",
+      "signature": "bigint_unwrap(value: Option<BigInt>) -> BigInt",
+      "intent": "把 Some 取出来，None 是运行期陷阱；用途同 decimal_unwrap。",
+      "capability": null,
+      "example_type": "Text",
+      "examples": [
+        {
+          "call": "text_from_bigint(bigint_unwrap(bigint_from_text(\"9\")))",
+          "expected": "\"9\""
+        }
+      ]
+    },
+    {
+      "name": "floatarray_new",
+      "signature": "floatarray_new(count: Int, value: Float) -> FloatArray",
+      "intent": "定长全值数组；count < 0 视为 0。",
+      "capability": null,
+      "example_type": "Float",
+      "examples": [
+        {
+          "call": "floatarray_sum(floatarray_new(3, 2.0))",
+          "expected": "6.0"
+        }
+      ]
+    },
+    {
+      "name": "floatarray_from_list",
+      "signature": "floatarray_from_list(xs: List<Float>) -> FloatArray",
+      "intent": "从 List<Float> 拷贝出连续的 double 数组。",
+      "capability": null,
+      "example_type": "Float",
+      "examples": [
+        {
+          "call": "floatarray_sum(floatarray_from_list([1.5, 2.5]))",
+          "expected": "4.0"
+        }
+      ]
+    },
+    {
+      "name": "floatarray_to_list",
+      "signature": "floatarray_to_list(xs: FloatArray) -> List<Float>",
+      "intent": "拷贝回 List<Float>。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "floatarray_to_list(floatarray_from_list([1.5, 2.0]))",
+          "expected": "[1.5, 2.0]"
+        }
+      ]
+    },
+    {
+      "name": "floatarray_get",
+      "signature": "floatarray_get(xs: FloatArray, index: Int) -> Option<Float>",
+      "intent": "按下标读；越界是 None。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "floatarray_get(floatarray_from_list([1.5, 2.5]), 1)",
+          "expected": "Some(2.5)"
+        }
+      ]
+    },
+    {
+      "name": "floatarray_set",
+      "signature": "floatarray_set(xs: FloatArray, index: Int, value: Float) -> FloatArray",
+      "intent": "替换一个元素，返回新值；越界时原样返回。",
+      "capability": null,
+      "example_type": "Float",
+      "examples": [
+        {
+          "call": "floatarray_sum(floatarray_set(floatarray_from_list([1.0, 2.0]), 0, 4.0))",
+          "expected": "6.0"
+        }
+      ]
+    },
+    {
+      "name": "floatarray_slice",
+      "signature": "floatarray_slice(xs: FloatArray, from: Int, to: Int) -> FloatArray",
+      "intent": "取 `[from, to)`，越界夹紧，和 list_slice 同一套规则。",
+      "capability": null,
+      "example_type": "Float",
+      "examples": [
+        {
+          "call": "floatarray_sum(floatarray_slice(floatarray_from_list([1.0, 2.0, 3.0]), 1, 3))",
+          "expected": "5.0"
+        }
+      ]
+    },
+    {
+      "name": "floatarray_sum",
+      "signature": "floatarray_sum(xs: FloatArray) -> Float",
+      "intent": "从左到右顺序累加（不做归约，答案因此确定）。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "floatarray_sum(floatarray_from_list([1.0, 2.0, 3.0]))",
+          "expected": "6.0"
+        }
+      ]
+    },
+    {
+      "name": "floatarray_mean",
+      "signature": "floatarray_mean(xs: FloatArray) -> Float",
+      "intent": "顺序求和再除以个数；空数组是 0.0。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "floatarray_mean(floatarray_from_list([1.0, 2.0, 3.0]))",
+          "expected": "2.0"
+        }
+      ]
+    },
+    {
+      "name": "floatarray_bytes_view",
+      "signature": "floatarray_bytes_view(xs: FloatArray) -> Bytes",
+      "intent": "元素区的字节视图：一个 double 占 8 字节。",
+      "capability": null,
+      "example_type": "Int",
+      "examples": [
+        {
+          "call": "len(floatarray_bytes_view(floatarray_from_list([1.0, 2.0])))",
+          "expected": "16"
+        }
+      ]
+    }
+  ],
+  "excluded": [
+    {
+      "name": "Ok",
+      "reason": "语言级 Result 构造器，不是标准库函数；语法在 LANGUAGE.md §3.5 与教程里讲。"
+    },
+    {
+      "name": "Err",
+      "reason": "语言级 Result 构造器，不是标准库函数；语法在 LANGUAGE.md §3.5 与教程里讲。"
+    },
+    {
+      "name": "Some",
+      "reason": "语言级 Option 构造器，不是标准库函数；语法在 LANGUAGE.md §3.5 与教程里讲。"
+    },
+    {
+      "name": "None",
+      "reason": "语言级 Option 空值，不是标准库函数；语法在 LANGUAGE.md §3.5 与教程里讲。"
+    },
+    {
+      "name": "none",
+      "reason": "None 的小写拼法，同一个语言级构造器，不重复收一条。"
+    },
+    {
+      "name": "fake_console",
+      "reason": "假能力构造器：只用于 example 的输入，不是用户可以依赖的运行期 API；教程 §4 讲用法。"
+    },
+    {
+      "name": "fake_console_input",
+      "reason": "假能力构造器：只用于 example 的输入，预置 read_line 的返回行。"
+    },
+    {
+      "name": "fake_fs",
+      "reason": "假能力构造器：只用于 example 的输入（空文件系统）。"
+    },
+    {
+      "name": "fake_fs_file",
+      "reason": "假能力构造器：只用于 example 的输入，预置一个文件。"
+    },
+    {
+      "name": "fake_env",
+      "reason": "假能力构造器：只用于 example 的输入（空环境）。"
+    },
+    {
+      "name": "fake_env_var",
+      "reason": "假能力构造器：只用于 example 的输入，预置一条环境变量。"
+    },
+    {
+      "name": "fake_clock",
+      "reason": "假能力构造器：只用于 example 的输入，给一个固定时刻。"
+    },
+    {
+      "name": "fake_foreign",
+      "reason": "假能力构造器：只用于 extern fn 的 example 输入（4.1）。"
+    },
+    {
+      "name": "fake_process",
+      "reason": "假能力构造器：只用于 example 的输入（一律拒绝执行）。"
+    },
+    {
+      "name": "fake_process_result",
+      "reason": "假能力构造器：只用于 example 的输入，预置一条命令结果。"
+    }
+  ]
+}

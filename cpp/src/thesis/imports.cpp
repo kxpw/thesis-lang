@@ -69,7 +69,7 @@ void bindImported(Names &names, const std::string &name, const Symbol &symbol, s
   names[name] = symbol;
 }
 
-bool builtin(const std::string &name) {
+const std::set<std::string> &builtinNameSet() {
   static const std::set<std::string> names = {"println", "fs_read", "fs_read_bytes", "fs_write", "fs_append",
       "fs_list", "fs_exists", "read_line", "eprintln",
       "Ok", "Err", "Some", "None", "none", "len",
@@ -100,7 +100,11 @@ bool builtin(const std::string &name) {
       // ROADMAP 7.6：路径匹配（**纯**内建，不进 `isIoBuiltinName`：它只比较两个
       // Text）与假 `Env` 的预置器。`env_get` 上面已经有了，7.6 只改它的签名。
       "path_match", "fake_env_var"};
-  return names.count(name) || collectionBuiltin(name) || isNumericBuiltinName(name);
+  return names;
+}
+
+bool builtin(const std::string &name) {
+  return builtinNameSet().count(name) || collectionBuiltin(name) || isNumericBuiltinName(name);
 }
 
 struct Resolver {
@@ -471,5 +475,12 @@ Compiled loadImports(const std::vector<fs::path> &entries, const fs::path &entry
   result.lines = std::move(own.lines);
   result.tokens = std::move(own.tokens);
   return result;
+}
+
+std::vector<std::string> builtinNames() {
+  std::set<std::string> all = builtinNameSet();
+  for (const std::string &name : numericBuiltinNames()) all.insert(name);
+  for (const std::string &name : collectionBuiltinNames()) all.insert(name);
+  return std::vector<std::string>(all.begin(), all.end());
 }
 }  // namespace thesis
