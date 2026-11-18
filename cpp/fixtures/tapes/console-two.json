@@ -1,0 +1,8 @@
+{
+  "format": "thesis-tape",
+  "version": 1,
+  "calls": [
+    {"cap": "Console", "op": "read_line", "args": [], "result": {"status": "ok", "text": "第一行"}},
+    {"cap": "Console", "op": "read_line", "args": [], "result": {"status": "ok", "text": "第二行"}}
+  ]
+}

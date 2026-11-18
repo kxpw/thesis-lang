@@ -26,6 +26,8 @@
 #include "bytes.h"
 #include "capability.h"
 #include "memory.h"
+#include "tape.h"
+#include "trap.h"
 #include "value_type.h"
 
 #ifdef _WIN32
@@ -45,15 +47,164 @@ extern "C" void *thesis_text_from_utf8(const char *bytes, int64_t length) noexce
 
 namespace {
 
+// 能力句柄的第一个机器字：魔数 + 种类。真假编码仍然是「null = 真 OS 能力、
+// 非 null = 宿主对象」，这里只是让**假**和**重放**共用同一个非 null 通道时
+// 能安全地分开——两种句柄的析构与行为完全不同，靠类型系统区分不了
+// （两者在 ABI 上都是 `Fs` / `Console` 的一个机器字）。
+//
+// 老实现把 `FakeFs *` 直接当句柄；这个头部加在结构体最前面，所有句柄都只由
+// 运行期构造，所以外部看不见布局，也不需要兼容层。
+constexpr uint32_t kHandleMagic = 0x54485343u;  // "THSC"
+enum HandleKind : uint32_t {
+  kFakeFs = 1,
+  kReplayFs = 2,
+  kFakeConsole = 3,
+  kReplayConsole = 4,
+};
+
+struct HandleHeader {
+  uint32_t magic;
+  uint32_t kind;
+};
+
 /// 假 `Fs` 的宿主存储：路径 → 内容。`std::string` 可以含 NUL，和 `Text` 一样。
 struct FakeFs {
+  HandleHeader header;
   std::map<std::string, std::string> files;
 };
+
+uint32_t handleKind(const void *handle) {
+  if (handle == nullptr) return 0;
+  // 假能力里的无状态哨兵是整数 1（`fake_foreign` 之类），它们不会走到这里；
+  // 加一道地址下限只是防止误用时去读 0x1。
+  if (reinterpret_cast<uintptr_t>(handle) < 0x1000) return 0;
+  const auto *header = static_cast<const HandleHeader *>(handle);
+  return header->magic == kHandleMagic ? header->kind : 0;
+}
 
 std::string borrowedText(const void *text) {
   if (text == nullptr) return {};
   return std::string(thesis_text_data(text),
                      static_cast<size_t>(thesis_text_byte_length(text)));
+}
+
+/// 重放句柄：磁带 + 这条能力的游标。每条能力各自消费自己的条目，
+/// 别的 `cap` 的条目在前进时跳过（同一份磁带可以交错记录多种能力）。
+struct Replay {
+  HandleHeader header;
+  std::string cap;   // "Fs" / "Console"
+  std::string path;  // 错误消息里原样引用的磁带路径
+  std::vector<TapeCall> calls;
+  size_t cursor = 0;  // 下一条**本 cap** 条目的位置
+  size_t used = 0;    // 本 cap 已经消费了几条
+};
+
+void *textFromBytes(const std::string &bytes) {
+  return thesis_text_from_utf8(bytes.data(), static_cast<int64_t>(bytes.size()));
+}
+
+/// 按 `fs_list` / `text_lines` 的形状造一个 `List<Text>`，引用计数逐个抬高。
+void *textListFrom(const std::vector<std::string> &items, uint32_t heap_type) {
+  void *list = thesis_list_alloc(heap_type, static_cast<int64_t>(items.size()),
+                                 static_cast<int64_t>(sizeof(void *)));
+  auto *payload = static_cast<ThesisListPayload *>(list);
+  auto **slots = reinterpret_cast<void **>(reinterpret_cast<char *>(list) +
+                                           sizeof(ThesisListPayload));
+  for (size_t i = 0; i < items.size(); ++i) {
+    slots[i] = textFromBytes(items[i]);
+    payload->count = static_cast<int64_t>(i + 1);
+  }
+  return list;
+}
+
+int64_t errorCodeOfVariant(const std::string &variant) {
+  if (variant == "NotFound") return 0;
+  if (variant == "Denied") return 1;
+  return 2;  // Invalid / Other
+}
+
+const char *variantOfErrorCode(int64_t code) {
+  if (code == 0) return "NotFound";
+  if (code == 1) return "Denied";
+  return "Invalid";
+}
+
+[[noreturn]] void replayTrap(const std::string &reason) {
+  thesis_trap(reason.c_str(), nullptr, 0, nullptr);
+}
+
+/// 取下一条属于这个重放句柄的记录。错序/缺项都是**夹具错了**，走陷阱，
+/// 不折进 `IoError`——否则程序用 `otherwise` 一吞，磁带的契约就静默降级了。
+const TapeCall &nextTapeCall(Replay *replay, const std::string &op,
+                             const std::vector<std::string> &args) {
+  while (replay->cursor < replay->calls.size() &&
+         replay->calls[replay->cursor].cap != replay->cap)
+    ++replay->cursor;
+  const std::string occurrence = std::to_string(replay->used + 1);
+  if (replay->cursor >= replay->calls.size())
+    replayTrap(std::string("磁带缺项（") + kTapeMissingCode + "）：第 " + occurrence +
+               " 次调用 " + thesis_tape_describe(op, args) + " 在磁带 " + replay->path +
+               " 里没有对应条目；改法：重录一份更长的磁带，或删掉多出来的调用");
+  const TapeCall &call = replay->calls[replay->cursor];
+  bool same = call.op == op && call.args.size() == args.size();
+  for (size_t i = 0; same && i < args.size(); ++i) same = call.args[i] == args[i];
+  if (!same)
+    replayTrap(std::string("磁带重放失配（") + kTapeMismatchCode + "）：第 " + occurrence +
+               " 次调用期望 " + thesis_tape_describe(call.op, call.args) + "，实际 " +
+               thesis_tape_describe(op, args) + "；磁带 " + replay->path +
+               "；改法：按记录的顺序/参数改调用，或重新录制");
+  ++replay->cursor;
+  ++replay->used;
+  return call;
+}
+
+const TapeCall &replayCall(Replay *replay, const char *op,
+                           std::initializer_list<std::string> args) {
+  return nextTapeCall(replay, op, std::vector<std::string>(args));
+}
+
+void *replayFsRead(Replay *replay, const void *path, int64_t *errorCode, bool bytesMode) {
+  const TapeCall &call = replayCall(replay, bytesMode ? "fs_read_bytes" : "fs_read",
+                                    {borrowedText(path)});
+  if (call.status == "error") {
+    if (errorCode != nullptr) *errorCode = errorCodeOfVariant(call.error);
+    return nullptr;
+  }
+  if (errorCode != nullptr) *errorCode = -1;
+  if (bytesMode) {
+    std::string raw;
+    thesis_tape_hex_decode(call.bytes, raw);
+    return thesis_bytes_from_raw(raw.data(), static_cast<int64_t>(raw.size()));
+  }
+  return textFromBytes(call.text);
+}
+
+int64_t replayFsWrite(Replay *replay, const void *path, const void *text, bool append) {
+  const TapeCall &call = replayCall(replay, append ? "fs_append" : "fs_write",
+                                    {borrowedText(path), borrowedText(text)});
+  return call.status == "ok" ? -1 : errorCodeOfVariant(call.error);
+}
+
+void *replayFsList(Replay *replay, const void *dir, int64_t *errorCode,
+                   uint32_t heap_type) {
+  const TapeCall &call = replayCall(replay, "fs_list", {borrowedText(dir)});
+  if (call.status == "error") {
+    if (errorCode != nullptr) *errorCode = errorCodeOfVariant(call.error);
+    return nullptr;
+  }
+  if (errorCode != nullptr) *errorCode = -1;
+  return textListFrom(call.items, heap_type);
+}
+
+int64_t replayFsExists(Replay *replay, const void *path) {
+  const TapeCall &call = replayCall(replay, "fs_exists", {borrowedText(path)});
+  return call.value;
+}
+
+void *replayConsoleReadLine(Replay *replay) {
+  const TapeCall &call = replayCall(replay, "read_line", {});
+  if (call.status == "eof") return nullptr;
+  return textFromBytes(call.text);
 }
 
 /// 这段字节是不是合法的 UTF-8。
@@ -144,13 +295,32 @@ extern "C" {
 
 /// `fake_fs()`：造一个空的假文件系统。返回的指针非 null —— 这就是「假」的标记。
 void *thesis_fake_fs_new() noexcept {
-  return new FakeFs();
+  return new FakeFs{{kHandleMagic, kFakeFs}, {}};
+}
+
+/// `replay_fs(磁带)`：把磁带读进内存并校验，返回一个重放 `Fs`。
+///
+/// 构造时就失败（读不了 / 格式不对）→ T0672；之后每次调用按记录顺序取答案。
+/// 这是**输入**侧的能力：它碰文件，所以语言层把它当 I/O 内建（要 `Fs` 形参），
+/// 和 `fs_read` 同一条规则。
+void *thesis_replay_fs_new(const void *path) noexcept {
+  const std::string name = borrowedText(path);
+  auto *replay = new Replay{{kHandleMagic, kReplayFs}, "Fs", name, thesis_tape_load(name)};
+  return replay;
+}
+
+/// `replay_console(磁带)`：只重放 `read_line` 的输入，输出不经过磁带。
+void *thesis_replay_console_new(const void *path) noexcept {
+  const std::string name = borrowedText(path);
+  auto *replay = new Replay{{kHandleMagic, kReplayConsole}, "Console", name,
+                            thesis_tape_load(name)};
+  return replay;
 }
 
 /// `fake_fs_file(fs, path, content)`：往假文件系统里放一个文件，返回同一个句柄。
 /// 返回 `void *` 是为了让发射器把它当成一次普通的自更新（能力值不变，内容变了）。
 void *thesis_fake_fs_put(void *fs, const void *path, const void *content) noexcept {
-  if (fs == nullptr) return nullptr;
+  if (fs == nullptr || handleKind(fs) != kFakeFs) return fs;
   static_cast<FakeFs *>(fs)->files[borrowedText(path)] = borrowedText(content);
   return fs;
 }
@@ -170,18 +340,26 @@ void *thesis_fs_read_raw(void *fs, const void *path, int64_t *errorCode) noexcep
   // 但原因码要是一致的，不然每加一个调用点就要重新想一遍这套约定）。
   if (errorCode != nullptr) *errorCode = -1;
   const std::string name = borrowedText(path);
+  if (handleKind(fs) == kReplayFs)
+    return replayFsRead(static_cast<Replay *>(fs), path, errorCode, false);
   if (fs == nullptr) {
+    TapeCall record;
+    record.cap = "Fs";
+    record.op = "fs_read";
+    record.args = {name};
     std::FILE *file = std::fopen(name.c_str(), "rb");
     if (file == nullptr) {
-      if (errorCode != nullptr) {
-        const int reason = errno;
-        if (reason == ENOENT || reason == ENOTDIR)
-          *errorCode = 0;  // NotFound
-        else if (reason == EACCES || reason == EPERM)
-          *errorCode = 1;  // Denied
-        else
-          *errorCode = 2;  // Invalid：别的都归到这里，别谎称是权限问题
-      }
+      int64_t code = 2;
+      const int reason = errno;
+      if (reason == ENOENT || reason == ENOTDIR)
+        code = 0;  // NotFound
+      else if (reason == EACCES || reason == EPERM)
+        code = 1;  // Denied
+      // 别的都归 Invalid：别谎称是权限问题。
+      if (errorCode != nullptr) *errorCode = code;
+      record.status = "error";
+      record.error = variantOfErrorCode(code);
+      thesis_tape_record(record);
       return nullptr;
     }
     std::string bytes;
@@ -196,8 +374,14 @@ void *thesis_fs_read_raw(void *fs, const void *path, int64_t *errorCode) noexcep
     // 要读任意字节用 `fs_read_bytes`。
     if (!isValidUtf8(bytes.data(), static_cast<int64_t>(bytes.size()))) {
       if (errorCode != nullptr) *errorCode = 2;  // Invalid
+      record.status = "error";
+      record.error = variantOfErrorCode(2);
+      thesis_tape_record(record);
       return nullptr;
     }
+    record.status = "ok";
+    record.text = bytes;
+    thesis_tape_record(record);
     return thesis_text_from_utf8(bytes.data(), static_cast<int64_t>(bytes.size()));
   }
   auto *fake = static_cast<FakeFs *>(fs);
@@ -225,18 +409,25 @@ void *thesis_fs_read_raw(void *fs, const void *path, int64_t *errorCode) noexcep
 void *thesis_fs_read_bytes_raw(void *fs, const void *path, int64_t *errorCode) noexcept {
   if (errorCode != nullptr) *errorCode = -1;  // 同 `thesis_fs_read_raw`：-1 = 成功
   const std::string name = borrowedText(path);
+  if (handleKind(fs) == kReplayFs)
+    return replayFsRead(static_cast<Replay *>(fs), path, errorCode, true);
   if (fs == nullptr) {
+    TapeCall record;
+    record.cap = "Fs";
+    record.op = "fs_read_bytes";
+    record.args = {name};
     std::FILE *file = std::fopen(name.c_str(), "rb");
     if (file == nullptr) {
-      if (errorCode != nullptr) {
-        const int reason = errno;
-        if (reason == ENOENT || reason == ENOTDIR)
-          *errorCode = 0;
-        else if (reason == EACCES || reason == EPERM)
-          *errorCode = 1;
-        else
-          *errorCode = 2;
-      }
+      int64_t code = 2;
+      const int reason = errno;
+      if (reason == ENOENT || reason == ENOTDIR)
+        code = 0;
+      else if (reason == EACCES || reason == EPERM)
+        code = 1;
+      if (errorCode != nullptr) *errorCode = code;
+      record.status = "error";
+      record.error = variantOfErrorCode(code);
+      thesis_tape_record(record);
       return nullptr;
     }
     std::string bytes;
@@ -247,6 +438,9 @@ void *thesis_fs_read_bytes_raw(void *fs, const void *path, int64_t *errorCode) n
       if (read < sizeof(buffer)) break;
     }
     std::fclose(file);
+    record.status = "ok";
+    record.bytes = thesis_tape_hex_encode(bytes);
+    thesis_tape_record(record);
     return thesis_bytes_from_raw(bytes.data(), static_cast<int64_t>(bytes.size()));
   }
   auto *fake = static_cast<FakeFs *>(fs);
@@ -298,46 +492,63 @@ std::string temporaryPathFor(const std::string &target) {
 int64_t thesis_fs_write_raw(void *fs, const void *path, const void *text) noexcept {
   const std::string name = borrowedText(path);
   const std::string content = borrowedText(text);
+  if (handleKind(fs) == kReplayFs)
+    return replayFsWrite(static_cast<Replay *>(fs), path, text, false);
   if (fs != nullptr) {
     // 假 `Fs` 不需要临时文件再改名：没有「进程被杀」的风险，直接写表。
     // 这是有意的差别，不是漏了（specs/io-design.md §5）。
     static_cast<FakeFs *>(fs)->files[name] = content;
     return -1;
   }
+  int64_t code = -1;
   const std::string temporary = temporaryPathFor(name);
   std::error_code ec;
   {
     std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
-    if (!out) return errorCodeOf(std::make_error_code(std::errc::permission_denied));
-    out.write(content.data(), static_cast<std::streamsize>(content.size()));
-    out.flush();
-    if (!out.good()) {
-      out.close();
-      std::filesystem::remove(temporary, ec);
-      return errorCodeOf(std::make_error_code(std::errc::io_error));
+    if (!out) {
+      code = errorCodeOf(std::make_error_code(std::errc::permission_denied));
+    } else {
+      out.write(content.data(), static_cast<std::streamsize>(content.size()));
+      out.flush();
+      if (!out.good()) {
+        out.close();
+        std::filesystem::remove(temporary, ec);
+        code = errorCodeOf(std::make_error_code(std::errc::io_error));
+      }
     }
   }
+  if (code == -1) {
 #ifdef _WIN32
-  // Windows 的 `std::filesystem::rename` 在目标已存在时**失败**。
-  // 用 `MoveFileExW(REPLACE_EXISTING)`：它是原子的替换，没有「先删后建」的窗口。
-  {
+    // Windows 的 `std::filesystem::rename` 在目标已存在时**失败**。
+    // 用 `MoveFileExW(REPLACE_EXISTING)`：它是原子的替换，没有「先删后建」的窗口。
     const std::wstring from = std::filesystem::path(temporary).wstring();
     const std::wstring to = std::filesystem::path(name).wstring();
     if (!MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING)) {
       std::filesystem::remove(temporary, ec);
       const auto reason = errorCodeOf(std::error_code(static_cast<int>(GetLastError()),
                                                       std::system_category()));
-      return reason < 0 ? 2 : reason;
+      code = reason < 0 ? 2 : reason;
     }
-  }
 #else
-  std::filesystem::rename(temporary, name, ec);
-  if (ec) {
-    std::filesystem::remove(temporary, ec);
-    return errorCodeOf(ec);
-  }
+    std::filesystem::rename(temporary, name, ec);
+    if (ec) {
+      std::filesystem::remove(temporary, ec);
+      code = errorCodeOf(ec);
+    }
 #endif
-  return -1;
+  }
+  TapeCall record;
+  record.cap = "Fs";
+  record.op = "fs_write";
+  record.args = {name, content};
+  if (code == -1) {
+    record.status = "ok";
+  } else {
+    record.status = "error";
+    record.error = variantOfErrorCode(code);
+  }
+  thesis_tape_record(record);
+  return code;
 }
 
 /// `fs_append(fs, path, text)` 的原语。
@@ -347,17 +558,33 @@ int64_t thesis_fs_write_raw(void *fs, const void *path, const void *text) noexce
 int64_t thesis_fs_append_raw(void *fs, const void *path, const void *text) noexcept {
   const std::string name = borrowedText(path);
   const std::string content = borrowedText(text);
+  if (handleKind(fs) == kReplayFs)
+    return replayFsWrite(static_cast<Replay *>(fs), path, text, true);
   if (fs != nullptr) {
     static_cast<FakeFs *>(fs)->files[name] += content;
     return -1;
   }
-  std::error_code ec;
+  int64_t code = -1;
   std::ofstream out(name, std::ios::binary | std::ios::app);
-  if (!out) return errorCodeOf(std::make_error_code(std::errc::permission_denied));
-  out.write(content.data(), static_cast<std::streamsize>(content.size()));
-  out.flush();
-  if (!out.good()) return errorCodeOf(std::make_error_code(std::errc::io_error));
-  return -1;
+  if (!out) {
+    code = errorCodeOf(std::make_error_code(std::errc::permission_denied));
+  } else {
+    out.write(content.data(), static_cast<std::streamsize>(content.size()));
+    out.flush();
+    if (!out.good()) code = errorCodeOf(std::make_error_code(std::errc::io_error));
+  }
+  TapeCall record;
+  record.cap = "Fs";
+  record.op = "fs_append";
+  record.args = {name, content};
+  if (code == -1) {
+    record.status = "ok";
+  } else {
+    record.status = "error";
+    record.error = variantOfErrorCode(code);
+  }
+  thesis_tape_record(record);
+  return code;
 }
 
 /// `fs_list(fs, dir)` 的原语：返回目录里的**文件名**，按字节序排好。
@@ -370,6 +597,8 @@ void *thesis_fs_list_raw(void *fs, const void *dir, int64_t *errorCode,
   // `NotFound`，用 0 起手会让「没出错」和「文件不存在」分不开。
   if (errorCode != nullptr) *errorCode = -1;
   const std::string name = borrowedText(dir);
+  if (handleKind(fs) == kReplayFs)
+    return replayFsList(static_cast<Replay *>(fs), dir, errorCode, heap_type);
   std::vector<std::string> entries;
   if (fs != nullptr) {
     // 假 `Fs` 是扁平的 `path -> content`，没有目录结构。语义是：
@@ -387,10 +616,18 @@ void *thesis_fs_list_raw(void *fs, const void *dir, int64_t *errorCode,
     std::sort(entries.begin(), entries.end());
     entries.erase(std::unique(entries.begin(), entries.end()), entries.end());
   } else {
+    TapeCall record;
+    record.cap = "Fs";
+    record.op = "fs_list";
+    record.args = {name};
     std::error_code ec;
     std::filesystem::directory_iterator it(std::filesystem::path(name), ec);
     if (ec) {
-      if (errorCode != nullptr) *errorCode = errorCodeOf(ec);
+      const int64_t code = errorCodeOf(ec);
+      if (errorCode != nullptr) *errorCode = code;
+      record.status = "error";
+      record.error = variantOfErrorCode(code);
+      thesis_tape_record(record);
       return nullptr;
     }
     for (const auto &entry : it) {
@@ -399,19 +636,11 @@ void *thesis_fs_list_raw(void *fs, const void *dir, int64_t *errorCode,
     }
     // 按**字节序**排，不是语言环境序：三平台结果必须逐字节相同。
     std::sort(entries.begin(), entries.end());
+    record.status = "ok";
+    record.items = entries;
+    thesis_tape_record(record);
   }
-  void *list = thesis_list_alloc(heap_type, static_cast<int64_t>(entries.size()),
-                                 static_cast<int64_t>(sizeof(void *)));
-  auto *payload = static_cast<ThesisListPayload *>(list);
-  auto **slots = reinterpret_cast<void **>(reinterpret_cast<char *>(list) +
-                                           sizeof(ThesisListPayload));
-  for (size_t i = 0; i < entries.size(); ++i) {
-    slots[i] = thesis_text_from_utf8(entries[i].data(),
-                                     static_cast<int64_t>(entries[i].size()));
-    // 逐个抬高 count：已填进去的元素在异常路径上也要被 visitor 看到。
-    payload->count = static_cast<int64_t>(i + 1);
-  }
-  return list;
+  return textListFrom(entries, heap_type);
 }
 
 /// `fs_exists(fs, path)`：1 = 存在。
@@ -420,10 +649,20 @@ void *thesis_fs_list_raw(void *fs, const void *dir, int64_t *errorCode,
 /// （看不见就是没有）—— 这是 ROADMAP 表格里唯一一个不返回 `Result` 的文件函数。
 int64_t thesis_fs_exists_raw(void *fs, const void *path) noexcept {
   const std::string name = borrowedText(path);
+  if (handleKind(fs) == kReplayFs) return replayFsExists(static_cast<Replay *>(fs), path);
   if (fs != nullptr)
     return static_cast<FakeFs *>(fs)->files.count(name) != 0 ? 1 : 0;
   std::error_code ec;
-  return std::filesystem::exists(std::filesystem::path(name), ec) && !ec ? 1 : 0;
+  const int64_t exists =
+      std::filesystem::exists(std::filesystem::path(name), ec) && !ec ? 1 : 0;
+  TapeCall record;
+  record.cap = "Fs";
+  record.op = "fs_exists";
+  record.args = {name};
+  record.status = "ok";
+  record.value = exists;
+  thesis_tape_record(record);
+  return exists;
 }
 
 /// `text_lines(s)`：按 `\n` 切行，`\r\n` 当作一个分隔符，末尾换行不产生空行。
@@ -518,6 +757,7 @@ namespace {
 /// `read_line` 从队首取，取空了返回 `None`。行里的 NUL 必须保留，
 /// 所以用 `std::string`（带长度）而不是 C 字符串。
 struct FakeConsole {
+  HandleHeader header;
   std::deque<std::string> input;
 };
 
@@ -526,13 +766,13 @@ struct FakeConsole {
 /// `fake_console()`：造一个空的假控制台（输入队列为空）。
 /// 返回的指针非 null —— 这就是「假」的标记（和 `fake_fs` 同一套编码）。
 void *thesis_fake_console_new() noexcept {
-  return new FakeConsole();
+  return new FakeConsole{{kHandleMagic, kFakeConsole}, {}};
 }
 
 /// `fake_console_input(console, "一行")`：往假控制台的输入队列里放一行。
 /// 返回同一个句柄，让发射器把它当成一次普通的自更新。
 void *thesis_fake_console_input(void *console, const void *line) noexcept {
-  if (console == nullptr) return nullptr;
+  if (console == nullptr || handleKind(console) != kFakeConsole) return console;
   static_cast<FakeConsole *>(console)->input.push_back(borrowedText(line));
   return console;
 }
@@ -544,9 +784,20 @@ void *thesis_fake_console_input(void *console, const void *line) noexcept {
 /// **空行是 `Some("")`，不是 `None`** —— 这两个必须分开，所以判「结束了没有」
 /// 只能在读之前看流状态，不能看读到的长度。
 void *thesis_read_line_raw(void *console) noexcept {
+  if (handleKind(console) == kReplayConsole)
+    return replayConsoleReadLine(static_cast<Replay *>(console));
   std::string line;
   if (console == nullptr) {
-    if (!std::getline(std::cin, line)) return nullptr;  // EOF，一个字节都没读到
+    if (!std::getline(std::cin, line)) {
+      // EOF，一个字节都没读到。录下来的是 `eof`，重放才能区分
+      // 「输入结束」和「空行」。
+      TapeCall record;
+      record.cap = "Console";
+      record.op = "read_line";
+      record.status = "eof";
+      thesis_tape_record(record);
+      return nullptr;
+    }
   } else {
     auto *fake = static_cast<FakeConsole *>(console);
     if (fake->input.empty()) return nullptr;  // 队列空了 = 输入结束
@@ -556,6 +807,14 @@ void *thesis_read_line_raw(void *console) noexcept {
   // `\r\n` 的 `\r` 去掉。`std::getline` 只吃 `\n`，假队列里也可能有人放了 `\r`，
   // 所以两条路径都要处理——行尾的 `\r` 是平台细节，不该泄漏给程序。
   if (!line.empty() && line.back() == '\r') line.pop_back();
+  if (console == nullptr) {
+    TapeCall record;
+    record.cap = "Console";
+    record.op = "read_line";
+    record.status = "ok";
+    record.text = line;
+    thesis_tape_record(record);
+  }
   // 按**长度**构造：一行里可能有 NUL（`Text` 可以含 NUL，ROADMAP §10 第 1 条）。
   return thesis_text_from_utf8(line.data(), static_cast<int64_t>(line.size()));
 }

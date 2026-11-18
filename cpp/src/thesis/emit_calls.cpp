@@ -317,6 +317,16 @@ llvm::Value *Emitter::emitCallRaw(const Expr &e) {
     // 所以不能走下面那条「哨兵指针 1」的路 —— 那条造出来的句柄没有状态。
     if (!fns_.count(name) && (name == "fake_env" || name == "fake_env_var"))
       return emitFakeEnv(e, name);
+    if (!fns_.count(name) && (name == "replay_fs" || name == "replay_console")) {
+      // `replay_fs(磁带路径)` / `replay_console(磁带路径)`：运行期读入并校验磁带，
+      // 返回一个非 null 的重放句柄（和假能力同一个「非 null = 假」通道）。
+      // 路径是借用的，运行期会拷一份。
+      llvm::Value *path = emitArgument(e.argAt(0)).ir;
+      return builder_.CreateCall(
+          runtimeFn(name == "replay_fs" ? "thesis_replay_fs_new" : "thesis_replay_console_new",
+                    llvm::FunctionType::get(ptr_, {ptr_}, false)),
+          {path}, name == "replay_fs" ? "replay.fs" : "replay.console");
+    }
     if (!fns_.count(name) && isFakeCapabilityBuiltin(name)) {
       // 假能力 = 一个**非 null** 的哨兵指针。真的能力是 null，所以非 null 就是假。
       //

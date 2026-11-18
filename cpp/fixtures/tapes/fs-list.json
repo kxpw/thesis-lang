@@ -1,0 +1,7 @@
+{
+  "format": "thesis-tape",
+  "version": 1,
+  "calls": [
+    {"cap": "Fs", "op": "fs_list", "args": ["sub"], "result": {"status": "ok", "items": ["a.txt", "b.txt"]}}
+  ]
+}

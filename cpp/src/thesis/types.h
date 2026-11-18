@@ -111,7 +111,11 @@ inline bool isIoBuiltinName(const std::string &name) {
       // 1.9 的 `env_get(name)` 读进程环境却不要能力，等于「纯函数不碰外部世界」
       // 有一个反例。从 7.6 起 `Env` 有真消费者，例外消失
       // （specs/automation-design.md §3.3）。
-      name == "env_get";
+      name == "env_get" ||
+      // ROADMAP 6.7：重放构造器读磁带文件，是 I/O，所以和解构入参一样要
+      // 对应的能力形参（`replay_fs` 要 `Fs`，`replay_console` 要 `Console`）。
+      // 这样「纯函数的例子一定可重放」没有被开一个后门。
+      name == "replay_fs" || name == "replay_console";
 }
 
 /// 假能力的构造器（只能用在 example 的输入里）。
@@ -142,6 +146,10 @@ inline std::string capabilityOfIoBuiltin(const std::string &name) {
   if (name == "fs_read" || name == "fs_read_bytes" || name == "fs_write" ||
       name == "fs_append" || name == "fs_list" || name == "fs_exists")
     return "Fs";
+  // ROADMAP 6.7：`replay_fs` 碰文件系统（读磁带），所以它自己也要 `Fs`；
+  // `replay_console` 要 `Console`。它们返回的是能力值，但在能力规则里
+  // 按「用到了哪个能力」算。
+  if (name == "replay_fs") return "Fs";
   // ROADMAP 4.5：子进程要 `Process` 能力，理由和 `fs_*` 要 `Fs` 一样——
   // 「这个函数会不会起进程」必须在签名上看得见。
   if (name == "run_process") return "Process";

@@ -1,0 +1,11 @@
+{
+  "format": "thesis-tape",
+  "version": 1,
+  "note": "Fs 与 Console 的交错是真实录制；第一条 Net 是未来 cap 的占位（由 6.2 落地），v1 只验证未知条目被跳过。",
+  "calls": [
+    {"cap": "Net", "op": "net_request", "args": ["GET https://example.invalid/"], "result": {"status": "ok", "value": 200}},
+    {"cap": "Fs", "op": "fs_read", "args": ["mixed.txt"], "result": {"status": "ok", "text": "x\n"}},
+    {"cap": "Console", "op": "read_line", "args": [], "result": {"status": "ok", "text": "混"}},
+    {"cap": "Console", "op": "read_line", "args": [], "result": {"status": "eof"}}
+  ]
+}

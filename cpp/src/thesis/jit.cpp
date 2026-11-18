@@ -261,6 +261,9 @@ llvm::orc::SymbolMap runtimeSymbols(llvm::orc::ExecutionSession &es,
   // 能力参数（ROADMAP 2.1）的运行期原语。
   add("thesis_fake_fs_new", reinterpret_cast<void *>(&thesis_fake_fs_new));
   add("thesis_fake_fs_put", reinterpret_cast<void *>(&thesis_fake_fs_put));
+  // ROADMAP 6.7：磁带重放构造器（和假能力一样走「非 null = 假」通道）。
+  add("thesis_replay_fs_new", reinterpret_cast<void *>(&thesis_replay_fs_new));
+  add("thesis_replay_console_new", reinterpret_cast<void *>(&thesis_replay_console_new));
   add("thesis_fs_read_raw", reinterpret_cast<void *>(&thesis_fs_read_raw));
   add("thesis_text_lines", reinterpret_cast<void *>(&thesis_text_lines));
   // 文件与流（ROADMAP 2.3）：字节、写/追加、列目录、存在、读行、假控制台、stderr。

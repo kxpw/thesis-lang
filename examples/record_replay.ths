@@ -1,0 +1,53 @@
+fn count_lines(fs: Fs, path: Text) -> Result<Int, IoError>
+  intent "返回文件的行数；输入来自一次真实运行的磁带。"
+  example count_lines(replay_fs("fixtures/tapes/fs-read.json"), "notes.txt") => Ok(3)
+  example count_lines(replay_fs("fixtures/tapes/fs-missing.json"), "missing.txt") => Err(IoError.NotFound("missing.txt"))
+  otherwise → match fs_read(fs, path)
+    Result.Err(e) → Err(e)
+    Result.Ok(text) → Ok(len(text_lines(text)))
+
+fn roundtrip(fs: Fs) -> Result<Text, IoError>
+  intent "写进去再读出来：磁带把两次调用的答案按顺序存着。"
+  example roundtrip(replay_fs("fixtures/tapes/fs-roundtrip.json")) => Ok("hello")
+  otherwise → match fs_write(fs, "out.txt", "hello")
+    Result.Err(e) → Err(e)
+    Result.Ok(_) → fs_read(fs, "out.txt")
+
+fn listing(fs: Fs, dir: Text) -> Result<List<Text>, IoError>
+  intent "目录里的文件名；重放的是录制时那一次的真实目录内容。"
+  example listing(replay_fs("fixtures/tapes/fs-list.json"), "sub") => Ok(["a.txt", "b.txt"])
+  otherwise → fs_list(fs, dir)
+
+fn present(fs: Fs, path: Text) -> Bool
+  intent "存在吗：这个问题本身不失败，磁带记的也是 Bool。"
+  example present(replay_fs("fixtures/tapes/fs-exists.json"), "here.txt") => true
+  otherwise → fs_exists(fs, path)
+
+fn two_lines(src: Console) -> List<Text>
+  intent "读两行；输入结束是 None，空行是 Some(\"\")。"
+  example two_lines(replay_console("fixtures/tapes/console-two.json")) => ["第一行", "第二行"]
+  example two_lines(replay_console("fixtures/tapes/console-eof.json")) => ["只有一行"]
+  otherwise → match read_line(src)
+    Option.None → []
+    Option.Some(a) → match read_line(src)
+      Option.None → [a]
+      Option.Some(b) → [a, b]
+
+fn first_line(src: Console) -> Option<Text>
+  intent "只读第一行：磁带里没被消费的尾部条目不算错误。"
+  example first_line(replay_console("fixtures/tapes/console-two.json")) => Some("第一行")
+  otherwise → read_line(src)
+
+fn mixed_lines(fs: Fs) -> Result<Int, IoError>
+  intent "同一份磁带交错记着别的能力：重放 Fs 时跳过不属于自己的条目。"
+  example mixed_lines(replay_fs("fixtures/tapes/mixed.json")) => Ok(1)
+  otherwise → match fs_read(fs, "mixed.txt")
+    Result.Err(e) → Err(e)
+    Result.Ok(text) → Ok(len(text_lines(text)))
+
+fn mixed_console(src: Console) -> List<Text>
+  intent "反过来，重放 Console 时也跳过 Fs 与未来的 Net 条目。"
+  example mixed_console(replay_console("fixtures/tapes/mixed.json")) => ["混"]
+  otherwise → match read_line(src)
+    Option.None → []
+    Option.Some(a) → [a]

@@ -1,0 +1,7 @@
+{
+  "format": "thesis-tape",
+  "version": 1,
+  "calls": [
+    {"cap": "Fs", "op": "fs_read", "args": ["missing.txt"], "result": {"status": "error", "error": "NotFound"}}
+  ]
+}
