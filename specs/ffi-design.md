@@ -98,8 +98,12 @@ externalClause := 'library' STRING NEWLINE | 'symbol' STRING NEWLINE
   「`null` = 真的 OS 能力」是同一套编码）。库里需要调 C 的函数，由调用方把 `Foreign` 往下传。
 - **能不能捕获**：不能。沿用 2.1 的 `T0461 CapabilityEscapes`，闭包捕获、容器、枚举字段、
   返回值四处挂点都不放行。因此闭包一定纯，`list_sort_by` 传进去的比较函数不可能偷偷调 C。
-- **假能力**：`example` 里传假的 `Foreign` 没有意义——外部调用没有可比较的返回值之外的行为，
-  所以第一版**不提供** `fake_foreign()`。外部函数的验收走 `thesis run` / `thesis test` 的真实路径。
+- **假能力**：**落地后回填——提供了 `fake_foreign()`**。初稿写的是「第一版不提供」，
+  理由是外部调用没有可比较的返回值之外的行为。实现时发现这走不通：外部函数的
+  `example` 必须传一个 `Foreign` 值，而能力只能从形参来——没有假构造器，正例
+  （验收①的正例）根本写不出来。所以按 `fake_fs()` 同一套加了 `fake_foreign()`
+  （返回一个非 null 哨兵）。它**只**用于 example 的输入；`thesis run` 里 `main`
+  拿到的仍是 `null`（真授权）。外部函数的验收同时走真实路径。
 
 ## 5. 链接
 
