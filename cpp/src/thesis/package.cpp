@@ -933,9 +933,14 @@ bool allLowerHex(const std::string &s, size_t width) {
   return true;
 }
 
-/// 依赖键的字符集：字母、数字、`_`、`-`。和 `identifier()` 同一口径 —— 它要能
-/// 直接写进 `import <键名>` 并当别名用。
-bool keyName(const std::string &s) { return identifier(s); }
+/// 依赖键的字符集：字母、数字、`_`、`-`，且**不能以数字开头**。
+///
+/// 比 `identifier()` 严一档是因为这个键要直接当 `import` 的别名用，而首字符是数字
+/// 的名字在 thesis 里不是一个标识符。`thesis add` 那一侧遇到数字开头会补 `dep_`
+/// 前缀（`scriptDependencyKey`），但 `as` 是**人写的**——人写的就报错，不替他改。
+bool keyName(const std::string &s) {
+  return identifier(s) && !(s[0] >= '0' && s[0] <= '9');
+}
 
 }  // namespace
 

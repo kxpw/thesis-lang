@@ -313,3 +313,19 @@ target_link_libraries(numeric_tests PRIVATE thesis_lib)
 add_dependencies(numeric_tests thesis)
 add_test(NAME numeric COMMAND numeric_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 set_tests_properties(numeric PROPERTIES TIMEOUT 600)
+
+# 7.2 单文件脚本：文件头 `#!dep` 的依赖声明，以及「一条命令跑起来 / 第二次不联网」。
+#
+# 一个目标，两层（和 `package_tests` 同形状）：
+#   * 进程内的头部解析（`readScriptHeader`）—— 不需要 git 也不需要 clang，所以每次
+#     都能跑，把每一条 T0473 钉住；
+#   * 端到端跑真 `thesis`：依赖是本地 `git init` 的临时仓库，**全程不联网**。
+#     验收②（第二次不联网）用「把依赖仓库删掉再 run --offline」来模拟断网。
+#
+# 需要 git 的用例在 git 不在 PATH 上时跳过 —— 和 cli_tests / package_tests 一个规矩：
+# 环境问题不该让代码看起来错了。
+add_executable(script_tests tests/script.cpp)
+target_link_libraries(script_tests PRIVATE thesis_lib)
+add_dependencies(script_tests thesis)
+add_test(NAME script COMMAND script_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(script PROPERTIES TIMEOUT 300)
