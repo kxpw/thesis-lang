@@ -111,7 +111,7 @@ if(MSVC)
 endif()
 
 # AOT runtime deliberately excludes compiler TLS providers and native test resolvers.
-add_library(thesis_collections STATIC runtime/memory.cpp runtime/task.cpp runtime/text.cpp runtime/text_ops.cpp runtime/list_ops.cpp runtime/bytes.cpp runtime/float.cpp runtime/collections.cpp runtime/test_report.cpp runtime/trap.cpp runtime/capability.cpp runtime/tape.cpp runtime/numeric.cpp)
+add_library(thesis_collections STATIC runtime/memory.cpp runtime/task.cpp runtime/sched.cpp runtime/text.cpp runtime/text_ops.cpp runtime/list_ops.cpp runtime/bytes.cpp runtime/float.cpp runtime/collections.cpp runtime/test_report.cpp runtime/trap.cpp runtime/capability.cpp runtime/tape.cpp runtime/numeric.cpp)
 add_executable(collections_runtime_tests tests/collections_runtime.cpp tests/value_collections_runtime.cpp
   tests/collection_semantics.cpp tests/runtime_type_resolver.cpp tests/memory_runtime.cpp tests/float_runtime.cpp
   tests/text_runtime.cpp tests/list_runtime.cpp)
@@ -546,3 +546,11 @@ set_tests_properties(collections_runtime memory PROPERTIES LABELS "memory")
 add_executable(scheduler_proto_tests tests/scheduler_proto.cpp)
 add_test(NAME scheduler_proto COMMAND scheduler_proto_tests)
 set_tests_properties(scheduler_proto PROPERTIES TIMEOUT 120 LABELS "design")
+
+# 6.3 B 期：M:N 运行时契约（任务恰好一次、嵌套 join、park/wake、回基线）。
+# 同一二进制两条：默认 1 worker（能证「join 不占住 worker」），--stress 4 workers。
+add_executable(scheduler_tests tests/scheduler.cpp tests/runtime_type_resolver.cpp)
+target_link_libraries(scheduler_tests PRIVATE thesis_collections)
+add_test(NAME scheduler_runtime COMMAND scheduler_tests)
+add_test(NAME scheduler_stress COMMAND scheduler_tests --stress)
+set_tests_properties(scheduler_runtime scheduler_stress PROPERTIES TIMEOUT 300 LABELS "memory;sched")

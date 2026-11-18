@@ -1,0 +1,123 @@
+// M:N 调度器（工作包 6.3 B 期）与虚拟栈。
+//
+// 设计稿：specs/mn-scheduler-design.md §2（形状）、§2.1（任务控制块）、
+// §2.2（四个原语）、§3（虚拟栈）、§4（安全点）。
+//
+// 这一层只回答一个问题：**哪个线程在跑哪个任务**。
+//
+//   ┌────────── 全局注入队列（MPSC：非工作线程投递） ──────────┐
+//   │  spawn from 主线程 / I/O 完成 / 定时器                     │
+//   └───────┬──────────────┬──────────────┬────────────────────┘
+//           ▼              ▼              ▼
+//      worker0(local)  worker1(local)  workerP-1(local)     ← 空闲时互相窃取
+//           ▼              ▼              ▼
+//        当前任务        当前任务        当前任务            （每线程同时只跑一个）
+//
+// 它**不认识语言语义**：任务体是一个函数指针，结果槽与上下文所有权归
+// task.cpp，引用计数全在 memory.cpp。换调度器（A 期一对一 → B 期 M:N）
+// 只换这一层，task.h 的 ABI 一个字节不动。
+//
+// 两个环境变量，只做基准与逃生开关，不进语言语义：
+//   THESIS_SCHED=thread     退回 A 期的一对一线程实现（task.cpp 里的老路）
+//   THESIS_WORKERS=N        工作线程数（默认 min(16, hardware_concurrency)）
+//   THESIS_VIRTUAL_STACK=0  不用 256 KiB 预留 / 8 KiB 初始提交的虚拟栈预算
+//
+// 线程数：**不开任务的程序一个线程都不建**（目标 2：单线程零开销）。工作
+// 线程在第一次 `spawn` 时惰性启动，此前 `thesis_sched_stats()` 报 0。
+#pragma once
+
+#include <cstdint>
+
+#include "task.h"
+
+/// 任务控制块（设计 §2.1）。定义在 sched.cpp；task.cpp 只拿不透明指针。
+struct ThesisTaskBlock;
+
+/// 调度器统计快照（`thesis_sched_stats` 填充）。全部是**累计值**，除了
+/// `live_tasks` / `stack_*` 是当前值。测试用它把「窃取发生了」「线程数对」
+/// 「栈预算没漏」这几件事钉死。
+struct ThesisSchedStats {
+  int64_t workers = 0;          ///< 实际工作线程数（惰性启动前是 0）
+  int64_t steals = 0;           ///< 成功窃取次数（每批算一次）
+  int64_t steals_taken = 0;     ///< 通过窃取拿到的任务数（一批可能多个）
+  int64_t yields = 0;           ///< 让出次数（安全点 + 显式 yield）
+  int64_t parks = 0;            ///< 挂起次数
+  int64_t wakes = 0;            ///< 唤醒次数（含「人还没挂起」的许可记账）
+  int64_t local_runs = 0;       ///< 从本地队列取到并跑完的任务数
+  int64_t global_runs = 0;      ///< 从全局队列取到并跑完的任务数
+  int64_t live_tasks = 0;       ///< 当前活着的任务控制块（= thesis_live_tasks）
+  int64_t fibers = 0;           ///< 当前活着的栈（忙 + 空闲池）
+  int64_t stack_reserved = 0;   ///< 预留的虚拟地址字节数（按申请值记账）
+  int64_t stack_committed = 0;  ///< 初始提交字节数（按申请值记账）
+};
+
+extern "C" {
+
+// ---- §2.2 四个原语里的挂起/唤醒 + §4 安全点 ----
+//
+// 这四个是**运行期**原语，编译器暂时不发射（安全点的发射是后续工作），
+// 但 `join` / 将来的 I/O 轮询与 C++ 测试已经直接用它们。
+
+/// 挂起当前任务，直到 `token` 被 `thesis_sched_wake` 唤醒。
+///
+/// 只允许在任务里调用：不在任务里（主线程、工作线程的调度循环里）时是
+/// **no-op**——那种线程没有可以挂起的任务栈，静默返回比崩掉好，测试会断言它。
+///
+/// 语义是「一道闸门」：如果这个 token 上已经攒了一次唤醒（唤醒先于挂起
+/// 到达），本次调用立刻返回，不丢唤醒。见 `thesis_sched_wake`。
+void thesis_sched_park(void *token) noexcept;
+
+/// 唤醒挂在 `token` 上的任务。
+///
+/// 是**广播**：把当前所有停放者一次性放回可运行队列。没有停放者时记一次
+/// 许可，让**下一次** `park` 立刻返回——「唤醒不丢」靠这个，而不是靠调用方
+/// 自己加锁判断先后。
+void thesis_sched_wake(void *token) noexcept;
+
+/// 把当前任务放回可运行队列尾部（老的一端），让别的任务先跑。
+/// 不在任务里时是 no-op。
+void thesis_sched_yield() noexcept;
+
+/// 当前线程是否正在跑任务（在任务栈上）。
+int64_t thesis_sched_in_task() noexcept;
+
+/// 填充统计快照。**不会**启动工作线程（没 spawn 过就是全 0）。
+void thesis_sched_stats(ThesisSchedStats *out) noexcept;
+
+/// 安全点（设计 §4）：只做「本 worker 被要求让出了吗」这一次读。
+///
+/// 编译器的函数入口 + 循环回边将来会发射这个调用；今天先给 C++ 测试与
+/// 运行期自己用。置位者是工作窃取失败、取消、定时器到期。开销是一条
+/// load + 可预测分支；没有 worker（单线程程序）时是一条空返回。
+void thesis_safepoint() noexcept;
+
+/// 工作线程数（惰性启动前 0）。基准与测试用。
+int64_t thesis_sched_workers() noexcept;
+}
+
+namespace thesis::sched {
+
+/// `THESIS_SCHED=thread`：退回 A 期一对一实现。只读一次，进程内不变。
+bool threadBackend() noexcept;
+
+/// 任务控制块的生命周期。`createTask` 在 OOM 时直接 trap（和 A 期一致：
+/// 线程创建失败不许静默降级）。结果槽 `result_size` 字节，已清零。
+ThesisTaskBlock *createTask(ThesisTaskEntry entry, void *context, int64_t result_size,
+                            ThesisTaskDrop drop) noexcept;
+
+/// 交给调度器：本线程是 worker 就压本地队列尾部，否则进全局队列。
+/// 第一次调用会惰性启动工作线程。
+void submit(ThesisTaskBlock *task) noexcept;
+
+/// 等任务结束并返回结果槽。任务里调用会**挂起当前任务**（不占住 worker），
+/// 主线程/外部线程调用用条件变量等。
+void *join(ThesisTaskBlock *task) noexcept;
+
+/// 等结束、调 `drop` 释放结果、释放控制块。空指针是 no-op。
+void destroy(ThesisTaskBlock *task) noexcept;
+
+/// 释放 `count` 个结果槽 + 控制块之后再做一次释放队列排空（§3.3）。
+/// 任务结束时调用；`thesis_drain` 本身在释放路径上已经会触发，这里是兜底。
+void drain() noexcept;
+
+}  // namespace thesis::sched

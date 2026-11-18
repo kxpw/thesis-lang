@@ -20,7 +20,17 @@
 
 namespace {
 
-char *g_stack_base = nullptr;
+// 已用栈超过这么多就报栈溢出。可执行文件链接时给 16 MiB 栈（见 toolchain.cpp），
+// 留 12 MiB 给陷阱路径和「比预算更深但还没真溢出」的调用。
+constexpr int64_t kStackBudget = 4 * 1024 * 1024;
+
+/// 本线程的栈基准与预算。6.3 B 期：任务跑在自己的栈上（Fiber/ucontext），
+/// 调度器在切进/切出任务时用 `thesis_stack_bind` 重新绑一次；主线程由
+/// `thesis_stack_init` 记一次。没绑过（nullptr）的线程不做检查 —— 比拿主线程
+/// 的基准去比一块别的栈要安全（A 期的一对一线程就是这一支）。
+thread_local char *g_stack_base = nullptr;
+thread_local int64_t g_stack_budget = kStackBudget;
+
 bool g_can_recover = false;
 std::jmp_buf g_recover;
 char g_last_message[512] = {0};
@@ -88,10 +98,6 @@ thread_local long long t_ffi_line = 0;
 thread_local const char *t_ffi_caller = nullptr;
 bool g_ffi_guard_installed = false;
 
-// 已用栈超过这么多就报栈溢出。可执行文件链接时给 16 MiB 栈（见 toolchain.cpp），
-// 留 12 MiB 给陷阱路径和「比预算更深但还没真溢出」的调用。
-constexpr int64_t kStackBudget = 4 * 1024 * 1024;
-
 void write_location(char *out, size_t cap, const char *file, int64_t line, const char *fn) {
   if (file != nullptr && line > 0) {
     std::snprintf(out, cap, "  位置 %s:%lld，函数 %s\n", file, static_cast<long long>(line),
@@ -157,10 +163,15 @@ extern "C" void thesis_trap(const char *reason, const char *file, int64_t line, 
 
 extern "C" void thesis_stack_init(void *base) { g_stack_base = static_cast<char *>(base); }
 
+extern "C" void thesis_stack_bind(void *base, int64_t budget) {
+  g_stack_base = static_cast<char *>(base);
+  g_stack_budget = budget > 0 ? budget : kStackBudget;
+}
+
 extern "C" void thesis_stack_check(const char *file, int64_t line, const char *fn) {
   if (g_stack_base == nullptr) return;
   char probe = 0;
-  if (g_stack_base - &probe > kStackBudget) thesis_trap("栈溢出", file, line, fn);
+  if (g_stack_base - &probe > g_stack_budget) thesis_trap("栈溢出", file, line, fn);
 }
 
 /// 外部调用前登记「现在正调哪个外部函数」。4.1 的验收③靠它。
