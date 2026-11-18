@@ -224,6 +224,12 @@ llvm::orc::SymbolMap runtimeSymbols(llvm::orc::ExecutionSession &es,
   add("thesis_trap", reinterpret_cast<void *>(&thesis_trap));
   add("thesis_stack_init", reinterpret_cast<void *>(&thesis_stack_init));
   add("thesis_stack_check", reinterpret_cast<void *>(&thesis_stack_check));
+  // 调用链（ROADMAP 4.6 / 6.5）：AOT 与 JIT 必须注册同一份名单。
+  add("thesis_frame_push", reinterpret_cast<void *>(&thesis_frame_push));
+  add("thesis_frame_pop", reinterpret_cast<void *>(&thesis_frame_pop));
+  add("thesis_frame_line", reinterpret_cast<void *>(&thesis_frame_line));
+  add("thesis_err_note", reinterpret_cast<void *>(&thesis_err_note));
+  add("thesis_err_chain_print", reinterpret_cast<void *>(&thesis_err_chain_print));
   add("thesis_test_only", reinterpret_cast<void *>(&thesis_test_only));
   add("thesis_alloc", reinterpret_cast<void *>(&thesis_alloc));
   add("thesis_is_unique", reinterpret_cast<void *>(&thesis_is_unique));

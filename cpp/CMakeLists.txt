@@ -229,6 +229,10 @@ target_link_libraries(explain_tests PRIVATE thesis_lib)
 add_executable(trap_tests tests/trap.cpp)
 target_link_libraries(trap_tests PRIVATE thesis_lib)
 
+# 6.5：陷阱与未处理 Err 的三层调用链、日志示例（假能力）、JSON 诊断不变。
+add_executable(observability_tests tests/observability.cpp)
+target_link_libraries(observability_tests PRIVATE thesis_lib)
+
 # 4.3: trait 是静态分发（无 vtable），且「明确不做」的几样是硬错误。
 add_executable(trait_dispatch_tests tests/trait_dispatch.cpp)
 target_link_libraries(trait_dispatch_tests PRIVATE thesis_lib)
@@ -280,6 +284,7 @@ add_test(NAME fuzz COMMAND fuzz_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_D
 set_tests_properties(fuzz PROPERTIES TIMEOUT 300)
 add_test(NAME explain COMMAND explain_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME traps COMMAND trap_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+add_test(NAME observability COMMAND observability_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME trait_dispatch COMMAND trait_dispatch_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 # 3.3：LSP 在进程内驱动（不经 stdin/stdout），所以能进 CTest。
 add_executable(lsp_tests tests/lsp.cpp)

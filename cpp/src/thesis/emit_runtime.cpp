@@ -59,6 +59,13 @@ void Emitter::emitRuntime() {
   declare("thesis_trap", voidTy_, {ptr_, ptr_, i64_, ptr_});
   declare("thesis_stack_init", voidTy_, {ptr_});
   declare("thesis_stack_check", voidTy_, {ptr_, i64_, ptr_});
+  // 调用链（4.6 / 6.5）：入口登记、出口注销、调用点更新行号；`Result` 函数在
+  // 出口按 tag 记录错误链；`main` 打完错误值之后打印它。
+  declare("thesis_frame_push", voidTy_, {ptr_, ptr_});
+  declare("thesis_frame_pop", voidTy_, {});
+  declare("thesis_frame_line", voidTy_, {i64_});
+  declare("thesis_err_note", voidTy_, {i32_});
+  declare("thesis_err_chain_print", voidTy_, {});
   declare("thesis_test_only", i64_, {});
   declare("thesis_alloc", ptr_, {i32_, i64_});
   declare("thesis_retain", ptr_, {ptr_}); declare("thesis_release", voidTy_, {ptr_});
