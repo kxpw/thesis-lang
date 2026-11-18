@@ -167,6 +167,9 @@ Python 侧是 `csv.reader` + `decimal.Decimal` 逐行累加。
 | 1 GB / 3053.7 万行 | **127.05 s** | **46.63 s** | **2.72×** | 8 个桶的求和两侧完全相同 |
 | 峰值内存（1 GB） | **2054 MB** | **13 MB** | — | thesis 整文件进内存；Python 流式 |
 
+`THESIS_TABULAR_BENCH=<big.csv> ctest -R tabular` 也真跑过一次：**通过**，
+整条用例 **120.95 s**（含现场编译那段拼了库的 `main` 与读 1 GB）。
+
 **为什么没更快**（两条，都写在文档里）：
 
 1. `Bytes` 上的逐字节扫描是普通函数调用（`bytes_at` 每次都造一个 `Option`），
@@ -258,6 +261,20 @@ fn parquet_available() -> Bool
 | 新增文件 | `examples/tabular.ths`、`cpp/docs/tabular.md`、`cpp/tests/tabular.cpp`、`specs/tabular-design.md`、本文件；`cpp/CMakeLists.txt` 末尾追加一个目标 |
 | 改编译器源码 | **没有**（`cpp/src/thesis/**`、`cpp/runtime/**` 一个字节没动） |
 
-### 6.1 提交
+### 6.1 提交（分支 `feat/7.5-tabular`，worktree `F:\wt\7.5`）
 
-按「设计稿 → CSV → 分组汇总 + 扫描 → 测试 → 文档 + 验收」分步提交。
+按「设计稿 → CSV → 分组汇总 + 扫描 → 测试 → 文档 + 验收」分步提交：
+
+| # | 提交 | 内容 |
+|---|---|---|
+| 1 | `de6d3e4` | `specs/tabular-design.md`：设计稿先于实现合入 |
+| 2 | `e24a723` | `examples/tabular.ths` 第一半：类型 + CSV 解析与序列化（114 条 example） |
+| 3 | `47dcaa2` | 第二半：类型提升、分组汇总、大文件一趟扫描（228 条 example） |
+| 4 | `2599263` | `cpp/tests/tabular.cpp` + `CMakeLists.txt` + `cpp/docs/tabular.md` + 本文件；examples 全部格式化（244 条 example） |
+
+**基线**：分支从 `aefd911` 切出。跑数字时 `main` 已经往前走了（7.1 / 3.5 / 2.9 合入），
+所以上面所有数字都是**对本分支基线**跑出来的；合并到最新 `main` 之后要重跑一遍
+（`ctest` 与 `thesis test examples` 两条）。
+
+改动范围：`git diff --stat aefd911..HEAD` 是 **6 个文件、3231 行新增、0 行删除**，
+`cpp/src/thesis/**` 与 `cpp/runtime/**` 一个字节没动。
