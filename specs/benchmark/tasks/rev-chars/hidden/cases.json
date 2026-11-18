@@ -1,0 +1,55 @@
+{
+  "id": "rev-chars",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "ascii",
+      "argv": [],
+      "stdin": "abc\n",
+      "stdout": "cba\n",
+      "exit": 0
+    },
+    {
+      "name": "unicode",
+      "argv": [],
+      "stdin": "你好\n",
+      "stdout": "好你\n",
+      "exit": 0
+    },
+    {
+      "name": "two-lines",
+      "argv": [],
+      "stdin": "abc\ndef\n",
+      "stdout": "cba\nfed\n",
+      "exit": 0
+    },
+    {
+      "name": "empty",
+      "argv": [],
+      "stdin": "",
+      "stdout": "",
+      "exit": 0
+    },
+    {
+      "name": "blank",
+      "argv": [],
+      "stdin": "\n",
+      "stdout": "\n",
+      "exit": 0
+    },
+    {
+      "name": "one",
+      "argv": [],
+      "stdin": "x",
+      "stdout": "x\n",
+      "exit": 0
+    },
+    {
+      "name": "mixed",
+      "argv": [],
+      "stdin": "a你b\n",
+      "stdout": "b你a\n",
+      "exit": 0
+    }
+  ]
+}

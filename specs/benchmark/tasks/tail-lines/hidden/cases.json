@@ -1,0 +1,69 @@
+{
+  "id": "tail-lines",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "two",
+      "argv": [
+        "2"
+      ],
+      "stdin": "a\nb\nc\n",
+      "stdout": "b\nc\n",
+      "exit": 0
+    },
+    {
+      "name": "zero",
+      "argv": [
+        "0"
+      ],
+      "stdin": "a\nb\n",
+      "stdout": "",
+      "exit": 0
+    },
+    {
+      "name": "all",
+      "argv": [
+        "9"
+      ],
+      "stdin": "a\nb\n",
+      "stdout": "a\nb\n",
+      "exit": 0
+    },
+    {
+      "name": "empty-input",
+      "argv": [
+        "1"
+      ],
+      "stdin": "",
+      "stdout": "",
+      "exit": 0
+    },
+    {
+      "name": "no-final-newline",
+      "argv": [
+        "1"
+      ],
+      "stdin": "a\nb",
+      "stdout": "b\n",
+      "exit": 0
+    },
+    {
+      "name": "negative",
+      "argv": [
+        "-2"
+      ],
+      "stdin": "a\nb\n",
+      "stdout": "",
+      "exit": 0
+    },
+    {
+      "name": "exact",
+      "argv": [
+        "2"
+      ],
+      "stdin": "a\nb\n",
+      "stdout": "a\nb\n",
+      "exit": 0
+    }
+  ]
+}

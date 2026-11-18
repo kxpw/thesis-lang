@@ -1,0 +1,29 @@
+{
+  "id": "find-by-suffix",
+  "title": "递归查找某后缀的文件（输出排序后的相对路径）",
+  "domains": [
+    "fs",
+    "recursion",
+    "path"
+  ],
+  "difficulty": "medium",
+  "capabilities": [
+    "fs",
+    "args"
+  ],
+  "timeout_sec": 10,
+  "required_fixtures": [
+    "r/a.txt",
+    "r/b.log",
+    "r/sub/c.txt",
+    "r/sub/deep/d.txt",
+    "r/sub/e.log"
+  ],
+  "judged_by": "process",
+  "languages": [
+    "thesis",
+    "python",
+    "python-typed",
+    "go"
+  ]
+}

@@ -1,0 +1,51 @@
+{
+  "id": "histogram-buckets",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "basic",
+      "argv": [
+        "10"
+      ],
+      "stdin": "0\n1\n9\n10\n25\n",
+      "stdout": "0 3 ###\n10 1 #\n20 1 #\n",
+      "exit": 0
+    },
+    {
+      "name": "negative",
+      "argv": [
+        "10"
+      ],
+      "stdin": "-1\n-10\n",
+      "stdout": "-10 2 ##\n",
+      "exit": 0
+    },
+    {
+      "name": "single-bucket",
+      "argv": [
+        "5"
+      ],
+      "stdin": "0\n1\n2\n3\n4\n",
+      "stdout": "0 5 #####\n",
+      "exit": 0
+    },
+    {
+      "name": "empty",
+      "argv": [
+        "5"
+      ],
+      "stdin": "",
+      "stdout": "",
+      "exit": 0
+    },
+    {
+      "name": "width-one",
+      "argv": [
+        "1"
+      ],
+      "stdin": "2\n2\n",
+      "stdout": "2 2 ##\n",
+      "exit": 0
+    }
+  ]
+}

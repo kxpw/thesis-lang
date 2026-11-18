@@ -1,0 +1,48 @@
+{
+  "id": "dedupe-preserve",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "basic",
+      "argv": [],
+      "stdin": "a\nb\na\nc\nb\n",
+      "stdout": "a\nb\nc\n",
+      "exit": 0
+    },
+    {
+      "name": "empty",
+      "argv": [],
+      "stdin": "",
+      "stdout": "",
+      "exit": 0
+    },
+    {
+      "name": "blank-line-once",
+      "argv": [],
+      "stdin": "\n\nx\n",
+      "stdout": "\nx\n",
+      "exit": 0
+    },
+    {
+      "name": "all-same",
+      "argv": [],
+      "stdin": "q\nq\nq\n",
+      "stdout": "q\n",
+      "exit": 0
+    },
+    {
+      "name": "mixed-length",
+      "argv": [],
+      "stdin": "ab\na\nab\n",
+      "stdout": "ab\na\n",
+      "exit": 0
+    },
+    {
+      "name": "no-final-newline",
+      "argv": [],
+      "stdin": "a\nb\na",
+      "stdout": "a\nb\n",
+      "exit": 0
+    }
+  ]
+}

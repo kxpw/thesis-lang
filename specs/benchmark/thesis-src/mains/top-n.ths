@@ -1,0 +1,3 @@
+fn main(src: Console, out: Console, args: List<Text>) -> Unit
+  intent "去重后从大到小输出前 N 个数。"
+  otherwise → emit_lines(out, number_lines(top_numbers(read_all(src), arg_int(args, 0))))

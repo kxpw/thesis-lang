@@ -1,0 +1,41 @@
+{
+  "id": "tac-lines",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "basic",
+      "argv": [],
+      "stdin": "a\nb\nc\n",
+      "stdout": "c\nb\na\n",
+      "exit": 0
+    },
+    {
+      "name": "one",
+      "argv": [],
+      "stdin": "only\n",
+      "stdout": "only\n",
+      "exit": 0
+    },
+    {
+      "name": "empty",
+      "argv": [],
+      "stdin": "",
+      "stdout": "",
+      "exit": 0
+    },
+    {
+      "name": "no-final-newline",
+      "argv": [],
+      "stdin": "a\nb",
+      "stdout": "b\na\n",
+      "exit": 0
+    },
+    {
+      "name": "blank",
+      "argv": [],
+      "stdin": "\n\n",
+      "stdout": "\n\n",
+      "exit": 0
+    }
+  ]
+}

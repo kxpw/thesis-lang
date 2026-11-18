@@ -1,0 +1,21 @@
+{
+  "id": "sort-lines",
+  "title": "按字节序排序（不带参数的 sort）",
+  "domains": [
+    "sort",
+    "text"
+  ],
+  "difficulty": "easy",
+  "capabilities": [
+    "stdin"
+  ],
+  "timeout_sec": 10,
+  "required_fixtures": [],
+  "judged_by": "process",
+  "languages": [
+    "thesis",
+    "python",
+    "python-typed",
+    "go"
+  ]
+}

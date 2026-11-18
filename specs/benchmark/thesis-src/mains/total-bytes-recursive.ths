@@ -1,0 +1,3 @@
+fn main(fs: Fs, out: Console, args: List<Text>) -> Unit
+  intent "递归累加目录树下所有文件的字节数。"
+  otherwise → emit_int(out, walk_total(fs, arg_text(args, 0)))

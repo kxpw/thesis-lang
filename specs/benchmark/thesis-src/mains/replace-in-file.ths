@@ -1,0 +1,6 @@
+fn main(fs: Fs, out: Console, args: List<Text>) -> Result<Unit, IoError>
+  intent "把文件里的子串全换掉，写到同目录的 out.txt。"
+  let source = arg_text(args, 0)
+  otherwise → match fs_read(fs, source)
+    Result.Err(e) → Err(e)
+    Result.Ok(text) → write_out_txt(fs, source, replace_or_same(text, arg_text(args, 1), arg_text(args, 2)))

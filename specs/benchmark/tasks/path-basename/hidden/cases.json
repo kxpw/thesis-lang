@@ -1,0 +1,62 @@
+{
+  "id": "path-basename",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "posix",
+      "argv": [],
+      "stdin": "a/b/c.txt\n",
+      "stdout": "c.txt\n",
+      "exit": 0
+    },
+    {
+      "name": "windows",
+      "argv": [],
+      "stdin": "a\\b\\c.txt\n",
+      "stdout": "c.txt\n",
+      "exit": 0
+    },
+    {
+      "name": "trailing-slash",
+      "argv": [],
+      "stdin": "/usr/lib/\n",
+      "stdout": "lib\n",
+      "exit": 0
+    },
+    {
+      "name": "no-dir",
+      "argv": [],
+      "stdin": "x\n",
+      "stdout": "x\n",
+      "exit": 0
+    },
+    {
+      "name": "root",
+      "argv": [],
+      "stdin": "/\n",
+      "stdout": "\n",
+      "exit": 0
+    },
+    {
+      "name": "empty-input",
+      "argv": [],
+      "stdin": "",
+      "stdout": "",
+      "exit": 0
+    },
+    {
+      "name": "multi",
+      "argv": [],
+      "stdin": "a/b\nc/d\n",
+      "stdout": "b\nd\n",
+      "exit": 0
+    },
+    {
+      "name": "dotfile",
+      "argv": [],
+      "stdin": "/h/.bashrc\n",
+      "stdout": ".bashrc\n",
+      "exit": 0
+    }
+  ]
+}

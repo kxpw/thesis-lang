@@ -1,0 +1,3 @@
+fn main(src: Console, out: Console) -> Unit
+  intent "每行一个路径，输出目录部分。"
+  otherwise → emit_lines(out, map_lines(lines_of(read_all(src)), |line: Text| → dir_name(line)))

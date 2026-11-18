@@ -1,0 +1,22 @@
+{
+  "id": "json-flatten-keys",
+  "title": "列出 JSON 对象的所有点路径（按键排序）",
+  "domains": [
+    "json",
+    "data",
+    "recursion"
+  ],
+  "difficulty": "hard",
+  "capabilities": [
+    "stdin"
+  ],
+  "timeout_sec": 10,
+  "required_fixtures": [],
+  "judged_by": "process",
+  "languages": [
+    "thesis",
+    "python",
+    "python-typed",
+    "go"
+  ]
+}

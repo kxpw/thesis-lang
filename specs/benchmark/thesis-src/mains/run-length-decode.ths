@@ -1,0 +1,6 @@
+fn main(src: Console, out: Console) -> Result<Unit, BenchError>
+  intent "逐行游程解码；格式错就写到 stderr 并以 1 退出。"
+  let lines = lines_of(read_all(src))
+  otherwise → match decode_all(lines, 0, [])
+    Option.Some(items) → Ok(emit_lines(out, items))
+    Option.None → fail_bad_line(out, first_bad_line(lines))

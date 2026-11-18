@@ -1,0 +1,26 @@
+{
+  "id": "word-count-file",
+  "title": "统计一个文件的行数、词数、字节数",
+  "domains": [
+    "fs",
+    "wc"
+  ],
+  "difficulty": "easy",
+  "capabilities": [
+    "fs",
+    "args"
+  ],
+  "timeout_sec": 10,
+  "required_fixtures": [
+    "data.txt",
+    "empty.txt",
+    "one.txt"
+  ],
+  "judged_by": "process",
+  "languages": [
+    "thesis",
+    "python",
+    "python-typed",
+    "go"
+  ]
+}

@@ -1,0 +1,55 @@
+{
+  "id": "csv-max-group",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "two-groups",
+      "argv": [],
+      "stdin": "cat,name,n\nx,a,1\nx,b,5\ny,c,2\n",
+      "stdout": "x 5\ny 2\n",
+      "exit": 0
+    },
+    {
+      "name": "interleaved",
+      "argv": [],
+      "stdin": "cat,name,n\nx,a,1\ny,b,2\nx,c,9\n",
+      "stdout": "x 9\ny 2\n",
+      "exit": 0
+    },
+    {
+      "name": "header-only",
+      "argv": [],
+      "stdin": "cat,name,n\n",
+      "stdout": "",
+      "exit": 0
+    },
+    {
+      "name": "empty",
+      "argv": [],
+      "stdin": "",
+      "stdout": "",
+      "exit": 0
+    },
+    {
+      "name": "negative",
+      "argv": [],
+      "stdin": "c,n,v\nx,a,-3\nx,b,-7\n",
+      "stdout": "x -3\n",
+      "exit": 0
+    },
+    {
+      "name": "single",
+      "argv": [],
+      "stdin": "c,n,v\nq,a,4\n",
+      "stdout": "q 4\n",
+      "exit": 0
+    },
+    {
+      "name": "tie",
+      "argv": [],
+      "stdin": "c,n,v\nx,a,5\nx,b,5\n",
+      "stdout": "x 5\n",
+      "exit": 0
+    }
+  ]
+}

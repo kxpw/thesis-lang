@@ -1,0 +1,62 @@
+{
+  "id": "wc-lines",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "two-lines",
+      "argv": [],
+      "stdin": "a\nb\n",
+      "stdout": "2\n",
+      "exit": 0
+    },
+    {
+      "name": "no-final-newline",
+      "argv": [],
+      "stdin": "a\nb",
+      "stdout": "2\n",
+      "exit": 0
+    },
+    {
+      "name": "empty",
+      "argv": [],
+      "stdin": "",
+      "stdout": "0\n",
+      "exit": 0
+    },
+    {
+      "name": "only-newline",
+      "argv": [],
+      "stdin": "\n",
+      "stdout": "1\n",
+      "exit": 0
+    },
+    {
+      "name": "blank-lines-counted",
+      "argv": [],
+      "stdin": "a\n\n\n",
+      "stdout": "3\n",
+      "exit": 0
+    },
+    {
+      "name": "single",
+      "argv": [],
+      "stdin": "x",
+      "stdout": "1\n",
+      "exit": 0
+    },
+    {
+      "name": "crlf",
+      "argv": [],
+      "stdin": "a\r\nb\r\n",
+      "stdout": "2\n",
+      "exit": 0
+    },
+    {
+      "name": "many",
+      "argv": [],
+      "stdin": "line0\nline1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\nline9\nline10\nline11\n",
+      "stdout": "12\n",
+      "exit": 0
+    }
+  ]
+}

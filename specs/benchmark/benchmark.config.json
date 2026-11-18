@@ -1,0 +1,57 @@
+{
+  "$comment": "模型矩阵：槽位是角色，不是模型名。真实 model id 刻意留 null —— 本包（3.5）不跑真模型，没有 API key。3.6 只改这个文件，不动 harness/。见 specs/benchmark-design.md §4、§8.2。",
+  "schema_version": 1,
+  "slots": {
+    "provider_a_fast": {
+      "provider": "provider_a",
+      "tier": "fast",
+      "model": null,
+      "reasoning_effort": null,
+      "api_key_env": "BENCH_PROVIDER_A_API_KEY",
+      "base_url_env": "BENCH_PROVIDER_A_BASE_URL",
+      "temperature": 0.2,
+      "max_output_tokens": 8000,
+      "role": "看「日常写码」这一档；修复轮数在这里最能拉开差距"
+    },
+    "provider_a_strong": {
+      "provider": "provider_a",
+      "tier": "strong",
+      "model": null,
+      "reasoning_effort": null,
+      "api_key_env": "BENCH_PROVIDER_A_API_KEY",
+      "base_url_env": "BENCH_PROVIDER_A_BASE_URL",
+      "temperature": 0.2,
+      "max_output_tokens": 16000,
+      "role": "看「认真做」这一档；pass@1 的上界；主判定的一半"
+    },
+    "provider_b_fast": {
+      "provider": "provider_b",
+      "tier": "fast",
+      "model": null,
+      "reasoning_effort": null,
+      "api_key_env": "BENCH_PROVIDER_B_API_KEY",
+      "base_url_env": "BENCH_PROVIDER_B_BASE_URL",
+      "temperature": 0.2,
+      "max_output_tokens": 8000,
+      "role": "换一家，防「只有一家模型对 thesis 友好」"
+    },
+    "provider_b_strong": {
+      "provider": "provider_b",
+      "tier": "strong",
+      "model": null,
+      "reasoning_effort": null,
+      "api_key_env": "BENCH_PROVIDER_B_API_KEY",
+      "base_url_env": "BENCH_PROVIDER_B_BASE_URL",
+      "temperature": 0.2,
+      "max_output_tokens": 16000,
+      "role": "主判定的另一半；两家强档都满足才算「更好 / 更差」"
+    }
+  },
+  "judgement": {
+    "primary_baseline": "python-typed",
+    "judging_slots": ["provider_a_strong", "provider_b_strong"],
+    "runs": 3,
+    "max_rounds": 5,
+    "seed": 20261118
+  }
+}

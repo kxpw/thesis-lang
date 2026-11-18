@@ -1,0 +1,52 @@
+{
+  "id": "merge-sorted",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "merge",
+      "argv": [
+        "a.txt",
+        "b.txt"
+      ],
+      "stdout": "apple\nbanana\ncherry\ncherry\nzebra\n",
+      "exit": 0
+    },
+    {
+      "name": "empty-right",
+      "argv": [
+        "a.txt",
+        "empty.txt"
+      ],
+      "stdout": "apple\ncherry\n",
+      "exit": 0
+    },
+    {
+      "name": "empty-left",
+      "argv": [
+        "empty.txt",
+        "b.txt"
+      ],
+      "stdout": "banana\ncherry\nzebra\n",
+      "exit": 0
+    },
+    {
+      "name": "both-empty",
+      "argv": [
+        "empty.txt",
+        "empty.txt"
+      ],
+      "stdout": "",
+      "exit": 0
+    },
+    {
+      "name": "missing",
+      "argv": [
+        "a.txt",
+        "nope.txt"
+      ],
+      "stdout": "",
+      "exit": 1,
+      "stderr_nonempty": true
+    }
+  ]
+}

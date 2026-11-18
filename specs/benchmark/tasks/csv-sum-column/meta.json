@@ -1,0 +1,22 @@
+{
+  "id": "csv-sum-column",
+  "title": "CSV 某列求和",
+  "domains": [
+    "data",
+    "csv"
+  ],
+  "difficulty": "medium",
+  "capabilities": [
+    "stdin",
+    "args"
+  ],
+  "timeout_sec": 10,
+  "required_fixtures": [],
+  "judged_by": "process",
+  "languages": [
+    "thesis",
+    "python",
+    "python-typed",
+    "go"
+  ]
+}

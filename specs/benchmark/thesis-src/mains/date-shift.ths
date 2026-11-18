@@ -1,0 +1,7 @@
+fn main(src: Console, out: Console, args: List<Text>) -> Unit
+  intent "把日期平移 N 天。"
+  let parsed = parse_date(read_all(src))
+  let shift = arg_int(args, 0)
+  otherwise → match parsed
+    Option.Some(date) → emit_text(out, render_date(date_shift(date, shift)))
+    Option.None → ()

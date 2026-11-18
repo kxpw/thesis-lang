@@ -1,0 +1,62 @@
+{
+  "id": "format-seconds",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "zero",
+      "argv": [],
+      "stdin": "0\n",
+      "stdout": "00:00:00\n",
+      "exit": 0
+    },
+    {
+      "name": "one-minute",
+      "argv": [],
+      "stdin": "61\n",
+      "stdout": "00:01:01\n",
+      "exit": 0
+    },
+    {
+      "name": "hour",
+      "argv": [],
+      "stdin": "3661\n",
+      "stdout": "01:01:01\n",
+      "exit": 0
+    },
+    {
+      "name": "day",
+      "argv": [],
+      "stdin": "86400\n",
+      "stdout": "24:00:00\n",
+      "exit": 0
+    },
+    {
+      "name": "three-digit-hours",
+      "argv": [],
+      "stdin": "360000\n",
+      "stdout": "100:00:00\n",
+      "exit": 0
+    },
+    {
+      "name": "seconds-only",
+      "argv": [],
+      "stdin": "59\n",
+      "stdout": "00:00:59\n",
+      "exit": 0
+    },
+    {
+      "name": "no-newline",
+      "argv": [],
+      "stdin": "12345",
+      "stdout": "03:25:45\n",
+      "exit": 0
+    },
+    {
+      "name": "exactly-hour",
+      "argv": [],
+      "stdin": "3600\n",
+      "stdout": "01:00:00\n",
+      "exit": 0
+    }
+  ]
+}

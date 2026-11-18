@@ -1,0 +1,48 @@
+{
+  "id": "wc-max-line-len",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "plain",
+      "argv": [],
+      "stdin": "a\nabc\nab\n",
+      "stdout": "3\n",
+      "exit": 0
+    },
+    {
+      "name": "empty",
+      "argv": [],
+      "stdin": "",
+      "stdout": "0\n",
+      "exit": 0
+    },
+    {
+      "name": "chinese",
+      "argv": [],
+      "stdin": "你好\nab\n",
+      "stdout": "6\n",
+      "exit": 0
+    },
+    {
+      "name": "no-final-newline",
+      "argv": [],
+      "stdin": "abc\nde",
+      "stdout": "3\n",
+      "exit": 0
+    },
+    {
+      "name": "blank-lines",
+      "argv": [],
+      "stdin": "\n\n\n",
+      "stdout": "0\n",
+      "exit": 0
+    },
+    {
+      "name": "single-long",
+      "argv": [],
+      "stdin": "abcdefghij",
+      "stdout": "10\n",
+      "exit": 0
+    }
+  ]
+}

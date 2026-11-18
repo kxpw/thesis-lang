@@ -1,0 +1,21 @@
+{
+  "id": "dedupe-preserve",
+  "title": "全局去重、保留首次出现的顺序",
+  "domains": [
+    "data",
+    "dedupe"
+  ],
+  "difficulty": "medium",
+  "capabilities": [
+    "stdin"
+  ],
+  "timeout_sec": 10,
+  "required_fixtures": [],
+  "judged_by": "process",
+  "languages": [
+    "thesis",
+    "python",
+    "python-typed",
+    "go"
+  ]
+}

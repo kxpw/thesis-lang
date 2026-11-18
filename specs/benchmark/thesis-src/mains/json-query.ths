@@ -1,0 +1,5 @@
+fn main(src: Console, out: Console, args: List<Text>) -> Result<Unit, BenchError>
+  intent "按点路径取 JSON 值；走不通打 null 并以 1 退出。"
+  otherwise → match json_query(read_all(src), arg_text(args, 0))
+    Option.Some(value) → Ok(println(out, value))
+    Option.None → fail_missing(out, "null")

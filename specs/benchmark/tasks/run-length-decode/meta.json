@@ -1,0 +1,22 @@
+{
+  "id": "run-length-decode",
+  "title": "行程解码（带错误行号）",
+  "domains": [
+    "text",
+    "decode",
+    "error"
+  ],
+  "difficulty": "medium",
+  "capabilities": [
+    "stdin"
+  ],
+  "timeout_sec": 10,
+  "required_fixtures": [],
+  "judged_by": "process",
+  "languages": [
+    "thesis",
+    "python",
+    "python-typed",
+    "go"
+  ]
+}

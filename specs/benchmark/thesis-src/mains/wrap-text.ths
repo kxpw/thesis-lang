@@ -1,0 +1,3 @@
+fn main(src: Console, out: Console, args: List<Text>) -> Unit
+  intent "按词折行，每行不超过给定宽度。"
+  otherwise → emit_lines(out, wrap_words(read_all(src), arg_int(args, 0)))

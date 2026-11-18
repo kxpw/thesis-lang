@@ -1,0 +1,69 @@
+{
+  "id": "gcd-sum",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "basic",
+      "argv": [],
+      "stdin": "12 18\n",
+      "stdout": "6\n",
+      "exit": 0
+    },
+    {
+      "name": "coprime",
+      "argv": [],
+      "stdin": "7 13\n",
+      "stdout": "1\n",
+      "exit": 0
+    },
+    {
+      "name": "zero",
+      "argv": [],
+      "stdin": "7 0\n",
+      "stdout": "7\n",
+      "exit": 0
+    },
+    {
+      "name": "both-zero",
+      "argv": [],
+      "stdin": "0 0\n",
+      "stdout": "0\n",
+      "exit": 0
+    },
+    {
+      "name": "multi-line",
+      "argv": [],
+      "stdin": "4 6\n9 12\n",
+      "stdout": "2\n3\n",
+      "exit": 0
+    },
+    {
+      "name": "equal",
+      "argv": [],
+      "stdin": "5 5\n",
+      "stdout": "5\n",
+      "exit": 0
+    },
+    {
+      "name": "multiple-spaces",
+      "argv": [],
+      "stdin": "12   18\n",
+      "stdout": "6\n",
+      "exit": 0
+    },
+    {
+      "name": "no-final-newline",
+      "argv": [],
+      "stdin": "8 12",
+      "stdout": "4\n",
+      "exit": 0
+    },
+    {
+      "name": "big",
+      "argv": [],
+      "stdin": "1000000000000 999999999999\n",
+      "stdout": "1\n",
+      "exit": 0
+    }
+  ]
+}

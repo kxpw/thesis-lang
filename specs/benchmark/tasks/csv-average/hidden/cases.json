@@ -1,0 +1,87 @@
+{
+  "id": "csv-average",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "exact",
+      "argv": [
+        "2"
+      ],
+      "stdin": "n,v\na,10\nb,20\n",
+      "stdout": "15.00\n",
+      "exit": 0
+    },
+    {
+      "name": "rounding",
+      "argv": [
+        "2"
+      ],
+      "stdin": "n,v\na,1\nb,2\nc,2\n",
+      "stdout": "1.67\n",
+      "exit": 0
+    },
+    {
+      "name": "half-away",
+      "argv": [
+        "2"
+      ],
+      "stdin": "n,v\na,1\nb,2\n",
+      "stdout": "1.50\n",
+      "exit": 0
+    },
+    {
+      "name": "negative",
+      "argv": [
+        "2"
+      ],
+      "stdin": "n,v\na,-1\nb,-2\n",
+      "stdout": "-1.50\n",
+      "exit": 0
+    },
+    {
+      "name": "no-data",
+      "argv": [
+        "2"
+      ],
+      "stdin": "n,v\n",
+      "stdout": "n/a\n",
+      "exit": 0
+    },
+    {
+      "name": "empty",
+      "argv": [
+        "1"
+      ],
+      "stdin": "",
+      "stdout": "n/a\n",
+      "exit": 0
+    },
+    {
+      "name": "single",
+      "argv": [
+        "3"
+      ],
+      "stdin": "a,b,c\nx,y,7\n",
+      "stdout": "7.00\n",
+      "exit": 0
+    },
+    {
+      "name": "two-thirds",
+      "argv": [
+        "1"
+      ],
+      "stdin": "v\n1\n1\n2\n",
+      "stdout": "1.33\n",
+      "exit": 0
+    },
+    {
+      "name": "big",
+      "argv": [
+        "1"
+      ],
+      "stdin": "v\n1000000\n1000001\n",
+      "stdout": "1000000.50\n",
+      "exit": 0
+    }
+  ]
+}

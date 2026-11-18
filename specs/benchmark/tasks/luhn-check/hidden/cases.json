@@ -1,0 +1,62 @@
+{
+  "id": "luhn-check",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "valid-visa",
+      "argv": [],
+      "stdin": "4111111111111111\n",
+      "stdout": "valid\n",
+      "exit": 0
+    },
+    {
+      "name": "invalid",
+      "argv": [],
+      "stdin": "4111111111111112\n",
+      "stdout": "invalid\n",
+      "exit": 0
+    },
+    {
+      "name": "valid-mastercard",
+      "argv": [],
+      "stdin": "5500005555555559\n",
+      "stdout": "valid\n",
+      "exit": 0
+    },
+    {
+      "name": "single-zero",
+      "argv": [],
+      "stdin": "0\n",
+      "stdout": "valid\n",
+      "exit": 0
+    },
+    {
+      "name": "single-nonzero",
+      "argv": [],
+      "stdin": "7\n",
+      "stdout": "invalid\n",
+      "exit": 0
+    },
+    {
+      "name": "multi-line",
+      "argv": [],
+      "stdin": "4111111111111111\n1234567812345678\n",
+      "stdout": "valid\ninvalid\n",
+      "exit": 0
+    },
+    {
+      "name": "empty",
+      "argv": [],
+      "stdin": "",
+      "stdout": "",
+      "exit": 0
+    },
+    {
+      "name": "long",
+      "argv": [],
+      "stdin": "79927398713\n",
+      "stdout": "valid\n",
+      "exit": 0
+    }
+  ]
+}

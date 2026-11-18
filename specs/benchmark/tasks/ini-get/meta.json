@@ -1,0 +1,23 @@
+{
+  "id": "ini-get",
+  "title": "读 INI 配置的某个键",
+  "domains": [
+    "config",
+    "text",
+    "args"
+  ],
+  "difficulty": "medium",
+  "capabilities": [
+    "stdin",
+    "args"
+  ],
+  "timeout_sec": 10,
+  "required_fixtures": [],
+  "judged_by": "process",
+  "languages": [
+    "thesis",
+    "python",
+    "python-typed",
+    "go"
+  ]
+}

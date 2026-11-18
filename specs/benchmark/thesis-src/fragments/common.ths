@@ -1,0 +1,100 @@
+# thesis 参考实现：公共小工具
+#
+# 这一份是「其余所有片段都可以用」的地基：打印、拼文本、列表取元素、和取大取小。
+# 每个函数都是纯的（唯一带能力的是各任务自己的 `main`）。
+
+fn bigger(a: Int, b: Int) -> Int
+  intent "两个整数取大。"
+  example bigger(1, 2) => 2
+  example bigger(5, 2) => 5
+  example bigger(-1, -2) => -1
+  when a > b → a
+  otherwise → b
+
+fn smaller(a: Int, b: Int) -> Int
+  intent "两个整数取小。"
+  example smaller(1, 2) => 1
+  example smaller(5, 2) => 2
+  otherwise → when a < b → a otherwise → b
+
+fn text_at(xs: List<Text>, index: Int) -> Text
+  intent "按位置取一段文本；越界给空串。"
+  example text_at(["q"], 0) => "q"
+  example text_at(["q"], 5) => ""
+  example text_at(["q"], -1) => ""
+  otherwise → match list_get(xs, index)
+    Option.Some(v) → v
+    Option.None → ""
+
+fn int_at(xs: List<Int>, index: Int) -> Int
+  intent "按位置取一个整数；越界给 0。"
+  example int_at([7], 0) => 7
+  example int_at([7], 4) => 0
+  otherwise → match list_get(xs, index)
+    Option.Some(v) → v
+    Option.None → 0
+
+fn append_line(out: List<Text>, line: Text) -> List<Text>
+  intent "在列表末尾加一段（集合是值，返回新列表）。"
+  example append_line([], "a") => ["a"]
+  example append_line(["a"], "b") => ["a", "b"]
+  otherwise → list_append(out, line)
+
+fn append_number(out: List<Int>, value: Int) -> List<Int>
+  intent "在整数列表末尾加一个。"
+  example append_number([], 3) => [3]
+  example append_number([1], 2) => [1, 2]
+  otherwise → list_append(out, value)
+
+fn append_any(out: List<Text>, item: Text) -> List<Text>
+  intent "append_line 的同义名（分组场景读起来更顺）。"
+  example append_any([], "a") => ["a"]
+  example append_any(["a"], "b") => ["a", "b"]
+  otherwise → list_append(out, item)
+
+fn text_longer(a: Text, b: Text) -> Bool
+  intent "a 比 b 长吗（按码点）。"
+  example text_longer("ab", "a") => true
+  example text_longer("a", "ab") => false
+  otherwise → text_len(a) > text_len(b)
+
+fn repeat_text(unit: Text, times: Int) -> Text
+  intent "把一段文本重复 times 次；times 不大于 0 给空串。"
+  example repeat_text("ab", 2) => "abab"
+  example repeat_text("x", 0) => ""
+  example repeat_text("-", 3) => "---"
+  let acc = ""
+  let i = 0
+  while i < times
+    acc = acc + unit
+    i = i + 1
+  otherwise → acc
+
+fn pad_left(width: Int, fill: Text) -> Text
+  intent "把一个已经转成文本的整数补到 width 位宽，左边补 fill。"
+  example pad_left(3, "7") => "007"
+  example pad_left(2, "1234") => "1234"
+  otherwise → repeat_text(fill, width - text_len(fill) * 0)
+
+fn pad_number(n: Int, width: Int) -> Text
+  intent "十进制左补零到 width 位（负数先留负号再补）。"
+  example pad_number(7, 3) => "007"
+  example pad_number(1234, 3) => "1234"
+  example pad_number(-7, 3) => "-007"
+  otherwise → match negative_magnitude(n)
+    Option.Some(digits) → "-" + zeros(width - text_len(digits)) + digits
+    Option.None → zeros(width - text_len(text_from_int(n))) + text_from_int(n)
+
+fn negative_magnitude(n: Int) -> Option<Text>
+  intent "负数给它的绝对值文本，非负给 None。"
+  example negative_magnitude(-7) => Some("7")
+  example negative_magnitude(7) => None
+  example negative_magnitude(0) => None
+  when n < 0 → Some(text_from_int(0 - n))
+  otherwise → None
+
+fn zeros(count: Int) -> Text
+  intent "count 个 0；count 不大于 0 给空串。"
+  example zeros(3) => "000"
+  example zeros(0) => ""
+  otherwise → repeat_text("0", count)

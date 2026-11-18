@@ -1,0 +1,23 @@
+{
+  "id": "multi-step-cli",
+  "title": "多步：读取、改写、再读回来核对（剧本）",
+  "domains": [
+    "fs",
+    "cli",
+    "script"
+  ],
+  "difficulty": "hard",
+  "capabilities": [
+    "fs",
+    "args"
+  ],
+  "timeout_sec": 10,
+  "required_fixtures": [],
+  "judged_by": "process",
+  "languages": [
+    "thesis",
+    "python",
+    "python-typed",
+    "go"
+  ]
+}

@@ -1,0 +1,51 @@
+{
+  "id": "write-lines-filtered",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "basic",
+      "argv": [
+        "in.txt",
+        "out.txt"
+      ],
+      "exit": 0,
+      "files": {
+        "out.txt": "abc\nabcd\n"
+      }
+    },
+    {
+      "name": "unicode-counts-codepoints",
+      "argv": [
+        "zh.txt",
+        "out.txt"
+      ],
+      "exit": 0,
+      "files": {
+        "out.txt": "你好世\n"
+      }
+    },
+    {
+      "name": "missing-input",
+      "argv": [
+        "nope.txt",
+        "out.txt"
+      ],
+      "exit": 1,
+      "files_absent": [
+        "out.txt"
+      ],
+      "stderr_nonempty": true
+    },
+    {
+      "name": "all-dropped",
+      "argv": [
+        "drop.txt",
+        "keep.txt"
+      ],
+      "exit": 0,
+      "files": {
+        "keep.txt": ""
+      }
+    }
+  ]
+}

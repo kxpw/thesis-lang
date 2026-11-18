@@ -1,0 +1,60 @@
+{
+  "id": "head-lines",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "two",
+      "argv": [
+        "2"
+      ],
+      "stdin": "a\nb\nc\n",
+      "stdout": "a\nb\n",
+      "exit": 0
+    },
+    {
+      "name": "zero",
+      "argv": [
+        "0"
+      ],
+      "stdin": "a\nb\n",
+      "stdout": "",
+      "exit": 0
+    },
+    {
+      "name": "more-than-available",
+      "argv": [
+        "9"
+      ],
+      "stdin": "a\nb\n",
+      "stdout": "a\nb\n",
+      "exit": 0
+    },
+    {
+      "name": "empty-input",
+      "argv": [
+        "3"
+      ],
+      "stdin": "",
+      "stdout": "",
+      "exit": 0
+    },
+    {
+      "name": "no-final-newline",
+      "argv": [
+        "1"
+      ],
+      "stdin": "a\nb",
+      "stdout": "a\n",
+      "exit": 0
+    },
+    {
+      "name": "negative",
+      "argv": [
+        "-1"
+      ],
+      "stdin": "a\nb\n",
+      "stdout": "",
+      "exit": 0
+    }
+  ]
+}

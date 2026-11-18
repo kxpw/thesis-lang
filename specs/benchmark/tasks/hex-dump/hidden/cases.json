@@ -1,0 +1,48 @@
+{
+  "id": "hex-dump",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "two-bytes",
+      "argv": [],
+      "stdin": "AB",
+      "stdout": "41 42\n",
+      "exit": 0
+    },
+    {
+      "name": "empty",
+      "argv": [],
+      "stdin": "",
+      "stdout": "",
+      "exit": 0
+    },
+    {
+      "name": "eight",
+      "argv": [],
+      "stdin": "abcdefgh",
+      "stdout": "61 62 63 64 65 66 67 68\n",
+      "exit": 0
+    },
+    {
+      "name": "nine",
+      "argv": [],
+      "stdin": "abcdefghi",
+      "stdout": "61 62 63 64 65 66 67 68\n69\n",
+      "exit": 0
+    },
+    {
+      "name": "newline",
+      "argv": [],
+      "stdin": "a\n",
+      "stdout": "61 0a\n",
+      "exit": 0
+    },
+    {
+      "name": "utf8",
+      "argv": [],
+      "stdin": "你",
+      "stdout": "e4 bd a0\n",
+      "exit": 0
+    }
+  ]
+}

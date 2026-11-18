@@ -1,0 +1,86 @@
+{
+  "id": "replace-in-file",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "basic",
+      "argv": [
+        "in.txt",
+        "-",
+        "."
+      ],
+      "stdout": "",
+      "exit": 0,
+      "files": {
+        "out.txt": "a.b.c\n"
+      }
+    },
+    {
+      "name": "repeated",
+      "argv": [
+        "words.txt",
+        "aa",
+        "a"
+      ],
+      "stdout": "",
+      "exit": 0,
+      "files": {
+        "words.txt": "aaa\nbab\n",
+        "out.txt": "aa\nbab\n"
+      }
+    },
+    {
+      "name": "empty-find",
+      "argv": [
+        "in.txt",
+        "",
+        "X"
+      ],
+      "stdout": "",
+      "exit": 0,
+      "files": {
+        "out.txt": "a-b-c\n"
+      }
+    },
+    {
+      "name": "nested-dir",
+      "argv": [
+        "nested/in.txt",
+        ".",
+        "/"
+      ],
+      "stdout": "",
+      "exit": 0,
+      "files": {
+        "nested/out.txt": "x/x\n"
+      }
+    },
+    {
+      "name": "missing-input",
+      "argv": [
+        "nope.txt",
+        "a",
+        "b"
+      ],
+      "stdout": "",
+      "exit": 1,
+      "files_absent": [
+        "out.txt"
+      ],
+      "stderr_nonempty": true
+    },
+    {
+      "name": "no-matches",
+      "argv": [
+        "in.txt",
+        "zzz",
+        "q"
+      ],
+      "stdout": "",
+      "exit": 0,
+      "files": {
+        "out.txt": "a-b-c\n"
+      }
+    }
+  ]
+}

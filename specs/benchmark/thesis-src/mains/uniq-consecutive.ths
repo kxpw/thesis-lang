@@ -1,0 +1,3 @@
+fn main(src: Console, out: Console) -> Unit
+  intent "相邻重复只留一行。"
+  otherwise → emit_lines(out, dedupe_adjacent(lines_of(read_all(src))))

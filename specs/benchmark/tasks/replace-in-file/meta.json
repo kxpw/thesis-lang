@@ -1,0 +1,27 @@
+{
+  "id": "replace-in-file",
+  "title": "把文件里的子串全部替换后写到另一个文件",
+  "domains": [
+    "fs",
+    "text",
+    "rewrite"
+  ],
+  "difficulty": "medium",
+  "capabilities": [
+    "fs",
+    "args"
+  ],
+  "timeout_sec": 10,
+  "required_fixtures": [
+    "in.txt",
+    "nested/in.txt",
+    "words.txt"
+  ],
+  "judged_by": "process",
+  "languages": [
+    "thesis",
+    "python",
+    "python-typed",
+    "go"
+  ]
+}

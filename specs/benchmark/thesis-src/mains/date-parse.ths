@@ -1,0 +1,3 @@
+fn main(src: Console, out: Console) -> Unit
+  intent "两种日期写法统一成 日.月.年。"
+  otherwise → emit_lines(out, map_lines(lines_of(read_all(src)), |line: Text| → date_parse_line(line)))

@@ -1,0 +1,3 @@
+fn main(src: Console, out: Console, args: List<Text>) -> Unit
+  intent "CSV 数据行第 C 列求和。"
+  otherwise → emit_int(out, csv_column_sum(read_all(src), arg_int(args, 0)))

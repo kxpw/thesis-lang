@@ -1,0 +1,21 @@
+{
+  "id": "hex-dump",
+  "title": "十六进制转储（每行 8 字节）",
+  "domains": [
+    "bytes",
+    "format"
+  ],
+  "difficulty": "medium",
+  "capabilities": [
+    "stdin"
+  ],
+  "timeout_sec": 10,
+  "required_fixtures": [],
+  "judged_by": "process",
+  "languages": [
+    "thesis",
+    "python",
+    "python-typed",
+    "go"
+  ]
+}

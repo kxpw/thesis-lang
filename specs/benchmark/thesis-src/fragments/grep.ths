@@ -1,0 +1,201 @@
+# thesis 参考实现：grep 与 uniq / sort 类（9 个任务）
+#
+# 都建立在 wc.ths 的 `read_all` / `lines_of` / `words_of` 之上（打包脚本会把那份
+# 片段一起拼进来，重复的函数名会先被去重）。这里的每个函数都是纯的。
+
+fn append_line(out: List<Text>, line: Text) -> List[Text]
+  intent "在列表末尾加一段（纯函数，返回新列表）。"
+  example append_line([], "a") => ["a"]
+  example append_line(["a"], "b") => ["a", "b"]
+  otherwise → list_append(out, line)
+
+fn append_number(out: List<Int>, value: Int) -> List<Int>
+  intent "在整数列表末尾加一个（纯函数）。"
+  example append_number([], 3) => [3]
+  example append_number([1], 2) => [1, 2]
+  otherwise → list_append(out, value)
+
+fn append_text(out: List<Text>, item: Text) -> List[Text]
+  intent "在文本列表末尾加一段（纯函数；与 append_line 同义，名字更贴近分组场景）。"
+  example append_text([], "a") => ["a"]
+  example append_text(["a"], "b") => ["a", "b"]
+  otherwise → list_append(out, item)
+
+fn contains(line: Text, needle: Text) -> Bool
+  intent "子串判断，按字节比较、区分大小写。"
+  example contains("hello world", "wor") => true
+  example contains("hello", "zzz") => false
+  example contains("hello", "") => true
+  otherwise → text_contains(line, needle)
+
+fn select_lines(text: Text, needle: Text, want: Bool) -> List<Text>
+  intent "want 为真就留命中的行，为假就留没命中的行；保持原顺序。"
+  example select_lines("a\nb\n", "a", true) => ["a"]
+  example select_lines("a\nb\n", "a", false) => ["b"]
+  let out: List<Text> = []
+  for line in lines_of(text)
+    out = take_if(out, line, contains(line, needle), want)
+  otherwise → out
+
+fn take_if(out: List<Text>, line: Text, hit: Bool, want: Bool) -> List<Text>
+  intent "命中状态等于期望值时留下这一行。"
+  example take_if([], "a", true, true) => ["a"]
+  example take_if([], "a", true, false) => []
+  example take_if(["x"], "a", false, true) => ["x"]
+  example take_if(["x"], "a", false, false) => ["x", "a"]
+  when hit == want → append_line(out, line)
+  otherwise → out
+
+fn count_hits(text: Text, needle: Text) -> Int
+  intent "有多少行包含子串。"
+  example count_hits("a\nb\nab\n", "a") => 2
+  example count_hits("a\nb\n", "z") => 0
+  example count_hits("", "a") => 0
+  otherwise → len(select_lines(text, needle, true))
+
+fn dedupe_adjacent(lines: List<Text>) -> List<Text>
+  intent "相邻重复只留一个，顺序不变。"
+  example dedupe_adjacent(["a", "a", "b", "a"]) => ["a", "b", "a"]
+  example dedupe_adjacent([]) => []
+  example dedupe_adjacent(["x", "x", "x"]) => ["x"]
+  let out: List<Text> = []
+  for line in lines
+    out = push_unless_last(out, line)
+  otherwise → out
+
+fn push_unless_last(out: List<Text>, line: Text) -> List<Text>
+  intent "和最后一段相同就不加。"
+  example push_unless_last([], "a") => ["a"]
+  example push_unless_last(["a"], "a") => ["a"]
+  example push_unless_last(["a"], "b") => ["a", "b"]
+  otherwise → when last_of(out) == line → out otherwise → append_line(out, line)
+
+fn last_of(xs: List<Text>) -> Text
+  intent "最后一段；空列表给空串（它就是「和谁都不同」的哨兵）。"
+  example last_of([]) => ""
+  example last_of(["a"]) => "a"
+  example last_of(["a", "b"]) => "b"
+  otherwise → text_at(xs, len(xs) - 1)
+
+fn text_at(xs: List<Text>, index: Int) -> Text
+  intent "按位置取；越界给空串。"
+  example text_at(["q"], 0) => "q"
+  example text_at(["q"], 5) => ""
+  example text_at(["q"], -1) => ""
+  otherwise → match list_get(xs, index)
+    Option.Some(v) → v
+    Option.None → ""
+
+fn leading_space(text: Text) -> Bool
+  intent "第一个字符是空格吗；空串不算。"
+  example leading_space(" a") => true
+  example leading_space("a") => false
+  example leading_space("") => false
+  otherwise → text_starts_with(text, " ")
+
+fn drop_leading(text: Text) -> Text
+  intent "去掉第一个字符。"
+  example drop_leading("ab") => "b"
+  example drop_leading("") => ""
+  otherwise → text_slice(text, 1, text_len(text))
+
+fn pad_words(text: Text) -> List<Text>
+  intent "在两端补空格再按空格切，于是每个真正的词前面都带一个空格（空串也是这样）。"
+  example pad_words("a b") => [" a", " b"]
+  example pad_words("") => [""]
+  otherwise → text_split(" " + text + " ", " ")
+
+fn dedupe_words(text: Text) -> List<Text>
+  intent "按词去重（只去相邻的），返回时去掉前导空格。"
+  example dedupe_words("a a b a") => ["a", "b", "a"]
+  example dedupe_words("") => []
+  otherwise → only_words(drop_leading_all(dedupe_adjacent(pad_words(text))))
+
+fn drop_leading_all(xs: List<Text>) -> List<Text>
+  intent "每一段都去掉第一个字符。"
+  example drop_leading_all([" a", " b"]) => ["a", "b"]
+  example drop_leading_all([]) => []
+  let out: List<Text> = []
+  for item in xs
+    out = append_line(out, drop_leading(item))
+  otherwise → out
+
+fn sort_lines(text: Text) -> List<Text>
+  intent "按字节序升序。"
+  example sort_lines("b\na\n") => ["a", "b"]
+  example sort_lines("a\nB\n") => ["B", "a"]
+  example sort_lines("") => []
+  otherwise → list_sort(lines_of(text))
+
+fn sort_lines_desc(text: Text) -> List<Text>
+  intent "按字节序降序。"
+  example sort_lines_desc("b\na\n") => ["b", "a"]
+  example sort_lines_desc("a\nB\n") => ["a", "B"]
+  otherwise → list_reverse(sort_lines(text))
+
+fn parse_number(line: Text) -> Option<Int>
+  intent "把一行当成整数（允许前后空白）；不是整数给 None。"
+  example parse_number("42") => Some(42)
+  example parse_number("  7 ") => Some(7)
+  example parse_number("-0") => Some(0)
+  example parse_number("x") => None
+  example parse_number("") => None
+  otherwise → text_to_int(text_trim(line))
+
+fn number_wrap(x: Int) -> Int
+  intent "把一个数字装进 Int 以便排序（原样）。"
+  example number_wrap(3) => 3
+  otherwise → x
+
+fn sort_numbers(text: Text) -> List<Int>
+  intent "只留下能解析的行，按数值升序。"
+  example sort_numbers("10\n9\n2\n") => [2, 9, 10]
+  example sort_numbers("-1\n-10\n0\n") => [-10, -1, 0]
+  example sort_numbers("x\n") => []
+  let out: List<Int> = []
+  for line in lines_of(text)
+    out = collect_number(out, parse_number(line))
+  otherwise → list_sort(out)
+
+fn collect_number(out: List<Int>, value: Option<Int>) -> List<Int>
+  intent "有值就加进去。"
+  example collect_number([], Some(3)) => [3]
+  example collect_number([1], None) => [1]
+  otherwise → match value
+    Option.Some(v) → append_number(out, v)
+    Option.None → out
+
+fn run_length_pairs(lines: List<Text>) -> List<Text>
+  intent "把相邻相同的行并成「次数 内容」一段。"
+  example run_length_pairs(["a", "a", "b"]) => ["2 a", "1 b"]
+  example run_length_pairs([]) => []
+  let out: List<Text> = []
+  let current = ""
+  let count = 0
+  let started = false
+  for line in lines
+    let step = advance(started, current, count, line)
+    out = step.out
+    current = step.current
+    count = step.count
+    started = true
+  otherwise → flush_group(out, current, count, started)
+
+enum GroupStep
+  GroupStep(out: List<Text>, current: Text, count: Int)
+
+fn advance(started: Bool, current: Text, count: Int, line: Text) -> GroupStep
+  intent "相邻相同就加一，不同就先写上一组再开新的一组。"
+  example advance(true, "a", 2, "a") => GroupStep.GroupStep([], "a", 3)
+  example advance(true, "a", 2, "b") => GroupStep.GroupStep(["2 a"], "b", 1)
+  example advance(false, "", 0, "x") => GroupStep.GroupStep([], "x", 1)
+  let out: List<Text> = []
+  when started and line == current → GroupStep.GroupStep(out, current, count + 1)
+  otherwise → GroupStep.GroupStep(append_text(out, text_from_int(count) + " " + current), line, 0)
+
+fn flush_group(out: List<Text>, current: Text, count: Int, started: Bool) -> List<Text>
+  intent "把当前这一组写进结果；还没开始就原样返回。"
+  example flush_group([], "", 0, false) => []
+  example flush_group([], "a", 2, true) => ["2 a"]
+  when started → append_text(out, text_from_int(count) + " " + current)
+  otherwise → out

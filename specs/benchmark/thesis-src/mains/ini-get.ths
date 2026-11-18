@@ -1,0 +1,5 @@
+fn main(src: Console, out: Console, args: List<Text>) -> Result<Unit, BenchError>
+  intent "取 INI 里的值；没有就打 NOT FOUND 并以 1 退出。"
+  otherwise → match ini_lookup(read_all(src), arg_text(args, 0), arg_text(args, 1))
+    Option.Some(value) → Ok(println(out, value))
+    Option.None → fail_missing(out, "NOT FOUND")

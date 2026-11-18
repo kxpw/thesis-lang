@@ -1,0 +1,3 @@
+fn main(src: Console, out: Console) -> Unit
+  intent "秒数写成 HH:MM:SS。"
+  otherwise → emit_text(out, format_seconds(int_or_zero(text_trim(read_all(src)))))

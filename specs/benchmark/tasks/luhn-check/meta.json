@@ -1,0 +1,21 @@
+{
+  "id": "luhn-check",
+  "title": "信用卡号校验（Luhn）",
+  "domains": [
+    "number",
+    "validation"
+  ],
+  "difficulty": "medium",
+  "capabilities": [
+    "stdin"
+  ],
+  "timeout_sec": 10,
+  "required_fixtures": [],
+  "judged_by": "process",
+  "languages": [
+    "thesis",
+    "python",
+    "python-typed",
+    "go"
+  ]
+}

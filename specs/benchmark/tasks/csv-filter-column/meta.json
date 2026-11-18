@@ -1,0 +1,23 @@
+{
+  "id": "csv-filter-column",
+  "title": "CSV 按某列阈值过滤（保留表头）",
+  "domains": [
+    "data",
+    "csv",
+    "filter"
+  ],
+  "difficulty": "medium",
+  "capabilities": [
+    "stdin",
+    "args"
+  ],
+  "timeout_sec": 10,
+  "required_fixtures": [],
+  "judged_by": "process",
+  "languages": [
+    "thesis",
+    "python",
+    "python-typed",
+    "go"
+  ]
+}

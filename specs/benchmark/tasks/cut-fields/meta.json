@@ -1,0 +1,22 @@
+{
+  "id": "cut-fields",
+  "title": "取制表符分隔的第 N 段（cut -f）",
+  "domains": [
+    "cut",
+    "text"
+  ],
+  "difficulty": "easy",
+  "capabilities": [
+    "stdin",
+    "args"
+  ],
+  "timeout_sec": 10,
+  "required_fixtures": [],
+  "judged_by": "process",
+  "languages": [
+    "thesis",
+    "python",
+    "python-typed",
+    "go"
+  ]
+}

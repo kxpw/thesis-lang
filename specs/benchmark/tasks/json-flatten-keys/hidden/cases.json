@@ -1,0 +1,48 @@
+{
+  "id": "json-flatten-keys",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "flat",
+      "argv": [],
+      "stdin": "{\"b\":1,\"a\":\"x\"}\n",
+      "stdout": "a=x\nb=1\n",
+      "exit": 0
+    },
+    {
+      "name": "nested",
+      "argv": [],
+      "stdin": "{\"u\":{\"name\":\"ada\",\"age\":36}}\n",
+      "stdout": "u.age=36\nu.name=ada\n",
+      "exit": 0
+    },
+    {
+      "name": "array-leaf",
+      "argv": [],
+      "stdin": "{\"xs\":[1,2]}\n",
+      "stdout": "xs=.\n",
+      "exit": 0
+    },
+    {
+      "name": "bool-null",
+      "argv": [],
+      "stdin": "{\"t\":true,\"n\":null}\n",
+      "stdout": "n=null\nt=true\n",
+      "exit": 0
+    },
+    {
+      "name": "empty-object",
+      "argv": [],
+      "stdin": "{}\n",
+      "stdout": "",
+      "exit": 0
+    },
+    {
+      "name": "deep",
+      "argv": [],
+      "stdin": "{\"a\":{\"b\":{\"c\":1}}}\n",
+      "stdout": "a.b.c=1\n",
+      "exit": 0
+    }
+  ]
+}

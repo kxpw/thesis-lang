@@ -1,0 +1,62 @@
+{
+  "id": "base64-encode",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "man",
+      "argv": [],
+      "stdin": "Man",
+      "stdout": "TWFu\n",
+      "exit": 0
+    },
+    {
+      "name": "ma",
+      "argv": [],
+      "stdin": "Ma",
+      "stdout": "TWE=\n",
+      "exit": 0
+    },
+    {
+      "name": "m",
+      "argv": [],
+      "stdin": "M",
+      "stdout": "TQ==\n",
+      "exit": 0
+    },
+    {
+      "name": "empty",
+      "argv": [],
+      "stdin": "",
+      "stdout": "\n",
+      "exit": 0
+    },
+    {
+      "name": "hello",
+      "argv": [],
+      "stdin": "hello",
+      "stdout": "aGVsbG8=\n",
+      "exit": 0
+    },
+    {
+      "name": "utf8",
+      "argv": [],
+      "stdin": "你好",
+      "stdout": "5L2g5aW9\n",
+      "exit": 0
+    },
+    {
+      "name": "newline",
+      "argv": [],
+      "stdin": "a\n",
+      "stdout": "YQo=\n",
+      "exit": 0
+    },
+    {
+      "name": "long",
+      "argv": [],
+      "stdin": "0123456789abcdefghijklmnopqrstuvwxyz",
+      "stdout": "MDEyMzQ1Njc4OWFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6\n",
+      "exit": 0
+    }
+  ]
+}

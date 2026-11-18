@@ -1,0 +1,39 @@
+{
+  "id": "word-count-file",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "basic",
+      "argv": [
+        "data.txt"
+      ],
+      "stdout": "2 4 24\n",
+      "exit": 0
+    },
+    {
+      "name": "empty",
+      "argv": [
+        "empty.txt"
+      ],
+      "stdout": "0 0 0\n",
+      "exit": 0
+    },
+    {
+      "name": "no-final-newline",
+      "argv": [
+        "one.txt"
+      ],
+      "stdout": "1 1 4\n",
+      "exit": 0
+    },
+    {
+      "name": "missing",
+      "argv": [
+        "nope.txt"
+      ],
+      "stdout": "",
+      "exit": 1,
+      "stderr_nonempty": true
+    }
+  ]
+}

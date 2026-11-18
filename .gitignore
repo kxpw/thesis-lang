@@ -64,3 +64,4 @@ desktop.ini
 # 清理 F: 盘派生副本时归档的临时证据（探针 .ths/.json/.log，2.4 MB，仅本地保留）。
 # 说明见 specs/archive/README-EVIDENCE.md。
 specs/archive/evidence-*/
+.scratch/

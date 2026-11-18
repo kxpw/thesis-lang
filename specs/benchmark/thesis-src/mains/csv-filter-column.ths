@@ -1,0 +1,3 @@
+fn main(src: Console, out: Console, args: List<Text>) -> Unit
+  intent "保留表头与第 C 列 >= 阈值的数据行。"
+  otherwise → emit_lines(out, csv_filter(read_all(src), arg_int(args, 0), arg_int(args, 1)))

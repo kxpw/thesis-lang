@@ -1,0 +1,21 @@
+{
+  "id": "uniq-consecutive",
+  "title": "去掉相邻重复行（uniq）",
+  "domains": [
+    "uniq",
+    "text"
+  ],
+  "difficulty": "easy",
+  "capabilities": [
+    "stdin"
+  ],
+  "timeout_sec": 10,
+  "required_fixtures": [],
+  "judged_by": "process",
+  "languages": [
+    "thesis",
+    "python",
+    "python-typed",
+    "go"
+  ]
+}

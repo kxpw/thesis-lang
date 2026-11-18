@@ -1,0 +1,3 @@
+fn main(src: Console, out: Console) -> Unit
+  intent "一行输出 个数/和/最小/最大/平均。"
+  otherwise → emit_text(out, summary_line(read_all(src)))

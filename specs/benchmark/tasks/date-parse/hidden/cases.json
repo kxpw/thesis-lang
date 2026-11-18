@@ -1,0 +1,55 @@
+{
+  "id": "date-parse",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "iso",
+      "argv": [],
+      "stdin": "2024-03-05\n",
+      "stdout": "05.03.2024\n",
+      "exit": 0
+    },
+    {
+      "name": "european",
+      "argv": [],
+      "stdin": "05.03.2024\n",
+      "stdout": "05.03.2024\n",
+      "exit": 0
+    },
+    {
+      "name": "mixed",
+      "argv": [],
+      "stdin": "2024-12-31\n01.01.2000\n",
+      "stdout": "31.12.2024\n01.01.2000\n",
+      "exit": 0
+    },
+    {
+      "name": "empty",
+      "argv": [],
+      "stdin": "",
+      "stdout": "",
+      "exit": 0
+    },
+    {
+      "name": "no-final-newline",
+      "argv": [],
+      "stdin": "2024-01-02",
+      "stdout": "02.01.2024\n",
+      "exit": 0
+    },
+    {
+      "name": "invalid-day-kept",
+      "argv": [],
+      "stdin": "2024-02-31\n",
+      "stdout": "31.02.2024\n",
+      "exit": 0
+    },
+    {
+      "name": "leap",
+      "argv": [],
+      "stdin": "2000-02-29\n",
+      "stdout": "29.02.2000\n",
+      "exit": 0
+    }
+  ]
+}

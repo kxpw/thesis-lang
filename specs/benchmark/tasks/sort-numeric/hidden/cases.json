@@ -1,0 +1,62 @@
+{
+  "id": "sort-numeric",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "basic",
+      "argv": [],
+      "stdin": "10\n9\n2\n",
+      "stdout": "2\n9\n10\n",
+      "exit": 0
+    },
+    {
+      "name": "negative",
+      "argv": [],
+      "stdin": "3\n-1\n-10\n0\n",
+      "stdout": "-10\n-1\n0\n3\n",
+      "exit": 0
+    },
+    {
+      "name": "leading-zeros",
+      "argv": [],
+      "stdin": "007\n7\n",
+      "stdout": "7\n7\n",
+      "exit": 0
+    },
+    {
+      "name": "spaces",
+      "argv": [],
+      "stdin": "  5 \n 3\n",
+      "stdout": "3\n5\n",
+      "exit": 0
+    },
+    {
+      "name": "negative-zero",
+      "argv": [],
+      "stdin": "-0\n1\n",
+      "stdout": "0\n1\n",
+      "exit": 0
+    },
+    {
+      "name": "one",
+      "argv": [],
+      "stdin": "42\n",
+      "stdout": "42\n",
+      "exit": 0
+    },
+    {
+      "name": "dup",
+      "argv": [],
+      "stdin": "2\n2\n1\n",
+      "stdout": "1\n2\n2\n",
+      "exit": 0
+    },
+    {
+      "name": "big",
+      "argv": [],
+      "stdin": "1000000\n999999\n-1000000\n",
+      "stdout": "-1000000\n999999\n1000000\n",
+      "exit": 0
+    }
+  ]
+}

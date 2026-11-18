@@ -1,0 +1,87 @@
+# thesis 参考实现：文本量与切词
+#
+# 建立在 io.ths 的 `read_all` 之上。全部是纯函数。
+#
+# 注意 `byte_len` 走 `len(text_bytes(text))`：`Text` 按码点算长度，字节数要显式转 Bytes。
+
+fn lines_of(text: Text) -> List<Text>
+  intent "按换行切行；末尾没有换行的那段也算一行，末尾有换行时不额外产生空行。"
+  example lines_of("a\nb\n") => ["a", "b"]
+  example lines_of("a\nb") => ["a", "b"]
+  example lines_of("") => []
+  example lines_of("\n") => [""]
+  otherwise → text_lines(text)
+
+fn count_lines(text: Text) -> Int
+  intent "一行文本里有多少行。"
+  example count_lines("a\nb\n") => 2
+  example count_lines("a\nb") => 2
+  example count_lines("") => 0
+  example count_lines("\n") => 1
+  otherwise → len(lines_of(text))
+
+fn byte_len(text: Text) -> Int
+  intent "一段文本有多少个 UTF-8 字节。"
+  example byte_len("") => 0
+  example byte_len("abc") => 3
+  example byte_len("你好") => 6
+  otherwise → len(text_bytes(text))
+
+fn count_bytes(text: Text) -> Int
+  intent "整段文本的字节数（含换行）。"
+  example count_bytes("") => 0
+  example count_bytes("a\n") => 2
+  otherwise → byte_len(text)
+
+fn count_chars(text: Text) -> Int
+  intent "整段文本的字符数（按码点）。"
+  example count_chars("") => 0
+  example count_chars("abc\n") => 4
+  example count_chars("你好\n") => 3
+  otherwise → text_len(text)
+
+fn raw_words(text: Text) -> List<Text>
+  intent "把制表符和换行换成空格，再按空格切开（会留下空段）。"
+  example raw_words("a  b") => ["a", "", "b"]
+  example raw_words("") => [""]
+  otherwise → text_split(text_replace(text_replace(text, "\t", " "), "\n", " "), " ")
+
+fn only_words(xs: List<Text>) -> List<Text>
+  intent "去掉空段。"
+  example only_words([]) => []
+  example only_words(["a", "", "b"]) => ["a", "b"]
+  let out: List<Text> = []
+  for word in xs
+    out = keep(out, word)
+  otherwise → out
+
+fn keep(out: List<Text>, word: Text) -> List<Text>
+  intent "非空就留下。"
+  example keep([], "") => []
+  example keep(["a"], "b") => ["a", "b"]
+  when text_len(word) == 0 → out
+  otherwise → list_append(out, word)
+
+fn words_of(text: Text) -> List<Text>
+  intent "按空白切词；连续空白只算一次分隔，首尾空白不产生空词。"
+  example words_of("a b c") => ["a", "b", "c"]
+  example words_of("  a   b  ") => ["a", "b"]
+  example words_of("") => []
+  otherwise → only_words(raw_words(text))
+
+fn count_words(text: Text) -> Int
+  intent "整段文本里有多少个词。"
+  example count_words("") => 0
+  example count_words("a b\nc") => 3
+  example count_words("   ") => 0
+  otherwise → len(words_of(text))
+
+fn max_line_bytes(text: Text) -> Int
+  intent "最长那一行的字节数；空输入是 0。"
+  example max_line_bytes("") => 0
+  example max_line_bytes("a\nabc\nab\n") => 3
+  example max_line_bytes("你好\nab\n") => 6
+  let best = 0
+  for line in lines_of(text)
+    best = bigger(best, byte_len(line))
+  otherwise → best

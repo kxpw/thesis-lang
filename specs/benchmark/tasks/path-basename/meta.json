@@ -1,0 +1,21 @@
+{
+  "id": "path-basename",
+  "title": "取路径的文件名部分",
+  "domains": [
+    "path",
+    "text"
+  ],
+  "difficulty": "easy",
+  "capabilities": [
+    "stdin"
+  ],
+  "timeout_sec": 10,
+  "required_fixtures": [],
+  "judged_by": "process",
+  "languages": [
+    "thesis",
+    "python",
+    "python-typed",
+    "go"
+  ]
+}

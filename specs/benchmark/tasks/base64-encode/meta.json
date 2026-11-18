@@ -1,0 +1,22 @@
+{
+  "id": "base64-encode",
+  "title": "Base64 编码标准输入",
+  "domains": [
+    "encode",
+    "bytes",
+    "text"
+  ],
+  "difficulty": "hard",
+  "capabilities": [
+    "stdin"
+  ],
+  "timeout_sec": 10,
+  "required_fixtures": [],
+  "judged_by": "process",
+  "languages": [
+    "thesis",
+    "python",
+    "python-typed",
+    "go"
+  ]
+}

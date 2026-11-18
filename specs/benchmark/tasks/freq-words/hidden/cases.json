@@ -1,0 +1,55 @@
+{
+  "id": "freq-words",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "basic",
+      "argv": [],
+      "stdin": "a b a\n",
+      "stdout": "2 a\n1 b\n",
+      "exit": 0
+    },
+    {
+      "name": "empty",
+      "argv": [],
+      "stdin": "",
+      "stdout": "",
+      "exit": 0
+    },
+    {
+      "name": "blank-only",
+      "argv": [],
+      "stdin": "  \n\t\n",
+      "stdout": "",
+      "exit": 0
+    },
+    {
+      "name": "tie-break",
+      "argv": [],
+      "stdin": "b a c\n",
+      "stdout": "1 a\n1 b\n1 c\n",
+      "exit": 0
+    },
+    {
+      "name": "case-sensitive",
+      "argv": [],
+      "stdin": "The the the\n",
+      "stdout": "2 the\n1 The\n",
+      "exit": 0
+    },
+    {
+      "name": "multi-line",
+      "argv": [],
+      "stdin": "x\ny\nx\nx\n",
+      "stdout": "3 x\n1 y\n",
+      "exit": 0
+    },
+    {
+      "name": "chinese",
+      "argv": [],
+      "stdin": "你 你 好\n",
+      "stdout": "2 你\n1 好\n",
+      "exit": 0
+    }
+  ]
+}

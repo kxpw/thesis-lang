@@ -1,0 +1,5 @@
+fn main(fs: Fs, out: Console, args: List<Text>) -> Result<Unit, IoError>
+  intent "输出 行数 词数 字节数。"
+  otherwise → match fs_read(fs, arg_text(args, 0))
+    Result.Err(e) → Err(e)
+    Result.Ok(text) → Ok(println(out, text_from_int(count_lines(text)) + " " + text_from_int(count_words(text)) + " " + text_from_int(byte_len(text))))

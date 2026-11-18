@@ -1,0 +1,105 @@
+{
+  "id": "join-paths",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "simple",
+      "argv": [
+        "/a/b",
+        "c"
+      ],
+      "stdout": "/a/b/c\n",
+      "exit": 0
+    },
+    {
+      "name": "dot",
+      "argv": [
+        "/a/b",
+        "./c"
+      ],
+      "stdout": "/a/b/c\n",
+      "exit": 0
+    },
+    {
+      "name": "dotdot",
+      "argv": [
+        "/a/b",
+        "../c"
+      ],
+      "stdout": "/a/c\n",
+      "exit": 0
+    },
+    {
+      "name": "absolute-wins",
+      "argv": [
+        "/a",
+        "/x/y"
+      ],
+      "stdout": "/x/y\n",
+      "exit": 0
+    },
+    {
+      "name": "double-slash",
+      "argv": [
+        "/a//b",
+        "c"
+      ],
+      "stdout": "/a/b/c\n",
+      "exit": 0
+    },
+    {
+      "name": "dotdot-beyond",
+      "argv": [
+        "/",
+        "../x"
+      ],
+      "stdout": "/../x\n",
+      "exit": 0
+    },
+    {
+      "name": "trailing-slash",
+      "argv": [
+        "/a/b/",
+        "c/"
+      ],
+      "stdout": "/a/b/c\n",
+      "exit": 0
+    },
+    {
+      "name": "relative-dir",
+      "argv": [
+        "a",
+        "b"
+      ],
+      "stdout": "a/b\n",
+      "exit": 0
+    },
+    {
+      "name": "both-empty",
+      "argv": [
+        "",
+        ""
+      ],
+      "stdout": ".\n",
+      "exit": 0
+    },
+    {
+      "name": "dotdot-only",
+      "argv": [
+        "",
+        ".."
+      ],
+      "stdout": "..\n",
+      "exit": 0
+    },
+    {
+      "name": "backslash-is-literal",
+      "argv": [
+        "a",
+        "b\\c"
+      ],
+      "stdout": "a/b\\c\n",
+      "exit": 0
+    }
+  ]
+}

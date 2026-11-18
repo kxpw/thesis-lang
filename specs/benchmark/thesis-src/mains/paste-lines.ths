@@ -1,0 +1,3 @@
+fn main(src: Console, out: Console) -> Unit
+  intent "相邻两行用制表符拼成一行。"
+  otherwise → emit_lines(out, paste_pairs(lines_of(read_all(src))))

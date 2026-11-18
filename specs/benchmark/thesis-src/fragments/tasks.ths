@@ -1,0 +1,346 @@
+# thesis 参考实现：任务胶水
+#
+# 这一份放「只为一两个任务服务」的小工具：把纯函数的列表结果打印出来、取命令行整数、
+# 文件系统遍历、以及「先打印一句话再以失败退出」的写法。
+#
+# **先打印再失败**：thesis 里一个分支只能是一个表达式，`println(...)` 和 `Err(...)` 没法
+# 顺序写。所以把 `println` 的 Unit 结果塞进错误变体的载荷里（`Missing(shown: Unit)`）——
+# 副作用在构造错误值时发生，返回的仍然是 `Err`，退出码是 1。
+# 另有一个已知编译器 bug：把 Unit 当**函数实参**传会生成非法 IR（见 PHASE-3.5 的「问题」），
+# 所以这里不用「`then_err(println(...))`」那种写法。
+
+enum BenchError
+  Missing(shown: Unit)
+  BadLine(line: Int, shown: Unit)
+
+fn fail_missing(out: Console, message: Text) -> Result<Unit, BenchError>
+  intent "打印一句话，然后以失败退出（退出码 1）。"
+  otherwise → Err(BenchError.Missing(println(out, message)))
+
+fn fail_bad_line(out: Console, line: Int) -> Result<Unit, BenchError>
+  intent "把「坏行」写到 stderr，然后以失败退出。"
+  otherwise → Err(BenchError.BadLine(line, eprintln(out, "bad line " + text_from_int(line))))
+
+fn no_final_newline(text: Text) -> Text
+  intent "去掉末尾的一个换行（`println` 会自己加，所以打印前先削掉）。"
+  example no_final_newline("a\n") => "a"
+  example no_final_newline("a") => "a"
+  example no_final_newline("") => ""
+  otherwise → when text_ends_with(text, "\n") → text_head(text, text_len(text) - 1) otherwise → text
+
+fn text_head(text: Text, stop: Int) -> Text
+  intent "从开头取到 stop（不含）；越界夹紧。"
+  example text_head("abcdef", 2) => "ab"
+  example text_head("ab", 9) => "ab"
+  otherwise → text_slice(text, 0, stop)
+
+fn texts_of_ints(xs: List<Int>) -> List<Text>
+  intent "整数列表转成文本列表。"
+  example texts_of_ints([1, 2]) => ["1", "2"]
+  example texts_of_ints([]) => []
+  let out: List[Text] = []
+  for value in xs
+    out = append_line(out, text_from_int(value))
+  otherwise → out
+
+fn map_lines(lines: List<Text>, f: Fn<Text> -> Text) -> List<Text>
+  intent "逐行映射（闭包按值捕获，不要捕获能力）。"
+  example map_lines([], |line: Text| → line) => []
+  example map_lines(["a"], |line: Text| → line + "!") => ["a!"]
+  let out: List[Text] = []
+  for line in lines
+    out = list_append(out, f(line))
+  otherwise → out
+
+fn arg_int(args: List<Text>, index: Int) -> Int
+  intent "取第 index 个命令行参数当整数；没有或不是数字给 0。"
+  example arg_int(["7"], 0) => 7
+  example arg_int([], 0) => 0
+  otherwise → int_or_zero(text_at(args, index))
+
+fn arg_text(args: List<Text>, index: Int) -> Text
+  intent "取第 index 个命令行参数；没有给空串。"
+  example arg_text(["a"], 0) => "a"
+  otherwise → text_at(args, index)
+
+# ---------------------------------------------------------------- 打印用的拼装
+
+fn ranked_count_lines(keys: List[Text], counts: Map<Text, Int>) -> List[Text]
+  intent "把「次数 键」按排名拼成行。"
+  example ranked_count_lines([], map_new()) => []
+  let out: List[Text] = []
+  for key in keys
+    out = append_line(out, text_from_int(count_text(counts, key)) + " " + key)
+  otherwise → out
+
+fn number_lines(xs: List[Int]) -> List[Text]
+  intent "整数列表 → 一行一个。"
+  example number_lines([1, 2]) => ["1", "2"]
+  otherwise → texts_of_ints(xs)
+
+fn plain_lines(values: List<Text>) -> List[Text]
+  intent "原样返回（读起来更明确）。"
+  example plain_lines(["a"]) => ["a"]
+  otherwise → values
+
+# ---------------------------------------------------------------- 文件系统
+
+fn list_entries(fs: Fs, dir: Text) -> Result<List<Text>, IoError>
+  intent "列目录；假 Fs 是扁平表，真 Fs 按文件系统。"
+  example list_entries(fake_fs_file(fake_fs(), "d/a.txt", "x"), "d") => Ok(["a.txt"])
+  otherwise → fs_list(fs, dir)
+
+fn collect_files(fs: Fs, dir: Text, names: List<Text>, index: Int, out: List<Text>) -> List<Text>
+  intent "只留下「读得出来」的项（用它区分文件和目录：目录读出来会失败）。"
+  example collect_files(fake_fs(), "d", [], 0, []) => []
+  when index >= len(names) → out
+  otherwise → collect_files(fs, dir, names, index + 1, collect_file(fs, dir, text_at(names, index), out))
+
+fn collect_file(fs: Fs, dir: Text, name: Text, out: List<Text>) -> List<Text>
+  intent "读得出来就是文件。"
+  example collect_file(fake_fs(), "d", "a.txt", []) => []
+  otherwise → match fs_read(fs, path_join_text(dir, name))
+    Result.Err(e) → out
+    Result.Ok(text) → append_line(out, name)
+
+fn list_files(fs: Fs, dir: Text) -> Result[List<Text>, IoError>
+  intent "列出目录里的文件（不含子目录），不排序。"
+  example list_files(fake_fs_file(fake_fs(), "d/a.txt", "x"), "d") => Ok(["a.txt"])
+  otherwise → match fs_list(fs, dir)
+    Result.Err(e) → Err(e)
+    Result.Ok(names) → Ok(collect_files(fs, dir, names, 0, []))
+
+fn file_bytes(fs: Fs, path: Text) -> Result<Int, IoError>
+  intent "文件的字节数；读不到就是 IoError。"
+  example file_bytes(fake_fs_file(fake_fs(), "a.txt", "abc"), "a.txt") => Ok(3)
+  otherwise → match fs_read_bytes(fs, path)
+    Result.Err(e) → Err(e)
+    Result.Ok(raw) → Ok(len(raw))
+
+fn walk_total(fs: Fs, dir: Text) -> Int
+  intent "递归累加目录树下所有文件的字节数（目录读不出来，就当成目录递归）。"
+  example walk_total(fake_fs_file(fake_fs(), "d/a.txt", "abc"), "d") => 3
+  otherwise → match fs_list(fs, dir)
+    Result.Err(e) → 0
+    Result.Ok(names) → walk_total_from(fs, dir, names, 0)
+
+fn walk_total_from(fs: Fs, dir: Text, names: List<Text>, index: Int) -> Int
+  intent "逐个累加。"
+  example walk_total_from(fake_fs(), "d", [], 0) => 0
+  when index >= len(names) → 0
+  otherwise → walk_total_from(fs, dir, names, index + 1) + walk_entry(fs, path_join_text(dir, text_at(names, index)))
+
+fn walk_entry(fs: Fs, path: Text) -> Int
+  intent "是文件就加字节数；读不出来就当目录递归进去。"
+  example walk_entry(fake_fs_file(fake_fs(), "d/a", "abc"), "d/a") => 3
+  otherwise → match file_bytes(fs, path)
+    Result.Ok(n) → n
+    Result.Err(e) → walk_total(fs, path)
+
+fn walk_suffix(fs: Fs, dir: Text, suffix: Text) -> List[Text]
+  intent "递归找以 suffix 结尾的文件，给出相对路径（未排序）。"
+  example walk_suffix(fake_fs_file(fake_fs(), "d/a.txt", "x"), "d", ".txt") => ["a.txt"]
+  otherwise → match fs_list(fs, dir)
+    Result.Err(e) → []
+    Result.Ok(names) → walk_suffix_from(fs, dir, suffix, names, 0, [])
+
+fn walk_suffix_from(fs: Fs, dir: Text, suffix: Text, names: List<Text>, index: Int, out: List<Text>) -> List<Text>
+  intent "逐个处理目录项。"
+  example walk_suffix_from(fake_fs(), "d", "", [], 0, []) => []
+  when index >= len(names) → out
+  otherwise → walk_suffix_from(fs, dir, suffix, names, index + 1, walk_suffix_entry(fs, dir, suffix, text_at(names, index), out))
+
+fn walk_suffix_entry(fs: Fs, dir: Text, suffix: Text, name: Text, out: List<Text>) -> List<Text>
+  intent "是文件就按后缀判断；读不出来当目录继续走。"
+  example walk_suffix_entry(fake_fs_file(fake_fs(), "d/a.txt", "x"), "d", ".txt", "a.txt", []) => ["a.txt"]
+  let full = path_join_text(dir, name)
+  otherwise → match file_bytes(fs, full)
+    Result.Ok(n) → when ends_with_suffix(name, suffix) → append_line(out, name) otherwise → out
+    Result.Err(e) → list_concat(out, walk_suffix(fs, full, suffix))
+
+fn filter_suffix(names: List<Text>, suffix: Text, index: Int, out: List<Text>) -> List<Text>
+  intent "只留下以 suffix 结尾的名字。"
+  example filter_suffix([], "", 0, []) => []
+  when index >= len(names) → out
+  otherwise → filter_suffix(names, suffix, index + 1, filter_suffix_one(names, suffix, index, out))
+
+fn filter_suffix_one(names: List<Text>, suffix: Text, index: Int, out: List<Text>) -> List<Text>
+  intent "后缀对上就收下。"
+  example filter_suffix_one(["a.txt"], ".txt", 0, []) => ["a.txt"]
+  when ends_with_suffix(text_at(names, index), suffix) → append_line(out, text_at(names, index))
+  otherwise → out
+
+# ---------------------------------------------------------------- 命令行选项
+
+fn is_option(arg: Text) -> Bool
+  intent "`--名字=值` 形状的参数算选项。"
+  example is_option("--a=1") => true
+  example is_option("x") => false
+  otherwise → text_starts_with(arg, "--") and text_contains(arg, "=")
+
+fn option_name(arg: Text) -> Text
+  intent "选项等号左边的名字。"
+  example option_name("--a=1") => "--a"
+  otherwise → match text_find(arg, "=")
+    Option.Some(at) → text_head(arg, at)
+    Option.None → arg
+
+fn collect_options(args: List<Text>, index: Int, out: List<Text>) -> List<Text>
+  intent "收集全部选项，保持命令行顺序。"
+  example collect_options([], 0, []) => []
+  when index >= len(args) → out
+  otherwise → collect_options(args, index + 1, collect_option(args, index, out))
+
+fn collect_option(args: List<Text>, index: Int, out: List<Text>) -> List<Text>
+  intent "是选项就收下。"
+  example collect_option(["--a=1"], 0, []) => ["--a=1"]
+  when is_option(text_at(args, index)) → append_line(out, text_at(args, index))
+  otherwise → out
+
+fn collect_positions(args: List<Text>, index: Int, out: List<Text>) -> List<Text>
+  intent "收集位置参数，保持顺序。"
+  example collect_positions([], 0, []) => []
+  when index >= len(args) → out
+  otherwise → collect_positions(args, index + 1, collect_position(args, index, out))
+
+fn collect_position(args: List<Text>, index: Int, out: List<Text>) -> List<Text>
+  intent "不是选项就收下。"
+  example collect_position(["x"], 0, []) => ["x"]
+  when is_option(text_at(args, index)) → out
+  otherwise → append_line(out, text_at(args, index))
+
+fn option_before(a: Text, b: Text) -> Bool
+  intent "a 的名字比 b 的名字字节序小就先。"
+  example option_before("--a=1", "--b=2") => true
+  otherwise → option_name(a) < option_name(b)
+
+fn best_option(items: List<Text>, index: Int, best: Int) -> Int
+  intent "从 index 起找名字最小的下标（相同则保留更早的那个 → 稳定）。"
+  example best_option(["--a=1"], 0, 0) => 0
+  when index >= len(items) → best
+  otherwise → best_option(items, index + 1, pick_option(items, index, best))
+
+fn pick_option(items: List<Text>, index: Int, best: Int) -> Int
+  intent "index 的名字更小就换成 index。"
+  example pick_option(["--a=1", "--b=2"], 1, 0) => 0
+  otherwise → when option_before(text_at(items, index), text_at(items, best)) → index otherwise → best
+
+fn sort_options(items: List[Text], index: Int, out: List<Text>) -> List[Text>
+  intent "选择排序（稳定）：每次挑名字最小的放到末尾。"
+  example sort_options([], 0, []) => []
+  otherwise → sort_options_step(items, index, out)
+
+fn sort_options_step(items: List<Text>, index: Int, out: List<Text>) -> List<Text>
+  intent "一轮选择。"
+  example sort_options_step([], 0, []) => []
+  let rest = remove_at(items, best_option(items, 0, 0))
+  otherwise → when len(items) == 0 → out otherwise → sort_options_step(rest, index + 1, append_line(out, text_at(items, best_option(items, 0, 0))))
+
+fn args_flags_lines(args: List<Text>) -> List[Text>
+  intent "选项按名字排序在前，位置参数按原顺序在后。"
+  example args_flags_lines(["--b=2", "x", "--a=1"]) => ["--a=1", "--b=2", "x"]
+  let options = collect_options(args, 0, [])
+  let positions = collect_positions(args, 0, [])
+  otherwise → list_concat(sort_options(options, 0, []), positions)
+
+# ---------------------------------------------------------------- 各任务的最后一块
+
+fn luhn_text(line: Text) -> Text
+  intent "Luhn 校验结果写成 valid / invalid。"
+  example luhn_text("79927398713") => "valid"
+  otherwise → when luhn_line(line) → "valid" otherwise → "invalid"
+
+fn merge_lines(left: List<Text>, right: List<Text>) -> List[Text]
+  intent "两个已排序的行列表归并（按字节序）。"
+  example merge_lines(["a"], ["b"]) => ["a", "b"]
+  otherwise → merge_from(left, right, 0, 0, [])
+
+fn merge_from(left: List<Text>, right: List<Text>, i: Int, j: Int, out: List<Text>) -> List[Text]
+  intent "双指针推进。"
+  example merge_from([], [], 0, 0, []) => []
+  when i >= len(left) → list_concat(out, list_slice(right, j, len(right)))
+  when j >= len(right) → list_concat(out, list_slice(left, i, len(left)))
+  when text_at(left, i) <= text_at(right, j) → merge_from(left, right, i + 1, j, append_line(out, text_at(left, i)))
+  otherwise → merge_from(left, right, i, j + 1, append_line(out, text_at(right, j)))
+
+fn read_or_empty(fs: Fs, path: Text) -> Text
+  intent "读文件；不存在就当空文本（diff-lines 的第二份允许缺）。"
+  example read_or_empty(fake_fs(), "missing.txt") => ""
+  otherwise → match fs_read(fs, path)
+    Result.Err(e) → ""
+    Result.Ok(text) → text
+
+fn replace_or_same(text: Text, needle: Text, replacement: Text) -> Text
+  intent "把 needle 全换成 replacement；needle 为空串时原样返回。"
+  example replace_or_same("a", "", "x") => "a"
+  example replace_or_same("a", "a", "b") => "b"
+  otherwise → when text_len(needle) == 0 → text otherwise → text_replace(text, needle, replacement)
+
+fn filter_min_len(lines: List<Text>, least: Int, index: Int, out: List<Text>) -> List<Text>
+  intent "只留下长度不小于 least 的行（按码点）。"
+  example filter_min_len(["ab", "abc"], 3, 0, []) => ["abc"]
+  otherwise → filter_min_len_step(lines, least, index, out)
+
+fn filter_min_len_step(lines: List<Text>, least: Int, index: Int, out: List<Text>) -> List<Text>
+  intent "逐行判断。"
+  example filter_min_len_step([], 3, 0, []) => []
+  when index >= len(lines) → out
+  otherwise → filter_min_len(lines, least, index + 1, keep_long(out, text_at(lines, index), least))
+
+fn keep_long(out: List<Text>, line: Text, least: Int) -> List<Text>
+  intent "够长就留下。"
+  example keep_long([], "abc", 3) => ["abc"]
+  when text_len(line) >= least → append_line(out, line)
+  otherwise → out
+
+fn ext_counts(names: List<Text>, index: Int, counts: Map<Text, Int>) -> Map<Text, Int>
+  intent "按扩展名计数。"
+  example ext_counts([], 0, map_new()) => map_new()
+  when index >= len(names) → counts
+  otherwise → ext_counts(names, index + 1, bump_text(counts, suffix_of(text_at(names, index))))
+
+fn ext_count_lines(names: List<Text>) -> List[Text]
+  intent "扩展名计数写成 `扩展名 次数`，按扩展名字节序。"
+  example ext_count_lines([]) => []
+  let counts = ext_counts(names, 0, map_new())
+  let keys = list_sort(map_keys(counts))
+  otherwise → ranked_plain_lines(keys, counts)
+
+fn ranked_plain_lines(keys: List[Text], counts: Map[Text, Int]) -> List[Text]
+  intent "`键 次数` 按给定顺序。"
+  example ranked_plain_lines([], map_new()) => []
+  let out: List[Text] = []
+  for key in keys
+    out = append_line(out, key + " " + text_from_int(count_text(counts, key)))
+  otherwise → out
+
+fn decode_all(lines: List<Text>, index: Int, out: List[Text]) -> Option<List<Text>>
+  intent "逐行解码；任何一行格式错给 None。"
+  example decode_all([], 0, []) => Some([])
+  when index >= len(lines) → Some(out)
+  otherwise → match decode_line(text_at(lines, index))
+    Option.None → None
+    Option.Some(text) → decode_all(lines, index + 1, append_line(out, text))
+
+fn first_bad_line(lines: List<Text>) -> Int
+  intent "第一条解码失败的行号（1 起）；没有给 0。"
+  example first_bad_line([]) => 0
+  otherwise → first_bad_from(lines, 0)
+
+fn first_bad_from(lines: List<Text>, index: Int) -> Int
+  intent "从 index 起找。"
+  example first_bad_from([], 0) => 0
+  when index >= len(lines) → 0
+  otherwise → match decode_line(text_at(lines, index))
+    Option.None → index + 1
+    Option.Some(text) → first_bad_from(lines, index + 1)
+
+fn read_second_then_merge(fs: Fs, out: Console, left: Text, path: Text) -> Result<Unit, IoError>
+  intent "读第二份再归并；第二份读不到就是 IoError。"
+  otherwise → match fs_read(fs, path)
+    Result.Err(e) → Err(e)
+    Result.Ok(right) → Ok(emit_lines(out, merge_lines(lines_of(left), lines_of(right))))
+
+fn write_out_txt(fs: Fs, source: Text, payload: Text) -> Result<Unit, IoError>
+  intent "写到与输入同目录的 out.txt。"
+  otherwise → fs_write(fs, path_join_text(dir_name(source), "out.txt"), payload)

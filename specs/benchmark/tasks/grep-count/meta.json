@@ -1,0 +1,22 @@
+{
+  "id": "grep-count",
+  "title": "数命中的行数（grep -c）",
+  "domains": [
+    "grep",
+    "text"
+  ],
+  "difficulty": "easy",
+  "capabilities": [
+    "stdin",
+    "args"
+  ],
+  "timeout_sec": 10,
+  "required_fixtures": [],
+  "judged_by": "process",
+  "languages": [
+    "thesis",
+    "python",
+    "python-typed",
+    "go"
+  ]
+}

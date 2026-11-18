@@ -1,0 +1,96 @@
+{
+  "id": "ini-get",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "found",
+      "argv": [
+        "server",
+        "port"
+      ],
+      "stdin": "[server]\nport = 8080\n",
+      "stdout": "8080\n",
+      "exit": 0
+    },
+    {
+      "name": "missing-key",
+      "argv": [
+        "server",
+        "host"
+      ],
+      "stdin": "[server]\nport = 8080\n",
+      "stdout": "NOT FOUND\n",
+      "exit": 1
+    },
+    {
+      "name": "missing-section",
+      "argv": [
+        "db",
+        "port"
+      ],
+      "stdin": "[server]\nport = 8080\n",
+      "stdout": "NOT FOUND\n",
+      "exit": 1
+    },
+    {
+      "name": "comments",
+      "argv": [
+        "a",
+        "k"
+      ],
+      "stdin": "# c\n[a]\n# x\nk = v\n",
+      "stdout": "v\n",
+      "exit": 0
+    },
+    {
+      "name": "empty-value",
+      "argv": [
+        "a",
+        "k"
+      ],
+      "stdin": "[a]\nk =\n",
+      "stdout": "\n",
+      "exit": 0
+    },
+    {
+      "name": "first-wins",
+      "argv": [
+        "a",
+        "k"
+      ],
+      "stdin": "[a]\nk = one\nk = two\n",
+      "stdout": "one\n",
+      "exit": 0
+    },
+    {
+      "name": "empty-input",
+      "argv": [
+        "a",
+        "k"
+      ],
+      "stdin": "",
+      "stdout": "NOT FOUND\n",
+      "exit": 1
+    },
+    {
+      "name": "trim-value",
+      "argv": [
+        "a",
+        "k"
+      ],
+      "stdin": "[a]\n  k   =   spaced value  \n",
+      "stdout": "spaced value\n",
+      "exit": 0
+    },
+    {
+      "name": "section-scope",
+      "argv": [
+        "b",
+        "k"
+      ],
+      "stdin": "[a]\nk = 1\n[b]\nj = 2\n",
+      "stdout": "NOT FOUND\n",
+      "exit": 1
+    }
+  ]
+}

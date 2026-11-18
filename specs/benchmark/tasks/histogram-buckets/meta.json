@@ -1,0 +1,23 @@
+{
+  "id": "histogram-buckets",
+  "title": "按固定宽度分桶做直方图",
+  "domains": [
+    "data",
+    "number",
+    "report"
+  ],
+  "difficulty": "medium",
+  "capabilities": [
+    "stdin",
+    "args"
+  ],
+  "timeout_sec": 10,
+  "required_fixtures": [],
+  "judged_by": "process",
+  "languages": [
+    "thesis",
+    "python",
+    "python-typed",
+    "go"
+  ]
+}

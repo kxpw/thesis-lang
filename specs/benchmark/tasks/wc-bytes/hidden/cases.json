@@ -1,0 +1,62 @@
+{
+  "id": "wc-bytes",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "ascii",
+      "argv": [],
+      "stdin": "hello\n",
+      "stdout": "6\n",
+      "exit": 0
+    },
+    {
+      "name": "empty",
+      "argv": [],
+      "stdin": "",
+      "stdout": "0\n",
+      "exit": 0
+    },
+    {
+      "name": "no-trailing-newline",
+      "argv": [],
+      "stdin": "abc",
+      "stdout": "3\n",
+      "exit": 0
+    },
+    {
+      "name": "chinese",
+      "argv": [],
+      "stdin": "你好\n",
+      "stdout": "7\n",
+      "exit": 0
+    },
+    {
+      "name": "multi-line",
+      "argv": [],
+      "stdin": "a\nbc\n",
+      "stdout": "5\n",
+      "exit": 0
+    },
+    {
+      "name": "latin-accent",
+      "argv": [],
+      "stdin": "é\n",
+      "stdout": "3\n",
+      "exit": 0
+    },
+    {
+      "name": "emoji",
+      "argv": [],
+      "stdin": "😀\n",
+      "stdout": "5\n",
+      "exit": 0
+    },
+    {
+      "name": "tabs-and-crlf",
+      "argv": [],
+      "stdin": "a\tb\r\n",
+      "stdout": "5\n",
+      "exit": 0
+    }
+  ]
+}

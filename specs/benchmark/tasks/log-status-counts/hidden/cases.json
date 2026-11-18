@@ -1,0 +1,41 @@
+{
+  "id": "log-status-counts",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "counts",
+      "argv": [],
+      "stdin": "2024-03-05T10:00:00 10.0.0.1 GET /index.html 200 512\n2024-03-05T10:00:01 10.0.0.2 GET /missing 404 0\n2024-03-05T10:00:02 10.0.0.1 POST /api 201 20\n2024-03-05T10:00:03 10.0.0.3 GET /index.html 200 512\n",
+      "stdout": "200 2\n201 1\n404 1\n",
+      "exit": 0
+    },
+    {
+      "name": "empty",
+      "argv": [],
+      "stdin": "",
+      "stdout": "",
+      "exit": 0
+    },
+    {
+      "name": "single",
+      "argv": [],
+      "stdin": "t 1.1.1.1 GET / 500 3\n",
+      "stdout": "500 1\n",
+      "exit": 0
+    },
+    {
+      "name": "sort-order",
+      "argv": [],
+      "stdin": "t s GET / 404 1\nt s GET / 200 1\nt s GET / 302 1\n",
+      "stdout": "200 1\n302 1\n404 1\n",
+      "exit": 0
+    },
+    {
+      "name": "many",
+      "argv": [],
+      "stdin": "t s G / 200 1\nt s G / 200 1\nt s G / 200 1\nt s G / 200 1\nt s G / 200 1\n",
+      "stdout": "200 5\n",
+      "exit": 0
+    }
+  ]
+}

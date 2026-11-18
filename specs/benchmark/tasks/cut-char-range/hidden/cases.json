@@ -1,0 +1,86 @@
+{
+  "id": "cut-char-range",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "ascii",
+      "argv": [
+        "2",
+        "4"
+      ],
+      "stdin": "abcdef\n",
+      "stdout": "bcd\n",
+      "exit": 0
+    },
+    {
+      "name": "clamp-end",
+      "argv": [
+        "2",
+        "99"
+      ],
+      "stdin": "abc\n",
+      "stdout": "bc\n",
+      "exit": 0
+    },
+    {
+      "name": "past-end",
+      "argv": [
+        "5",
+        "9"
+      ],
+      "stdin": "abc\n",
+      "stdout": "\n",
+      "exit": 0
+    },
+    {
+      "name": "unicode",
+      "argv": [
+        "1",
+        "2"
+      ],
+      "stdin": "你好世界\n",
+      "stdout": "你好\n",
+      "exit": 0
+    },
+    {
+      "name": "single-char",
+      "argv": [
+        "2",
+        "2"
+      ],
+      "stdin": "xyz\n",
+      "stdout": "y\n",
+      "exit": 0
+    },
+    {
+      "name": "empty-input",
+      "argv": [
+        "1",
+        "1"
+      ],
+      "stdin": "",
+      "stdout": "",
+      "exit": 0
+    },
+    {
+      "name": "multi-line",
+      "argv": [
+        "1",
+        "1"
+      ],
+      "stdin": "ab\ncd\n",
+      "stdout": "a\nc\n",
+      "exit": 0
+    },
+    {
+      "name": "blank-line",
+      "argv": [
+        "1",
+        "3"
+      ],
+      "stdin": "\n",
+      "stdout": "\n",
+      "exit": 0
+    }
+  ]
+}

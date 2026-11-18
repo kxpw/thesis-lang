@@ -1,0 +1,66 @@
+{
+  "id": "csv-filter-column",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "basic",
+      "argv": [
+        "2",
+        "10"
+      ],
+      "stdin": "n,v\na,10\nb,3\nc,40\n",
+      "stdout": "n,v\na,10\nc,40\n",
+      "exit": 0
+    },
+    {
+      "name": "header-only",
+      "argv": [
+        "1",
+        "0"
+      ],
+      "stdin": "n,v\n",
+      "stdout": "n,v\n",
+      "exit": 0
+    },
+    {
+      "name": "empty",
+      "argv": [
+        "1",
+        "0"
+      ],
+      "stdin": "",
+      "stdout": "",
+      "exit": 0
+    },
+    {
+      "name": "none-pass",
+      "argv": [
+        "2",
+        "99"
+      ],
+      "stdin": "n,v\na,1\n",
+      "stdout": "n,v\n",
+      "exit": 0
+    },
+    {
+      "name": "negative-threshold",
+      "argv": [
+        "2",
+        "-5"
+      ],
+      "stdin": "n,v\na,-9\nb,-1\n",
+      "stdout": "n,v\nb,-1\n",
+      "exit": 0
+    },
+    {
+      "name": "short-row",
+      "argv": [
+        "2",
+        "0"
+      ],
+      "stdin": "n,v\na\nb,1\n",
+      "stdout": "n,v\na\nb,1\n",
+      "exit": 0
+    }
+  ]
+}

@@ -1,0 +1,3 @@
+fn main(out: Console, args: List<Text>) -> Unit
+  intent "选项按名字排序在前，位置参数按原顺序在后。"
+  otherwise → emit_lines(out, args_flags_lines(args))

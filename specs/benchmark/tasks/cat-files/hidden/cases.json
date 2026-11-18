@@ -1,0 +1,59 @@
+{
+  "id": "cat-files",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "two",
+      "argv": [
+        "a.txt",
+        "b.txt"
+      ],
+      "stdout": "A\nB",
+      "exit": 0
+    },
+    {
+      "name": "reordered",
+      "argv": [
+        "b.txt",
+        "a.txt"
+      ],
+      "stdout": "BA\n",
+      "exit": 0
+    },
+    {
+      "name": "three",
+      "argv": [
+        "a.txt",
+        "b.txt",
+        "c.txt"
+      ],
+      "stdout": "A\nBC\n",
+      "exit": 0
+    },
+    {
+      "name": "repeated",
+      "argv": [
+        "a.txt",
+        "a.txt"
+      ],
+      "stdout": "A\nA\n",
+      "exit": 0
+    },
+    {
+      "name": "missing-skipped",
+      "argv": [
+        "a.txt",
+        "nope",
+        "b.txt"
+      ],
+      "stdout": "A\nB",
+      "exit": 0
+    },
+    {
+      "name": "no-args",
+      "argv": [],
+      "stdout": "",
+      "exit": 0
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "id": "json-query",
+  "title": "从 JSON 里取一个字段（点路径）",
+  "domains": [
+    "json",
+    "data",
+    "parse"
+  ],
+  "difficulty": "hard",
+  "capabilities": [
+    "stdin",
+    "args"
+  ],
+  "timeout_sec": 10,
+  "required_fixtures": [],
+  "judged_by": "process",
+  "languages": [
+    "thesis",
+    "python",
+    "python-typed",
+    "go"
+  ]
+}

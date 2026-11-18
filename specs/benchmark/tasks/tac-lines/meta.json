@@ -1,0 +1,21 @@
+{
+  "id": "tac-lines",
+  "title": "按行倒着输出（tac）",
+  "domains": [
+    "text",
+    "reorder"
+  ],
+  "difficulty": "easy",
+  "capabilities": [
+    "stdin"
+  ],
+  "timeout_sec": 10,
+  "required_fixtures": [],
+  "judged_by": "process",
+  "languages": [
+    "thesis",
+    "python",
+    "python-typed",
+    "go"
+  ]
+}

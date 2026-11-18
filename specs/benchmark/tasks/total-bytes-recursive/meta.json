@@ -1,0 +1,28 @@
+{
+  "id": "total-bytes-recursive",
+  "title": "递归统计目录下所有文件的总字节数",
+  "domains": [
+    "fs",
+    "recursion"
+  ],
+  "difficulty": "medium",
+  "capabilities": [
+    "fs",
+    "args"
+  ],
+  "timeout_sec": 10,
+  "required_fixtures": [
+    "t/a.txt",
+    "t/b.txt",
+    "t/deep/c.txt",
+    "t/deep/deeper/d.txt",
+    "t/empty/.keep"
+  ],
+  "judged_by": "process",
+  "languages": [
+    "thesis",
+    "python",
+    "python-typed",
+    "go"
+  ]
+}

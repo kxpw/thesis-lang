@@ -1,0 +1,62 @@
+{
+  "id": "expand-tabs-eight",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "simple",
+      "argv": [],
+      "stdin": "a\tb\n",
+      "stdout": "a       b\n",
+      "exit": 0
+    },
+    {
+      "name": "at-zero",
+      "argv": [],
+      "stdin": "\tx\n",
+      "stdout": "        x\n",
+      "exit": 0
+    },
+    {
+      "name": "at-eight",
+      "argv": [],
+      "stdin": "12345678\tx\n",
+      "stdout": "12345678        x\n",
+      "exit": 0
+    },
+    {
+      "name": "empty",
+      "argv": [],
+      "stdin": "",
+      "stdout": "",
+      "exit": 0
+    },
+    {
+      "name": "no-tabs",
+      "argv": [],
+      "stdin": "abc\n",
+      "stdout": "abc\n",
+      "exit": 0
+    },
+    {
+      "name": "two-tabs",
+      "argv": [],
+      "stdin": "a\tb\tc\n",
+      "stdout": "a       b       c\n",
+      "exit": 0
+    },
+    {
+      "name": "unicode-column",
+      "argv": [],
+      "stdin": "你\tx\n",
+      "stdout": "你       x\n",
+      "exit": 0
+    },
+    {
+      "name": "reset-per-line",
+      "argv": [],
+      "stdin": "ab\tc\nd\te\n",
+      "stdout": "ab      c\nd       e\n",
+      "exit": 0
+    }
+  ]
+}

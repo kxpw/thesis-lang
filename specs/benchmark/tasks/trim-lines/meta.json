@@ -1,0 +1,20 @@
+{
+  "id": "trim-lines",
+  "title": "逐行去两端空白并去掉空行",
+  "domains": [
+    "text"
+  ],
+  "difficulty": "easy",
+  "capabilities": [
+    "stdin"
+  ],
+  "timeout_sec": 10,
+  "required_fixtures": [],
+  "judged_by": "process",
+  "languages": [
+    "thesis",
+    "python",
+    "python-typed",
+    "go"
+  ]
+}

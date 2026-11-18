@@ -1,0 +1,21 @@
+{
+  "id": "wc-lines",
+  "title": "统计行数",
+  "domains": [
+    "wc",
+    "text"
+  ],
+  "difficulty": "easy",
+  "capabilities": [
+    "stdin"
+  ],
+  "timeout_sec": 10,
+  "required_fixtures": [],
+  "judged_by": "process",
+  "languages": [
+    "thesis",
+    "python",
+    "python-typed",
+    "go"
+  ]
+}

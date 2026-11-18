@@ -1,0 +1,5 @@
+fn main(fs: Fs, out: Console, args: List<Text>) -> Result<Unit, IoError>
+  intent "列出目录里的文件（可带后缀过滤），按字节序。"
+  otherwise → match list_files(fs, arg_text(args, 0))
+    Result.Err(e) → Err(e)
+    Result.Ok(names) → Ok(emit_lines(out, list_sort(filter_suffix(names, arg_text(args, 1), 0, []))))

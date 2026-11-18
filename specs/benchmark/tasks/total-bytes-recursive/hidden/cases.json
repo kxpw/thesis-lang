@@ -1,0 +1,38 @@
+{
+  "id": "total-bytes-recursive",
+  "judge": "process",
+  "cases": [
+    {
+      "name": "sum",
+      "argv": [
+        "t"
+      ],
+      "stdout": "18\n",
+      "exit": 0
+    },
+    {
+      "name": "missing",
+      "argv": [
+        "nope"
+      ],
+      "stdout": "0\n",
+      "exit": 0
+    },
+    {
+      "name": "subdir",
+      "argv": [
+        "t/deep"
+      ],
+      "stdout": "10\n",
+      "exit": 0
+    },
+    {
+      "name": "leaf",
+      "argv": [
+        "t/deep/deeper"
+      ],
+      "stdout": "0\n",
+      "exit": 0
+    }
+  ]
+}
