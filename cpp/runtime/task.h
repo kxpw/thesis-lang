@@ -41,6 +41,23 @@ void *thesis_spawn(ThesisTaskEntry entry, void *context, int64_t result_size,
 /// `thesis_task_destroy` 之前一直有效。
 void *thesis_join(void *handle) noexcept;
 
+/// 带截止时刻的等待（并发 B 期切片）：等到任务结束或 `deadline_ms`（绝对 Unix
+/// 毫秒，由 `Clock` 给出）为止。返回 1 = 任务已结束，0 = 到点了。
+///
+/// 返回 0 之前会先置取消位，再等任务**真的收尾**（设计稿规则十四说的
+/// 「None 时任务已被取消并收尾」）。所以被取消的任务必须能看见取消位：
+/// A 期只有阻塞在通道 send / recv 上的任务能被叫醒；阻塞在能力调用或纯计算
+/// 里的任务看不见取消，`join_until` 会一直等到它自己结束。边界写在
+/// specs/verifications/CONCURRENCY-B.md。
+int64_t thesis_join_until(void *handle, void *clock, int64_t deadline_ms) noexcept;
+
+/// 给任务置取消位。已结束的任务上是 no-op。
+void thesis_task_cancel(void *handle) noexcept;
+
+/// 当前线程正在跑的任务是否已被取消。不在任务线程里时返回 0。
+/// 通道的 send / recv 用它把取消变成 `false` / `None`。
+int64_t thesis_task_cancelled() noexcept;
+
 /// 销毁句柄：必要时等待任务结束，调用 `drop` 释放缓存结果，再释放结果槽和句柄。
 /// 空句柄是 no-op。
 void thesis_task_destroy(void *handle) noexcept;

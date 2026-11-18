@@ -74,6 +74,14 @@ void Emitter::emitRuntime() {
   declare("thesis_task_context_new", ptr_, {i64_});
   declare("thesis_spawn", ptr_, {ptr_, ptr_, i64_, ptr_});
   declare("thesis_join", ptr_, {ptr_});
+  // 并发 B 期切片：带截止时刻的等待，以及有界通道的五条原语
+  // （runtime/task.cpp 的 `thesis_join_until`、runtime/channel.cpp）。
+  declare("thesis_join_until", i64_, {ptr_, ptr_, i64_});
+  declare("thesis_channel_new", ptr_, {i64_, i64_, ptr_});
+  declare("thesis_channel_send", i64_, {ptr_, ptr_});
+  declare("thesis_channel_recv", i64_, {ptr_, ptr_});
+  declare("thesis_channel_close", voidTy_, {ptr_});
+  declare("thesis_channel_destroy", voidTy_, {ptr_});
   declare("thesis_task_destroy", voidTy_, {ptr_});
   declare("thesis_drain", voidTy_, {}); declare("thesis_live_objects", i64_, {}); declare("thesis_live_bytes", i64_, {});
   declare("thesis_builtin_type_info", ptr_, {i32_});

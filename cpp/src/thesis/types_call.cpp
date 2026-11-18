@@ -185,6 +185,112 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
   }
   const std::string name = callee.text;
 
+  // 并发 B 期切片：有界通道的四个内建（specs/concurrency-syntax-design.md
+  // 规则七到九）。和 join 一样，它们不是关键字；用户自己声明同名函数时
+  // 用户那个优先。
+  if (!scope.count(name) && !impl.fnSig.count(name) &&
+      (name == "channel" || name == "send" || name == "recv" || name == "close")) {
+    if (name == "channel") {
+      if (argc != 1)
+        throw impl.err(DiagCode::WrongArgCount,
+                       "channel 需要一个容量参数", e.line)
+            .withHint("写成 `let jobs: Channel<Text> = channel(16)`，或者 "
+                      "`let jobs = channel::<Text>(16)`");
+      Ty channelTy;
+      if (!callee.typeArgs.empty()) {
+        if (callee.typeArgs.size() != 1)
+          throw impl.err(DiagCode::ChannelElementType,
+                         "channel 的类型实参只能有一个元素类型", e.line)
+              .withHint("写成 `channel::<Text>(16)`");
+        const Ty elem = impl.resolve(callee.typeArgs[0]);
+        if (elem.isResource() || containsTaskResource(elem))
+          throw impl.err(DiagCode::ResourceEscapes,
+                         "通道的元素类型不能是资源句柄：" + elem.displayName(), e.line)
+              .withHint("句柄不能进容器；通道里只放普通数据值");
+        channelTy = Ty::channel(elem);
+      } else if (expected != nullptr && expected->isChannel() && expected->element) {
+        // 注解 `let jobs: Channel<Text> = channel(16)`：空通道推不出元素类型，
+        // 所以元素类型从注解来（和 `map_new()` 是同一个问题）。
+        channelTy = *expected;
+      } else {
+        throw impl.err(DiagCode::ChannelElementType,
+                       "推不出通道的元素类型", e.line)
+            .withHint("写成 `let jobs: Channel<Text> = channel(16)`，或者 "
+                      "`let jobs = channel::<Text>(16)`");
+      }
+      // 容量必须是 ≥ 1 的编译期常量（规则七）：只认整数字面量，`let n = 4`
+      // 之后 `channel(n)` 不行 —— 「缓冲多少」要写在源码里。
+      const Expr &capacityArg = e.argAt(0);
+      long long capacity = -1;
+      bool isConstant = false;
+      if (capacityArg.kind == ExprKind::Int) {
+        capacity = capacityArg.intValue;
+        isConstant = true;
+      } else if (capacityArg.kind == ExprKind::Unary && capacityArg.text == "-" &&
+                 capacityArg.childAt(0).kind == ExprKind::Int) {
+        capacity = -capacityArg.childAt(0).intValue;
+        isConstant = true;
+      }
+      if (!isConstant || capacity < 1)
+        throw impl.err(DiagCode::ChannelCapacity,
+                       isConstant ? "通道容量必须 ≥ 1，这里是 " + std::to_string(capacity)
+                                   : "通道容量必须是整数字面量",
+                       e.line)
+            .withHint("写成 `channel(16)` 这样的正整数字面量；没有 0 缓冲的会合通道");
+      return channelTy;
+    }
+
+    const size_t want = name == "send" ? 2 : 1;
+    if (argc != want) {
+      throw impl.err(DiagCode::WrongArgCount,
+                     name + " 需要 " + std::to_string(want) + " 个参数，给了 " +
+                         std::to_string(argc) + " 个",
+                     e.line)
+          .withHint(name == "send" ? "写成 send(通道, 值)"
+                                   : "写成 " + name + "(通道)");
+    }
+    const Ty channel = implInfer(impl, e.argAt(0), scope);
+    if (!channel.isChannel() || !channel.element) {
+      throw impl.err(DiagCode::ChannelRequiresChannel,
+                     name + " 的第一个参数是 " + channel.displayName() + "，不是通道", e.line)
+          .withHint("通道只能来自同一个函数里的 `let ... = channel(...)`，"
+                    "或者一个 Channel<T> 形参");
+    }
+    if (name == "send") {
+      const Ty element = *channel.element;
+      const Ty at = implInfer(impl, e.argAt(1), scope, &element);
+      if (!resultCompatible(at, element))
+        throw impl.err(DiagCode::ArgTypeMismatch,
+                       "send 的值应该是 " + element.displayName() + "，给的是 " +
+                           at.displayName(),
+                       e.line);
+      return Ty(Ty::Bool);
+    }
+    if (name == "recv") return Ty::option(*channel.element);
+    // close：只有创建通道的那个函数能调（规则九）。形参上的通道是借来的，
+    // 在这个函数里关闭它会让「谁负责关」失去唯一答案。
+    if (e.argAt(0).kind != ExprKind::Ident) {
+      throw impl.err(DiagCode::ChannelCloseNotOwner,
+                     "close 只能作用在一个名字上，而且那个名字必须是本函数创建的通道",
+                     e.line)
+          .withHint("写成 `close(jobs)`；被调方只管 send / recv，不负责关闭");
+    }
+    const std::string &target = e.argAt(0).text;
+    if (impl.channelParams.count(target)) {
+      throw impl.err(DiagCode::ChannelCloseNotOwner,
+                     "通道 " + target + " 是形参，不能在这里关闭", e.line)
+          .withHint("把 close 交回创建通道的那个函数：它也是唯一知道"
+                    "「所有生产者都已经 join 完」的函数");
+    }
+    if (!impl.channelHandles.count(target)) {
+      throw impl.err(DiagCode::ChannelCloseNotOwner,
+                     "通道 " + target + " 不是这个函数里创建的，不能关闭", e.line)
+          .withHint("只有 `let " + target + ": Channel<…> = channel(…)` 创建它的"
+                    "函数能关闭它；别名不改变这一点");
+    }
+    return Ty(Ty::Unit);
+  }
+
   // 6.1：`join` / `join_until` 是内建（规则一：它们不是关键字）。用户自己声明
   // 同名函数时用户那个优先 —— 和 1.13 的规矩一致。
   if (!scope.count(name) && !impl.fnSig.count(name) &&

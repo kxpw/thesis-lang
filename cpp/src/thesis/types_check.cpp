@@ -140,8 +140,24 @@ void checkStmt(Impl &impl, Stmt &s, Scope &scope, LoopEnv &env, bool topLevel) {
     if (spawnLet) impl.spawnInitializer = &s.expr;
     const Ty vt = implInfer(impl, s.expr, scope, s.hasAnno ? &annotation : nullptr);
     impl.spawnInitializer = savedSpawnInitializer;
+    // 并发 B 期切片：通道是资源，寿命必须等于创建它的函数（规则七/九）。
+    // `const` 和循环体里的绑定都不行 —— 后者的寿命比函数短，前者又永远
+    // 等不到 close；两种情况都会留下一个没人释放的句柄。
+    if (vt.isChannel() && (s.kind != Stmt::Let || !topLevel)) {
+      throw impl.err(DiagCode::ResourceEscapes,
+                     (s.kind == Stmt::Const ? "const " : "循环体里的 ") + s.name +
+                         " 不能绑通道 " + vt.displayName(),
+                     s.line)
+          .withHint("通道的寿命必须等于创建它的函数：写成函数体那一层的 "
+                    "`let " + s.name + ": Channel<…> = channel(…)`");
+    }
     // 规则五：记下这个名字，函数体检收尾时核对它至少被 join / 传参一次。
     if (spawnLet && vt.kind == Ty::Task) impl.taskHandles[s.name] = s.line;
+    // 并发 B 期切片：记下「这个通道是本函数创建的」。只有创建者能关闭它
+    // （specs/concurrency-syntax-design.md 规则九）。
+    if (s.kind == Stmt::Let && vt.isChannel() && s.expr.kind == ExprKind::Call &&
+        s.expr.callee().kind == ExprKind::Ident && s.expr.callee().text == "channel")
+      impl.channelHandles[s.name] = s.line;
     requireKnown(impl, s.expr);
     if (vt.isUnit()) {
       throw impl.err(DiagCode::LetValueIsUnit,
@@ -373,6 +389,8 @@ void implCheckFn(Impl &impl, FnDecl &f) {
   impl.spawnInitializer = nullptr;
   impl.taskHandles.clear();
   impl.consumedTasks.clear();
+  impl.channelHandles.clear();
+  impl.channelParams.clear();
 
   const Ty ret = impl.fnSig.count(f.name) ? impl.fnSig[f.name].ret : Ty(Ty::Unit);
   // 规则二（逃逸）：能力不能作为返回值 —— 否则调用者持有了一个签名没说从哪来的
@@ -426,6 +444,8 @@ void implCheckFn(Impl &impl, FnDecl &f) {
     if (impl.globals.count(p.name)) impl.warnShadow(p.name, p.line);
     impl.localNames.insert(p.name);
     scope[p.name] = impl.resolve(p.ty);
+    // 并发 B 期切片：通道形参是**借来的**，被调方不负责关闭（规则九）。
+    if (scope[p.name].isChannel()) impl.channelParams.insert(p.name);
   }
   // 默认值也要推断:发射时在调用点补默认值,得知道它是什么类型。
   Scope defaultScope = impl.globals;

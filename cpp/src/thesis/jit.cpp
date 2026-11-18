@@ -22,6 +22,7 @@
 #include "../../runtime/capability.h"
 #include "../../runtime/test_report.h"
 #include "../../runtime/task.h"
+#include "../../runtime/channel.h"
 #include "../../runtime/trap.h"
 #include "thesis/runtime_types_host.h"
 
@@ -246,6 +247,17 @@ llvm::orc::SymbolMap runtimeSymbols(llvm::orc::ExecutionSession &es,
   add("thesis_spawn", reinterpret_cast<void *>(&thesis_spawn));
   add("thesis_join", reinterpret_cast<void *>(&thesis_join));
   add("thesis_task_destroy", reinterpret_cast<void *>(&thesis_task_destroy));
+  // 并发 B 期切片：有界通道与带截止时刻的等待。AOT 侧这些符号跟着
+  // `thesis_collections` 里的 runtime/channel.cpp 一起静态链接进来，JIT 侧
+  // 必须在这里逐条登记，否则 `thesis run` 会在物化时找不到符号。
+  add("thesis_join_until", reinterpret_cast<void *>(&thesis_join_until));
+  add("thesis_task_cancel", reinterpret_cast<void *>(&thesis_task_cancel));
+  add("thesis_task_cancelled", reinterpret_cast<void *>(&thesis_task_cancelled));
+  add("thesis_channel_new", reinterpret_cast<void *>(&thesis_channel_new));
+  add("thesis_channel_send", reinterpret_cast<void *>(&thesis_channel_send));
+  add("thesis_channel_recv", reinterpret_cast<void *>(&thesis_channel_recv));
+  add("thesis_channel_close", reinterpret_cast<void *>(&thesis_channel_close));
+  add("thesis_channel_destroy", reinterpret_cast<void *>(&thesis_channel_destroy));
   add("thesis_drain", reinterpret_cast<void *>(&thesis_drain));
   add("thesis_live_objects", reinterpret_cast<void *>(&thesis_live_objects));
   add("thesis_live_bytes", reinterpret_cast<void *>(&thesis_live_bytes));

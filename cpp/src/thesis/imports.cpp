@@ -21,7 +21,7 @@ const std::vector<std::string> &builtinTypeNames() {
   static const std::vector<std::string> names = {
       "Unit",   "Int",   "Float", "Bool",     "Text",  "Path",    "Bytes",
       "Result", "Option", "List", "Map",      "Set",   "Fn",      "Decimal",
-      "BigInt", "FloatArray",     "Task",     "Console",  "Fs",    "Env",     "Clock",
+      "BigInt", "FloatArray",     "Task",     "Channel", "Console",  "Fs",    "Env",     "Clock",
       "Net",    "Process",        "Foreign",
       // ROADMAP 6.2：两个资源句柄类型（specs/net-design.md §1）。
       "Listener", "Connection"};
@@ -111,7 +111,10 @@ const std::set<std::string> &builtinNameSet() {
       "net_recv", "net_close",
       "fake_net", "fake_net_incoming", "fake_net_listener", "fake_net_connection",
       // 6.1：结构化并发的两个内建（`spawn` 是关键字，不在这张表里）。
-      "join", "join_until"};
+      "join", "join_until",
+      // 并发 B 期切片：有界通道的四个内建（specs/concurrency-syntax-design.md
+      // §1.2 / §1.3 规则七到九）。它们不是关键字，用户同名函数优先。
+      "channel", "send", "recv", "close"};
   return names;
 }
 
@@ -173,9 +176,17 @@ struct Resolver {
     if (t.name == "Task" && t.args.size() != 1)
       throw error(DiagCode::ArgTypeMismatch, "Task 需要一个类型参数：Task<Int>", t.line, file)
           .withHint("Task<T> 的 T 就是被 spawn 的那次调用的返回类型，join 之后拿到的就是它");
+    // 并发 B 期切片：`Channel<T>` 恰好一个元素类型。容量不在这里（它是
+    // `channel(...)` 的实参），类型上只有元素。
+    if (t.name == "Channel" && t.args.size() != 1)
+      throw error(DiagCode::ArgTypeMismatch,
+                  "Channel 需要一个元素类型：Channel<Text>", t.line, file)
+          .withHint("写成 `let jobs: Channel<Text> = channel(16)`，或者 "
+                    "`let jobs = channel::<Text>(16)`");
     if (t.name == "Fn" && t.ret.size() != 1) throw error(DiagCode::FnTypeArity, "Fn 需要返回类型", t.line, file);
     if (isBuiltinType(t.name) && t.name != "List" && t.name != "Option" &&
-        t.name != "Result" && t.name != "Fn" && t.name != "Task" && !t.args.empty())
+        t.name != "Result" && t.name != "Fn" && t.name != "Task" &&
+        t.name != "Channel" && !t.args.empty())
       throw error(DiagCode::ArgTypeMismatch, "基础类型 " + t.name + " 不能带类型实参", t.line, file)
           .withHint("Int / Bool / Text / Unit / Float / Path 都是单个类型，没有参数");
     // 6.4 派生：`Eq` / `Show` 的 trait 由编译器按 `derive` 生成，导入层查不到

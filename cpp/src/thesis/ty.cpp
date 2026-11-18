@@ -175,6 +175,13 @@ Ty Ty::task(Ty result) {
   return t;
 }
 
+Ty Ty::channel(Ty element) {
+  Ty t(Resource);
+  t.enumName = "Channel";
+  t.element = std::make_shared<Ty>(std::move(element));
+  return t;
+}
+
 bool Ty::isCollectionName(const std::string &name) {
   return name == "Map" || name == "Set";
 }
@@ -299,7 +306,10 @@ std::string Ty::displayName() const {
                                                    : element->displayName()) +
              ">";
     case Capability: return enumName;
-    case Resource: return enumName;
+    case Resource:
+      if (isChannel())
+        return "Channel<" + (element ? element->displayName() : std::string("?")) + ">";
+      return enumName;
     case Decimal: return "Decimal";
     case BigInt: return "BigInt";
     case FloatArray: return "FloatArray";
@@ -342,7 +352,12 @@ bool Ty::operator==(const Ty &o) const {
     return *element == *o.element;
   }
   if (kind == Capability) return enumName == o.enumName;
-  if (kind == Resource) return enumName == o.enumName;
+  if (kind == Resource) {
+    if (enumName != o.enumName) return false;
+    if (enumName != "Channel") return true;
+    if (!element || !o.element) return element == o.element;
+    return *element == *o.element;
+  }
   return enumName == o.enumName && variantName == o.variantName;
 }
 

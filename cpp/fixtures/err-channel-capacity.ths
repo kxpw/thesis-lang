@@ -1,0 +1,4 @@
+fn make() -> Int
+  intent "容量必须是 ≥ 1 的编译期常量：0 缓冲的会合通道没有。"
+  let jobs: Channel<Int> = channel(0)
+  otherwise → 0

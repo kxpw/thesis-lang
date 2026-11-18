@@ -236,6 +236,7 @@ ROADMAP-DETAIL §9 还有两处同类陈旧，一并记在这里：它把 `Map` 
 | 17 | `Task` | 6.1 | `Task<T>`，`spawn` 的结果类型（不透明句柄） |
 | 18 | `Listener` | 6.2 | 已 bind + listen 的套接字（资源，不参与引用计数） |
 | 19 | `Connection` | 6.2 | 已连接的套接字（资源，不参与引用计数） |
+| 20 | `Channel` | 6.1 B 期切片 | `Channel<T>`，有界通道（资源，不参与引用计数） |
 
 **能力名（7 个）**
 
@@ -261,7 +262,8 @@ ROADMAP-DETAIL §9 还有两处同类陈旧，一并记在这里：它把 `Map` 
   `Decimal` / `BigInt` / `FloatArray` 是 7.4。
 - 能力名是 2.1 的六种（`Console` / `Fs` / `Env` / `Clock` / `Net` / `Process`），
   4.1 加了 `Foreign`；`Net` 在 2.1 只是类型名，6.2 起有实现（阻塞 IPv4 TCP）。
-- `Task` 是 6.1、`Listener` / `Connection` 是 6.2 加的类型名。
+- `Task` 是 6.1、`Listener` / `Connection` 是 6.2 加的类型名；`Channel` 是 6.1 B 期
+  切片（有界通道 + `join_until`）加的类型名。
 
 ### 5.3 G8 方向性
 

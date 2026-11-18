@@ -151,11 +151,28 @@ Ty Impl::resolve(const TypeRef &t) {
       throw genericErr(DiagCode::ArgTypeMismatch, "Task 需要一个类型参数：Task<Int>", t.line,
                        "Task<T> 的 T 就是被 spawn 的那次调用的返回类型，join 之后拿到的就是它");
     Ty inner = resolve(t.args[0]);
-    if (containsTaskResource(inner))
+    if (inner.isResource() || containsTaskResource(inner))
       throw genericErr(DiagCode::ResourceEscapes,
-                       "Task 的类型参数不能再是任务句柄：" + inner.displayName(), t.line,
-                       "Task<Task<Int>> 没有意义：join 只能拿回一个值，不能拿回一个还没结束的任务");
+                       "Task 的类型参数不能再是资源句柄：" + inner.displayName(), t.line,
+                       "Task<Task<Int>> / Task<Channel<Text>> 没有意义：join 只能拿回一个值，"
+                       "不能拿回一个还没结束的任务或一个句柄");
     return Ty::task(std::move(inner));
+  }
+  // 并发 B 期切片：`Channel<T>` 有界通道（specs/concurrency-syntax-design.md
+  // 规则七）。它是资源句柄，但**带一个**元素类型；容量不是类型的一部分。
+  if (t.name == "Channel") {
+    if (t.args.size() != 1)
+      throw genericErr(DiagCode::ChannelElementType,
+                       "Channel 需要一个元素类型：Channel<Text>", t.line,
+                       "写成 `let jobs: Channel<Text> = channel(16)`，或者 "
+                       "`let jobs = channel::<Text>(16)`");
+    Ty inner = resolve(t.args[0]);
+    if (inner.isResource() || containsTaskResource(inner))
+      throw genericErr(DiagCode::ResourceEscapes,
+                       "通道的元素类型不能是资源句柄：" + inner.displayName(), t.line,
+                       "句柄不能进容器，`Channel<Task<Int>>` / `Channel<Channel<Text>>` 都不行；"
+                       "要传结果就传普通数据值");
+    return Ty::channel(std::move(inner));
   }
   if (t.name == "Result") {
     if (t.args.size() != 2) {

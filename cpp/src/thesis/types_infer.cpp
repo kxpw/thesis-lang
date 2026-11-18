@@ -367,6 +367,13 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
                        "不能给 " + e.text + " 赋值：它是形参或者闭包捕获的值", e.line)
             .withHint("先用 let 拷一份到本地名字，再改那个名字");
       }
+      // 并发 B 期切片：通道句柄不能重新赋值。旧句柄没有析构函数，重新赋值
+      // 会让它逃出「创建它的那个名字」——出口只能释放最后一个，前一个泄漏。
+      if (it->second.isChannel()) {
+        throw impl.err(DiagCode::ResourceEscapes,
+                       "通道 " + e.text + " 不能重新赋值", e.line)
+            .withHint("一个通道配一个名字；要换缓冲大小就再起一个 let");
+      }
       const Ty vt = implInfer(impl, e.childAt(0), scope, &it->second);
       if (!resultCompatible(vt, it->second)) {
         throw impl.err(DiagCode::AssignTypeMismatch,

@@ -181,9 +181,11 @@ void Emitter::emitFunction(const FnDecl &fn) {
   auto savedBreakOwned = std::move(breakOwned_); const Ty savedReturn = returnType_;
   auto savedMovable = std::move(movableReads_); auto savedParamRoots = std::move(paramRoots_);
   auto savedHandles = std::move(taskHandleSlots_);
+  auto savedChannels = std::move(channelSlots_);
   scope_.clear(); slots_.clear(); slotTy_.clear(); writable_.clear(); scopeStack_.clear();
   lifetimeFrames_.clear(); evalFrames_.clear(); breakStack_.clear(); continueStack_.clear();
   loopOwned_.clear(); breakOwned_.clear(); paramRoots_.clear(); taskHandleSlots_.clear();
+  channelSlots_.clear();
   // 判据只依赖推断层写好的类型，所以在这里一次算完；发射期只查集合。
   movableReads_ = movableReads(fn);
   const bool savedEmittingBody = emittingFunctionBody_;
@@ -227,7 +229,13 @@ void Emitter::emitFunction(const FnDecl &fn) {
         // 6.1：任务句柄的寿命就是函数体。出口逐条销毁（必要时等待），
         // 缓存的结果由类型感知的析构函数释放。
         if (statement.expr.kind == ExprKind::Spawn && type.kind == Ty::Task)
-          taskHandleSlots_.push_back({slot, taskResultDropFor(statement.expr)}); }
+          taskHandleSlots_.push_back({slot, taskResultDropFor(statement.expr)});
+        // 并发 B 期切片：通道的寿命也是函数体。出口先 close（叫醒阻塞的
+        // send / recv），等任务都收尾之后再销毁缓冲（规则九）。
+        if (type.isChannel() && statement.expr.kind == ExprKind::Call &&
+            statement.expr.callee().kind == ExprKind::Ident &&
+            statement.expr.callee().text == "channel")
+          channelSlots_.push_back({slot, type}); }
     } else emitExpr(statement.expr);
     endLifetime();
   }
@@ -248,12 +256,27 @@ void Emitter::emitFunction(const FnDecl &fn) {
     if (next) builder_.SetInsertPoint(next); else break;
   }
   closeTo(exit); builder_.SetInsertPoint(exit); unwindLifetimes(0);
+  // 并发 B 期切片：出口先关闭本函数的通道，让阻塞在 send / recv 上的子任务
+  // 看见「关了」而不是等着；然后才逐个收尾任务（销毁会先置取消位再等待）。
+  for (const auto &channel : channelSlots_) {
+    llvm::Value *value = builder_.CreateLoad(ptr_, channel.first, "channel.handle");
+    builder_.CreateCall(runtimeFn("thesis_channel_close",
+                                  llvm::FunctionType::get(voidTy_, {ptr_}, false)),
+                        {value});
+  }
   // 6.1 规则三/五：函数返回前把本函数启动的任务全部收尾。句柄逃不出去
-  // （T0475），所以这里看到的就是全部任务；`thesis_task_destroy` 会等待
-  // 还在跑的任务、释放缓存结果，再销毁句柄。
+  // （T0475），所以这里看到的就是全部任务；`thesis_task_destroy` 会取消
+  // 还在跑的任务、等待它收尾、释放缓存结果，再销毁句柄。
   for (const auto &handle : taskHandleSlots_) {
     llvm::Value *value = builder_.CreateLoad(ptr_, handle.first, "task.handle");
     builder_.CreateCall(runtimeFn("thesis_task_destroy",
+                                  llvm::FunctionType::get(voidTy_, {ptr_}, false)),
+                        {value});
+  }
+  // 子任务都收尾之后，通道不会再有别人碰：取空缓冲、释放残留值、销毁句柄。
+  for (const auto &channel : channelSlots_) {
+    llvm::Value *value = builder_.CreateLoad(ptr_, channel.first, "channel.handle");
+    builder_.CreateCall(runtimeFn("thesis_channel_destroy",
                                   llvm::FunctionType::get(voidTy_, {ptr_}, false)),
                         {value});
   }
@@ -282,5 +305,6 @@ void Emitter::emitFunction(const FnDecl &fn) {
   movableReads_ = std::move(savedMovable); paramRoots_ = std::move(savedParamRoots);
   emittingFunctionBody_ = savedEmittingBody;
   taskHandleSlots_ = std::move(savedHandles);
+  channelSlots_ = std::move(savedChannels);
 }
 }  // namespace thesis::emit_detail
