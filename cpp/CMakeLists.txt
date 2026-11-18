@@ -363,3 +363,21 @@ target_link_libraries(tabular_tests PRIVATE thesis_lib)
 add_dependencies(tabular_tests thesis)
 add_test(NAME tabular COMMAND tabular_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 set_tests_properties(tabular PROPERTIES TIMEOUT 900)
+# ---- ROADMAP 4.5：标准库第二层（子进程、时间）----
+#
+# 两个新文件按 `target_sources` 追加，而不是去改上面那两张源文件清单：
+# 追加一个新文件不该让那两行变长，也不该为了插一行而重排整份 CMakeLists。
+target_sources(thesis_lib PRIVATE src/thesis/emit_stdlib2.cpp)
+target_sources(thesis_collections PRIVATE runtime/process.cpp)
+target_sources(thesis_collections PRIVATE runtime/clock.cpp)
+
+# ROADMAP 4.5：标准库第二层（子进程 + 时间）。
+#
+# 一个目标，两层：`examples/stdlib2.ths` 的假能力路径（不起真进程），
+# 加上这个测试自己起的**真** `Process` / 真 `Clock`。需要真命令的用例在
+# 没有 shell 时跳过 —— 和 cli_tests 一个规矩：环境问题不该让代码看起来错了。
+add_executable(stdlib2_tests tests/stdlib2.cpp)
+target_link_libraries(stdlib2_tests PRIVATE thesis_lib)
+add_dependencies(stdlib2_tests thesis)
+add_test(NAME stdlib2 COMMAND stdlib2_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(stdlib2 PROPERTIES TIMEOUT 300)

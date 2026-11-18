@@ -361,9 +361,10 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
     // 它们不是 I/O：不碰外部世界，只造一个句柄，所以纯函数也能造、也不需要能力形参——
     // 这正是 example 能拿假能力的原因（specs/capability-design.md §2 规则一）。
     // `fake_console_input(console, 一行)` 是 2 个参数：它把一行揣进队列，
-    // 并把同一个句柄递回去。其它假能力构造器都没有参数（`fake_clock` 取一个起始时刻）。
+    // 并把同一个句柄递回去。其它假能力构造器都没有参数（`fake_clock` 取一个起始时刻）；
+    // `fake_process_result(proc, 命令, 退出码, stdout, stderr)` 是 4.5 加的 5 个参数。
     const size_t want = name == "fake_fs_file" ? 3 : (name == "fake_console_input" ? 2 :
-                        (name == "fake_clock" ? 1 : 0));
+                        (name == "fake_clock" ? 1 : (name == "fake_process_result" ? 5 : 0)));
     if (argc != want) {
       throw impl.err(DiagCode::WrongArgCount,
                      name + " 需要 " + std::to_string(want) + " 个参数，给了 " +
@@ -529,6 +530,59 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
       if (implInfer(impl, e.argAt(1), scope, &textType).kind != Ty::Text)
         throw impl.err(DiagCode::ArgTypeMismatch, "fs_exists 的路径需要 Text", e.line);
       result = Ty(Ty::Bool);
+      return result;
+    }
+    if (name == "run_process") {
+      // `run_process(proc, command) -> Result<ProcessOutput, ProcessError>`
+      // （ROADMAP 4.5）。退出码在 `ProcessOutput.code` 里、**不是** `Err`
+      // ——非零退出码是被调用程序的正常回答，见 specs/stdlib2-design.md §2.2。
+      if (argc != 2)
+        throw impl.err(DiagCode::WrongArgCount, "run_process 需要 2 个参数", e.line);
+      const Ty procType = implInfer(impl, e.argAt(0), scope);
+      if (!procType.isCapability() || procType.displayName() != "Process")
+        throw impl.err(DiagCode::ArgTypeMismatch,
+                       "run_process 的第一个参数需要 Process 能力，给的是 " +
+                           procType.displayName(),
+                       e.line);
+      const Ty textType(Ty::Text);
+      if (implInfer(impl, e.argAt(1), scope, &textType).kind != Ty::Text)
+        throw impl.err(DiagCode::ArgTypeMismatch, "run_process 的命令需要 Text", e.line);
+      result = Ty::result(Ty::variant("ProcessOutput", ""), Ty::variant("ProcessError", ""));
+      return result;
+    }
+    if (name == "now_seconds" || name == "now_millis" || name == "sleep_seconds" ||
+        name == "format_time") {
+      // ROADMAP 4.5 的时钟：第一个形参一律是 `Clock` 能力（specs/stdlib2-design.md §3）。
+      const size_t want = name == "sleep_seconds" ? 2 : (name == "format_time" ? 3 : 1);
+      if (argc != want)
+        throw impl.err(DiagCode::WrongArgCount,
+                       name + " 需要 " + std::to_string(want) + " 个参数，给了 " +
+                           std::to_string(argc) + " 个",
+                       e.line);
+      const Ty clockType = implInfer(impl, e.argAt(0), scope);
+      if (!clockType.isCapability() || clockType.displayName() != "Clock")
+        throw impl.err(DiagCode::ArgTypeMismatch,
+                       name + " 的第一个参数需要 Clock 能力，给的是 " +
+                           clockType.displayName(),
+                       e.line);
+      for (size_t i = 1; i < argc; ++i) implInfer(impl, e.argAt(i), scope);
+      if (name == "sleep_seconds") {
+        if (implInfer(impl, e.argAt(1), scope).kind != Ty::Int)
+          throw impl.err(DiagCode::ArgTypeMismatch, "sleep_seconds 的秒数需要 Int", e.line);
+        // 返回睡醒之后的读数（Unix 秒），不是 Unit：语言没有语句位置的 Unit 调用，
+        // 返回 Unit 的话 `sleep` 只能当尾部表达式用（runtime/clock.h 有完整理由）。
+        result = Ty(Ty::Int);
+      } else if (name == "format_time") {
+        if (implInfer(impl, e.argAt(1), scope).kind != Ty::Int)
+          throw impl.err(DiagCode::ArgTypeMismatch, "format_time 的时刻需要 Int（Unix 秒）",
+                         e.line);
+        const Ty textType(Ty::Text);
+        if (implInfer(impl, e.argAt(2), scope, &textType).kind != Ty::Text)
+          throw impl.err(DiagCode::ArgTypeMismatch, "format_time 的格式串需要 Text", e.line);
+        result = Ty::result(Ty(Ty::Text), Ty::variant("TimeError", ""));
+      } else {
+        result = Ty(Ty::Int);
+      }
       return result;
     }
     if (name == "read_line") {

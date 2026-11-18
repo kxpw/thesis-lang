@@ -99,7 +99,14 @@ bool resultTagOf(const Expr &e, bool &isOk);
 inline bool isIoBuiltinName(const std::string &name) {
   return name == "println" || name == "fs_read" || name == "fs_read_bytes" ||
       name == "fs_write" || name == "fs_append" || name == "fs_list" || name == "fs_exists" ||
-      name == "read_line" || name == "eprintln";
+      name == "read_line" || name == "eprintln" ||
+      // ROADMAP 4.5：子进程（`Process`）。名字早就占在能力表里
+      // （capability-design.md §1、ROADMAP-DETAIL §9），这里把它接上真实现。
+      name == "run_process" ||
+      // ROADMAP 4.5：时钟（`Clock`）。读时间和睡觉都是碰外部世界，
+      // 所以和 `fs_*` 一样要能力形参。
+      name == "now_seconds" || name == "now_millis" || name == "sleep_seconds" ||
+      name == "format_time";
 }
 
 /// 假能力的构造器（只能用在 example 的输入里）。
@@ -108,7 +115,10 @@ inline bool isIoBuiltinName(const std::string &name) {
 inline bool isFakeCapabilityBuiltin(const std::string &name) {
   return name == "fake_console" || name == "fake_console_input" || name == "fake_fs" ||
       name == "fake_fs_file" || name == "fake_env" || name == "fake_clock" ||
-      name == "fake_foreign";
+      name == "fake_foreign" ||
+      // 4.5：假 `Process`。`fake_process()` 造一个空的假句柄（任何命令都 Denied），
+      // `fake_process_result(proc, 命令, 退出码, stdout, stderr)` 预置一条记录。
+      name == "fake_process" || name == "fake_process_result";
 }
 
 inline std::string capabilityOfFakeBuiltin(const std::string &name) {
@@ -116,6 +126,7 @@ inline std::string capabilityOfFakeBuiltin(const std::string &name) {
   if (name == "fake_env") return "Env";
   if (name == "fake_clock") return "Clock";
   if (name == "fake_foreign") return "Foreign";
+  if (name == "fake_process" || name == "fake_process_result") return "Process";
   return "Console";
 }
 
@@ -123,6 +134,12 @@ inline std::string capabilityOfIoBuiltin(const std::string &name) {
   if (name == "fs_read" || name == "fs_read_bytes" || name == "fs_write" ||
       name == "fs_append" || name == "fs_list" || name == "fs_exists")
     return "Fs";
+  // ROADMAP 4.5：子进程要 `Process` 能力，理由和 `fs_*` 要 `Fs` 一样——
+  // 「这个函数会不会起进程」必须在签名上看得见。
+  if (name == "run_process") return "Process";
+  if (name == "now_seconds" || name == "now_millis" || name == "sleep_seconds" ||
+      name == "format_time")
+    return "Clock";
   return "Console";
 }
 

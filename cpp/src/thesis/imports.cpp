@@ -67,8 +67,13 @@ bool builtin(const std::string &name) {
       // 否则「加了一个内建但漏了导入判定」这种错一定会发生。
       // 假能力构造器：它们是内建，不是用户函数（specs/capability-design.md §1）。
       // `fake_foreign` 是 4.1 加的：外部函数的例子要传一个 `Foreign`，它是唯一来源。
+      // `fake_process` / `fake_process_result` 是 4.5 加的（子进程的假能力）。
       "fake_console", "fake_console_input", "fake_fs", "fake_fs_file", "fake_env", "fake_clock",
-      "fake_foreign"};
+      "fake_foreign", "fake_process", "fake_process_result",
+      // ROADMAP 4.5：子进程（要 `Process` 能力，名字由 `isIoBuiltinName` 那张表管）。
+      "run_process",
+      // ROADMAP 4.5：时钟（要 `Clock` 能力）。`fake_clock` 上面已经有了。
+      "now_seconds", "now_millis", "sleep_seconds", "format_time"};
   return names.count(name) || collectionBuiltin(name) || isNumericBuiltinName(name);
 }
 
