@@ -313,3 +313,22 @@ target_link_libraries(numeric_tests PRIVATE thesis_lib)
 add_dependencies(numeric_tests thesis)
 add_test(NAME numeric COMMAND numeric_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 set_tests_properties(numeric PROPERTIES TIMEOUT 600)
+
+# ROADMAP 7.5：表格数据。`DataFrame` / CSV / 分组汇总，全部用 thesis 自己在
+# `examples/tabular.ths` 里写（既是库也是示例），所以这个目标做的是**端到端验收**：
+# 跑真 `thesis.exe`，断言 example 全过、往返一致、两条聚合路径同一个答案。
+#
+# 三条验收各对应一节：
+#   * ① CSV 往返：`csv_parse(csv_text(frame)) == Ok(frame)` + 文本侧幂等
+#   * ② 分组汇总：三种聚合 × 两种数值类型；十万行规模与 C++ 算的期望值逐桶对；
+#        真的 1 GB 由环境变量 `THESIS_TABULAR_BENCH` 指定文件来跑（默认跳过，
+#        和 2.3 的 `THESIS_SKIP_BIG` 同一个规矩：环境问题不该让代码看起来错了）
+#   * ③ Arrow / Parquet **未接**：断言 `parquet_available()` 恒为 false
+#
+# 非 UTF-8 与十万行那两条要真的读文件：语言里造不出非法 UTF-8 的 `Bytes`，
+# 所以测试把库拼上一小段 `main` 写进临时目录再跑。
+add_executable(tabular_tests tests/tabular.cpp)
+target_link_libraries(tabular_tests PRIVATE thesis_lib)
+add_dependencies(tabular_tests thesis)
+add_test(NAME tabular COMMAND tabular_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(tabular PROPERTIES TIMEOUT 900)

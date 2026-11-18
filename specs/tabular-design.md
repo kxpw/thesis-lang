@@ -292,14 +292,24 @@ ROADMAP-DETAIL 只要求「分组汇总」，实现上按「键列 + 值列」�
   **几千万个格子 → 好几 GB**。这不是「慢」，是**装不下**。
 - 即使装得下，建表的那一趟扫描（分配 + 填列）对聚合一点用也没有。
 
-### 5.2 答案：`csv_group_sum_decimal(source, key, value)`
+### 5.2 答案：`scan_table_decimal(source, key, value, mode)`
 
 一个函数，**一趟扫描 `Bytes`**：读字段、跳过不要的列、把键字段解成 `Text`、
 把值字段解成 `Decimal`、喂进 `Map`。
 
-```thesis
-fn csv_group_sum_decimal(source: Bytes, key: Int, value: Int) -> Result<Map<Text, Decimal>, CsvError>
+```text
+scan_table_decimal(source: Bytes, key: Int, value: Int, mode: Int)
+    -> Result<Map<Text, Decimal>, TabularError>
+scan_table_int(source: Bytes, key: Int, value: Int, mode: Int)
+    -> Result<Map<Text, Int>, TabularError>
+scan_table_count(source: Bytes, key: Int) -> Result<Map<Text, Int>, TabularError>
+
+mode: 0 = 求和，1 = 最大，2 = 最小
 ```
+
+（设计稿这里原写作 `csv_group_sum_decimal(...)` 一族、错误类型原名 `CsvError`；
+实现时收成一个 `mode` 参数、错误类型统一成 `TabularError`，名字也对齐成
+`scan_table_*` —— 理由是同一个扫描循环不该抄三遍。）
 
 - `key` / `value` 是**列下标**（0 起）。不做「按列名」。理由：按名字要先解析表头
   再查名字，那是**表**的事；这一条路径的存在理由就是**不建表**。
@@ -376,7 +386,7 @@ struct ArrowArray {
 把 `ArrowArray` / `ArrowSchema` / `arrow::Table*` 藏在 C 一侧的一张表里，
 thesis 一侧拿一个 `Int`（表里的下标）。
 
-```thesis
+```thesis-sketch
 # ---- 入口：读 ----
 extern fn tabular_parquet_open(ffi: Foreign, path: Text) -> Int
   library "thesis_arrow"
@@ -438,7 +448,7 @@ thesis 一侧用 `bytes_at` 解，调用次数是**列数**级。
 
 ### 6.3 thesis 一侧的包装（现在就能写的部分）
 
-```thesis
+```thesis-sketch
 # 上层 API 的形状 —— 现在写不了实现，但 **形状** 现在就能定
 fn parquet_read(ffi: Foreign, path: Text) -> Result<DataFrame, TabularError>
 fn parquet_write(ffi: Foreign, path: Text, frame: DataFrame) -> Result<Unit, TabularError>
