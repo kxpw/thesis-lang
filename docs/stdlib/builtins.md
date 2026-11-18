@@ -6,7 +6,7 @@ thesis 内建函数的唯一事实来源。由 tools/gen_stdlib_docs.py 生成 b
 
 每条给出签名、能力、一句话说明，以及至少一条 `调用 => 期望`。例子里的 `=>` 右边是**跑出来的值**：`cpp/tests/stdlib_docs.cpp` 会把每条例子放进合成的 `.ths` 里过 `thesis check` 与 `thesis test`。能力函数用 `fake_*` 代替真实环境（`fake_console()` / `fake_fs()` / `fake_env()` / `fake_clock(0)` / `fake_process()` / `fake_net()`）。返回资源句柄（`Listener` / `Connection`）或 `Bytes` 的条目写成 `Ok(<Listener>)` / `Ok(<Bytes>)` 这种形状：它们没有可打印的字面量（`T0475`；`Bytes` 没有字面量语法），那一格只是它在类型上的样子，具体断言由条目的 `probe` 把 `Result` 折成可打印的值完成。
 
-共 98 条正文、23 个显式排除的名字。
+共 100 条正文、24 个显式排除的名字。
 
 ## println
 
@@ -1059,6 +1059,35 @@ net_recv(net, fake_net_connection("ping"), 4) => Ok(<Bytes>)
 net_close(net, fake_net_listener(0)) => ()
 ```
 
+## http_get
+
+**签名**：`http_get(net: Net, url: Text) -> Result<HttpResponse, HttpError>`
+
+**能力**：`Net`。以参数 `net: Net` 传入，调用方决定用真实环境还是 `fake_net()`。
+
+**做什么**：对一个 http:// 的 URL 发一次 GET：一次请求一个连接，读完就关（不做 keep-alive、不做连接池）。只支持明文 http，https 回报 Err(HttpError.Tls)——不假装成功。响应体上限 8 MiB，超了是 Err(HttpError.TooLarge)；URL 不认是 Err(HttpError.BadUrl)，连不上是 Err(HttpError.Connect)，连上了但回答读不懂是 Err(HttpError.BadResponse)。假网络用 fake_net_response 预置「这个 URL 回这个响应」，未命中报 Err(HttpError.Connect)。
+
+**例子**：
+
+```text
+http_get(net, "http://example.com/") => Ok(<HttpResponse>)
+http_get(net, "http://example.com/missing") => Err(HttpError.Connect(…))
+```
+
+## http_post
+
+**签名**：`http_post(net: Net, url: Text, body: Text, content_type: Text) -> Result<HttpResponse, HttpError>`
+
+**能力**：`Net`。以参数 `net: Net` 传入，调用方决定用真实环境还是 `fake_net()`。
+
+**做什么**：发一次 POST：正文写进请求体，content_type 写进 Content-Type，Content-Length 是正文的字节数；其余规则与 http_get 一样（一次一个连接、只做明文 http、正文上限 8 MiB、失败分层）。
+
+**例子**：
+
+```text
+http_post(net, "http://example.com/submit", "hello", "text/plain") => Ok(<HttpResponse>)
+```
+
 ## decimal_from_text
 
 **签名**：`decimal_from_text(text: Text) -> Option<Decimal>`
@@ -1494,5 +1523,6 @@ len(floatarray_bytes_view(floatarray_from_list([1.0, 2.0]))) => 16
 | `fake_net_incoming` | 假能力构造器：只用于 example 的输入，往假网络里排一条进来的连接。 |
 | `fake_net_listener` | 假能力构造器：只用于 example 的输入，造一个假监听句柄（记住给定的端口）。 |
 | `fake_net_connection` | 假能力构造器：只用于 example 的输入，造一条带待读字节的假连接。 |
+| `fake_net_response` | 假能力构造器：只用于 example 的输入，给假网络预置「这个 URL 回这个响应」（客户端方向；`http_get` / `http_post` 的命中路径就是它）。 |
 | `join` | 语言级并发原语（6.1），不是标准库函数；`join(t)` 借任务句柄、返回被 spawn 调用的结果，规则见 specs/concurrency-syntax-design.md §1.3。 |
 | `join_until` | 语言级并发原语（6.1 设计、尚未落地），语法保留但运行期没有实现；规则见 specs/concurrency-syntax-design.md §1.2。 |

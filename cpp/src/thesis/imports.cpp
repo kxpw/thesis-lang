@@ -110,6 +110,10 @@ const std::set<std::string> &builtinNameSet() {
       "net_listen", "net_local_port", "net_accept", "net_connect", "net_send",
       "net_recv", "net_close",
       "fake_net", "fake_net_incoming", "fake_net_listener", "fake_net_connection",
+      // 6.2 的 HTTP 客户端（specs/stdlib2-design.md §4）：两个请求内建要 `Net`
+      // 能力（也在 `isIoBuiltinName` 那张表里），外加假网络的第三个构造器
+      // `fake_net_response`。
+      "http_get", "http_post", "fake_net_response",
       // 6.1：结构化并发的两个内建（`spawn` 是关键字，不在这张表里）。
       "join", "join_until"};
   return names;

@@ -965,6 +965,51 @@
       ]
     },
     {
+      "name": "http_get",
+      "signature": "http_get(net: Net, url: Text) -> Result<HttpResponse, HttpError>",
+      "intent": "对一个 http:// 的 URL 发一次 GET：一次请求一个连接，读完就关（不做 keep-alive、不做连接池）。只支持明文 http，https 回报 Err(HttpError.Tls)——不假装成功。响应体上限 8 MiB，超了是 Err(HttpError.TooLarge)；URL 不认是 Err(HttpError.BadUrl)，连不上是 Err(HttpError.Connect)，连上了但回答读不懂是 Err(HttpError.BadResponse)。假网络用 fake_net_response 预置「这个 URL 回这个响应」，未命中报 Err(HttpError.Connect)。",
+      "capability": "Net",
+      "examples": [
+        {
+          "call": "http_get(net, \"http://example.com/\")",
+          "expected": "Ok(<HttpResponse>)",
+          "fake": "fake_net_response(fake_net(), \"http://example.com/\", HttpResponse.HttpResponse(200, [\"Content-Type: text/plain\"], \"hi\"))",
+          "probe": {
+            "type": "Text",
+            "body": "match http_get(net, \"http://example.com/\")\nResult.Ok(response) → response.body\nResult.Err(_) → \"<err>\"",
+            "expected": "\"hi\""
+          }
+        },
+        {
+          "call": "http_get(net, \"http://example.com/missing\")",
+          "expected": "Err(HttpError.Connect(…))",
+          "probe": {
+            "type": "Bool",
+            "body": "match http_get(net, \"http://example.com/missing\")\nResult.Ok(_) → true\nResult.Err(_) → false",
+            "expected": "false"
+          }
+        }
+      ]
+    },
+    {
+      "name": "http_post",
+      "signature": "http_post(net: Net, url: Text, body: Text, content_type: Text) -> Result<HttpResponse, HttpError>",
+      "intent": "发一次 POST：正文写进请求体，content_type 写进 Content-Type，Content-Length 是正文的字节数；其余规则与 http_get 一样（一次一个连接、只做明文 http、正文上限 8 MiB、失败分层）。",
+      "capability": "Net",
+      "examples": [
+        {
+          "call": "http_post(net, \"http://example.com/submit\", \"hello\", \"text/plain\")",
+          "expected": "Ok(<HttpResponse>)",
+          "fake": "fake_net_response(fake_net(), \"http://example.com/submit\", HttpResponse.HttpResponse(201, [\"Content-Type: text/plain\"], \"ok\"))",
+          "probe": {
+            "type": "Int",
+            "body": "match http_post(net, \"http://example.com/submit\", \"hello\", \"text/plain\")\nResult.Ok(response) → response.status\nResult.Err(_) → -1",
+            "expected": "201"
+          }
+        }
+      ]
+    },
+    {
       "name": "decimal_from_text",
       "signature": "decimal_from_text(text: Text) -> Option<Decimal>",
       "intent": "解析十进制文本；整串消费，超过 4 位小数是 None。",
@@ -1395,6 +1440,10 @@
     {
       "name": "fake_net_connection",
       "reason": "假能力构造器：只用于 example 的输入，造一条带待读字节的假连接。"
+    },
+    {
+      "name": "fake_net_response",
+      "reason": "假能力构造器：只用于 example 的输入，给假网络预置「这个 URL 回这个响应」（客户端方向；`http_get` / `http_post` 的命中路径就是它）。"
     },
     {
       "name": "join",

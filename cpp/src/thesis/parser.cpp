@@ -263,6 +263,77 @@ Decl makeNetErrorDecl() {
   return d;
 }
 
+/// `HttpError` / `HttpResponse`：6.2 的 HTTP 客户端的失败与成功类型
+/// （specs/stdlib2-design.md §4 定下的形状，交付在 6.2 之后）。
+///
+/// 六个失败变体**都带字段**：连接失败要说是哪台主机、哪一层出的错
+/// （ROADMAP §10 第 9 条「错误要指出是哪一层出的错」），URL 拼错要说清是哪个
+/// URL，超过上限要说清上限是多少。`HttpResponse` 是**单变体枚举**——也就是
+/// 这门语言里的「记录」（1.5）：状态码、头、正文；`headers` 每项是
+/// `"Name: value"`，名字保留服务端给的大小写。
+///
+/// 和 `IoError` / `NetError` 同一套做法：按需注入（见到两个类型名或三个内建名
+/// 才合成），用户自己声明了同名枚举就不覆盖他的类型。
+Decl makeHttpErrorDecl() {
+  Decl d;
+  d.kind = Decl::Enum;
+  d.en.name = "HttpError";
+  // 两个字段的变体：`(Text, Text)` 或 `(Text, Int)`，只有名字和第二个类型不同。
+  auto pair = [&d](const char *variant, const char *first, const char *second,
+                   const char *secondType) {
+    VariantDecl v;
+    v.name = variant;
+    Param a;
+    a.name = first;
+    a.ty.name = "Text";
+    v.params.push_back(std::move(a));
+    Param b;
+    b.name = second;
+    b.ty.name = secondType;
+    v.params.push_back(std::move(b));
+    d.en.variants.push_back(std::move(v));
+  };
+  pair("Connect", "host", "cause", "Text");
+  pair("Tls", "host", "cause", "Text");
+  pair("Timeout", "url", "millis", "Int");
+  pair("TooLarge", "url", "limit", "Int");
+  // BadUrl 只有一个字段：拼错 URL 的时候没有能说出口的主机名，只有那条 URL。
+  VariantDecl badUrl;
+  badUrl.name = "BadUrl";
+  Param url;
+  url.name = "url";
+  url.ty.name = "Text";
+  badUrl.params.push_back(std::move(url));
+  d.en.variants.push_back(std::move(badUrl));
+  pair("BadResponse", "url", "cause", "Text");
+  return d;
+}
+
+Decl makeHttpResponseDecl() {
+  Decl d;
+  d.kind = Decl::Enum;
+  d.en.name = "HttpResponse";
+  VariantDecl v;
+  v.name = "HttpResponse";
+  Param status;
+  status.name = "status";
+  status.ty.name = "Int";
+  v.params.push_back(std::move(status));
+  Param headers;
+  headers.name = "headers";
+  headers.ty.name = "List";
+  TypeRef text;
+  text.name = "Text";
+  headers.ty.args.push_back(std::move(text));
+  v.params.push_back(std::move(headers));
+  Param body;
+  body.name = "body";
+  body.ty.name = "Text";
+  v.params.push_back(std::move(body));
+  d.en.variants.push_back(std::move(v));
+  return d;
+}
+
 }  // namespace
 
 Program Parser::parseProgram() {
@@ -458,6 +529,29 @@ Program Parser::parseProgram() {
       break;
     }
   if (needsNetError && !hasNetError) program.decls.push_back(makeNetErrorDecl());
+  // 6.2 的 HTTP 客户端：`HttpError`（带字段）与 `HttpResponse`（单变体记录）。
+  // 判据同上面几组 —— 三个内建名或两个类型名出现就注入；用户自己声明了同名
+  // 枚举就不覆盖他的类型。
+  static const char *const kHttpNames[] = {"http_get", "http_post", "fake_net_response",
+                                           "HttpError", "HttpResponse"};
+  bool needsHttp = false;
+  for (const Token &t : toks_) {
+    for (const char *name : kHttpNames)
+      if (t.text() == name) {
+        needsHttp = true;
+        break;
+      }
+    if (needsHttp) break;
+  }
+  bool hasHttpError = false;
+  bool hasHttpResponse = false;
+  for (const Decl &d : program.decls) {
+    if (d.kind != Decl::Enum) continue;
+    if (d.en.name == "HttpError") hasHttpError = true;
+    if (d.en.name == "HttpResponse") hasHttpResponse = true;
+  }
+  if (needsHttp && !hasHttpError) program.decls.push_back(makeHttpErrorDecl());
+  if (needsHttp && !hasHttpResponse) program.decls.push_back(makeHttpResponseDecl());
   return program;
 }
 

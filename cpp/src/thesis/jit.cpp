@@ -17,6 +17,7 @@
 #include "../../runtime/path_match.h"
 #include "../../runtime/env.h"
 #include "../../runtime/net.h"
+#include "../../runtime/http.h"
 #include "../../runtime/float.h"
 #include "../../runtime/collections.h"
 #include "../../runtime/capability.h"
@@ -278,6 +279,9 @@ llvm::orc::SymbolMap runtimeSymbols(llvm::orc::ExecutionSession &es,
   add("thesis_net_send_raw", reinterpret_cast<void *>(&thesis_net_send_raw));
   add("thesis_net_recv_raw", reinterpret_cast<void *>(&thesis_net_recv_raw));
   add("thesis_net_close_raw", reinterpret_cast<void *>(&thesis_net_close_raw));
+  // 6.2 的 HTTP 客户端（runtime/http.h）：和上面同一张表的同一套理由。
+  add("thesis_fake_net_response_put", reinterpret_cast<void *>(&thesis_fake_net_response_put));
+  add("thesis_http_request_raw", reinterpret_cast<void *>(&thesis_http_request_raw));
   // thesis_type_info is defined by IR for AOT. Native runtime calls in this host
   // resolve through runtime_types_host.cpp; never absolute-register its name.
   add("thesis_collection_new_typed", reinterpret_cast<void *>(&thesis_collection_new_typed));

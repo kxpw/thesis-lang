@@ -282,6 +282,18 @@ add_test(NAME net_runtime COMMAND net_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SO
 set_tests_properties(net_runtime PROPERTIES TIMEOUT 120)
 add_test(NAME net_http COMMAND net_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 set_tests_properties(net_http PROPERTIES TIMEOUT 180)
+
+# 6.2 的 HTTP 客户端（specs/stdlib2-design.md §4）。两个 ctest 用例共用一个
+# 可执行文件，和 net_tests 同一套做法：
+#   http_runtime —— 纯解析（状态行/头/Content-Length/chunked/8 MiB 上限/URL 边界）
+#                   加假网络的预置响应路径，**不碰套接字**；
+#   http_client  —— 本机回环服务器（只碰 127.0.0.1，端口由内核挑）真跑请求。
+add_executable(http_tests tests/http.cpp)
+target_link_libraries(http_tests PRIVATE thesis_lib)
+add_test(NAME http_runtime COMMAND http_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(http_runtime PROPERTIES TIMEOUT 120)
+add_test(NAME http_client COMMAND http_tests --client WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(http_client PROPERTIES TIMEOUT 120)
 # 三个可执行文件都要在项目根目录跑:fixtures/ 和 tests/diagnostics.golden.json
 # 里的路径是相对的,诊断文本里的文件名也因此和快照一致。
 add_test(NAME unit COMMAND unit_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
@@ -484,6 +496,17 @@ target_sources(thesis_collections PRIVATE runtime/net.cpp)
 if(WIN32)
   target_link_libraries(thesis_collections PUBLIC ws2_32)
 endif()
+
+# ---- 6.2 的 HTTP 客户端（specs/stdlib2-design.md §4）----
+#
+# 和 4.5 / 7.6 / 6.2 同一个追加方式：
+#   * `runtime/http.cpp`：URL 解析、请求构造、响应解析（Content-Length /
+#     chunked / 读到连接关闭 / 8 MiB 上限）与假网络的预置响应表；传输层只借
+#     `runtime/net.cpp` 的原语，不自己开套接字；
+#   * `src/thesis/emit_http.cpp`：`http_get` / `http_post` 与 `fake_net_response`
+#     的发射（分派在 emit_calls.cpp）。
+target_sources(thesis_lib PRIVATE src/thesis/emit_http.cpp)
+target_sources(thesis_collections PRIVATE runtime/http.cpp)
 
 # ROADMAP 7.6 的验收：
 #   * `path_match` 的正反例（纯内建，例子可以逐条钉语义）；

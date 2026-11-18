@@ -1,0 +1,103 @@
+# 6.2 的 HTTP/1.1 客户端（接口形状见 specs/stdlib2-design.md §4）。
+#
+# 两段，边界清楚：
+#   * `summary` / `header_value` 是**纯函数**：只读 `HttpResponse` 的字段；
+#   * `fetch` / `fetch_post` 是唯一碰 `Net` 的地方：一次请求一次返回。连接池、
+#     超时、重试都不进类型系统（§4 第 3 条裁定），所以这里没有「打开的连接」
+#     这种二等值。
+#
+# 这个程序能连哪些主机：`main` 里只有**一处** `http_get`，目标就是 `args[0]`
+# 或者常量 `DEFAULT_URL` —— 读这两行就是全部（ROADMAP 6.2 标准③）。
+#
+# 例子全部走 `fake_net_response`：假网络把「这个 URL 回这个响应」记下来，
+# `http_get` 命中就把记录值原样交回来。所以 example 不碰网络、不依赖任何主机；
+# 真网络的对照在 `cpp/tests/http.cpp` 的 `http_client` 用例里（本机回环）。
+const DEFAULT_URL = "http://example.com/"
+
+fn summary(response: HttpResponse) -> Text
+  intent "把响应压成一行：状态码与正文的字节数。"
+  example summary(HttpResponse.HttpResponse(200, ["Content-Type: text/plain"], "hello")) => "200 5"
+  example summary(HttpResponse.HttpResponse(404, [], "")) => "404 0"
+  otherwise → text_from_int(response.status) + " " + text_from_int(len(text_bytes(response.body)))
+
+fn value_after_colon(line: Text) -> Text
+  intent "`Name: value` → 冒号之后那一段，去掉前导空格。"
+  example value_after_colon("Content-Type: text/plain") => "text/plain"
+  example value_after_colon("X-Test: 1") => "1"
+  otherwise → match text_find(line, ":")
+    Option.Some(at) → text_trim(text_slice(line, at + 1, text_len(line)))
+    Option.None → ""
+
+fn scan_headers(headers: List<Text>, prefix: Text, index: Int) -> Text
+  intent "找第一个以「头名:」开头的头（大小写不敏感）；找不到给空串。"
+  when index >= len(headers) → ""
+  otherwise                  → match list_get(headers, index)
+    Option.None → ""
+    Option.Some(line) → when text_starts_with(text_lower(line), prefix) → value_after_colon(line) otherwise → scan_headers(headers, prefix, index + 1)
+
+fn header_value(response: HttpResponse, name: Text) -> Text
+  intent "按头名取值；头名大小写不敏感（HTTP/1.1 的约定），服务端写的大小写不改变查找结果。"
+  example header_value(HttpResponse.HttpResponse(200, ["Content-Type: text/plain", "X-Test: 1"], ""), "content-type") => "text/plain"
+  example header_value(HttpResponse.HttpResponse(200, ["Content-Type: text/plain"], ""), "x-test") => ""
+  otherwise → scan_headers(response.headers, text_lower(name) + ":", 0)
+
+fn error_name(e: HttpError) -> Text
+  intent "六个失败各有一个名字。字段（主机、URL、上限）是给人看的，例子只比名字 —— 它们由 `cpp/tests/http.cpp` 钉住。"
+  example error_name(HttpError.BadUrl("nope")) => "BadUrl"
+  example error_name(HttpError.Tls("https://example.com/", "TLS 未接入")) => "Tls"
+  example error_name(HttpError.TooLarge("http://example.com/", 8388608)) => "TooLarge"
+  otherwise → match e
+    HttpError.Connect(host, cause) → "Connect"
+    HttpError.Tls(host, cause) → "Tls"
+    HttpError.Timeout(url, millis) → "Timeout"
+    HttpError.TooLarge(url, limit) → "TooLarge"
+    HttpError.BadUrl(url) → "BadUrl"
+    HttpError.BadResponse(url, cause) → "BadResponse"
+
+fn fetch(net: Net, url: Text) -> Result<HttpResponse, HttpError>
+  intent "一次 GET：连接、发请求、读响应、关连接都在这一次调用里。"
+  example fetch(fake_net_response(fake_net(), "http://example.com/hello", HttpResponse.HttpResponse(200, ["Content-Type: text/plain"], "hello")), "http://example.com/hello") => Ok(HttpResponse.HttpResponse(200, ["Content-Type: text/plain"], "hello"))
+  otherwise → http_get(net, url)
+
+fn fetch_post(net: Net, url: Text, body: Text) -> Result<HttpResponse, HttpError>
+  intent "一次 POST：正文与 `content_type` 会写进 Content-Type / Content-Length 两个头。"
+  example fetch_post(fake_net_response(fake_net(), "http://example.com/submit", HttpResponse.HttpResponse(201, ["Content-Type: text/plain"], "ok")), "http://example.com/submit", "hello") => Ok(HttpResponse.HttpResponse(201, ["Content-Type: text/plain"], "ok"))
+  otherwise → http_post(net, url, body, "text/plain")
+
+fn fetch_summary(net: Net, url: Text) -> Text
+  intent "把一次 GET 压成一行：成功是「状态码 正文字节数」，失败是错误的名字。"
+  example fetch_summary(fake_net_response(fake_net(), "http://example.com/hello", HttpResponse.HttpResponse(200, ["Content-Type: text/plain"], "hello")), "http://example.com/hello") => "200 5"
+  example fetch_summary(fake_net(), "http://example.com/hello") => "Connect"
+  otherwise → match fetch(net, url)
+    Result.Err(e) → error_name(e)
+    Result.Ok(response) → summary(response)
+
+fn post_summary(net: Net, url: Text, body: Text) -> Text
+  intent "POST 的形状和 GET 一样，只是多一个正文；例子钉住「预置响应按 URL 命中，和方法无关」。"
+  example post_summary(fake_net_response(fake_net(), "http://example.com/submit", HttpResponse.HttpResponse(201, ["Content-Type: text/plain"], "ok")), "http://example.com/submit", "hello") => "201 2"
+  example post_summary(fake_net_response(fake_net(), "http://example.com/submit", HttpResponse.HttpResponse(201, [], "")), "http://example.com/other", "hello") => "Connect"
+  otherwise → match fetch_post(net, url, body)
+    Result.Err(e) → error_name(e)
+    Result.Ok(response) → summary(response)
+
+fn header_summary(net: Net, url: Text) -> Text
+  intent "客户端解析出来的头是可读的 `Name: value` 列表，所以取值只是一次纯函数调用。"
+  example header_summary(fake_net_response(fake_net(), "http://example.com/", HttpResponse.HttpResponse(200, ["Content-Type: text/plain", "X-Test: 1"], "hi")), "http://example.com/") => "text/plain"
+  otherwise → match fetch(net, url)
+    Result.Err(e) → error_name(e)
+    Result.Ok(response) → header_value(response, "Content-Type")
+
+fn report(out: Console, url: Text, response: HttpResponse) -> Result<Unit, HttpError>
+  intent "两行：连的是哪个 URL、状态码与正文长度。正文本身不打出来（可能很长）。"
+  println(out, "GET " + url)
+  println(out, "status " + text_from_int(response.status) + ", body " + text_from_int(len(text_bytes(response.body))) + " bytes")
+  otherwise → Ok(())
+
+fn main(net: Net, out: Console, args: List<Text>) -> Result<Unit, HttpError>
+  intent "对 args[0]（默认 DEFAULT_URL）真的发一次 GET，打印状态码与正文长度；失败由入口渲染到 stderr。"
+  let url = match list_get(args, 0)
+    Option.Some(given) → given
+    Option.None → DEFAULT_URL
+  otherwise → match http_get(net, url)
+    Result.Err(e) → Err(e)
+    Result.Ok(response) → report(out, url, response)
