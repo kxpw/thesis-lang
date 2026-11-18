@@ -1,0 +1,623 @@
+# 表格数据：CSV、DataFrame、分组汇总，用 thesis 自己写（ROADMAP 7.5）。
+#
+# 这个文件既是库也是示例：`intent` 与 `example` 就是它的规格。
+# 设计稿在 specs/tabular-design.md，那里面写了每一处「为什么这么定」。
+#
+# 四条关键决定（设计稿 §2、§3、§5）：
+#
+# 1. **列式**：`DataFrame` 是 `List<Column>`，不是 `List<List<Text>>`。表是异质的、
+#    列是同质的，而语言里唯一的同质容器 `List<T>` 的 `T` 是静态的 —— 行式只能把 `T`
+#    退化成 `Text`，于是「这一列是数」只能靠运行期重新解析。列式让聚合变成一次
+#    `for x in items`。
+# 2. **CSV 不做类型推断**：`csv_parse` 出来的表，每一列都是 `Column.Texts`。
+#    推断会让往返不一致（`"007"` 写回去变成 `"7"`），空字段的含义也没有正确答案。
+#    类型提升显式做（`column_to_decimals` 等）。
+# 3. **行尾读三种、写一种**：`\r\n` / `\n` / `\r` 都接受，写出用 `\n`。
+#    为什么不是 RFC 4180 说的 `\r\n`：**这门语言的字符串字面量里没有 `\r` 转义**
+#    （`lexer.cpp` 的 `readEscaped` 只认 `\n` `\t` `\"` `\\` `\{`，`\r` 会静默变成
+#    一个字母 `r`）。写出 `\r\n` 就等于让这个库**自己的** example 写不出期望值 ——
+#    而「例子是规格」正是这门语言的卖点。所以：输入宽（三种都收），输出用可写的
+#    那一种。这是编译器缺口的后果，记在 PHASE-7.5 的「遇到的问题」里。
+# 4. **1 GB 的分组汇总走一趟列级扫描**（`csv_group_*`），不建整表：1 GB 建表装不下
+#    （每格一个 `Text`），而且建表对聚合没有用。这不是流式读取 —— 输入仍是内存里的
+#    `Bytes`，省掉的是中间表。
+#
+# 写法上的两条约束值得先记住，它们决定了下面每一段循环长什么样：
+#
+# * **累加必须是「本地 `let` + 循环」**：`list_append(xs, v)` 里的 `xs` 如果是**形参**，
+#   就与调用方共享 → 每次追加都写时复制 → O(n²)（2.6 的教训）。本地 `let` 是唯一
+#   持有者，就地增长，摊销 O(1)。**循环体里还不能建带注解的空列表**（编译器缺口，
+#   见 PHASE-7.5），所以每一列都从一个**函数级**的 `let` 起手。
+# * **循环里不能早返回**（语言没有 `return`），所以扫描的中间状态用**内部**哨兵
+#   种类码往下传；公开的 API 一律返回 `Result`，没有哨兵（1.9 的规矩）。
+
+# ---------- 类型 ----------
+
+# 一列。**一个变体存活**由枚举保证：`match` 穷尽，不会出现「两个都填了谁说了算」。
+# 没有 `Bools` 变体：CSV 没有布尔字面量，要布尔就写成 0/1 的 `Ints` —— 一个没有
+# 产生者的类型是死重量。
+enum Column
+  Texts(items: List<Text>)
+  Ints(items: List<Int>)
+  Decimals(items: List<Decimal>)
+  Floats(items: List<Float>)
+
+# 一张表：表头 + 列。单变体枚举当记录用（ROADMAP 1.5），所以 `frame.header` 能取字段。
+enum DataFrame
+  Frame(header: List<Text>, columns: List<Column>)
+
+# 一个错误类型管整个库。分成三个读者要跨三个类型找「这个错误从哪来」，而它们都在
+# 做同一件事：把外面的字节变成表。
+enum TabularError
+  NotUtf8(at: Int)
+  UnterminatedQuote(at: Int)
+  AfterQuote(at: Int)
+  RaggedRow(row: Int, expected: Int, found: Int)
+  NoSuchColumn(name: Text)
+  NotTextColumn(name: Text)
+  NotDecimalColumn(name: Text)
+  NotIntColumn(name: Text)
+  NotDecimalCell(row: Int, at: Int)
+  NotIntCell(row: Int, at: Int)
+  LengthMismatch(left: Int, right: Int)
+
+# ---------- 字节小工具 ----------
+
+fn byte_or(src: Bytes, at: Int) -> Int
+  intent "取一个字节；越界给 -1。只在库内部用，公开的 API 里没有哨兵。"
+  example byte_or(text_bytes("A"), 0) => 65
+  example byte_or(text_bytes("A"), 7) => -1
+  otherwise → match bytes_at(src, at)
+    Option.Some(b) → b
+    Option.None → -1
+
+fn cr() -> Text
+  intent "回车。它**没有 example**：语言写不出 `\\r` 转义，也就写不出它的期望值 —— 这个缺口顺带决定了 §3 的行尾选择。"
+  otherwise → match text_from_codepoint(13)
+    Result.Ok(one) → one
+    Result.Err(cause) → ""
+
+fn cr_len() -> Int
+  intent "回车是一个字节。（`Text` 的长度用 `text_len`，`len` 只收 List/Map/Set/Bytes。）"
+  example cr_len() => 1
+  otherwise → text_len(cr())
+
+fn bom_text() -> Text
+  intent "U+FEFF；它的 UTF-8 编码正好是 BOM 的三颗字节 EF BB BF。没有 example，理由同 `cr`。"
+  otherwise → match text_from_codepoint(65279)
+    Result.Ok(one) → one
+    Result.Err(cause) → ""
+
+fn bom_len() -> Int
+  intent "BOM 是三个字节。"
+  example bom_len() => 3
+  otherwise → len(text_bytes(bom_text()))
+
+fn skip_bom(src: Bytes) -> Int
+  intent "跳过开头的 UTF-8 BOM；没有就是 0。"
+  example skip_bom(text_bytes("abc")) => 0
+  example skip_bom(text_bytes(bom_text() + "abc")) => 3
+  let b0 = byte_or(src, 0)
+  let b1 = byte_or(src, 1)
+  let b2 = byte_or(src, 2)
+  when b0 == 239 and b1 == 187 and b2 == 191 → 3
+  otherwise → 0
+
+fn has_byte(text: Text, want: Int) -> Bool
+  intent "文本里有没有这个字节。按字节扫，因为 CR 写不成字面量。"
+  example has_byte("a,b", 44) => true
+  example has_byte("ab", 44) => false
+  let src = text_bytes(text)
+  let n = len(src)
+  let i = 0
+  let found = false
+  while not found and i < n
+    found = byte_or(src, i) == want
+    i = i + 1
+  otherwise → found
+
+fn text_from_source(src: Bytes, from: Int, to: Int) -> Result<Text, TabularError>
+  intent "把一段字节解成文本；不是合法 UTF-8 就是 NotUtf8(起始下标)。"
+  example text_from_source(text_bytes("ab"), 0, 2) => Ok("ab")
+  otherwise → match text_from_bytes(bytes_slice(src, from, to))
+    Result.Ok(part) → Ok(part)
+    Result.Err(cause) → Err(TabularError.NotUtf8(from))
+
+fn keep(value: Text, want: Bool) -> Text
+  intent "跳过不需要的列时不造文本：want 为假给空串。"
+  example keep("a", true) => "a"
+  example keep("a", false) => ""
+  otherwise → when want → value otherwise → ""
+
+# ---------- 字段扫描 ----------
+
+# 扫一个字段的结果。**内部**用种类码，因为循环里没法早返回，而 `Result` 在循环体里
+# 每轮都要解一次。公开的 API 不用哨兵 —— 这是 1.9 的规矩，不是这里破了例。
+#
+#   kind 0 = 字段读到，后面还有同行的字段（next = 下一个字段起点）
+#   kind 1 = 字段读到，本行到此结束（next = 下一行起点）
+#   kind 2 = 引号没闭合（next = 开引号的位置）
+#   kind 3 = 闭引号之后有别的字节（next = 那个字节的位置）
+#   kind 4 = 字段不是合法 UTF-8（next = 字段起点）
+#
+# `from` / `to` 是字段**内容**的字节区间（引号已排除）；`value` 是解出来的文本，
+# `want` 为假时是空串（跳过不需要的列时省掉一次分配）。
+enum Span
+  Field(kind: Int, value: Text, from: Int, to: Int, next: Int)
+
+fn span_kind(span: Span) -> Int
+  intent "取扫描结果的种类码。"
+  example span_kind(Span.Field(0, "a", 0, 1, 2)) => 0
+  otherwise → span.kind
+
+fn span_value(span: Span) -> Text
+  intent "取字段文本。"
+  example span_value(Span.Field(0, "a", 0, 1, 2)) => "a"
+  otherwise → span.value
+
+fn span_next(span: Span) -> Int
+  intent "取下一个位置。"
+  example span_next(Span.Field(0, "a", 0, 1, 2)) => 2
+  otherwise → span.next
+
+fn span_from(span: Span) -> Int
+  intent "取内容起点。"
+  example span_from(Span.Field(0, "a", 3, 4, 5)) => 3
+  otherwise → span.from
+
+fn span_to(span: Span) -> Int
+  intent "取内容终点（不含）。"
+  example span_to(Span.Field(0, "a", 3, 4, 5)) => 4
+  otherwise → span.to
+
+fn is_quote(b: Int) -> Bool
+  intent "双引号。"
+  example is_quote(34) => true
+  example is_quote(39) => false
+  otherwise → b == 34
+
+fn is_comma(b: Int) -> Bool
+  intent "逗号。"
+  example is_comma(44) => true
+  otherwise → b == 44
+
+fn is_row_end(b: Int) -> Bool
+  intent "行尾：CR 或 LF。"
+  example is_row_end(13) => true
+  example is_row_end(10) => true
+  example is_row_end(44) => false
+  otherwise → b == 13 or b == 10
+
+fn after_cr(src: Bytes, at: Int) -> Int
+  intent "CR 之后的下标：`\\r\\n` 吃掉两个字节，单独的 `\\r` 吃一个。"
+  example after_cr(text_bytes(cr() + "\n"), 0) => 2
+  example after_cr(text_bytes(cr() + "x"), 0) => 1
+  otherwise → when byte_or(src, at + 1) == 10 → at + 2 otherwise → at + 1
+
+fn row_end_next(src: Bytes, at: Int) -> Int
+  intent "从行尾那个字节（at）算下一行的起点。"
+  example row_end_next(text_bytes(cr() + "\n"), 0) => 2
+  example row_end_next(text_bytes("\n"), 0) => 1
+  otherwise → when byte_or(src, at) == 13 → after_cr(src, at) otherwise → at + 1
+
+fn unquote(content: Text) -> Text
+  intent "把引号字段里成对的引号压成一颗。用 text_replace，不走下标 —— 走下标就要自己换算码点与字节。"
+  example unquote("a\"\"b") => "a\"b"
+  example unquote("ab") => "ab"
+  otherwise → text_replace(content, "\"\"", "\"")
+
+fn bare_end(src: Bytes, at: Int) -> Int
+  intent "裸字段的内容结束位置：第一个逗号或行尾或文件尾。"
+  example bare_end(text_bytes("ab,c"), 0) => 2
+  example bare_end(text_bytes("ab"), 0) => 2
+  example bare_end(text_bytes("ab" + cr() + "\n"), 0) => 2
+  let n = len(src)
+  let i = at
+  while i < n and not is_comma(byte_or(src, i)) and not is_row_end(byte_or(src, i))
+    i = i + 1
+  otherwise → i
+
+fn quoted_close(src: Bytes, at: Int) -> Int
+  intent "开引号之后的闭合引号位置；`\"\"` 是转义、跳过；没闭合给 -1。"
+  example quoted_close(text_bytes("\"ab\""), 0) => 3
+  example quoted_close(text_bytes("\"a\"\"b\""), 0) => 5
+  example quoted_close(text_bytes("\"ab"), 0) => -1
+  let n = len(src)
+  let i = at + 1
+  let close = -1
+  while close == -1 and i < n
+    let b = byte_or(src, i)
+    let doubled = is_quote(b) and is_quote(byte_or(src, i + 1))
+    close = when is_quote(b) and not doubled → i otherwise → close
+    i = i + when doubled → 2 otherwise → 1
+  otherwise → close
+
+fn bare_span(src: Bytes, at: Int, want: Bool) -> Span
+  intent "裸字段：读到逗号/行尾/文件尾。裸字段里的引号就是普通字符。"
+  example bare_span(text_bytes("ab,c"), 0, true) => Span.Field(0, "ab", 0, 2, 3)
+  example bare_span(text_bytes("ab"), 0, true) => Span.Field(1, "ab", 0, 2, 2)
+  example bare_span(text_bytes("a\"b,c"), 0, true) => Span.Field(0, "a\"b", 0, 3, 4)
+  let end = bare_end(src, at)
+  let b = byte_or(src, end)
+  let atEnd = b == -1
+  let kind = when atEnd or is_row_end(b) → 1 otherwise → 0
+  let nextAt = when atEnd → end otherwise → row_end_next(src, end)
+  let after = when kind == 0 → end + 1 otherwise → nextAt
+  otherwise → match text_from_source(src, at, end)
+    Result.Ok(value) → Span.Field(kind, keep(value, want), at, end, after)
+    Result.Err(cause) → Span.Field(4, "", at, end, at)
+
+fn after_quote_span(src: Bytes, at: Int, close: Int) -> Span
+  intent "闭引号之后：只能是逗号、行尾或文件尾。"
+  example after_quote_span(text_bytes("\"a\",b"), 0, 2) => Span.Field(0, "", 1, 2, 4)
+  example after_quote_span(text_bytes("\"a\"x"), 0, 2) => Span.Field(3, "", 1, 2, 3)
+  example after_quote_span(text_bytes("\"a\""), 0, 2) => Span.Field(1, "", 1, 2, 3)
+  let next = close + 1
+  let b = byte_or(src, next)
+  when b == -1 → Span.Field(1, "", at + 1, close, next)
+  when is_comma(b) → Span.Field(0, "", at + 1, close, next + 1)
+  when is_row_end(b) → Span.Field(1, "", at + 1, close, row_end_next(src, next))
+  otherwise → Span.Field(3, "", at + 1, close, next)
+
+fn quoted_content(src: Bytes, at: Int, close: Int, want: Bool) -> Span
+  intent "解引号字段的内容，再判后面的字节。"
+  example quoted_content(text_bytes("\"ab\""), 0, 3, true) => Span.Field(1, "ab", 1, 3, 4)
+  let tail = after_quote_span(src, at, close)
+  let kind = span_kind(tail)
+  let next = span_next(tail)
+  otherwise → match text_from_source(src, at + 1, close)
+    Result.Ok(raw) → Span.Field(kind, keep(unquote(raw), want), at + 1, close, next)
+    Result.Err(cause) → Span.Field(4, "", at + 1, close, at)
+
+fn quoted_span(src: Bytes, at: Int, want: Bool) -> Span
+  intent "引号字段：内容可以含逗号和换行。"
+  example quoted_span(text_bytes("\"a,b\",c"), 0, true) => Span.Field(0, "a,b", 1, 4, 6)
+  example quoted_span(text_bytes("\"a"), 0, true) => Span.Field(2, "", 0, 0, 0)
+  let close = quoted_close(src, at)
+  when close == -1 → Span.Field(2, "", at, at, at)
+  otherwise → quoted_content(src, at, close, want)
+
+fn field_at(src: Bytes, at: Int, want: Bool) -> Span
+  intent "扫一个字段。开引号走引号路径，其它都走裸路径。"
+  example field_at(text_bytes("ab,c"), 0, true) => Span.Field(0, "ab", 0, 2, 3)
+  example field_at(text_bytes("\"ab\",c"), 0, true) => Span.Field(0, "ab", 1, 3, 5)
+  example field_at(text_bytes(""), 0, true) => Span.Field(1, "", 0, 0, 0)
+  when at >= len(src) → Span.Field(1, "", at, at, at)
+  when is_quote(byte_or(src, at)) → quoted_span(src, at, want)
+  otherwise → bare_span(src, at, want)
+
+fn scan_error(kind: Int, at: Int) -> TabularError
+  intent "把内部的种类码变成公开的错误。"
+  example scan_error(2, 7) => TabularError.UnterminatedQuote(7)
+  example scan_error(3, 7) => TabularError.AfterQuote(7)
+  example scan_error(4, 7) => TabularError.NotUtf8(7)
+  when kind == 2 → TabularError.UnterminatedQuote(at)
+  when kind == 3 → TabularError.AfterQuote(at)
+  otherwise → TabularError.NotUtf8(at)
+
+# ---------- 一行 ----------
+
+enum RowScan
+  Row(values: List<Text>, next: Int)
+
+fn read_row(src: Bytes, at: Int, want: Bool) -> Result<RowScan, TabularError>
+  intent "读一整行。字段循环用 while（行数上百万，递归会爆栈），错误靠种类码带出来。"
+  example read_row(text_bytes("a,b\n"), 0, true) => Ok(RowScan.Row(["a", "b"], 4))
+  example read_row(text_bytes("a,b"), 0, true) => Ok(RowScan.Row(["a", "b"], 3))
+  example read_row(text_bytes("\"a"), 0, true) => Err(TabularError.UnterminatedQuote(0))
+  example read_row(text_bytes("a" + cr() + "\nb"), 0, true) => Ok(RowScan.Row(["a"], 3))
+  let n = len(src)
+  let i = at
+  let out: List<Text> = []
+  let kind = 0
+  let badAt = 0
+  let next = n
+  let done = false
+  while not done and kind == 0
+    let step = field_at(src, i, want)
+    let k = span_kind(step)
+    kind = when k >= 2 → k otherwise → 0
+    badAt = when kind != 0 → span_next(step) otherwise → badAt
+    out = when k < 2 → list_append(out, span_value(step)) otherwise → out
+    next = when k == 1 → span_next(step) otherwise → next
+    done = k == 1
+    i = when k == 1 → i otherwise → span_next(step)
+  when kind != 0 → Err(scan_error(kind, badAt))
+  otherwise → Ok(RowScan.Row(out, next))
+
+fn row_ok(got: Result<RowScan, TabularError>) -> Bool
+  intent "这一行读成功了吗。"
+  example row_ok(Ok(RowScan.Row([], 0))) => true
+  example row_ok(Err(TabularError.NotUtf8(0))) => false
+  otherwise → match got
+    Result.Ok(scan) → true
+    Result.Err(cause) → false
+
+fn row_values(got: Result<RowScan, TabularError>) -> List<Text>
+  intent "这一行的字段；失败时是空表。"
+  example row_values(Ok(RowScan.Row(["a"], 2))) => ["a"]
+  example row_values(Err(TabularError.NotUtf8(0))) => []
+  otherwise → match got
+    Result.Ok(scan) → scan.values
+    Result.Err(cause) → []
+
+fn row_next(got: Result<RowScan, TabularError>) -> Int
+  intent "下一行的起点；失败时是 -1。"
+  example row_next(Ok(RowScan.Row(["a"], 2))) => 2
+  example row_next(Err(TabularError.NotUtf8(0))) => -1
+  otherwise → match got
+    Result.Ok(scan) → scan.next
+    Result.Err(cause) → -1
+
+fn row_error(got: Result<RowScan, TabularError>) -> TabularError
+  intent "这一行的错误；成功时给一个占位（调用方只在失败时用它）。"
+  example row_error(Err(TabularError.NotUtf8(3))) => TabularError.NotUtf8(3)
+  otherwise → match got
+    Result.Ok(scan) → TabularError.NotUtf8(0)
+    Result.Err(cause) → cause
+
+# ---------- csv_parse ----------
+
+fn csv_parse(source: Bytes) -> Result<DataFrame, TabularError>
+  intent "解析 CSV：RFC 4180 的引号规则，另加 BOM 与 CRLF/LF/CR 三种行尾。表头是第一行，每列都是 Texts。"
+  example csv_parse(text_bytes("")) => Ok(DataFrame.Frame([], []))
+  example csv_parse(text_bytes("a,b\n1,2\n")) => Ok(DataFrame.Frame(["a", "b"], [Column.Texts(["1"]), Column.Texts(["2"])]))
+  example csv_parse(text_bytes("a,b")) => Ok(DataFrame.Frame(["a", "b"], [Column.Texts([]), Column.Texts([])]))
+  example csv_parse(text_bytes("a\n\n")) => Ok(DataFrame.Frame(["a"], [Column.Texts([""])]))
+  when skip_bom(source) >= len(source) → Ok(DataFrame.Frame([], []))
+  otherwise → match read_row(source, skip_bom(source), true)
+    Result.Err(cause) → Err(cause)
+    Result.Ok(head) → collect_frame(source, head)
+
+fn csv_parse_crlf() -> Bool
+  intent "CRLF 行尾与 LF 行尾解析出同一张表。"
+  example csv_parse_crlf() => true
+  otherwise → csv_parse(text_bytes("a,b" + cr() + "\n1,2" + cr() + "\n")) == Ok(DataFrame.Frame(["a", "b"], [Column.Texts(["1"]), Column.Texts(["2"])]))
+
+fn csv_parse_cr_only() -> Bool
+  intent "单独的 CR 也是行尾（老 Mac 导出）。"
+  example csv_parse_cr_only() => true
+  otherwise → csv_parse(text_bytes("a,b" + cr() + "1,2")) == Ok(DataFrame.Frame(["a", "b"], [Column.Texts(["1"]), Column.Texts(["2"])]))
+
+fn csv_parse_bom() -> Bool
+  intent "开头的 BOM 被跳过，不会混进第一个表头名字。"
+  example csv_parse_bom() => true
+  otherwise → csv_parse(text_bytes(bom_text() + "a,b\n1,2\n")) == Ok(DataFrame.Frame(["a", "b"], [Column.Texts(["1"]), Column.Texts(["2"])]))
+
+fn collect_frame(source: Bytes, head: RowScan) -> Result<DataFrame, TabularError>
+  intent "读数据行，再做转置。转置是 O(行×列)，比逐行往列里追加少一次 O(n²)。"
+  example collect_frame(text_bytes("a\n"), RowScan.Row(["a"], 2)) => Ok(DataFrame.Frame(["a"], [Column.Texts([])]))
+  otherwise → match collect_rows(source, head.next, len(head.values))
+    Result.Err(cause) → Err(cause)
+    Result.Ok(rows) → Ok(DataFrame.Frame(head.values, transpose(rows, len(head.values))))
+
+fn collect_rows(src: Bytes, at: Int, cols: Int) -> Result<List<List<Text>>, TabularError>
+  intent "一行一行读到文件尾；列数不齐是 RaggedRow（不补、不截断）。"
+  example collect_rows(text_bytes(""), 0, 2) => Ok([])
+  example collect_rows(text_bytes("1,2\n"), 0, 2) => Ok([["1", "2"]])
+  example collect_rows(text_bytes("1\n"), 0, 2) => Err(TabularError.RaggedRow(1, 2, 1))
+  let n = len(src)
+  let i = at
+  let rows: List<List<Text>> = []
+  let failed = false
+  let failure = TabularError.NotUtf8(0)
+  let rowNo = 0
+  while not failed and i < n
+    let got = read_row(src, i, true)
+    let ok = row_ok(got)
+    let values = row_values(got)
+    let count = len(values)
+    let ragged = ok and count != cols
+    failed = not ok or ragged
+    failure = when not ok → row_error(got) otherwise → failure
+    failure = when ragged → TabularError.RaggedRow(rowNo + 1, cols, count) otherwise → failure
+    rows = when ok and not ragged → list_append(rows, values) otherwise → rows
+    i = when ok → row_next(got) otherwise → i
+    rowNo = when ok → rowNo + 1 otherwise → rowNo
+  when failed → Err(failure)
+  otherwise → Ok(rows)
+
+fn text_cell(row: List<Text>, at: Int) -> Text
+  intent "一行里的第 at 个格子；越界给空串。"
+  example text_cell(["a", "b"], 1) => "b"
+  example text_cell(["a"], 5) => ""
+  otherwise → match list_get(row, at)
+    Option.Some(value) → value
+    Option.None → ""
+
+fn row_at(rows: List<List<Text>>, at: Int) -> List<Text>
+  intent "第 at 行；越界给空行。"
+  example row_at([["a"]], 0) => ["a"]
+  example row_at([], 0) => []
+  otherwise → match list_get(rows, at)
+    Option.Some(row) → row
+    Option.None → []
+
+fn transpose_col(rows: List<List<Text>>, c: Int) -> List<Text>
+  intent "取第 c 列：逐行取同一个位置，本地 let 累加，线性。"
+  example transpose_col([["1", "2"]], 1) => ["2"]
+  let col: List<Text> = []
+  let count = len(rows)
+  let r = 0
+  while r < count
+    col = list_append(col, text_cell(row_at(rows, r), c))
+    r = r + 1
+  otherwise → col
+
+fn transpose(rows: List<List<Text>>, cols: Int) -> List<Column>
+  intent "行式 → 列式。每列从一个函数级的本地 let 起手（循环体里不能建带注解的空列表）。"
+  example transpose([["1", "2"]], 2) => [Column.Texts(["1"]), Column.Texts(["2"])]
+  example transpose([], 0) => []
+  let out: List<Column> = []
+  let c = 0
+  while c < cols
+    out = list_append(out, Column.Texts(transpose_col(rows, c)))
+    c = c + 1
+  otherwise → out
+
+# ---------- 表的基本观察 ----------
+
+fn frame_header(frame: DataFrame) -> List<Text>
+  intent "表头。"
+  example frame_header(DataFrame.Frame(["a"], [])) => ["a"]
+  otherwise → frame.header
+
+fn frame_columns(frame: DataFrame) -> List<Column>
+  intent "全部列。"
+  example frame_columns(DataFrame.Frame([], [])) => []
+  otherwise → frame.columns
+
+fn col_len(col: Column) -> Int
+  intent "一列有多少个格子。"
+  example col_len(Column.Texts([])) => 0
+  example col_len(Column.Ints([1, 2, 3])) => 3
+  otherwise → match col
+    Column.Texts(xs) → len(xs)
+    Column.Ints(xs) → len(xs)
+    Column.Decimals(xs) → len(xs)
+    Column.Floats(xs) → len(xs)
+
+fn frame_cols(frame: DataFrame) -> Int
+  intent "列数。表头是权威：列数就是表头的长度（0 列的表也一样）。"
+  example frame_cols(DataFrame.Frame(["a", "b"], [])) => 2
+  example frame_cols(DataFrame.Frame([], [])) => 0
+  otherwise → len(frame.header)
+
+fn frame_rows(frame: DataFrame) -> Int
+  intent "行数：取第一列的长度；没有列就是 0（0 列的表没有行）。"
+  example frame_rows(DataFrame.Frame([], [])) => 0
+  example frame_rows(DataFrame.Frame(["a"], [Column.Texts(["1", "2"])])) => 2
+  otherwise → match list_get(frame.columns, 0)
+    Option.Some(col) → col_len(col)
+    Option.None → 0
+
+fn text_at(col: Column, at: Int) -> Text
+  intent "第 at 个格子的文本形式；越界给空串。序列化走它。"
+  example text_at(Column.Texts(["a"]), 0) => "a"
+  example text_at(Column.Ints([7]), 0) => "7"
+  example text_at(Column.Ints([7]), 3) => ""
+  otherwise → match col
+    Column.Texts(xs) → match list_get(xs, at)
+      Option.Some(value) → value
+      Option.None → ""
+    Column.Ints(xs) → match list_get(xs, at)
+      Option.Some(value) → text_from_int(value)
+      Option.None → ""
+    Column.Decimals(xs) → match list_get(xs, at)
+      Option.Some(value) → text_from_decimal(value)
+      Option.None → ""
+    Column.Floats(xs) → match list_get(xs, at)
+      Option.Some(value) → text_from_float(value)
+      Option.None → ""
+
+fn column_index(header: List<Text>, name: Text) -> Int
+  intent "按名字找列；找不到给 -1。重名时取第一个。"
+  example column_index(["a", "b"], "b") => 1
+  example column_index(["a"], "z") => -1
+  let i = 0
+  let found = -1
+  while found == -1 and i < len(header)
+    found = when text_cell(header, i) == name → i otherwise → -1
+    i = i + 1
+  otherwise → found
+
+fn frame_column_at(frame: DataFrame, at: Int) -> Option<Column>
+  intent "按位置取一列；越界是 None。"
+  example frame_column_at(DataFrame.Frame(["a"], [Column.Texts(["1"])]), 0) => Some(Column.Texts(["1"]))
+  example frame_column_at(DataFrame.Frame([], []), 0) => None
+  otherwise → list_get(frame.columns, at)
+
+fn frame_column(frame: DataFrame, name: Text) -> Option<Column>
+  intent "按名字取一列；没有这个名字是 None。"
+  example frame_column(DataFrame.Frame(["a"], [Column.Texts(["1"])]), "a") => Some(Column.Texts(["1"]))
+  example frame_column(DataFrame.Frame(["a"], [Column.Texts(["1"])]), "z") => None
+  otherwise → frame_column_at(frame, column_index(frame.header, name))
+
+# ---------- CSV 序列化 ----------
+
+fn csv_quote(cell: Text) -> Text
+  intent "需要时加引号：含逗号、引号、LF 或 CR。引号字段里的引号写成两颗。"
+  example csv_quote("ab") => "ab"
+  example csv_quote("a,b") => "\"a,b\""
+  example csv_quote("a\"b") => "\"a\"\"b\""
+  example csv_quote("a\nb") => "\"a\nb\""
+  let needs = text_contains(cell, ",") or text_contains(cell, "\"") or text_contains(cell, "\n") or has_byte(cell, 13)
+  when not needs → cell
+  otherwise → "\"" + text_replace(cell, "\"", "\"\"") + "\""
+
+fn csv_quote_cr() -> Bool
+  intent "含 CR 的字段也要加引号，否则读回来会多出一行。"
+  example csv_quote_cr() => true
+  otherwise → csv_quote("a" + cr() + "b") == "\"" + "a" + cr() + "b" + "\""
+
+fn csv_line(cells: List<Text>) -> Text
+  intent "一行文本，末尾带 LF；0 列的表头不写任何东西（空表就是空串）。"
+  example csv_line(["a", "b"]) => "a,b\n"
+  example csv_line([]) => ""
+  let out = ""
+  let i = 0
+  while i < len(cells)
+    let sep = when i == 0 → "" otherwise → ","
+    out = out + sep + csv_quote(text_cell(cells, i))
+    i = i + 1
+  otherwise → when len(cells) == 0 → "" otherwise → out + "\n"
+
+fn csv_row_line(cols: List<Column>, row: Int) -> Text
+  intent "一行数据：逐列取文本、必要时加引号，末尾 LF。"
+  example csv_row_line([Column.Texts(["1", "2"])], 0) => "1\n"
+  example csv_row_line([Column.Texts(["1"]), Column.Ints([5])], 0) => "1,5\n"
+  let out = ""
+  let c = 0
+  while c < len(cols)
+    let col = match list_get(cols, c)
+      Option.Some(found) → found
+      Option.None → Column.Texts([])
+    let sep = when c == 0 → "" otherwise → ","
+    out = out + sep + csv_quote(text_at(col, row))
+    c = c + 1
+  otherwise → when len(cols) == 0 → "" otherwise → out + "\n"
+
+fn csv_text(frame: DataFrame) -> Text
+  intent "把表写成 CSV 文本。行尾一律 LF，引号只在需要时加，空表是空串。"
+  example csv_text(DataFrame.Frame([], [])) => ""
+  example csv_text(DataFrame.Frame(["a", "b"], [Column.Texts(["1"]), Column.Texts(["2"])])) => "a,b\n1,2\n"
+  example csv_text(DataFrame.Frame(["a"], [Column.Texts(["1,2", "x"])])) => "a\n\"1,2\"\nx\n"
+  let cols = frame.columns
+  let rows = frame_rows(frame)
+  let out = csv_line(frame.header)
+  let r = 0
+  while r < rows
+    out = out + csv_row_line(cols, r)
+    r = r + 1
+  otherwise → out
+
+fn frame_of(found: Result<DataFrame, TabularError>) -> DataFrame
+  intent "把 Result 里的表取出来；失败给空表（只在已经确认成功的地方用）。"
+  example frame_of(Ok(DataFrame.Frame([], []))) => DataFrame.Frame([], [])
+  otherwise → match found
+    Result.Ok(frame) → frame
+    Result.Err(cause) → DataFrame.Frame([], [])
+
+fn csv_round_trip(frame: DataFrame) -> Bool
+  intent "验收①：`csv_parse(csv_text(frame))` 与 frame 相等（表头、列数、每格都比）。"
+  example csv_round_trip(DataFrame.Frame([], [])) => true
+  example csv_round_trip(DataFrame.Frame(["a", "b"], [Column.Texts(["1", ""]), Column.Texts(["", "x"])])) => true
+  example csv_round_trip(DataFrame.Frame(["a"], [Column.Texts(["1,2", "3\"4", "5\n6", ""])])) => true
+  otherwise → csv_parse(text_bytes(csv_text(frame))) == Ok(frame)
+
+fn csv_round_trip_cr() -> Bool
+  intent "含 CR 的格子也往返一致（序列化会加引号）。"
+  example csv_round_trip_cr() => true
+  otherwise → csv_round_trip(DataFrame.Frame(["a"], [Column.Texts(["x" + cr() + "y"])]))
+
+fn csv_idempotent(source: Bytes) -> Bool
+  intent "验收①的文本侧：写出去、读回来、再写出去，两份文本逐字节相同（行尾规范化、去掉 BOM）。"
+  example csv_idempotent(text_bytes("a,b\n1,2\n")) => true
+  otherwise → match csv_parse(source)
+    Result.Err(cause) → false
+    Result.Ok(frame) → csv_text(frame) == csv_text(frame_of(csv_parse(text_bytes(csv_text(frame)))))
+
+fn csv_idempotent_crlf() -> Bool
+  intent "CRLF 输入规范化成 LF 输出之后，再写一遍不变。"
+  example csv_idempotent_crlf() => true
+  otherwise → csv_idempotent(text_bytes("a,b" + cr() + "\n1,2" + cr() + "\n"))
