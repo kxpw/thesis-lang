@@ -86,6 +86,11 @@ Ty Emitter::resolveTypeRef(const TypeRef &t) {
   if (t.name == "Bool") return Ty(Ty::Bool);
   if (t.name == "Text") return Ty(Ty::Text);
   if (t.name == "Path") return Ty(Ty::Path);
+  // ROADMAP 7.4 的三个数值类型（缺这三行的话，签名的形参/返回值会退化成
+  // `Ty::Unit`，`verifyModule` 报「参数个数不对」而不是一条能看的诊断）。
+  if (t.name == "Decimal") return Ty(Ty::Decimal);
+  if (t.name == "BigInt") return Ty(Ty::BigInt);
+  if (t.name == "FloatArray") return Ty(Ty::FloatArray);
 
   if (t.name == "Option" && t.args.size() == 1) return Ty::option(resolveTypeRef(t.args[0]));
   if (t.name == "Result" && t.args.size() >= 2)
@@ -148,6 +153,14 @@ llvm::Type *Emitter::llvmType(const Ty &t) {
     case Ty::Capability:
       // 能力就是一个机器字：null = 真的 OS 能力，非 null = 假能力句柄。
       // 不能像 Unit 一样丢掉 —— 真假是动态的，丢了就无从区分。
+      return ptr_;
+    case Ty::Decimal:
+      // `Decimal` 是两个机器字（`{ i64 lo, i64 hi }`），**不是**指针。
+      // 和运行期的 `ThesisDecimal` 布局一字不差，所以原语之间直接传值。
+      return decimalTy_;
+    case Ty::BigInt:
+    case Ty::FloatArray:
+      // 这两个上堆（载荷大小可变），所以是托管指针，走 1.4 的对象头。
       return ptr_;
   }
   return voidTy_;

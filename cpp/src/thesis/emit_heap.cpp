@@ -45,7 +45,10 @@ llvm::Function *Emitter::valueVisitFor(const Ty &type) {
   // `fs_read_bytes` 的返回值当时只在 `match` 里用，看起来没漏；2.4 的 `text_bytes`
   // 让 Bytes 直接出现在表达式里，漏出来的字节立刻被内存基线检查抓到。
   else if (type.kind == Ty::Text || type.kind == Ty::Path || type.kind == Ty::Bytes ||
-           type.kind == Ty::List || type.kind == Ty::Collection)
+           type.kind == Ty::List || type.kind == Ty::Collection ||
+           // ROADMAP 7.4：`BigInt` / `FloatArray` 是托管指针，必须一起释放。
+           // 这一支漏掉的后果和 2.3 的 `Bytes` 完全一样：返回它们的函数每一处都漏一份。
+           type.kind == Ty::BigInt || type.kind == Ty::FloatArray)
     edge(out.CreateLoad(ptr_, address));
   else if (type.kind == Ty::Option || type.kind == Ty::Result) {
     auto *structure = llvm::cast<llvm::StructType>(llvmType(type));

@@ -50,6 +50,35 @@ void Emitter::emitTestScalar(llvm::Value *payload, const Ty &inner, const char *
     builder_.CreateCall(print, {rawStringConstant("%s"), builder_.CreateSelect(payload, rawStringConstant("true"), rawStringConstant("false"))});
   else if (inner.kind == Ty::Int || inner.kind == Ty::Variant || inner.kind == Ty::Payload)
     builder_.CreateCall(print, {rawStringConstant("%lld"), coerceSlot(payload, inner, Ty(Ty::Int))});
+  // ROADMAP 7.4：三个数值类型。`printf` 打不出它们（`Decimal` 是结构体、
+  // `BigInt` / `FloatArray` 是托管指针），所以统一**先变成 Text 再打** ——
+  // 和 `Text` 那一支同一个格式串。
+  //
+  // 这一条只服务 `println`。example 的结果打印走的是 `valuePrinterFor`
+  // （`emit_format.cpp`），那里三个类型都已经接好。
+  else if (inner.kind == Ty::Decimal || inner.kind == Ty::BigInt || inner.kind == Ty::FloatArray) {
+    llvm::Value *text;
+    if (inner.kind == Ty::Decimal) {
+      // **走指针**：16 字节结构体的 MSVC ABI 和 LLVM 的默认约定对不上
+      // （见 emit_expr.cpp 的说明）。
+      auto *local = createEntryAlloca(decimalTy_, "numeric.print");
+      builder_.CreateStore(payload, local);
+      text = builder_.CreateCall(runtimeFn("thesis_text_from_decimal",
+          llvm::FunctionType::get(ptr_, {ptr_}, false)), {local}, "decimal.print.text");
+    } else if (inner.kind == Ty::BigInt) {
+      text = builder_.CreateCall(runtimeFn("thesis_text_from_bigint",
+          llvm::FunctionType::get(ptr_, {ptr_}, false)), {payload}, "bigint.print.text");
+    } else {
+      // `FloatArray` 没有 `text_from_*`：它不是一个数，而是一段。加一个
+      // 运行期原语把结构形式（`floatarray[1, 2.5]`）变成 `Text`，格式和
+      // example 的打印完全一致（同一个 `thesis_format_floatarray`）。
+      text = builder_.CreateCall(runtimeFn("thesis_text_from_floatarray",
+          llvm::FunctionType::get(ptr_, {ptr_}, false)), {payload}, "floatarray.print.text");
+    }
+    builder_.CreateCall(print, {rawStringConstant("%s"), textData(text)});
+    // 这个 Text 是本函数造的，没人接管，用完就放 —— 否则 `println` 一次漏一个对象。
+    builder_.CreateCall(mod_.getFunction("thesis_release"), {text});
+  }
   else throw ThesisError(std::string("不支持打印 ") + what + " " + inner.displayName())
       .withCode(DiagCode::ArgTypeMismatch).withFile(program_.file).at(currentLine_, 1)
       .withHint("example 的结果只能打印 Int / Bool / Text / Float / Unit 以及它们组成的 Option / Result / List");

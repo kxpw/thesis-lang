@@ -12,6 +12,12 @@ bool Emitter::needsRc(const Ty &type) const {
     switch (t.kind) {
       case Ty::Unit: case Ty::Int: case Ty::Float: case Ty::Bool: return false;
       case Ty::Text: case Ty::Path: case Ty::Bytes: case Ty::List: case Ty::Collection: case Ty::Closure: return true;
+      // ROADMAP 7.4：`Decimal` 是 16 字节的**纯值**（`{ i64, i64 }`），和 `Float`
+      // 同性质 —— 放进 List 元素、Map 值、枚举字段都不需要一条 RC 边。
+      // `BigInt` 和 `FloatArray` 大小不定、只能上堆，所以它们是托管指针。
+      // 这一处漏登记的后果是所有含它们的程序都漏内存，而 leak-check 会红。
+      case Ty::Decimal: return false;
+      case Ty::BigInt: case Ty::FloatArray: return true;
       // 能力是 null 或一个假能力句柄；两者都不归发射器所有，不参与引用计数。
       case Ty::Capability: return false;
       case Ty::Option: return t.element && check(*t.element);

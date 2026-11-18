@@ -75,6 +75,9 @@ Emitter::Emitter(const Program &program, const Typed &typed, llvm::Module &modul
   // 1.4：List值统一为canonical payload指针；count/capacity在负载头，
   // 元素经data+16和具体类型GEP访问，heap表决定其拥有边。空List使用永久布局。
   listTy_ = ptr_;
+  // ROADMAP 7.4：`Decimal` 的两个机器字。命名结构体（不是匿名的）是为了让 IR 里
+  // 一眼认得出它 —— 它是**值**，和 `Float` 一样不进引用计数。
+  decimalTy_ = llvm::StructType::create(ctx_, {i64_, i64_}, "thesis.Decimal");
   // 闭包固定是 `{ ptr 代码, ptr 环境 }`。环境擦成 ptr:调用点只知道
   // 「这是个闭包」,不知道它捕获了什么,于是调用永远是三条指令。
   closureTy_ = llvm::StructType::get(ctx_, {ptr_, ptr_});
@@ -256,6 +259,11 @@ void Emitter::emitGlobalConsts() {
       // 能力不是常量：它只能从形参来，常量折叠这里没有它的事。
       case Ty::Capability:
         return std::nullopt;
+      // ROADMAP 7.4：`Decimal` 的相等就是比缩放整数。`BigInt` 的顶层常量需要
+      // 堆分配（它的载荷大小不定），而顶层 `const` 只能放 LLVM 的不可变全局，
+      // 所以 `BigInt` 的常量走「不支持」这一支 —— 和 `List` 的非空常量同一条路。
+      case Ty::Decimal: case Ty::BigInt: case Ty::FloatArray:
+        return std::nullopt;
     }
     return std::nullopt;
   };
@@ -280,6 +288,18 @@ void Emitter::emitGlobalConsts() {
         return llvm::cast<llvm::Constant>(stringConstant(e.text));
       case ExprKind::Call: {
         const Expr &callee = e.callee();
+        // ROADMAP 7.4：`Decimal` 的构造在常量里折叠。推断层已经把
+        // `decimal_from_text` / `decimal_from_int` / `decimal_unwrap` 求成了
+        // 一个编译期已知的缩放整数，这里只要把它发成 `{ i64, i64 }` 常量。
+        if (callee.kind == ExprKind::Ident &&
+            (callee.text == "decimal_from_text" || callee.text == "decimal_from_int" ||
+             callee.text == "decimal_unwrap" || callee.text == "decimal_round")) {
+          const auto folded = foldDecimalConstant(e);
+          if (!folded) break;
+          return llvm::ConstantStruct::get(llvm::cast<llvm::StructType>(decimalTy_),
+              {llvm::ConstantInt::getSigned(i64_, folded->lo),
+               llvm::ConstantInt::getSigned(i64_, folded->hi)});
+        }
         if (callee.kind == ExprKind::Ident && (callee.text == "float_from_int" ||
             callee.text == "int_from_float" || callee.text == "text_from_float" || callee.text == "text_to_float")) {
           if (auto *folded = foldFloatCall(e, constant(e.argAt(0)))) return folded;

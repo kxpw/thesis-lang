@@ -12,6 +12,7 @@
 #include "llvm/IR/IRBuilder.h"
 
 #include "thesis/emit.h"
+#include "../../runtime/numeric_ops.h"
 
 namespace thesis::emit_detail {
 
@@ -144,6 +145,8 @@ class Emitter {
   EmitValue emitArgument(const Expr &e);
   llvm::Value *emitCallRaw(const Expr &e);
   llvm::Value *emitFloatBuiltin(const Expr &e, const std::string &name);
+  /// ROADMAP 7.4 的三个数值类型的全部内建（`emit_numeric.cpp`）。
+  llvm::Value *emitNumericBuiltin(const Expr &e, const std::string &name);
   /// ROADMAP 2.4 的文本算法（`emit_text.cpp`）。
   llvm::Value *emitTextOp(const Expr &e, const std::string &name);
   /// ROADMAP 2.5 的列表与映射算法（`emit_list_ops.cpp`）。
@@ -153,6 +156,9 @@ class Emitter {
                                    const std::string &label);
   llvm::Constant *foldFloatBinary(const std::string &op, llvm::Constant *left, llvm::Constant *right);
   llvm::Constant *foldFloatCall(const Expr &e, llvm::Constant *argument);
+  /// ROADMAP 7.4：`Decimal` 常量的编译期值（`emit_numeric_const.cpp`）。
+  /// 返回缩放整数；算不出来时 `nullopt`（调用方给一条诊断，不是崩溃）。
+  std::optional<thesis_runtime::numeric::Int128> foldDecimalConstant(const Expr &e);
   bool needsRc(const Ty &type) const;
   llvm::Value *ownedResult(llvm::Value *value, const Ty &type);
   llvm::Value *borrowedResult(llvm::Value *value, const Ty &type, bool stable = false);
@@ -266,6 +272,9 @@ class Emitter {
   llvm::Type *ptr_ = nullptr;
   llvm::Type *voidTy_ = nullptr;
   llvm::Type *listTy_ = nullptr;
+  /// `Decimal` 的运行期形状 `{ i64, i64 }`（ROADMAP 7.4）。和 `runtime/numeric.h`
+  /// 的 `ThesisDecimal` 一字不差，所以原语之间直接按值传。
+  llvm::StructType *decimalTy_ = nullptr;
   llvm::StructType *closureTy_ = nullptr;
 
   std::map<std::string, EnumLayout> enums_;
