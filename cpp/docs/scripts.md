@@ -6,8 +6,8 @@
 
 ## 1. 一个脚本就是一个 `.ths` 文件
 
-```thesis
-#!dep https://github.com/kxpw/thesis-textkit rev=3f2a1c0e5b7d9f2a4c6e8b0d2f4a6c8e0b2d4f6a hash=sha256:9c1e2a3f4b5c6d7e8f9012345678abcdef0123456789abcdef012345678abcdef0
+```thesis-sketch
+#!dep https://github.com/kxpw/thesis-textkit rev=3f2a1c0e5b7d9f2a4c6e8b0d2f4a6c8e0b2d4f6a hash=sha256:08bc0fa5e0fe299794f35c5f726f326e34bbb7c1174c982162c8c82f9a312042
 
 fn main(out: Console) -> Unit
   intent "算一下：half(9) + triple(4)。"
@@ -44,7 +44,7 @@ $ thesis run tool.ths
 
 从**第一行**起，到第一个「不是注释、也不是空行」的行为止：
 
-```thesis
+```thesis-sketch
 # 用一个库
 #
 #!dep https://e.com/a/textkit rev=… hash=…     ← 第 3 行，还在头部
@@ -76,7 +76,7 @@ thesis add https://github.com/kxpw/thesis-textkit
 # 添加  thesis-textkit
 #   git  https://github.com/kxpw/thesis-textkit
 #   rev  3f2a1c0e5b7d9f2a4c6e8b0d2f4a6c8e0b2d4f6a
-#   hash sha256:9c1e2a3f4b5c6d7e8f9012345678abcdef0123456789abcdef012345678abcdef0
+#   hash sha256:08bc0fa5e0fe299794f35c5f726f326e34bbb7c1174c982162c8c82f9a312042
 
 # 3. 抄进脚本头
 ```
@@ -132,7 +132,7 @@ error[T0471]: 离线，且缓存里没有脚本声明的依赖 textkit
 
 **不用写 `import`。** 依赖的公开名字直接出现在脚本的顶层：
 
-```thesis
+```thesis-sketch
 #!dep https://e.com/a/textkit rev=… hash=…
 
 fn main(out: Console) -> Unit
@@ -153,7 +153,7 @@ fn main(out: Console) -> Unit
 
 1. **撞键。** 两个依赖的地址最后一段同名时，推出来的键会撞（`T0473`）。
    给其中一个写 `as` 就能共存：
-   ```thesis
+   ```thesis-sketch
    #!dep https://e.com/a/jsonkit rev=… hash=…
    #!dep https://e.com/b/jsonkit rev=… hash=… as jsonkit2
    ```

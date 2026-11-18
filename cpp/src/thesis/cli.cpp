@@ -275,13 +275,18 @@ bool hasScriptDependencies(const fs::path &file) {
 /// 定义在 `collectExamples` 后面:它要先收集每条 example 的调用。
 void checkProgram(Compiled &compiled);
 
+/// 这个目标是不是「带脚本头的单文件」。
+bool isScript(const fs::path &file) {
+  return file.extension() == ".ths" && hasScriptDependencies(file);
+}
+
 /// 读一个目标（单文件或包目录），按需解释脚本头。
 ///
 /// 为什么 `check` 也要取件：脚本里的 `#!dep` 决定了它有哪些名字。不取件，一个
 /// 完全正确的脚本会因为 `half` 未定义而失败 —— 那是把人往错方向带的诊断。
 /// `--offline` 让这一步只碰磁盘（`resolveScript` 里判）。
 Compiled loadTarget(const fs::path &file, bool offline) {
-  if (file.extension() != ".ths" || !hasScriptDependencies(file)) return load(file);
+  if (!isScript(file)) return load(file);
   const ResolvedScript script = resolveScript(file, offline);
   // 依赖先入表（`entries` 里排在脚本前面），脚本自己是 entry。这正是
   // `loadImports` 对 `thesis.toml` 项目做的事：非 entry 的包**不带名字前缀**地
@@ -298,15 +303,30 @@ int cmdCheck(const std::vector<std::string> &targets, bool offline, const Style 
   size_t failed = 0;
 
   for (const fs::path &file : filesFor(targets)) {
-    // `load` 自己也可能抛（脚本头的 T0473、取件的 T0470/T0471/T0472）——
-    // 逐文件继续的承诺要求它也在 try 里。以前它在外面，是因为那时它只会
-    // 因为「文件读不了」失败，而那正是要把整条命令停下来的情况。
+    // 脚本头的失败（T0473 / T0470 / T0471 / T0472 / T0474）逐文件继续：那样
+    // `check examples/` 不会因为一个坏脚本头就一行输出都不给。
+    //
+    // 但**加载失败**照旧往外抛，不进这里的 catch。`golden_tests` 的快照钉的正是
+    // 「一个坏文件 → 只往 stderr 报一条诊断，stdout 一个字都没有」
+    // （`err-bad-arity.ths` 那一批 90 多条）；把 `load` 也吞进来会让 stdout 多出
+    // 一行「1 个文件失败」，那一批快照全变。而且那条老行为本身是对的：
+    // 「我根本没读到这份程序」和「这份程序的检查没过」不是一件事。
     Compiled compiled;
+    if (isScript(file)) {
+      try {
+        compiled = loadTarget(file, offline);
+      } catch (ThesisError &e) {
+        failed += 1;
+        std::cerr << render(e, format) << "\n";
+        continue;
+      }
+    } else {
+      compiled = load(file);
+    }
+    // 推断、发射、校验都跑一遍,只是不出码不链接。`check` 承诺的是「这份程序
+    // 能编译」,所以它走的必须是 `test` 那条路径的全部前半段 —— 包括每条 example
+    // 的调用:期望值打印不出来之类的问题只有发了驱动才会暴露。
     try {
-      compiled = loadTarget(file, offline);
-      // 推断、发射、校验都跑一遍,只是不出码不链接。`check` 承诺的是「这份程序
-      // 能编译」,所以它走的必须是 `test` 那条路径的全部前半段 —— 包括每条 example
-      // 的调用:期望值打印不出来之类的问题只有发了驱动才会暴露。
       checkProgram(compiled);
     } catch (ThesisError &e) {
       failed += 1;

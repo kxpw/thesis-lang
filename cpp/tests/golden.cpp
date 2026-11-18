@@ -509,6 +509,14 @@ const char *const kInlineOnlyCodes[] = {
     "T0470",
     "T0471",
     "T0472",
+    // 7.2 的两条脚本头诊断。和上面五条同一个道理：`fixtures/**.ths` 里只有源码，
+    // 而这两条要一个**真的 git 仓库**当依赖才会触发（`T0473` 其实只要一个坏头部
+    // 就够，但它出现的位置是脚本，而 `fixtures/` 里的 `.ths` 都不带 `#!dep`）。
+    // 每条都在 script_tests 里有断言：
+    //   T0473 header_rejects_every_broken_shape（十三条形状）+ header_rejects_a_dep_after_the_header
+    //   T0474 a_dependency_that_is_not_a_package_reports_t0474
+    "T0473",
+    "T0474",
 };
 
 int checkCodeCoverage(const std::vector<Case> &cases) {

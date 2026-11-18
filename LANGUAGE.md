@@ -682,8 +682,8 @@ fn array_sum() -> Float
 
 一个 `.ths` 文件可以直接跑，依赖写在**文件头部的注释**里：
 
-```thesis
-#!dep https://github.com/kxpw/thesis-textkit rev=3f2a1c0e5b7d9f2a4c6e8b0d2f4a6c8e0b2d4f6a hash=sha256:9c1e2a3f4b5c6d7e8f9012345678abcdef0123456789abcdef012345678abcdef0
+```thesis-sketch
+#!dep https://github.com/kxpw/thesis-textkit rev=3f2a1c0e5b7d9f2a4c6e8b0d2f4a6c8e0b2d4f6a hash=sha256:08bc0fa5e0fe299794f35c5f726f326e34bbb7c1174c982162c8c82f9a312042
 
 fn main(out: Console) -> Unit
   intent "算一下：half(9) + triple(4)。"

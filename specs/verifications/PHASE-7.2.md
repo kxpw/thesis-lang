@@ -32,7 +32,7 @@ ROADMAP §3 阶段 7 的 7.2：
 
 原文示例（`cpp/tests/script.cpp` 里造出来的那条）：
 
-```thesis
+```thesis-sketch
 #!dep C:/Users/…/Temp/thesis-script-…/textkit rev=4d68767f0da3d8704b82a3e0d13a696281d8eaa5 hash=sha256:08bc0fa5e0fe299794f35c5f726f326e34bbb7c1174c982162c8c82f9a312042
 
 fn main(out: Console) -> Unit

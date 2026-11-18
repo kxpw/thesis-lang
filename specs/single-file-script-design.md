@@ -68,8 +68,8 @@ ROADMAP 那句「不加顶层语句」不是风格偏好，是形态问题。所
 
 原文示例（就是仓库里 `cpp/fixtures/scripts/with-dep.ths` 的头三行）：
 
-```thesis
-#!dep file:///F:/deps/textkit rev=3f2a1c0e5b7d9f2a4c6e8b0d2f4a6c8e0b2d4f6a hash=sha256:9c1e2a3f4b5c6d7e8f9012345678abcdef0123456789abcdef012345678abcdef0
+```thesis-sketch
+#!dep file:///F:/deps/textkit rev=3f2a1c0e5b7d9f2a4c6e8b0d2f4a6c8e0b2d4f6a hash=sha256:08bc0fa5e0fe299794f35c5f726f326e34bbb7c1174c982162c8c82f9a312042
 ```
 
 为什么是 `#!` 而不是裸 `#`：`#!` 在 `#` 之后多一个字节，却把一个「随便写的注释」
@@ -178,7 +178,7 @@ thesis add <地址>              # 在**一个项目目录**里跑，得到 rev 
 脚本用依赖，写法和 `thesis.toml` 项目的 `[dependencies]` **完全一致**：被声明依赖的
 公开名字直接出现在脚本的顶层，不需要为它写 `import`。
 
-```thesis
+```thesis-sketch
 #!dep file:///…/textkit rev=… hash=…
 
 fn main(out: Console) -> Unit
