@@ -260,3 +260,9 @@ add_test(NAME lsp COMMAND lsp_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR
 add_test(NAME docs_blocks COMMAND docs_block_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME docs_codes COMMAND docs_codes_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME grammar COMMAND grammar_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
+# 4.1 调 C 库：extern fn 的四条验收（ROADMAP-DETAIL §4.1）。
+# 跑真的 thesis 可执行文件：反例四件事、example 正例、T0467 链接期诊断。
+add_executable(ffi_tests tests/ffi.cpp)
+target_link_libraries(ffi_tests PRIVATE thesis_lib)
+add_test(NAME ffi COMMAND ffi_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})

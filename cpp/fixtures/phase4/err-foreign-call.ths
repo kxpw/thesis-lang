@@ -1,0 +1,7 @@
+extern fn strlen_len(ffi: Foreign, s: Text) -> Int
+  library "msvcrt"
+  symbol "strlen"
+
+fn pure_call() -> Int
+  intent "纯函数里调外部函数：没有 Foreign 形参，是编译错误。"
+  otherwise → strlen_len(fake_foreign(), "x")

@@ -1,0 +1,6 @@
+enum Kind
+  Plain
+
+extern fn bad(ffi: Foreign, k: Kind) -> Int
+  library "msvcrt"
+  symbol "strlen"

@@ -1,0 +1,3 @@
+extern fn bad(ffi: Int, x: Int) -> Int
+  library "msvcrt"
+  symbol "strlen"

@@ -495,6 +495,7 @@ int runBless() {
 const char *const kInlineOnlyCodes[] = {
     "T0442",  // 导入冲突：modules.cpp 的 alias/own-declaration 用例
     "T0419",  // 只写一支的 Result：unit.cpp:751 直接调 inferTypes 断言（CLI 被 T0304 抢先）
+    "T0467",  // 找不到库：链接期诊断，`ffi_tests` 的 missing_library_is_reported 断言
 };
 
 int checkCodeCoverage(const std::vector<Case> &cases) {
@@ -515,7 +516,7 @@ int checkCodeCoverage(const std::vector<Case> &cases) {
         covered.insert(id);
     }
   };
-  for (const char *dir : {"fixtures", "fixtures/phase0", "fixtures/phase1"}) {
+  for (const char *dir : {"fixtures", "fixtures/phase0", "fixtures/phase1", "fixtures/phase4"}) {
     std::error_code ec;
     for (const auto &entry : std::filesystem::directory_iterator(dir, ec)) {
       if (ec) break;

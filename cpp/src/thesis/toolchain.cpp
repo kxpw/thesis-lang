@@ -183,6 +183,25 @@ void Toolchain::link(const std::string &objPath, const std::string &exePath,
 #endif
   ProcResult r = captureProcess(clang, args);
   if (r.code != 0) {
+    // 4.1：库里找不到时给一条带码的诊断，而不是把链接器的英文原样甩给读者。
+    // 判据是「链接器的报错里点名了某个库」——没点名就是别的问题（未定义符号之类），
+    // 那时沿用原来那条通用的「链接失败」。
+    if (!libraries.empty()) {
+      const std::string err = trimmed(r.stderrText);
+      std::string named;
+      for (const std::string &lib : libraries) {
+        if (err.find(lib) != std::string::npos) {
+          if (!named.empty()) named += "、";
+          named += lib;
+        }
+      }
+      if (!named.empty()) {
+        throw ThesisError("链接失败：找不到库 " + named + "\n" + err)
+            .withCode(DiagCode::ForeignLibraryNotFound)
+            .withHint("确认 extern fn 的 library 子句拼写；库不在标准搜索路径时，"
+                      "把它所在目录加进链接搜索路径");
+      }
+    }
     throw ThesisError("链接失败:\n" + trimmed(r.stderrText));
   }
 }
