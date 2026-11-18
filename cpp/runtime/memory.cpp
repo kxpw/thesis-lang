@@ -26,6 +26,8 @@ extern const ThesisHeapTypeInfo thesis_text_heap_type;
 extern const ThesisHeapTypeInfo thesis_textbuf_heap_type;
 extern const ThesisHeapTypeInfo thesis_bytes_heap_type;
 extern const ThesisHeapTypeInfo thesis_collection_heap_type;
+extern const ThesisHeapTypeInfo thesis_bigint_heap_type;
+extern const ThesisHeapTypeInfo thesis_floatarray_heap_type;
 
 namespace {
 [[noreturn]] void fail(const char *message) noexcept {
@@ -132,6 +134,11 @@ extern "C" const ThesisHeapTypeInfo *thesis_builtin_type_info(uint32_t id) noexc
     case THESIS_HEAP_BYTES: return &thesis_bytes_heap_type;
     case THESIS_HEAP_COLLECTION: return &thesis_collection_heap_type;
     case THESIS_HEAP_EMPTY_LIST: return &emptyListType;
+    // ROADMAP 7.4（specs/numeric-design.md §3.3 / §4.2）。不在这里登记的话，
+    // `thesis_alloc` 一进来 `type(heap_type)` 就 fail —— 1.4 的内建堆类型表
+    // 是每一种新类型的必经登记点。
+    case THESIS_HEAP_BIGINT: return &thesis_bigint_heap_type;
+    case THESIS_HEAP_FLOATARRAY: return &thesis_floatarray_heap_type;
     default: return nullptr;
   }
 }
@@ -243,3 +250,4 @@ extern "C" void *thesis_list_alloc(uint32_t heap_type, int64_t capacity, int64_t
   payload->capacity = capacity;
   return payload;
 }
+

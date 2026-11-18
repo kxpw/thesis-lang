@@ -40,6 +40,12 @@ constexpr uint32_t THESIS_HEAP_BYTES = 5;
 // 分配、且当前唯一持有的缓冲上就地追加才做得到。字面量（type 1）在只读段，
 // 容量等于长度，永远走「另分配」那一支。
 constexpr uint32_t THESIS_HEAP_TEXTBUF = 6;
+// ROADMAP 7.4 的两个数值堆类型（specs/numeric-design.md §3.3 / §4.2）。
+// `BigInt`：载荷 `[i64 limb 个数][i64 符号][uint32_t limbs]`，大小可变。
+// `FloatArray`：载荷 `[i64 个数][i64 容量][double 元素]`，大小可变。
+// 两者的描述符里 `visit` 都是 null —— 载荷里没有指针，没有要遍历的 RC 边。
+constexpr uint32_t THESIS_HEAP_BIGINT = 7;
+constexpr uint32_t THESIS_HEAP_FLOATARRAY = 8;
 constexpr uint32_t THESIS_FIRST_DYNAMIC_HEAP = 256;
 
 struct ThesisListPayload {
