@@ -1,0 +1,239 @@
+fn f00(n: Int) -> Int
+  intent "第 0 个函数：把入参加上 0。"
+  example f00(0) => 0
+  example f00(10) => 10
+  otherwise → n + 0
+
+fn f01(n: Int) -> Int
+  intent "第 1 个函数：把入参加上 1。"
+  example f01(0) => 1
+  example f01(10) => 11
+  otherwise → n + 1
+
+fn f02(n: Int) -> Int
+  intent "第 2 个函数：把入参加上 2。"
+  example f02(0) => 2
+  example f02(10) => 12
+  otherwise → n + 2
+
+fn f03(n: Int) -> Int
+  intent "第 3 个函数：把入参加上 3。"
+  example f03(0) => 3
+  example f03(10) => 13
+  otherwise → n + 3
+
+fn f04(n: Int) -> Int
+  intent "第 4 个函数：把入参加上 4。"
+  example f04(0) => 4
+  example f04(10) => 14
+  otherwise → n + 4
+
+fn f05(n: Int) -> Int
+  intent "第 5 个函数：把入参加上 5。"
+  example f05(0) => 5
+  example f05(10) => 15
+  otherwise → n + 5
+
+fn f06(n: Int) -> Int
+  intent "第 6 个函数：把入参加上 6。"
+  example f06(0) => 6
+  example f06(10) => 16
+  otherwise → n + 6
+
+fn f07(n: Int) -> Int
+  intent "第 7 个函数：把入参加上 7。"
+  example f07(0) => 7
+  example f07(10) => 17
+  otherwise → n + 7
+
+fn f08(n: Int) -> Int
+  intent "第 8 个函数：把入参加上 8。"
+  example f08(0) => 8
+  example f08(10) => 18
+  otherwise → n + 8
+
+fn f09(n: Int) -> Int
+  intent "第 9 个函数：把入参加上 9。"
+  example f09(0) => 9
+  example f09(10) => 19
+  otherwise → n + 9
+
+fn f10(n: Int) -> Int
+  intent "第 10 个函数：把入参加上 10。"
+  example f10(0) => 10
+  example f10(10) => 20
+  otherwise → n + 10
+
+fn f11(n: Int) -> Int
+  intent "第 11 个函数：把入参加上 11。"
+  example f11(0) => 11
+  example f11(10) => 21
+  otherwise → n + 11
+
+fn f12(n: Int) -> Int
+  intent "第 12 个函数：把入参加上 12。"
+  example f12(0) => 12
+  example f12(10) => 22
+  otherwise → n + 12
+
+fn f13(n: Int) -> Int
+  intent "第 13 个函数：把入参加上 13。"
+  example f13(0) => 13
+  example f13(10) => 23
+  otherwise → n + 13
+
+fn f14(n: Int) -> Int
+  intent "第 14 个函数：把入参加上 14。"
+  example f14(0) => 14
+  example f14(10) => 24
+  otherwise → n + 14
+
+fn f15(n: Int) -> Int
+  intent "第 15 个函数：把入参加上 15。"
+  example f15(0) => 15
+  example f15(10) => 25
+  otherwise → n + 15
+
+fn f16(n: Int) -> Int
+  intent "第 16 个函数：把入参加上 16。"
+  example f16(0) => 16
+  example f16(10) => 26
+  otherwise → n + 16
+
+fn f17(n: Int) -> Int
+  intent "第 17 个函数：把入参加上 17。"
+  example f17(0) => 17
+  example f17(10) => 27
+  otherwise → n + 17
+
+fn f18(n: Int) -> Int
+  intent "第 18 个函数：把入参加上 18。"
+  example f18(0) => 18
+  example f18(10) => 28
+  otherwise → n + 18
+
+fn f19(n: Int) -> Int
+  intent "第 19 个函数：把入参加上 19。"
+  example f19(0) => 19
+  example f19(10) => 29
+  otherwise → n + 19
+
+fn f20(n: Int) -> Int
+  intent "第 20 个函数：把入参加上 20。"
+  example f20(0) => 20
+  example f20(10) => 30
+  otherwise → n + 20
+
+fn f21(n: Int) -> Int
+  intent "第 21 个函数：把入参加上 21。"
+  example f21(0) => 21
+  example f21(10) => 31
+  otherwise → n + 21
+
+fn f22(n: Int) -> Int
+  intent "第 22 个函数：把入参加上 22。"
+  example f22(0) => 22
+  example f22(10) => 32
+  otherwise → n + 22
+
+fn f23(n: Int) -> Int
+  intent "第 23 个函数：把入参加上 23。"
+  example f23(0) => 23
+  example f23(10) => 33
+  otherwise → n + 23
+
+fn f24(n: Int) -> Int
+  intent "第 24 个函数：把入参加上 24。"
+  example f24(0) => 24
+  example f24(10) => 34
+  otherwise → n + 24
+
+fn f25(n: Int) -> Int
+  intent "第 25 个函数：把入参加上 25。"
+  example f25(0) => 25
+  example f25(10) => 35
+  otherwise → n + 25
+
+fn f26(n: Int) -> Int
+  intent "第 26 个函数：把入参加上 26。"
+  example f26(0) => 26
+  example f26(10) => 36
+  otherwise → n + 26
+
+fn f27(n: Int) -> Int
+  intent "第 27 个函数：把入参加上 27。"
+  example f27(0) => 27
+  example f27(10) => 37
+  otherwise → n + 27
+
+fn f28(n: Int) -> Int
+  intent "第 28 个函数：把入参加上 28。"
+  example f28(0) => 28
+  example f28(10) => 38
+  otherwise → n + 28
+
+fn f29(n: Int) -> Int
+  intent "第 29 个函数：把入参加上 29。"
+  example f29(0) => 29
+  example f29(10) => 39
+  otherwise → n + 29
+
+fn f30(n: Int) -> Int
+  intent "第 30 个函数：把入参加上 30。"
+  example f30(0) => 30
+  example f30(10) => 40
+  otherwise → n + 30
+
+fn f31(n: Int) -> Int
+  intent "第 31 个函数：把入参加上 31。"
+  example f31(0) => 31
+  example f31(10) => 41
+  otherwise → n + 31
+
+fn f32(n: Int) -> Int
+  intent "第 32 个函数：把入参加上 32。"
+  example f32(0) => 32
+  example f32(10) => 42
+  otherwise → n + 32
+
+fn f33(n: Int) -> Int
+  intent "第 33 个函数：把入参加上 33。"
+  example f33(0) => 33
+  example f33(10) => 43
+  otherwise → n + 33
+
+fn f34(n: Int) -> Int
+  intent "第 34 个函数：把入参加上 34。"
+  example f34(0) => 34
+  example f34(10) => 44
+  otherwise → n + 34
+
+fn f35(n: Int) -> Int
+  intent "第 35 个函数：把入参加上 35。"
+  example f35(0) => 35
+  example f35(10) => 45
+  otherwise → n + 35
+
+fn f36(n: Int) -> Int
+  intent "第 36 个函数：把入参加上 36。"
+  example f36(0) => 36
+  example f36(10) => 46
+  otherwise → n + 36
+
+fn f37(n: Int) -> Int
+  intent "第 37 个函数：把入参加上 37。"
+  example f37(0) => 37
+  example f37(10) => 47
+  otherwise → n + 37
+
+fn f38(n: Int) -> Int
+  intent "第 38 个函数：把入参加上 38。"
+  example f38(0) => 38
+  example f38(10) => 48
+  otherwise → n + 38
+
+fn f39(n: Int) -> Int
+  intent "第 39 个函数：把入参加上 39。"
+  example f39(0) => 39
+  example f39(10) => 49
+  otherwise → n + 39

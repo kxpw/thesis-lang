@@ -1,0 +1,5 @@
+fn main(out: Console) -> Unit
+
+  intent "打印一行可改的字面量——7.1 §2 的计时标的。"
+  example main(fake_console()) => ()
+  otherwise → println(out, "hello, bench v0")
