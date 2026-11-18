@@ -4,6 +4,31 @@
 
 namespace thesis::types_detail {
 
+namespace {
+
+/// `Net` 能力形参 + 一个具名形参的类型断言。签名表在下面 `inferNetBuiltin`；
+/// 这张表是 specs/net-design.md §2 的机器镜像，运行期原语在 `runtime/net.h`。
+bool capabilityIs(const Ty &t, const char *name) {
+  return t.isCapability() && t.displayName() == name;
+}
+
+bool resourceIs(const Ty &t, const char *name) {
+  return t.isResource() && t.displayName() == name;
+}
+
+/// `println(out, conn)` 打印一个资源句柄：句柄只是个编号，打出来对读者没有意义，
+/// 而且它会让「谁在什么时候关它」失去唯一的答案（specs/net-design.md §1）。
+/// 能力的打印早已被 T0461 挡在门外，资源同理，这里报 T0475。
+void rejectPrintedResource(Impl &impl, const Ty &type, size_t line) {
+  if (!type.isResource()) return;
+  throw impl.err(DiagCode::ResourceEscapes, "资源句柄 " + type.displayName() + " 不能打印",
+                 line)
+      .withHint("句柄不是数据：要告诉读者「服务在哪个端口」，打印端口号"
+                "（`net_local_port` 的结果）而不是句柄本身");
+}
+
+}  // namespace
+
 Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
   Ty result(Ty::Unit);
   Expr &callee = e.callee();
@@ -370,6 +395,51 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
     throw impl.err(DiagCode::UnknownFunction, "集合内建已删除：" + name, e.line)
         .withHint("1.8只留下List、Map、Set；空集合使用 map_new()/set_new()，查询使用 map_has/set_has");
 
+  if (isFakeNetBuiltin(name)) {
+    // 4.5 的两类假构造器在 6.2 分成三种返回类型（specs/net-design.md §4）：
+    //   `fake_net()` / `fake_net_incoming(net, 请求)` → `Net`（能力，非 null = 假）；
+    //   `fake_net_listener(端口)` → `Listener`（资源句柄）；
+    //   `fake_net_connection(请求)` → `Connection`（资源句柄，带一段待读字节）。
+    const size_t want = name == "fake_net" ? 0
+                        : (name == "fake_net_listener" || name == "fake_net_connection") ? 1
+                                                                                       : 2;
+    if (argc != want) {
+      throw impl.err(DiagCode::WrongArgCount,
+                     name + " 需要 " + std::to_string(want) + " 个参数，给了 " +
+                         std::to_string(argc) + " 个",
+                     e.line);
+    }
+    if (name == "fake_net_listener") {
+      if (implInfer(impl, e.argAt(0), scope).kind != Ty::Int)
+        throw impl.err(DiagCode::ArgTypeMismatch, "fake_net_listener 的端口需要 Int", e.line);
+      result = Ty::resource("Listener");
+      return result;
+    }
+    if (name == "fake_net_connection") {
+      const Ty textType(Ty::Text);
+      if (implInfer(impl, e.argAt(0), scope, &textType).kind != Ty::Text)
+        throw impl.err(DiagCode::ArgTypeMismatch,
+                       "fake_net_connection 的请求需要 Text", e.line);
+      result = Ty::resource("Connection");
+      return result;
+    }
+    if (name == "fake_net_incoming") {
+      const Ty netType = implInfer(impl, e.argAt(0), scope);
+      if (!capabilityIs(netType, "Net"))
+        throw impl.err(DiagCode::ArgTypeMismatch,
+                       "fake_net_incoming 的第一个参数需要 Net 能力，给的是 " +
+                           netType.displayName(),
+                       e.line);
+      const Ty textType(Ty::Text);
+      if (implInfer(impl, e.argAt(1), scope, &textType).kind != Ty::Text)
+        throw impl.err(DiagCode::ArgTypeMismatch,
+                       "fake_net_incoming 的请求需要 Text", e.line);
+      result = Ty::capability("Net");
+      return result;
+    }
+    result = Ty::capability("Net");
+    return result;
+  }
   if (isFakeCapabilityBuiltin(name)) {
     // 假能力构造器：返回对应的能力类型。
     //
@@ -480,7 +550,8 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
       const std::string paramName = capability == "Console" ? "out" :
                                      capability == "Env" ? "env" :
                                      capability == "Process" ? "proc" :
-                                     capability == "Clock" ? "clock" : "fs";
+                                     capability == "Clock" ? "clock" :
+                                     capability == "Net" ? "net" : "fs";
       throw impl.err(DiagCode::ImpureCall,
                      "纯函数 " + impl.currentFn->name + " 不能调用 " + name + "：它要 " + capability, e.line)
           .withHint("给 " + impl.currentFn->name + " 加一个 " + capability +
@@ -552,6 +623,86 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
       if (implInfer(impl, e.argAt(1), scope, &textType).kind != Ty::Text)
         throw impl.err(DiagCode::ArgTypeMismatch, "fs_exists 的路径需要 Text", e.line);
       result = Ty(Ty::Bool);
+      return result;
+    }
+    if (isNetBuiltinName(name)) {
+      // ROADMAP 6.2 的七个网络内建。签名照 specs/net-design.md §2：
+      //   net_listen(net, host, port)        -> Result<Listener, NetError>
+      //   net_local_port(net, listener)      -> Result<Int, NetError>
+      //   net_accept(net, listener)          -> Result<Connection, NetError>
+      //   net_connect(net, host, port)       -> Result<Connection, NetError>
+      //   net_send(net, conn, bytes)         -> Result<Int, NetError>
+      //   net_recv(net, conn, max_bytes)     -> Result<Bytes, NetError>
+      //   net_close(net, listener|conn)      -> Unit（幂等，不为不会改变决策的失败开错误支）
+      const size_t want = name == "net_listen" || name == "net_connect" ? 3
+                          : name == "net_local_port" || name == "net_accept" ||
+                                  name == "net_close" ? 2
+                                                            : 3;
+      if (argc != want)
+        throw impl.err(DiagCode::WrongArgCount,
+                       name + " 需要 " + std::to_string(want) + " 个参数，给了 " +
+                           std::to_string(argc) + " 个",
+                       e.line);
+      const Ty netType = implInfer(impl, e.argAt(0), scope);
+      if (!capabilityIs(netType, "Net"))
+        throw impl.err(DiagCode::ArgTypeMismatch,
+                       name + " 的第一个参数需要 Net 能力，给的是 " + netType.displayName(),
+                       e.line)
+            .withHint("Net 从函数的形参表里来：`fn serve(net: Net)`，由 main 往下传");
+      const Ty textType(Ty::Text);
+      const Ty errorType = Ty::variant("NetError", "");
+      if (name == "net_listen" || name == "net_connect") {
+        if (implInfer(impl, e.argAt(1), scope, &textType).kind != Ty::Text)
+          throw impl.err(DiagCode::ArgTypeMismatch, name + " 的主机需要 Text", e.line);
+        if (implInfer(impl, e.argAt(2), scope).kind != Ty::Int)
+          throw impl.err(DiagCode::ArgTypeMismatch, name + " 的端口需要 Int", e.line);
+        result = Ty::result(Ty::resource(name == "net_listen" ? "Listener" : "Connection"),
+                            errorType);
+        return result;
+      }
+      if (name == "net_local_port" || name == "net_accept") {
+        const Ty handle = implInfer(impl, e.argAt(1), scope);
+        if (!resourceIs(handle, "Listener"))
+          throw impl.err(DiagCode::ArgTypeMismatch,
+                         name + " 的第二个参数需要 Listener，给的是 " + handle.displayName(),
+                         e.line)
+              .withHint("监听句柄来自 net_listen：`let listener = net_listen(net, host, port)`");
+        result = name == "net_local_port" ? Ty::result(Ty(Ty::Int), errorType)
+                                          : Ty::result(Ty::resource("Connection"), errorType);
+        return result;
+      }
+      if (name == "net_close") {
+        // 两个内建资源类型共用同一个关闭原语；别的类型报 T0414（设计稿 §2）。
+        const Ty handle = implInfer(impl, e.argAt(1), scope);
+        if (!handle.isResource())
+          throw impl.err(DiagCode::ArgTypeMismatch,
+                         "net_close 的第二个参数需要 Listener 或 Connection，给的是 " +
+                             handle.displayName(),
+                         e.line)
+              .withHint("net_close 只关网络句柄：`net_close(net, listener)` / "
+                        "`net_close(net, conn)`");
+        result = Ty(Ty::Unit);
+        return result;
+      }
+      const Ty conn = implInfer(impl, e.argAt(1), scope);
+      if (!resourceIs(conn, "Connection"))
+        throw impl.err(DiagCode::ArgTypeMismatch,
+                       name + " 的第二个参数需要 Connection，给的是 " + conn.displayName(),
+                       e.line)
+            .withHint("连接句柄来自 net_accept / net_connect");
+      if (name == "net_send") {
+        const Ty bytesType = implInfer(impl, e.argAt(2), scope);
+        if (bytesType.kind != Ty::Bytes)
+          throw impl.err(DiagCode::ArgTypeMismatch,
+                         "net_send 的负载需要 Bytes，给的是 " + bytesType.displayName(),
+                         e.line)
+              .withHint("文本先过 text_bytes：`net_send(net, conn, text_bytes(response))`");
+        result = Ty::result(Ty(Ty::Int), errorType);
+        return result;
+      }
+      if (implInfer(impl, e.argAt(2), scope).kind != Ty::Int)
+        throw impl.err(DiagCode::ArgTypeMismatch, "net_recv 的上限需要 Int", e.line);
+      result = Ty::result(Ty(Ty::Bytes), errorType);
       return result;
     }
     if (name == "env_get") {
@@ -647,11 +798,17 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
       if (argc != 2)
         throw impl.err(DiagCode::WrongArgCount, "eprintln 需要 2 个参数", e.line);
       const Ty textType(Ty::Text);
-      for (size_t i = 0; i < argc; ++i) implInfer(impl, e.argAt(i), scope);
+      for (size_t i = 0; i < argc; ++i) {
+        const Ty arg = implInfer(impl, e.argAt(i), scope);
+        rejectPrintedResource(impl, arg, e.line);
+      }
       result = Ty(Ty::Unit);
       return result;
     }
-    for (size_t i = 0; i < argc; ++i) implInfer(impl, e.argAt(i), scope);
+    for (size_t i = 0; i < argc; ++i) {
+      const Ty arg = implInfer(impl, e.argAt(i), scope);
+      rejectPrintedResource(impl, arg, e.line);
+    }
     result = Ty(Ty::Unit);
     return result;
   }

@@ -159,6 +159,25 @@ struct Impl {
 };
 
 std::optional<Ty> binaryResult(const std::string &op, const Ty &lt, const Ty &rt);
+
+/// 递归地问「这个类型里有没有资源句柄」（`Listener` / `Connection`）。
+///
+/// 用在三个「会活过句柄作用域」的位置：函数返回类型、形参（允许裸露的句柄本身，
+/// 不允许 `Result<Listener, …>` 这种容器）、以及顶层 `const`。
+/// 不往已声明枚举的字段里走 —— 枚举字段在 `registerEnumShape` 已经单独拒掉了。
+inline bool containsResourceType(const Ty &type) {
+  if (type.isResource()) return true;
+  if (type.element && containsResourceType(*type.element)) return true;
+  if (type.ok && containsResourceType(*type.ok)) return true;
+  if (type.err && containsResourceType(*type.err)) return true;
+  for (const Ty &field : type.fields)
+    if (containsResourceType(field)) return true;
+  for (const Ty &parameter : type.params)
+    if (containsResourceType(parameter)) return true;
+  if (type.ret && containsResourceType(*type.ret)) return true;
+  return false;
+}
+
 bool dependsOnGeneric(Impl &impl, Expr &e, const Scope &known);
 bool resultCompatible(const Ty &a, const Ty &b);
 Ty containerType(const Ty &type);

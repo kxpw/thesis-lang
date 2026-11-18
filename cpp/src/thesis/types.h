@@ -111,7 +111,35 @@ inline bool isIoBuiltinName(const std::string &name) {
       // 1.9 的 `env_get(name)` 读进程环境却不要能力，等于「纯函数不碰外部世界」
       // 有一个反例。从 7.6 起 `Env` 有真消费者，例外消失
       // （specs/automation-design.md §3.3）。
-      name == "env_get";
+      name == "env_get" ||
+      // ROADMAP 6.2：网络（`Net`）。七个内建全部碰外部世界：监听、接受、连接、
+      // 收发、关句柄。`net_close` 也算 —— 它释放的是内核对象，不是纯计算。
+      name == "net_listen" || name == "net_local_port" || name == "net_accept" ||
+      name == "net_connect" || name == "net_send" || name == "net_recv" ||
+      name == "net_close";
+}
+
+/// ROADMAP 6.2：七个网络内建。它们同时是 `Net` 能力下的 I/O 内建，签名表在
+/// `types_call.cpp` 的 `inferNetBuiltin`，发射在 `emit_net.cpp`，运行期在
+/// `runtime/net.cpp`。集中成一个谓词，是为了让这三处读同一张名单。
+inline bool isNetBuiltinName(const std::string &name) {
+  return name == "net_listen" || name == "net_local_port" || name == "net_accept" ||
+      name == "net_connect" || name == "net_send" || name == "net_recv" ||
+      name == "net_close";
+}
+
+/// 四个假 `Net` 构造器（specs/net-design.md §4）。它们不是 I/O：不碰外部世界，
+/// 只造一个句柄或往假队列里排一条来料，所以纯函数也能调用。
+inline bool isFakeNetBuiltin(const std::string &name) {
+  return name == "fake_net" || name == "fake_net_incoming" ||
+      name == "fake_net_listener" || name == "fake_net_connection";
+}
+
+/// 两个**造资源句柄**的假构造器，返回的是 `Listener` / `Connection` 而不是 `Net`。
+/// 类型层必须把它们和 `fake_net` 分开：资源句柄只能出现在 let / 形参 / 实参 /
+/// match 绑定位置，而假网络句柄是能力。
+inline bool isFakeNetHandleBuiltin(const std::string &name) {
+  return name == "fake_net_listener" || name == "fake_net_connection";
 }
 
 /// 假能力的构造器（只能用在 example 的输入里）。
@@ -126,7 +154,13 @@ inline bool isFakeCapabilityBuiltin(const std::string &name) {
       name == "fake_process" || name == "fake_process_result" ||
       // 7.6：`fake_env_var(env, 名字, 值)` 预置一条环境变量。名字来自
       // ROADMAP-DETAIL §9 的能力表第四列（`fake_env()`、`fake_env_var(e, 名字, 值)`）。
-      name == "fake_env_var";
+      name == "fake_env_var" ||
+      // ROADMAP 6.2：假 `Net`。`fake_net()` 造一个空的假网络（接受就 Closed），
+      // `fake_net_incoming(net, 请求)` 预置一条来料；`fake_net_listener(端口)` 和
+      // `fake_net_connection(请求)` 造两个**独立的**假资源句柄，example 可以只造出
+      // 句柄、不经过 listen/accept 就调用 `serve_once`。
+      name == "fake_net" || name == "fake_net_incoming" ||
+      name == "fake_net_listener" || name == "fake_net_connection";
 }
 
 inline std::string capabilityOfFakeBuiltin(const std::string &name) {
@@ -135,6 +169,7 @@ inline std::string capabilityOfFakeBuiltin(const std::string &name) {
   if (name == "fake_clock") return "Clock";
   if (name == "fake_foreign") return "Foreign";
   if (name == "fake_process" || name == "fake_process_result") return "Process";
+  if (name == "fake_net" || name == "fake_net_incoming") return "Net";
   return "Console";
 }
 
@@ -150,6 +185,12 @@ inline std::string capabilityOfIoBuiltin(const std::string &name) {
   if (name == "now_seconds" || name == "now_millis" || name == "sleep_seconds" ||
       name == "format_time")
     return "Clock";
+  // ROADMAP 6.2：网络内建要 `Net` 能力。「这个函数会不会开端口、连出去」
+  // 必须在签名上看得见（specs/net-design.md §6）。
+  if (name == "net_listen" || name == "net_local_port" || name == "net_accept" ||
+      name == "net_connect" || name == "net_send" || name == "net_recv" ||
+      name == "net_close")
+    return "Net";
   return "Console";
 }
 

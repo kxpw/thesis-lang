@@ -443,6 +443,38 @@
     {
       "code": 1,
       "command": "check",
+      "diag_code": "T0462",
+      "name": "err-net-impure.ths",
+      "stderr": "fixtures/err-net-impure.ths:3:1: 纯函数 fetch 不能调用 net_connect：它要 Net\n  hint: 给 fetch 加一个 Net 形参（写 `fetch(…, net: Net)`），再把它传进来；没有能力形参的函数保持纯\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0475",
+      "name": "err-net-resource-closure.ths",
+      "stderr": "fixtures/err-net-resource-closure.ths:7:1: 闭包不能捕获资源句柄 Connection\n  hint: 句柄只能出现在 let、形参、实参和 match 绑定位置：把 Connection 作为形参直接传给需要的函数，用完 net_close\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0475",
+      "name": "err-net-resource-container.ths",
+      "stderr": "fixtures/err-net-resource-container.ths:1:1: 资源句柄 Connection 不能放进 List\n  hint: 句柄只能出现在 let、形参、实参和 match 绑定位置；`List<Listener>` 会让「谁在什么时候关它」失去唯一的答案\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0475",
+      "name": "err-net-resource-return.ths",
+      "stderr": "fixtures/err-net-resource-return.ths:1:1: 函数 keep 不能返回资源句柄 Listener\n  hint: 句柄只能出现在 let、形参、实参和 match 绑定位置：在这一层把它用完（net_accept / net_recv / net_send / net_close），或者把端口号、服务结果这类普通数据值交出去\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
       "diag_code": "T0460",
       "name": "err-none-call.ths",
       "stderr": "fixtures/err-none-call.ths:3:1: None 只有一种写法：这里写的是 `None`\n  hint: 空值统一写成 `None`；`match` 的模式里才写 `Option.None`\n",

@@ -55,6 +55,11 @@ struct Ty {
                 ///< `ptr`，指向 `{ i64 个数, i64 容量, double 元素[] }`
                 ///< （`THESIS_HEAP_FLOATARRAY`）。元素是裸 `double`，不是装箱的
                 ///< `Float`——这就是它单独存在的理由（一次遍历没有一次引用计数）。
+    Resource, ///< 资源句柄（ROADMAP 6.2）：`Listener` / `Connection`。运行期是
+                ///< 一个不透明 `ptr`，**不参与引用计数**，只能由 `net_close` 显式
+                ///< 释放。资源是「第二类值」：可以出现在 `let`、形参、实参和 match
+                ///< 绑定位置，不能作为返回值/容器元素/闭包捕获逃逸（T0475）。
+                ///< 见 specs/net-design.md §1。
   };
 
   Kind kind = Unit;
@@ -96,6 +101,9 @@ struct Ty {
   bool isUnit() const { return kind == Unit; }
   /// 能力类型：只允许出现在形参位置，且不能逃逸（见 `CapabilityEscapes`）。
   bool isCapability() const { return kind == Capability; }
+  /// 资源句柄类型（ROADMAP 6.2）：`Listener` / `Connection`。第二类值，
+  /// 不逃逸出所在函数（见 `ResourceEscapes`）。
+  bool isResource() const { return kind == Resource; }
   /// Collection reuses enumName for its name and fields for type arguments.
   static Ty collection(std::string name, std::vector<Ty> args);
   static bool isCollectionName(const std::string &name);
@@ -106,6 +114,13 @@ struct Ty {
   static bool isCapabilityName(const std::string &name);
   /// 能力类型。名字存在 `enumName` 里（和 Collection 同一处）。
   static Ty capability(std::string name);
+
+  /// 资源句柄的名字：`Listener` / `Connection`（6.2 只有这两个）。
+  /// 这张表同样是 specs/reserved-words.md §5 的机器镜像。
+  static const std::vector<std::string> &resourceNames();
+  static bool isResourceName(const std::string &name);
+  /// 资源句柄类型。名字存在 `enumName` 里（和能力同一处）。
+  static Ty resource(std::string name);
 
   static Ty variant(std::string enumName, std::string variantName);
   /// 带字段的变体实例。字段为空时退化成 `variant`(不带字段的变体就是一个编号),

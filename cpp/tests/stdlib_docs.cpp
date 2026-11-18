@@ -69,7 +69,8 @@ std::string pad3(size_t value) {
 
 const std::map<std::string, std::string> &capabilityParameters() {
   static const std::map<std::string, std::string> names = {
-      {"Console", "out"}, {"Fs", "fs"}, {"Env", "env"}, {"Clock", "clock"}, {"Process", "proc"}};
+      {"Console", "out"}, {"Fs", "fs"},  {"Env", "env"},
+      {"Clock", "clock"}, {"Process", "proc"}, {"Net", "net"}};
   return names;
 }
 
@@ -78,6 +79,7 @@ std::string defaultFake(const std::string &capability) {
   if (capability == "Fs") return "fake_fs()";
   if (capability == "Env") return "fake_env()";
   if (capability == "Clock") return "fake_clock(0)";
+  if (capability == "Net") return "fake_net()";
   return "fake_process()";
 }
 

@@ -187,6 +187,9 @@ void Toolchain::link(const std::string &objPath, const std::string &exePath,
 #ifdef _WIN32
   // 陷阱需要栈预算；默认 1 MiB 的栈太紧，先把可执行文件的栈固定下来。
   args.push_back("-Wl,/STACK:16777216");
+  // ROADMAP 6.2：`runtime/net.cpp` 用 Winsock2，产物要链接 `ws2_32`。
+  // 它和 C 运行时一样是平台自带的，不算引入第三方依赖。
+  args.push_back("-lws2_32");
 #endif
   // 4.1 调 C 库：`extern fn` 的 `library` 子句汇总成链接输入。
   // 名字（`z`、`msvcrt`）走 `-l名字`；本身就是路径的（含分隔符或 `.lib` / `.a`

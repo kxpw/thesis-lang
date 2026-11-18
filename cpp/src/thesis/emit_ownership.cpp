@@ -20,6 +20,8 @@ bool Emitter::needsRc(const Ty &type) const {
       case Ty::BigInt: case Ty::FloatArray: return true;
       // 能力是 null 或一个假能力句柄；两者都不归发射器所有，不参与引用计数。
       case Ty::Capability: return false;
+      // 资源句柄同样不归发射器所有：它由 `net_close` 显式释放（幂等）。
+      case Ty::Resource: return false;
       case Ty::Option: return t.element && check(*t.element);
       case Ty::Result: return (t.ok && check(*t.ok)) || (t.err && check(*t.err));
       case Ty::Variant: case Ty::Payload: {

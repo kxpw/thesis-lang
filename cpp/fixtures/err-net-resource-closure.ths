@@ -1,0 +1,8 @@
+fn consume(conn: Connection) -> Unit
+  intent "在拿到的句柄上用一下。"
+  otherwise → ()
+
+fn leak(conn: Connection) -> Unit
+  intent "句柄不能被闭包捕获：闭包活过函数返回，句柄就没人关了。"
+  let later = || → consume(conn)
+  otherwise → later()

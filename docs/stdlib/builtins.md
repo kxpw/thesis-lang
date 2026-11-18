@@ -4,9 +4,9 @@
 
 thesis 内建函数的唯一事实来源。由 tools/gen_stdlib_docs.py 生成 builtins.md；cpp/tests/stdlib_docs.cpp 核对编译器名单、本文件与生成页三者一致，并把每条 example 放进合成 .ths 里跑 check 与 test。
 
-每条给出签名、能力、一句话说明，以及至少一条 `调用 => 期望`。例子里的 `=>` 右边是**跑出来的值**：`cpp/tests/stdlib_docs.cpp` 会把每条例子放进合成的 `.ths` 里过 `thesis check` 与 `thesis test`。能力函数用 `fake_*` 代替真实环境（`fake_console()` / `fake_fs()` / `fake_env()` / `fake_clock(0)` / `fake_process()`）。
+每条给出签名、能力、一句话说明，以及至少一条 `调用 => 期望`。例子里的 `=>` 右边是**跑出来的值**：`cpp/tests/stdlib_docs.cpp` 会把每条例子放进合成的 `.ths` 里过 `thesis check` 与 `thesis test`。能力函数用 `fake_*` 代替真实环境（`fake_console()` / `fake_fs()` / `fake_env()` / `fake_clock(0)` / `fake_process()` / `fake_net()`）。返回资源句柄（`Listener` / `Connection`）或 `Bytes` 的条目写成 `Ok(<Listener>)` / `Ok(<Bytes>)` 这种形状：它们没有可打印的字面量（`T0475`；`Bytes` 没有字面量语法），那一格只是它在类型上的样子，具体断言由条目的 `probe` 把 `Result` 折成可打印的值完成。
 
-共 91 条正文、15 个显式排除的名字。
+共 98 条正文、19 个显式排除的名字。
 
 ## println
 
@@ -957,6 +957,108 @@ sleep_seconds(clock, 2) => 7
 format_time(clock, 0, "%Y-%m-%d") => Ok("1970-01-01")
 ```
 
+## net_listen
+
+**签名**：`net_listen(net: Net, host: Text, port: Int) -> Result<Listener, NetError>`
+
+**能力**：`Net`。以参数 `net: Net` 传入，调用方决定用真实环境还是 `fake_net()`。
+
+**做什么**：绑定并监听一个 IPv4 TCP 端口；host 为空串或 0.0.0.0 表示所有网卡，port 为 0 时让内核挑一个临时端口（用 net_local_port 读回来）。返回的监听句柄由 net_close 释放。
+
+**例子**：
+
+```text
+net_listen(net, "127.0.0.1", 0) => Ok(<Listener>)
+```
+
+## net_local_port
+
+**签名**：`net_local_port(net: Net, listener: Listener) -> Result<Int, NetError>`
+
+**能力**：`Net`。以参数 `net: Net` 传入，调用方决定用真实环境还是 `fake_net()`。
+
+**做什么**：监听套接字 bind 之后的真实端口；port 传 0 时这是唯一知道内核挑了哪个端口的办法。假网络上的监听固定回报 40000。
+
+**例子的静态类型**：`Result<Int, NetError>`
+
+**例子**：
+
+```text
+net_local_port(net, fake_net_listener(8080)) => Ok(8080)
+```
+
+## net_accept
+
+**签名**：`net_accept(net: Net, listener: Listener) -> Result<Connection, NetError>`
+
+**能力**：`Net`。以参数 `net: Net` 传入，调用方决定用真实环境还是 `fake_net()`。
+
+**做什么**：阻塞地等一条进来的连接，返回的 Connection 由调用者 net_close。假网络的 accept 队列空了给 Err(Closed)——这就是服务器循环的确定性终止条件。
+
+**例子**：
+
+```text
+net_accept(net, fake_net_listener(0)) => Err(NetError.Closed)
+```
+
+## net_connect
+
+**签名**：`net_connect(net: Net, host: Text, port: Int) -> Result<Connection, NetError>`
+
+**能力**：`Net`。以参数 `net: Net` 传入，调用方决定用真实环境还是 `fake_net()`。
+
+**做什么**：阻塞地连一个 IPv4 TCP 主机（host 走 getaddrinfo）；连不上是 ConnectFailed，解析不了是 ResolveFailed。假网络上总是成功，且返回的连接读起来立刻是 EOF。
+
+**例子**：
+
+```text
+net_connect(net, "example.com", 80) => Ok(<Connection>)
+```
+
+## net_send
+
+**签名**：`net_send(net: Net, conn: Connection, bytes: Bytes) -> Result<Int, NetError>`
+
+**能力**：`Net`。以参数 `net: Net` 传入，调用方决定用真实环境还是 `fake_net()`。
+
+**做什么**：阻塞地把整段字节写完，返回写出的字节数；文本先过 text_bytes。
+
+**例子的静态类型**：`Result<Int, NetError>`
+
+**例子**：
+
+```text
+net_send(net, fake_net_connection("hello"), text_bytes("pong")) => Ok(4)
+```
+
+## net_recv
+
+**签名**：`net_recv(net: Net, conn: Connection, max_bytes: Int) -> Result<Bytes, NetError>`
+
+**能力**：`Net`。以参数 `net: Net` 传入，调用方决定用真实环境还是 `fake_net()`。
+
+**做什么**：阻塞地读最多 max_bytes 字节。读到 0 字节不是错误：Ok(b"") 表示对端关了写端；max_bytes <= 0 才是 Err(RecvFailed)。
+
+**例子**：
+
+```text
+net_recv(net, fake_net_connection("ping"), 4) => Ok(<Bytes>)
+```
+
+## net_close
+
+**签名**：`net_close(net: Net, handle: Listener) -> Unit`
+
+**能力**：`Net`。以参数 `net: Net` 传入，调用方决定用真实环境还是 `fake_net()`。
+
+**做什么**：关闭监听或连接句柄（第二个形参接受 Listener 或 Connection），幂等：关一个已经关掉的句柄是空操作。不返回 Result——关不掉只发生在操作系统层面，那时程序也快没了。
+
+**例子**：
+
+```text
+net_close(net, fake_net_listener(0)) => ()
+```
+
 ## decimal_from_text
 
 **签名**：`decimal_from_text(text: Text) -> Option<Decimal>`
@@ -1386,3 +1488,7 @@ len(floatarray_bytes_view(floatarray_from_list([1.0, 2.0]))) => 16
 | `fake_foreign` | 假能力构造器：只用于 extern fn 的 example 输入（4.1）。 |
 | `fake_process` | 假能力构造器：只用于 example 的输入（一律拒绝执行）。 |
 | `fake_process_result` | 假能力构造器：只用于 example 的输入，预置一条命令结果。 |
+| `fake_net` | 假能力构造器：只用于 example 的输入（脚本化的假网络，specs/net-design.md §4）。 |
+| `fake_net_incoming` | 假能力构造器：只用于 example 的输入，往假网络里排一条进来的连接。 |
+| `fake_net_listener` | 假能力构造器：只用于 example 的输入，造一个假监听句柄（记住给定的端口）。 |
+| `fake_net_connection` | 假能力构造器：只用于 example 的输入，造一条带待读字节的假连接。 |

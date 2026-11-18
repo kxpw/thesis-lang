@@ -49,6 +49,10 @@ bool Emitter::valueComparable(const Ty &type) {
       // 能力没有相等性：它们不是数据，没法从源码里造一个能力去比较。
       case Ty::Capability:
         return false;
+      // 资源句柄也没有相等性：`==` 要问「是不是同一个句柄」，而句柄是第二类值，
+      // 语言层面直接拒绝（T0475），不等到这里。
+      case Ty::Resource:
+        return false;
       case Ty::Option: case Ty::List:
         return t.element && !t.elementUnknown && check(*t.element);
       case Ty::Result:
@@ -230,6 +234,8 @@ llvm::Function *Emitter::equalityFor(const Ty &type) {
     }
     case Ty::Closure:
       bug("闭包进入相等helper");
+    case Ty::Resource:
+      bug("资源句柄进入相等helper（type checker 必须先报 T0475）");
   }
   return function;
 }

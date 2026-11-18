@@ -114,6 +114,9 @@ std::string incomparable(Impl &impl, const Ty &t, const std::string &path,
     return path + " -> FloatArray (元素是 Float，NaN 不适合作为集合键)";
   }
   if (t.kind == Ty::Closure) return path + " -> Fn (闭包)";
+  // 6.2：句柄是第二类值，`==` 要问「是不是同一个句柄」，而那会把它暴露成身份。
+  // 设计稿 §7 把这条归到既有的结构比较检查（T0415）。
+  if (t.kind == Ty::Resource) return path + " -> " + t.displayName() + " (资源句柄)";
   if (t.kind == Ty::List || t.kind == Ty::Option) {
     if (t.elementUnknown || !t.element)
       return allowUnknown ? "" : path + " -> 未确定的元素类型";

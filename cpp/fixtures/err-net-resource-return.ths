@@ -1,0 +1,3 @@
+fn keep(listener: Listener) -> Listener
+  intent "句柄不能作为返回值交出去：谁在什么时候关它就没有答案了。"
+  otherwise → listener

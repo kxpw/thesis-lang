@@ -16,6 +16,7 @@
 #include "../../runtime/process.h"
 #include "../../runtime/path_match.h"
 #include "../../runtime/env.h"
+#include "../../runtime/net.h"
 #include "../../runtime/float.h"
 #include "../../runtime/collections.h"
 #include "../../runtime/capability.h"
@@ -123,6 +124,11 @@ llvm::orc::SymbolMap runtimeSymbols(llvm::orc::ExecutionSession &es,
 
   // C 标准库:程序用它打印。宿主自己也是静态 CRT,所以这就是那份实现。
   add("printf", reinterpret_cast<void *>(&std::printf));
+  // `println` 写完就 flush（`emit_calls.cpp`）。必须绑到**宿主这份** CRT：
+  // 静态 CRT 下未登记的符号会被 DynamicLibrarySearchGenerator 从 ucrtbase.dll
+  // 里找到，那是另一份 FILE* 表，flush 不到程序的 stdout（实测：管道里看不到
+  // 服务器打印的端口）。
+  add("fflush", reinterpret_cast<void *>(&std::fflush));
   add("memcpy", reinterpret_cast<void *>(&std::memcpy));
   add("memmove", reinterpret_cast<void *>(&std::memmove));
   add("memset", reinterpret_cast<void *>(&std::memset));
@@ -246,6 +252,19 @@ llvm::orc::SymbolMap runtimeSymbols(llvm::orc::ExecutionSession &es,
   add("thesis_env_lookup", reinterpret_cast<void *>(&thesis_env_lookup));
   add("thesis_fake_env_new", reinterpret_cast<void *>(&thesis_fake_env_new));
   add("thesis_fake_env_var", reinterpret_cast<void *>(&thesis_fake_env_var));
+  // ROADMAP 6.2：网络。JIT 就是链接器 —— 名单要和 `runtime/net.h` 逐条对齐，
+  // 漏一条就是「AOT 能跑、`thesis run` 不能」。
+  add("thesis_fake_net_new", reinterpret_cast<void *>(&thesis_fake_net_new));
+  add("thesis_fake_net_incoming", reinterpret_cast<void *>(&thesis_fake_net_incoming));
+  add("thesis_fake_net_listener", reinterpret_cast<void *>(&thesis_fake_net_listener));
+  add("thesis_fake_net_connection", reinterpret_cast<void *>(&thesis_fake_net_connection));
+  add("thesis_net_listen_raw", reinterpret_cast<void *>(&thesis_net_listen_raw));
+  add("thesis_net_local_port_raw", reinterpret_cast<void *>(&thesis_net_local_port_raw));
+  add("thesis_net_accept_raw", reinterpret_cast<void *>(&thesis_net_accept_raw));
+  add("thesis_net_connect_raw", reinterpret_cast<void *>(&thesis_net_connect_raw));
+  add("thesis_net_send_raw", reinterpret_cast<void *>(&thesis_net_send_raw));
+  add("thesis_net_recv_raw", reinterpret_cast<void *>(&thesis_net_recv_raw));
+  add("thesis_net_close_raw", reinterpret_cast<void *>(&thesis_net_close_raw));
   // thesis_type_info is defined by IR for AOT. Native runtime calls in this host
   // resolve through runtime_types_host.cpp; never absolute-register its name.
   add("thesis_collection_new_typed", reinterpret_cast<void *>(&thesis_collection_new_typed));

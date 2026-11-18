@@ -244,6 +244,10 @@ class Emitter {
   /// `format_time`）与假时钟的构造器。
   llvm::Value *emitClockBuiltin(const Expr &e, const std::string &name);
   llvm::Value *emitClockFormat(const Expr &e);
+  /// ROADMAP 6.2（`emit_net.cpp`）：七个 `net_*` 的 `Result<…, NetError>` 组装
+  /// （`net_close` 没有 Result），以及四个假 `Net` 构造器。
+  llvm::Value *emitNetBuiltin(const Expr &e, const std::string &name);
+  llvm::Value *emitFakeNet(const Expr &e, const std::string &name);
   /// ROADMAP 7.6（`emit_automation.cpp`）：路径匹配是**纯**内建（两个 Text 进、
   /// Bool 出，不碰外部世界）；`env_get(env, name)` 与假 `Env` 的两个构造器
   /// 走能力那一侧。设计见 specs/automation-design.md §2 / §3。

@@ -52,6 +52,7 @@ CAPABILITY_PARAMETERS = {
     "Env": "env",
     "Clock": "clock",
     "Process": "proc",
+    "Net": "net",
 }
 
 
@@ -142,7 +143,10 @@ def render_builtins(data: dict) -> str:
         "例子里的 `=>` 右边是**跑出来的值**：`cpp/tests/stdlib_docs.cpp` 会把每条例子"
         "放进合成的 `.ths` 里过 `thesis check` 与 `thesis test`。"
         "能力函数用 `fake_*` 代替真实环境（`fake_console()` / `fake_fs()` / "
-        "`fake_env()` / `fake_clock(0)` / `fake_process()`）。"
+        "`fake_env()` / `fake_clock(0)` / `fake_process()` / `fake_net()`）。"
+        "返回资源句柄（`Listener` / `Connection`）或 `Bytes` 的条目写成 `Ok(<Listener>)` / "
+        "`Ok(<Bytes>)` 这种形状：它们没有可打印的字面量（`T0475`；`Bytes` 没有字面量语法），"
+        "那一格只是它在类型上的样子，具体断言由条目的 `probe` 把 `Result` 折成可打印的值完成。"
     )
     out.append("")
     out.append(f"共 {len(data['builtins'])} 条正文、{len(data['excluded'])} 个显式排除的名字。")

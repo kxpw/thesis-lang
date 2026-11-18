@@ -262,6 +262,19 @@ add_test(NAME formatter COMMAND formatter_tests $<TARGET_FILE:thesis> WORKING_DI
 add_test(NAME modules COMMAND module_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME collections_runtime COMMAND collections_runtime_tests)
 add_test(NAME fs_stream COMMAND fs_stream_tests)
+
+# ROADMAP 6.2：网络（阻塞 TCP）与脚本化的假网络。
+# 两个 ctest 用例共用一个可执行文件：
+#   net_runtime —— 只跑运行期原语（回环 + 假网络 + 原因码），无参数；
+#   net_http    —— 额外把 thesis.exe 交给 `thesis_server_serves_http`，
+#                  真跑一遍 `thesis run examples/net-http.ths --once <端口>`。
+add_executable(net_tests tests/net.cpp)
+target_link_libraries(net_tests PRIVATE thesis_lib)
+add_dependencies(net_tests thesis)
+add_test(NAME net_runtime COMMAND net_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(net_runtime PROPERTIES TIMEOUT 120)
+add_test(NAME net_http COMMAND net_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(net_http PROPERTIES TIMEOUT 180)
 # 三个可执行文件都要在项目根目录跑:fixtures/ 和 tests/diagnostics.golden.json
 # 里的路径是相对的,诊断文本里的文件名也因此和快照一致。
 add_test(NAME unit COMMAND unit_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
@@ -431,6 +444,20 @@ set_tests_properties(stdlib2 PROPERTIES TIMEOUT 300)
 target_sources(thesis_lib PRIVATE src/thesis/emit_automation.cpp)
 target_sources(thesis_collections PRIVATE runtime/path_match.cpp)
 target_sources(thesis_collections PRIVATE runtime/env.cpp)
+
+# ---- ROADMAP 6.2：网络能力 `Net` ----
+#
+# 和 4.5 / 7.6 同一个追加方式：
+#   * `runtime/net.cpp`：阻塞 TCP（Winsock2 / BSD sockets）+ 脚本化的假网络；
+#   * `src/thesis/emit_net.cpp`：七个 `net_*` 与四个 `fake_net*` 的发射
+#     （分派在 emit_calls.cpp）。
+# Windows 上这个静态库要 `ws2_32`：PUBLIC 是为了让所有链到它的可执行文件
+# （thesis、各测试）自动带上，不用逐个目标补。
+target_sources(thesis_lib PRIVATE src/thesis/emit_net.cpp)
+target_sources(thesis_collections PRIVATE runtime/net.cpp)
+if(WIN32)
+  target_link_libraries(thesis_collections PUBLIC ws2_32)
+endif()
 
 # ROADMAP 7.6 的验收：
 #   * `path_match` 的正反例（纯内建，例子可以逐条钉语义）；

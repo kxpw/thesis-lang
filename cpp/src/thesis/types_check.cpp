@@ -371,6 +371,29 @@ void implCheckFn(Impl &impl, FnDecl &f) {
         .withHint("能力只能往下传：在拿到它的函数里用完，不要把能力交出去；"
                   "若想交出「做了什么」的结果，就返回那个数据");
   }
+  // 规则二（资源，6.2）：句柄不能作为返回值 —— 包括 `Result` / `Option` 的成功负载。
+  // 为什么比能力更严：能力背后是授权，句柄背后是**内核对象**，它的寿命必须等于
+  // 一个函数（specs/net-design.md §1）。`net_*` 的 `Result<Listener, …>` 是唯一
+  // 例外，而那是内建签名，不经过这里。
+  if (f.hasRet && containsResourceType(ret)) {
+    throw impl.err(DiagCode::ResourceEscapes,
+                   "函数 " + f.name + " 不能返回资源句柄 " + ret.displayName(), f.line)
+        .withHint("句柄只能出现在 let、形参、实参和 match 绑定位置：在这一层把它用完"
+                  "（net_accept / net_recv / net_send / net_close），或者把端口号、"
+                  "服务结果这类普通数据值交出去");
+  }
+  // 形参允许**裸露的**句柄（`fn serve_once(net: Net, conn: Connection)` 是正写法），
+  // 但不允许把它装进 `Result` / `Option` / 列表再递进来 —— 那已经是容器逃逸。
+  for (const Param &p : f.params) {
+    const Ty parameterType = impl.resolve(p.ty);
+    if (containsResourceType(parameterType) && !parameterType.isResource()) {
+      throw impl.err(DiagCode::ResourceEscapes,
+                     "形参 " + p.name + " 把资源句柄装进了 " + parameterType.displayName(),
+                     p.line)
+          .withHint("句柄形参要裸露地写：`" + p.name + ": Listener` 或 "
+                    "`" + p.name + ": Connection`");
+    }
+  }
   checkEntrySignature(impl, f, ret);
   // 参数作用域。先铺顶层常量,再让形参和局部覆盖 —— 这就是「内层优先」:
   // 同一个名字,近的那个赢。不靠控制流判断,只看缩进深度。

@@ -22,7 +22,9 @@ const std::vector<std::string> &builtinTypeNames() {
       "Unit",   "Int",   "Float", "Bool",     "Text",  "Path",    "Bytes",
       "Result", "Option", "List", "Map",      "Set",   "Fn",      "Decimal",
       "BigInt", "FloatArray",     "Console",  "Fs",    "Env",     "Clock",
-      "Net",    "Process",        "Foreign"};
+      "Net",    "Process",        "Foreign",
+      // ROADMAP 6.2：两个资源句柄类型（specs/net-design.md §1）。
+      "Listener", "Connection"};
   return names;
 }
 
@@ -99,7 +101,12 @@ const std::set<std::string> &builtinNameSet() {
       "now_seconds", "now_millis", "sleep_seconds", "format_time",
       // ROADMAP 7.6：路径匹配（**纯**内建，不进 `isIoBuiltinName`：它只比较两个
       // Text）与假 `Env` 的预置器。`env_get` 上面已经有了，7.6 只改它的签名。
-      "path_match", "fake_env_var"};
+      "path_match", "fake_env_var",
+      // ROADMAP 6.2：网络。七个要 `Net` 能力的内建，加上四个假 `Net` 构造器
+      // （名字的语义在 specs/net-design.md §2/§4）。
+      "net_listen", "net_local_port", "net_accept", "net_connect", "net_send",
+      "net_recv", "net_close",
+      "fake_net", "fake_net_incoming", "fake_net_listener", "fake_net_connection"};
   return names;
 }
 
