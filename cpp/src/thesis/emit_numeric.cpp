@@ -219,8 +219,18 @@ llvm::Value *Emitter::emitNumericBuiltin(const Expr &e, const std::string &name)
     return builder_.CreateInsertValue(result, builder_.CreateLoad(doubleTy_, out), 1);
   }
   if (name == "floatarray_set") {
-    return call("thesis_floatarray_set_take", ptr_, {ptr_, i64_, doubleTy_},
-                {argument(0), argument(1), argument(2)}, "floatarray.set");
+    // 和 `list_set` 完全是同一条路：运行期的 `_take` 原语**消费**调用方那一份
+    // 引用（唯一就原地改并返回同一个指针，共享就拷贝 + 释放）。所以这里必须用
+    // `takeUpdateSource` 把所有权移进调用，并 `noteReleaseEffect()` —— 否则
+    // 发射器还会再释放一次，活对象计数降到 0 以下，`thesis_drain` 报
+    // 「unbalanced memory statistics」。这个 bug 在 while 循环里累加地改数组时
+    // 第一次就会踩到，而单独的 example 看不出来。
+    auto source = emitValue(e.argAt(0));
+    auto *owned = takeUpdateSource(e, source);
+    auto *updated = call("thesis_floatarray_set_take", ptr_, {ptr_, i64_, doubleTy_},
+                         {owned, argument(1), argument(2)}, "floatarray.set");
+    noteReleaseEffect();
+    return updated;
   }
   if (name == "floatarray_slice") {
     return call("thesis_floatarray_slice", ptr_, {ptr_, i64_, i64_},

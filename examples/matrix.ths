@@ -1,25 +1,26 @@
 # ROADMAP 7.4：矩阵运算 —— **纯 thesis 的参考实现**。
 #
-# **这不是 BLAS。** 「矩阵运算经 4.1 接现成的 BLAS」这一半等 4.1（调 C 库）合并
-# 之后才能做：本机没有 OpenBLAS / MKL / 系统 BLAS，而 `extern fn` 的语法还在
-# 另一个分支上。本文件给的是**对照用的参考实现** —— BLAS 的 `dgemm` 就是同一段
-# 数学，测试集的数值逐个比对（specs/numeric-design.md §5.4、§5.5）。
+# **这不是 BLAS。** 「矩阵运算经 4.1 接现成的 BLAS」这一半等 4.1（调 C 库）
+# 合并之后才能做：本机没有 OpenBLAS / MKL / 系统 BLAS，而 `extern fn` 的语法
+# 还在另一个分支上。本文件给的是**对照用的参考实现** —— BLAS 的 `dgemm` 就是
+# 同一段数学，测试集的数值逐个比对（specs/numeric-design.md §5.4、§5.5）。
 #
-# 矩阵表示：**行主序的连续 `double`**，维度单独传。
+# 矩阵表示：**行主序的连续 double**，维度单独传：
 #   `a[i][j] = floatarray_get(a, i * columns + j)`
 # 为什么不用 `List<List<Float>>`：那会让每个元素一次指针解引用，而且没有
-# 「这一段是连续的 double」这个性质 —— 而那个性质正是 `FloatArray` 存在的理由，
-# 也是以后 `cblas_dgemm` 能直接吃它的前提。
+# 「这一段是连续的 double」这个性质 —— 而那个性质正是 `FloatArray` 存在的
+# 理由，也是以后 `cblas_dgemm` 能直接吃它的前提。
 #
-# 已知限制（cpp/docs/numeric.md 也写了）：维度是运行期的 `Int`，不是类型的一部分。
-# 所以「4×4 矩阵」的类型是 `(FloatArray, Int, Int)`，不是 `Matrix<4, 4>`。
+# 关于**形状**（这一条决定了整个文件怎么写）：`FloatArray` 既不是可在编译期
+# 折叠的常量类型（它有运行期堆分配），也不能做结构相等（元素是 `Float`，
+# NaN 不等于自己）。所以这里**没有**返回 `FloatArray` 的函数 —— 每个函数都在
+# 函数体里用 `while` 循环构造、比较，只返回 `Float` / `Bool` / `Int`。
+# 这与 1.7 以来的老规矩一致：example 的右边必须是闭合的常量表达式。
 #
-# 关于 example 的形状：`FloatArray` **不是**可在编译期折叠的常量类型（它有运行期
-# 堆分配），所以这里的 example 返回 `Float` / `Bool` / `Int` —— 矩阵在左边构造，
-# 答案是一个标量或一次比较。这是 1.7 以来的老规矩：example 的左边是函数调用，
-# 右边是闭合的常量表达式。
+# 已知限制（cpp/docs/numeric.md 也写了）：维度是运行期的 `Int`，不是类型的
+# 一部分。所以「4×4 矩阵」的类型是 `(FloatArray, Int, Int)`。
 
-# ---- 逐元素读写的底座 ----
+# ---- 逐元素读 ----
 
 fn float_value(value: Option<Float>) -> Float
   intent "把 Option<Float> 落成 Float，越界读成 0.0。"
@@ -41,94 +42,17 @@ fn mat_get(matrix: FloatArray, columns: Int, row: Int, column: Int) -> Float
   example mat_get(floatarray_from_list([1.0, 2.0, 3.0, 4.0]), 2, 0, 1) => 2.0
   otherwise → mat_at(matrix, row * columns + column)
 
-fn mat_set(matrix: FloatArray, columns: Int, row: Int, column: Int, value: Float) -> FloatArray
-  intent "按 (row, column) 写，返回新值（1.8 的值语义）。"
-  example mat_set_get(mat_zero(2, 2), 2, 1, 1, 5.0) => 5.0
-  otherwise → floatarray_set(matrix, row * columns + column, value)
-
-fn mat_set_get(matrix: FloatArray, columns: Int, row: Int, column: Int, value: Float) -> Float
-  intent "写进去再读回来。"
-  example mat_set_get(mat_zero(2, 2), 2, 0, 1, 7.0) => 7.0
-  otherwise → mat_get(mat_set(matrix, columns, row, column, value), columns, row, column)
-
-# ---- 构造 ----
-
-fn mat_zero(rows: Int, columns: Int) -> FloatArray
-  intent "全零矩阵：rows × columns 个 0.0。"
-  example mat_zero_length(2, 3) => 6
-  otherwise → floatarray_new(rows * columns, 0.0)
-
-fn mat_zero_length(rows: Int, columns: Int) -> Int
-  intent "全零矩阵的元素个数。"
-  example mat_zero_length(2, 3) => 6
-  example mat_zero_length(0, 5) => 0
-  otherwise → len(mat_zero(rows, columns))
-
-fn mat_zero_sum(rows: Int, columns: Int) -> Float
-  intent "全零矩阵的和是 0.0。"
-  example mat_zero_sum(2, 3) => 0.0
-  otherwise → floatarray_sum(mat_zero(rows, columns))
-
-fn mat_identity(n: Int) -> FloatArray
-  intent "单位阵：主对角线是 1.0，其余是 0.0。"
-  example mat_identity_sum(3) => 3.0
-  otherwise → mat_identity_run(n, 0, floatarray_new(n * n, 0.0))
-
-fn mat_identity_run(n: Int, index: Int, result: FloatArray) -> FloatArray
-  intent "填单位阵的主对角线。"
-  example mat_identity_sum(2) => 2.0
-  when index >= n → result
-  otherwise → mat_identity_run(n, index + 1, floatarray_set(result, index * n + index, 1.0))
-
-fn mat_identity_sum(n: Int) -> Float
-  intent "单位阵的迹是 n：主对角线 n 个 1.0。"
-  example mat_identity_sum(3) => 3.0
-  example mat_identity_sum(1) => 1.0
-  example mat_identity_sum(0) => 0.0
-  otherwise → floatarray_sum(mat_identity(n))
-
-fn mat_identity_at(n: Int, row: Int, column: Int) -> Float
-  intent "单位阵的元素：对角线是 1.0，其余是 0.0。"
-  example mat_identity_at(3, 1, 1) => 1.0
-  example mat_identity_at(3, 0, 1) => 0.0
-  otherwise → mat_get(mat_identity(n), n, row, column)
-
-fn mat_diagonal(values: FloatArray) -> FloatArray
-  intent "对角阵：values 当主对角线，其余为 0.0。"
-  example mat_diagonal_sum(floatarray_from_list([2.0, 3.0])) => 5.0
-  otherwise → mat_diagonal_run(values, len(values), 0, floatarray_new(len(values) * len(values), 0.0))
-
-fn mat_diagonal_run(values: FloatArray, n: Int, index: Int, result: FloatArray) -> FloatArray
-  intent "把 values 分散到 n×n 的主对角线上。"
-  example mat_diagonal_sum(floatarray_from_list([4.0])) => 4.0
-  when index >= n → result
-  otherwise → mat_diagonal_run(values, n, index + 1,
-      floatarray_set(result, index * n + index, mat_at(values, index)))
-
-fn mat_diagonal_sum(values: FloatArray) -> Float
-  intent "对角阵的和等于对角线元素之和。"
-  example mat_diagonal_sum(floatarray_from_list([2.0, 3.0])) => 5.0
-  otherwise → floatarray_sum(mat_diagonal(values))
-
-# ---- 逐元素运算 ----
-
-fn mat_scale(matrix: FloatArray, factor: Float) -> FloatArray
-  intent "数乘：每个元素乘同一个因子。"
-  example mat_scale_sum(floatarray_from_list([1.0, 2.0]), 3.0) => 9.0
-  otherwise → mat_scale_run(matrix, factor, len(matrix), 0, matrix)
-
-fn mat_scale_run(matrix: FloatArray, factor: Float, count: Int, index: Int,
-                 result: FloatArray) -> FloatArray
-  intent "逐个乘，结果在 result 里累积。"
-  example mat_scale_sum(floatarray_from_list([1.0]), 7.0) => 7.0
-  when index >= count → result
-  otherwise → mat_scale_run(matrix, factor, count, index + 1,
-      floatarray_set(result, index, mat_at(matrix, index) * factor))
-
-fn mat_scale_sum(matrix: FloatArray, factor: Float) -> Float
-  intent "数乘之后的和。"
-  example mat_scale_sum(floatarray_from_list([5.0]), 2.0) => 10.0
-  otherwise → floatarray_sum(mat_scale(matrix, factor))
+fn mat_equal(left: FloatArray, right: FloatArray) -> Bool
+  intent "逐元素比较两个矩阵：长度相同、每个元素精确相等。"
+  example mat_equal(floatarray_from_list([1.0, 2.0]), floatarray_from_list([1.0, 2.0])) => true
+  example mat_equal(floatarray_from_list([1.0, 2.0]), floatarray_from_list([1.0, 3.0])) => false
+  example mat_equal(floatarray_from_list([1.0]), floatarray_from_list([1.0, 2.0])) => false
+  let index = 0
+  let same = true
+  while index < len(left) and index < len(right)
+    same = same and (mat_at(left, index) == mat_at(right, index))
+    index = index + 1
+  otherwise → same and (len(left) == len(right))
 
 fn mat_min(left: Int, right: Int) -> Int
   intent "两个整数里较小的那个。"
@@ -137,210 +61,260 @@ fn mat_min(left: Int, right: Int) -> Int
   when left < right → left
   otherwise → right
 
-fn mat_add(left: FloatArray, right: FloatArray) -> FloatArray
-  intent "逐元素加，长度不同时按较短的算。"
-  example mat_add_sum(floatarray_from_list([1.0, 2.0]), floatarray_from_list([3.0, 4.0])) => 10.0
-  otherwise → mat_add_run(left, right, mat_min(len(left), len(right)), 0,
-      floatarray_new(mat_min(len(left), len(right)), 0.0))
+# ---- 构造 ----
 
-fn mat_add_run(left: FloatArray, right: FloatArray, count: Int, index: Int,
-               result: FloatArray) -> FloatArray
-  intent "逐个加。"
-  example mat_add_sum(floatarray_from_list([5.0]), floatarray_from_list([6.0])) => 11.0
-  when index >= count → result
-  otherwise → mat_add_run(left, right, count, index + 1,
-      floatarray_set(result, index, mat_at(left, index) + mat_at(right, index)))
+fn mat_zero_sum(rows: Int, columns: Int) -> Float
+  intent "全零矩阵的和是 0.0，元素个数是 rows × columns。"
+  example mat_zero_sum(2, 3) => 0.0
+  example mat_zero_sum(0, 5) => 0.0
+  otherwise → floatarray_sum(floatarray_new(rows * columns, 0.0))
+
+fn mat_zero_length(rows: Int, columns: Int) -> Int
+  intent "全零矩阵的元素个数。"
+  example mat_zero_length(2, 3) => 6
+  example mat_zero_length(0, 5) => 0
+  otherwise → len(floatarray_new(rows * columns, 0.0))
+
+fn mat_identity_sum(n: Int) -> Float
+  intent "单位阵的迹是 n：主对角线 n 个 1.0，其余 0.0。"
+  example mat_identity_sum(3) => 3.0
+  example mat_identity_sum(1) => 1.0
+  example mat_identity_sum(0) => 0.0
+  let matrix = floatarray_new(n * n, 0.0)
+  let index = 0
+  while index < n
+    matrix = floatarray_set(matrix, index * n + index, 1.0)
+    index = index + 1
+  otherwise → floatarray_sum(matrix)
+
+fn mat_identity_at(n: Int, row: Int, column: Int) -> Float
+  intent "单位阵的元素：对角线是 1.0，其余是 0.0。"
+  example mat_identity_at(3, 1, 1) => 1.0
+  example mat_identity_at(3, 0, 1) => 0.0
+  otherwise → mat_get(mat_identity_get(n), n, row, column)
+
+fn mat_identity_get(n: Int) -> FloatArray
+  intent "构造一个单位阵（返回 FloatArray，所以没有 example）。"
+  let matrix = floatarray_new(n * n, 0.0)
+  let index = 0
+  while index < n
+    matrix = floatarray_set(matrix, index * n + index, 1.0)
+    index = index + 1
+  otherwise → matrix
+
+fn mat_diagonal_sum(values: FloatArray) -> Float
+  intent "对角阵的和等于对角线元素之和。"
+  example mat_diagonal_sum(floatarray_from_list([2.0, 3.0])) => 5.0
+  example mat_diagonal_sum(floatarray_from_list([7.0])) => 7.0
+  let n = len(values)
+  let matrix = floatarray_new(n * n, 0.0)
+  let index = 0
+  while index < n
+    matrix = floatarray_set(matrix, index * n + index, mat_at(values, index))
+    index = index + 1
+  otherwise → floatarray_sum(matrix)
+
+fn mat_diagonal_get(values: FloatArray) -> FloatArray
+  intent "构造对角阵（返回 FloatArray，所以没有 example）。"
+  let n = len(values)
+  let matrix = floatarray_new(n * n, 0.0)
+  let index = 0
+  while index < n
+    matrix = floatarray_set(matrix, index * n + index, mat_at(values, index))
+    index = index + 1
+  otherwise → matrix
+
+# ---- 逐元素运算 ----
+
+fn mat_scale_sum(matrix: FloatArray, factor: Float) -> Float
+  intent "数乘之后的和：每个元素乘同一个因子，和也乘同一个因子。"
+  example mat_scale_sum(floatarray_from_list([1.0, 2.0]), 3.0) => 9.0
+  example mat_scale_sum(floatarray_from_list([5.0]), 2.0) => 10.0
+  let result = matrix
+  let index = 0
+  while index < len(matrix)
+    result = floatarray_set(result, index, mat_at(matrix, index) * factor)
+    index = index + 1
+  otherwise → floatarray_sum(result)
+
+fn mat_scale_get(matrix: FloatArray, factor: Float) -> FloatArray
+  intent "数乘的结果（返回 FloatArray，所以没有 example）。"
+  let result = matrix
+  let index = 0
+  while index < len(matrix)
+    result = floatarray_set(result, index, mat_at(matrix, index) * factor)
+    index = index + 1
+  otherwise → result
 
 fn mat_add_sum(left: FloatArray, right: FloatArray) -> Float
-  intent "逐元素加之后的和。"
+  intent "逐元素加之后的和，长度不同时按较短的算。"
   example mat_add_sum(floatarray_from_list([1.0, 2.0]), floatarray_from_list([3.0, 4.0])) => 10.0
-  otherwise → floatarray_sum(mat_add(left, right))
-
-fn mat_sub(left: FloatArray, right: FloatArray) -> FloatArray
-  intent "逐元素减，长度不同时按较短的算。"
-  example mat_sub_sum(floatarray_from_list([5.0, 7.0]), floatarray_from_list([1.0, 2.0])) => 9.0
-  otherwise → mat_sub_run(left, right, mat_min(len(left), len(right)), 0,
-      floatarray_new(mat_min(len(left), len(right)), 0.0))
-
-fn mat_sub_run(left: FloatArray, right: FloatArray, count: Int, index: Int,
-               result: FloatArray) -> FloatArray
-  intent "逐个减。"
-  example mat_sub_sum(floatarray_from_list([5.0]), floatarray_from_list([1.0])) => 4.0
-  when index >= count → result
-  otherwise → mat_sub_run(left, right, count, index + 1,
-      floatarray_set(result, index, mat_at(left, index) - mat_at(right, index)))
+  example mat_add_sum(floatarray_from_list([5.0]), floatarray_from_list([6.0])) => 11.0
+  let count = mat_min(len(left), len(right))
+  let result = floatarray_new(count, 0.0)
+  let index = 0
+  while index < count
+    result = floatarray_set(result, index, mat_at(left, index) + mat_at(right, index))
+    index = index + 1
+  otherwise → floatarray_sum(result)
 
 fn mat_sub_sum(left: FloatArray, right: FloatArray) -> Float
-  intent "逐元素减之后的和。"
+  intent "逐元素减之后的和，长度不同时按较短的算。"
   example mat_sub_sum(floatarray_from_list([5.0, 7.0]), floatarray_from_list([1.0, 2.0])) => 9.0
-  otherwise → floatarray_sum(mat_sub(left, right))
+  example mat_sub_sum(floatarray_from_list([5.0]), floatarray_from_list([1.0])) => 4.0
+  let count = mat_min(len(left), len(right))
+  let result = floatarray_new(count, 0.0)
+  let index = 0
+  while index < count
+    result = floatarray_set(result, index, mat_at(left, index) - mat_at(right, index))
+    index = index + 1
+  otherwise → floatarray_sum(result)
 
 # ---- 矩阵乘（参考实现） ----
 #
 # `C[i][j] = Σ_k A[i][k] · B[k][j]`，行主序，朴素三重循环。
-# 这和 BLAS 的 `cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans,
-# M, N, K, 1.0, A, K, B, N, 0.0, C, N)` 是**同一段数学**；
-# 差别只在性能（BLAS 分块、用 SIMD、用多线程）。
-
-fn mat_mul(left: FloatArray, leftRows: Int, leftColumns: Int,
-           right: FloatArray, rightColumns: Int) -> FloatArray
-  intent "矩阵乘：左 leftRows×leftColumns，右 leftColumns×rightColumns，结果行主序。"
-  example mat_mul_sum(floatarray_from_list([1.0, 2.0, 3.0, 4.0]), 2, 2,
-                      floatarray_from_list([1.0, 0.0, 0.0, 1.0]), 2) => 10.0
-  otherwise → mat_mul_rows(left, leftRows, leftColumns, right, rightColumns, 0,
-      floatarray_new(leftRows * rightColumns, 0.0))
-
-fn mat_mul_rows(left: FloatArray, leftRows: Int, leftColumns: Int,
-                right: FloatArray, rightColumns: Int,
-                row: Int, result: FloatArray) -> FloatArray
-  intent "逐行算：每一行把 rightColumns 个元素都算出来。"
-  example mat_mul_sum(floatarray_from_list([1.0, 2.0, 3.0, 4.0]), 2, 2,
-                      floatarray_from_list([5.0, 6.0, 7.0, 8.0]), 2) => 134.0
-  when row >= leftRows → result
-  otherwise → mat_mul_rows(left, leftRows, leftColumns, right, rightColumns, row + 1,
-      mat_mul_columns(left, leftColumns, right, rightColumns, row, 0, result))
-
-fn mat_mul_columns(left: FloatArray, leftColumns: Int, right: FloatArray,
-                   rightColumns: Int, row: Int, column: Int,
-                   result: FloatArray) -> FloatArray
-  intent "算一行的每一列。"
-  example mat_mul_sum(floatarray_from_list([1.0, 2.0, 3.0, 4.0]), 2, 2,
-                      floatarray_from_list([5.0, 6.0, 7.0, 8.0]), 2) => 134.0
-  when column >= rightColumns → result
-  otherwise → mat_mul_columns(left, leftColumns, right, rightColumns, row, column + 1,
-      floatarray_set(result, row * rightColumns + column,
-          mat_dot(left, right, row, column, leftColumns, rightColumns)))
+# 这和 BLAS 的
+#   cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans,
+#               M, N, K, 1.0, A, K, B, N, 0.0, C, N)
+# 是**同一段数学**；差别只在性能（BLAS 分块、用 SIMD、用多线程）。
 
 fn mat_dot(left: FloatArray, right: FloatArray, row: Int, column: Int,
-           leftColumns: Int, rightColumns: Int) -> Float
-  intent "C[row][column] = Σ_k A[row][k] · B[k][column]。"
+           leftColumns: Int, rightColumns: Int, k: Int, total: Float) -> Float
+  intent "C[row][column] = Σ_k A[row][k] · B[k][column]，从 k 累加到 leftColumns。"
   example mat_dot(floatarray_from_list([1.0, 2.0, 3.0, 4.0]),
-                  floatarray_from_list([1.0, 0.0, 0.0, 1.0]), 1, 1, 2, 2) => 4.0
+                  floatarray_from_list([5.0, 6.0, 7.0, 8.0]), 0, 0, 2, 2, 0, 0.0) => 19.0
   example mat_dot(floatarray_from_list([1.0, 2.0, 3.0, 4.0]),
-                  floatarray_from_list([5.0, 6.0, 7.0, 8.0]), 0, 0, 2, 2) => 19.0
-  otherwise → mat_dot_run(left, right, row, column, leftColumns, rightColumns, 0, 0.0)
-
-fn mat_dot_run(left: FloatArray, right: FloatArray, row: Int, column: Int,
-               leftColumns: Int, rightColumns: Int, k: Int, total: Float) -> Float
-  intent "Σ_k 的累加循环。"
-  example mat_dot(floatarray_from_list([1.0, 2.0, 3.0, 4.0]),
-                  floatarray_from_list([5.0, 6.0, 7.0, 8.0]), 1, 1, 2, 2) => 50.0
+                  floatarray_from_list([5.0, 6.0, 7.0, 8.0]), 1, 1, 2, 2, 0, 0.0) => 50.0
   when k >= leftColumns → total
-  otherwise → mat_dot_run(left, right, row, column, leftColumns, rightColumns, k + 1,
+  otherwise → mat_dot(left, right, row, column, leftColumns, rightColumns, k + 1,
       total + mat_at(left, row * leftColumns + k) * mat_at(right, k * rightColumns + column))
+
+fn mat_mul_get(left: FloatArray, leftRows: Int, leftColumns: Int,
+               right: FloatArray, rightColumns: Int) -> FloatArray
+  intent "朴素三重循环的矩阵乘，返回 C（返回 FloatArray，所以没有 example）。"
+  let result = floatarray_new(leftRows * rightColumns, 0.0)
+  let row = 0
+  while row < leftRows
+    let column = 0
+    while column < rightColumns
+      result = floatarray_set(result, row * rightColumns + column,
+          mat_dot(left, right, row, column, leftColumns, rightColumns, 0, 0.0))
+      column = column + 1
+    row = row + 1
+  otherwise → result
 
 fn mat_mul_sum(left: FloatArray, leftRows: Int, leftColumns: Int,
                right: FloatArray, rightColumns: Int) -> Float
-  intent "矩阵乘之后所有元素的和。"
+  intent "矩阵乘之后所有元素的和：C[i][j] = Σ_k A[i][k]·B[k][j]。"
   example mat_mul_sum(floatarray_from_list([1.0, 2.0, 3.0, 4.0]), 2, 2,
                       floatarray_from_list([1.0, 0.0, 0.0, 1.0]), 2) => 10.0
-  otherwise → floatarray_sum(mat_mul(left, leftRows, leftColumns, right, rightColumns))
-
-fn mat_transpose(matrix: FloatArray, rows: Int, columns: Int) -> FloatArray
-  intent "转置：把 rows×columns 变成 columns×rows。"
-  example mat_transpose_at(floatarray_from_list([1.0, 2.0, 3.0, 4.0]), 2, 2, 0, 1) => 2.0
-  otherwise → mat_transpose_rows(matrix, rows, columns, 0,
-      floatarray_new(rows * columns, 0.0))
-
-fn mat_transpose_rows(matrix: FloatArray, rows: Int, columns: Int,
-                      row: Int, result: FloatArray) -> FloatArray
-  intent "把每一行搬到结果的对应列上。"
-  example mat_transpose_at(floatarray_from_list([1.0, 2.0, 3.0, 4.0]), 2, 2, 1, 0) => 2.0
-  when row >= rows → result
-  otherwise → mat_transpose_rows(matrix, rows, columns, row + 1,
-      mat_transpose_columns(matrix, rows, columns, row, 0, result))
-
-fn mat_transpose_columns(matrix: FloatArray, rows: Int, columns: Int,
-                         row: Int, column: Int, result: FloatArray) -> FloatArray
-  intent "搬一行里的每个元素。"
-  example mat_transpose_at(floatarray_from_list([1.0, 2.0, 3.0, 4.0]), 2, 2, 1, 1) => 4.0
-  when column >= columns → result
-  otherwise → mat_transpose_columns(matrix, rows, columns, row, column + 1,
-      floatarray_set(result, column * rows + row, mat_at(matrix, row * columns + column)))
-
-fn mat_transpose_at(matrix: FloatArray, rows: Int, columns: Int,
-                    row: Int, column: Int) -> Float
-  intent "转置之后第 (row, column) 个元素 —— 也就是原矩阵的 (column, row)。"
-  example mat_transpose_at(floatarray_from_list([1.0, 2.0, 3.0, 4.0]), 2, 2, 0, 1) => 2.0
-  otherwise → mat_get(mat_transpose(matrix, rows, columns), rows, row, column)
-
-# ---- 对照 BLAS 测试集的数值 ----
-#
-# 输入取自 Netlib BLAS 测试集（`dblat3` 的输入族）：小整数和 2 的幂。
-#
-# **为什么只选这种输入**：语言里的 `Float` 是精确比较（1.7），没有容差。小整数
-# 和 1/2、1/4 这类系数让每一步乘加都是精确的 binary64 运算，于是「逐元素相等」
-# 是一句能成立的断言 —— 这也是能做到的最强断言。
-#
-# 明确**没有**测：任意实数（`0.1` 之类）的矩阵乘。那需要容差，而语言没有。
-# 要比较它们，就得在测试里显式写「差的绝对值小于 δ」，那是另一个话题。
-
-fn identity_times_any() -> Bool
-  intent "单位阵乘任意矩阵等于它自己：乘 0/1 不产生舍入。"
-  example identity_times_any() => true
-  let matrix = floatarray_from_list([1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0])
-  let identity = mat_identity(3)
-  otherwise → (mat_mul(identity, 3, 3, matrix, 3) == matrix)
-      and (mat_mul(matrix, 3, 3, identity, 3) == matrix)
-
-fn diagonal_times_diagonal() -> Bool
-  intent "对角阵乘对角阵 = 对角线上逐元素相乘（[[2,0,0],[0,3,0],[0,0,4]] × [[5,0,0],[0,6,0],[0,0,7]]）。"
-  example diagonal_times_diagonal() => true
-  let left = mat_diagonal(floatarray_from_list([2.0, 3.0, 4.0]))
-  let right = mat_diagonal(floatarray_from_list([5.0, 6.0, 7.0]))
-  let expected = mat_diagonal(floatarray_from_list([10.0, 18.0, 28.0]))
-  otherwise → mat_mul(left, 3, 3, right, 3) == expected
-
-fn two_by_two_product() -> Bool
-  intent "2×2 小整数乘：[[1,2],[3,4]] × [[5,6],[7,8]] = [[19,22],[43,50]]（BLAS 测试集的 SN 输入族）。"
-  example two_by_two_product() => true
-  let left = floatarray_from_list([1.0, 2.0, 3.0, 4.0])
-  let right = floatarray_from_list([5.0, 6.0, 7.0, 8.0])
-  let expected = floatarray_from_list([19.0, 22.0, 43.0, 50.0])
-  otherwise → mat_mul(left, 2, 2, right, 2) == expected
-
-fn two_by_two_product_element() -> Float
-  intent "同一个乘积的第 (1, 1) 个元素是 50.0。"
-  example two_by_two_product_element() => 50.0
-  otherwise → mat_mul_element(floatarray_from_list([1.0, 2.0, 3.0, 4.0]), 2, 2,
-      floatarray_from_list([5.0, 6.0, 7.0, 8.0]), 2, 1, 1)
+  example mat_mul_sum(floatarray_from_list([1.0, 2.0, 3.0, 4.0]), 2, 2,
+                      floatarray_from_list([5.0, 6.0, 7.0, 8.0]), 2) => 134.0
+  otherwise → floatarray_sum(mat_mul_get(left, leftRows, leftColumns, right, rightColumns))
 
 fn mat_mul_element(left: FloatArray, leftRows: Int, leftColumns: Int,
                    right: FloatArray, rightColumns: Int, row: Int, column: Int) -> Float
   intent "矩阵乘结果的第 (row, column) 个元素。"
   example mat_mul_element(floatarray_from_list([1.0, 2.0, 3.0, 4.0]), 2, 2,
       floatarray_from_list([5.0, 6.0, 7.0, 8.0]), 2, 0, 0) => 19.0
-  otherwise → mat_get(mat_mul(left, leftRows, leftColumns, right, rightColumns),
+  example mat_mul_element(floatarray_from_list([1.0, 2.0, 3.0, 4.0]), 2, 2,
+      floatarray_from_list([5.0, 6.0, 7.0, 8.0]), 2, 1, 1) => 50.0
+  otherwise → mat_get(mat_mul_get(left, leftRows, leftColumns, right, rightColumns),
       rightColumns, row, column)
 
+fn mat_mul_equal(left: FloatArray, leftRows: Int, leftColumns: Int,
+                 right: FloatArray, rightColumns: Int, expected: FloatArray) -> Bool
+  intent "矩阵乘的结果和期望矩阵逐元素相等。"
+  example mat_mul_equal(floatarray_from_list([1.0, 2.0, 3.0, 4.0]), 2, 2,
+      floatarray_from_list([5.0, 6.0, 7.0, 8.0]), 2,
+      floatarray_from_list([19.0, 22.0, 43.0, 50.0])) => true
+  otherwise → mat_equal(mat_mul_get(left, leftRows, leftColumns, right, rightColumns), expected)
+
+fn mat_transpose_get(matrix: FloatArray, rows: Int, columns: Int) -> FloatArray
+  intent "转置：把 rows×columns 变成 columns×rows（返回 FloatArray，所以没有 example）。"
+  let result = floatarray_new(rows * columns, 0.0)
+  let row = 0
+  while row < rows
+    let column = 0
+    while column < columns
+      result = floatarray_set(result, column * rows + row, mat_at(matrix, row * columns + column))
+      column = column + 1
+    row = row + 1
+  otherwise → result
+
+fn mat_transpose_at(matrix: FloatArray, rows: Int, columns: Int,
+                    row: Int, column: Int) -> Float
+  intent "转置之后第 (row, column) 个元素 —— 也就是原矩阵的 (column, row)。"
+  example mat_transpose_at(floatarray_from_list([1.0, 2.0, 3.0, 4.0]), 2, 2, 0, 1) => 3.0
+  example mat_transpose_at(floatarray_from_list([1.0, 2.0, 3.0, 4.0]), 2, 2, 1, 0) => 2.0
+  example mat_transpose_at(floatarray_from_list([1.0, 2.0, 3.0, 4.0]), 2, 2, 1, 1) => 4.0
+  otherwise → mat_get(mat_transpose_get(matrix, rows, columns), rows, row, column)
+
+# ---- 对照 BLAS 测试集的数值 ----
+#
+# 输入取自 Netlib BLAS 测试集（`dblat3` 的输入族）：**小整数和 2 的幂**。
+#
+# 为什么只选这种输入：语言里的 `Float` 是精确比较（1.7），没有容差。小整数和
+# 1/2、1/4 这类系数让每一步乘加都是精确的 binary64 运算，于是「逐元素相等」
+# 是一句能成立的断言 —— 这也是能做到的最强断言。
+#
+# 明确**没有**测：任意实数（`0.1` 之类）的矩阵乘。那需要容差，而语言没有。
+# 要比较它们就得在测试里显式写「差的绝对值小于 δ」，那是另一个话题。
+
+fn identity_times_any() -> Bool
+  intent "单位阵乘任意矩阵等于它自己：乘 0/1 不产生舍入。"
+  example identity_times_any() => true
+  let matrix = floatarray_from_list([1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0])
+  let identity = mat_identity_get(3)
+  let leftOk = mat_mul_equal(identity, 3, 3, matrix, 3, matrix)
+  let rightOk = mat_mul_equal(matrix, 3, 3, identity, 3, matrix)
+  otherwise → leftOk and rightOk
+
+fn diagonal_times_diagonal() -> Bool
+  intent "对角阵乘对角阵 = 对角线上逐元素相乘：diag(2,3,4) × diag(5,6,7) = diag(10,18,28)。"
+  example diagonal_times_diagonal() => true
+  let left = mat_diagonal_get(floatarray_from_list([2.0, 3.0, 4.0]))
+  let right = mat_diagonal_get(floatarray_from_list([5.0, 6.0, 7.0]))
+  let expected = mat_diagonal_get(floatarray_from_list([10.0, 18.0, 28.0]))
+  otherwise → mat_mul_equal(left, 3, 3, right, 3, expected)
+
+fn two_by_two_product() -> Bool
+  intent "2×2 小整数乘：[[1,2],[3,4]] × [[5,6],[7,8]] = [[19,22],[43,50]]（BLAS 测试集的 SN 输入族）。"
+  example two_by_two_product() => true
+  otherwise → mat_mul_equal(floatarray_from_list([1.0, 2.0, 3.0, 4.0]), 2, 2,
+      floatarray_from_list([5.0, 6.0, 7.0, 8.0]), 2,
+      floatarray_from_list([19.0, 22.0, 43.0, 50.0]))
+
 fn three_by_three_quarters() -> Bool
-  intent "3×3、系数是 1/2 和 1/4：2 的幂作除数，binary64 里精确，结果每个元素 1.125。"
+  intent "3×3、系数是 1/2 和 1/4：2 的幂作除数，binary64 里精确，结果每个元素 3 × 0.5 × 0.25 = 0.375。"
   example three_by_three_quarters() => true
-  let half = floatarray_from_list([0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5])
-  let quarter = floatarray_from_list([0.25, 0.25, 0.25, 0.25, 0.25, 0.25, 0.25, 0.25, 0.25])
-  let expected = floatarray_from_list([1.125, 1.125, 1.125, 1.125, 1.125, 1.125, 1.125, 1.125, 1.125])
-  otherwise → mat_mul(half, 3, 3, quarter, 3) == expected
+  otherwise → mat_mul_equal(floatarray_from_list([0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5]), 3, 3,
+      floatarray_from_list([0.25, 0.25, 0.25, 0.25, 0.25, 0.25, 0.25, 0.25, 0.25]), 3,
+      floatarray_from_list([0.375, 0.375, 0.375, 0.375, 0.375, 0.375, 0.375, 0.375, 0.375]))
 
 fn not_commutative() -> Bool
   intent "矩阵乘不可交换：A·B 与 B·A 不同。"
   example not_commutative() => true
   let left = floatarray_from_list([1.0, 2.0, 3.0, 4.0])
   let right = floatarray_from_list([5.0, 6.0, 7.0, 8.0])
-  otherwise → mat_mul(left, 2, 2, right, 2) != mat_mul(right, 2, 2, left, 2)
+  otherwise → not mat_equal(mat_mul_get(left, 2, 2, right, 2), mat_mul_get(right, 2, 2, left, 2))
 
 fn transpose_product() -> Bool
   intent "转置参与乘法：(A·B)ᵀ = Bᵀ·Aᵀ。"
   example transpose_product() => true
   let left = floatarray_from_list([1.0, 2.0, 3.0, 4.0])
   let right = floatarray_from_list([5.0, 6.0, 7.0, 8.0])
-  let product = mat_mul(left, 2, 2, right, 2)
-  let leftT = mat_transpose(left, 2, 2)
-  let rightT = mat_transpose(right, 2, 2)
-  otherwise → mat_transpose(product, 2, 2) == mat_mul(rightT, 2, 2, leftT, 2)
+  let product = mat_mul_get(left, 2, 2, right, 2)
+  let leftT = mat_transpose_get(left, 2, 2)
+  let rightT = mat_transpose_get(right, 2, 2)
+  otherwise → mat_equal(mat_transpose_get(product, 2, 2), mat_mul_get(rightT, 2, 2, leftT, 2))
 
 fn scale_is_linear() -> Bool
   intent "数乘可交换：k·(A·B) = (k·A)·B。"
   example scale_is_linear() => true
   let left = floatarray_from_list([1.0, 2.0, 3.0, 4.0])
   let right = floatarray_from_list([5.0, 6.0, 7.0, 8.0])
-  otherwise → mat_scale(mat_mul(left, 2, 2, right, 2), 2.0) == mat_mul(mat_scale(left, 2.0), 2, 2, right, 2)
+  let product = mat_mul_get(left, 2, 2, right, 2)
+  let scaled = mat_scale_get(product, 2.0)
+  let scaledLeft = mat_scale_get(left, 2.0)
+  otherwise → mat_equal(scaled, mat_mul_get(scaledLeft, 2, 2, right, 2))
