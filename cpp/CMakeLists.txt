@@ -538,6 +538,20 @@ set_tests_properties(release_scale PROPERTIES TIMEOUT 300 LABELS "memory;release
 # 它不需要起编译器子进程；两个标签让内存类目标能按名字筛出来。
 set_tests_properties(collections_runtime memory PROPERTIES LABELS "memory")
 
+# ---- 6.3 分批释放：单次停顿与 RSS ----
+#
+# `runtime/memory.cpp` 的释放队列按预算前进（256 个对象 / 64 KiB，见
+# specs/mn-scheduler-design.md §3.3）。这个目标只用运行时原语：
+#   * 十万节点链一次 release + 逐个 drain_step，QPC 记单次最长墙钟；
+#   * 预算语义（对象/字节/<=0 取默认）；
+#   * 分步排空后活对象/字节回基线；
+#   * 九轮（预热 + 8 轮）十万节点构造/释放的 RSS 走平。
+# 不链接编译器，和 `collections_runtime` 共用同一套类型解析器夹具。
+add_executable(release_latency_tests tests/release_latency.cpp tests/runtime_type_resolver.cpp)
+target_link_libraries(release_latency_tests PRIVATE thesis_collections)
+add_test(NAME release_latency COMMAND release_latency_tests)
+set_tests_properties(release_latency PROPERTIES TIMEOUT 300 LABELS "memory;release")
+
 # ---- 6.3 设计证据：固定工作线程池（不改语言语法） ----
 #
 # 只验证 B 期调度器的队列形状（本地双端队列 + 批量窃取 + 全局队列）与
