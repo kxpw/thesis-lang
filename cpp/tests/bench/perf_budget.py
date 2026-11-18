@@ -286,7 +286,7 @@ def main():
     workdir = Path(tempfile.mkdtemp(prefix="thesis-perf-"))
     try:
         if args.only in (None, "run"):
-            rows, codes = bench_run(thesis, args.runs, workdir)
+            rows, codes, edit_rows = bench_run(thesis, args.runs, workdir)
             print_table("① `thesis run` 耗时（7.1 秒开；基线 3.96 s = 3960 ms）", rows,
                         note="JIT 的 run 不经过缓存：未命中/命中的差别只来自一次性 LLVM 初始化。")
             result["run"] = rows
