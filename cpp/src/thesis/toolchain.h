@@ -19,6 +19,16 @@
 
 namespace thesis {
 
+/// 链接期 CRT 的选择（ROADMAP 6.6）。
+///
+/// `Dynamic` 是 `run` / `test` 的默认：链接快，产物只在本机临时跑。
+/// `Static` 是 `thesis build --static` 的要求：产物离开这台机器也能跑，
+/// 不依赖 VC++ 运行库（Windows）或随发行版变化的 libc 版本（Linux）。
+enum class LinkMode {
+  Dynamic,
+  Static,
+};
+
 struct Toolchain {
   std::string clang;
 
@@ -30,8 +40,12 @@ struct Toolchain {
   /// `libraries` 是 `extern fn` 的 `library` 子句汇总出来的 `-l` 参数
   /// （4.1 调 C 库），已去重。POSIX 的 `-l名字`；Windows 上 lld-link 同样按
   /// `名字.lib` 查找。
+  ///
+  /// `mode == LinkMode::Static` 时加静态 CRT 参数；macOS 没有静态 libSystem，
+  /// 那一支直接抛错而不是悄悄退回动态链接。
   void link(const std::string &objPath, const std::string &exePath,
-            const std::vector<std::string> &libraries = {}) const;
+            const std::vector<std::string> &libraries = {},
+            LinkMode mode = LinkMode::Dynamic) const;
 };
 
 /// 子进程的输出。

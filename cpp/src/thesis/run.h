@@ -47,7 +47,10 @@ void checkBackend(Compiled &compiled, const std::vector<ExampleSpec> &examples);
 
 /// 类型推断 + IR 生成 + 优化 + 出 `.obj`,再交给 clang 链成可执行文件。
 /// 返回可执行文件的路径。`build` 和默认的 `run` 都走这条原生路径。
-std::string buildExecutable(Compiled &compiled);
+///
+/// `staticLink` 为真时产物用静态 CRT（ROADMAP 6.6）：`thesis build --static`
+/// 的唯一差别就在这里，缓存键也随之分开（`exe` / `exe-static`）。
+std::string buildExecutable(Compiled &compiled, bool staticLink = false);
 
 /// `thesis run` 的执行器：进程内的 ORC JIT（ROADMAP 7.1）。
 ///

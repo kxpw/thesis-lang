@@ -874,12 +874,12 @@ int cmdExampleAdd(const std::vector<std::string> &args, const Style &st, std::os
   return 0;
 }
 
-int cmdBuild(const std::string &target, const Style &st, std::ostream &out) {
+int cmdBuild(const std::string &target, bool staticLink, const Style &st, std::ostream &out) {
   PackageGraph graph = resolvePackage(fs::path(target));
   if (graph.entries.size() == 1 && fs::path(target).extension() == ".ths")
     throw ThesisError("build 需要 thesis.toml 项目");
   Compiled compiled = load(graph.root);
-  std::filesystem::path built = buildExecutable(compiled);
+  std::filesystem::path built = buildExecutable(compiled, staticLink);
   std::filesystem::path destination = graph.root / "build";
   std::error_code ec;
   fs::create_directories(destination, ec);
@@ -892,6 +892,7 @@ int cmdBuild(const std::string &target, const Style &st, std::ostream &out) {
   if (ec) throw ThesisError("无法写入构建产物 " + output.string() + ":" + ec.message());
   discardBuild(built.string(), 0);
   out << st.green("built") << "    " << output.string() << "\n";
+  if (staticLink) out << st.dim("         静态 CRT 链接（不依赖 VC++ 运行库）") << "\n";
   return 0;
 }
 
@@ -2457,6 +2458,11 @@ std::vector<std::string> stripFlags(const std::vector<std::string> &argv, ErrorF
       rest.push_back(a);
       continue;
     }
+    // `build --static`（ROADMAP 6.6）同理：它属于 build，不是全局选项。
+    if (a == "--static" && !rest.empty() && rest[0] == "build") {
+      rest.push_back(a);
+      continue;
+    }
     // `run --aot|--build` 同理：它属于 run，不是全局选项。
     if ((a == "--aot" || a == "--build") && !rest.empty() && rest[0] == "run") {
       rest.push_back(a);
@@ -2491,7 +2497,7 @@ const char *const kUsage =
     "\n"
     "  check    只做检查（词法 / 语法 / 规则）\n"
     "  test     跑文件里所有的 example（需要 LLVM）\n"
-    "  build    构建项目到 build/\n"
+    "  build    构建项目到 build/（--static 用静态 CRT，产物可分发）\n"
     "  run      编译并执行 main（进程内 JIT，不经链接器），文件后的参数转发给程序\n"
     "  cache    编译缓存：--stats 看状态，--clear 清空\n"
     "  emit     打印生成的 LLVM IR\n"
@@ -2531,6 +2537,7 @@ const char *const kUsage =
 "  --offline                         fetch / run / check 只用磁盘上已有的依赖\n"
     "                                    （add 和 scripts 不接受）\n"
     "  --aot / --build                   run 回到 AOT：链成真二进制再起子进程\n"
+    "  --static                          build 用静态 CRT 链接（产物不依赖 VC++ 运行库）\n"
     "\n"
     "例子:\n"
     "  thesis test examples/\n"
@@ -2615,7 +2622,23 @@ int runCli(const std::vector<std::string> &argv, std::ostream &out, ErrorFormat 
           .withHint("例子：thesis example add <文件> <函数> \"<调用>\"");
     return cmdExampleAdd(std::vector<std::string>(args.begin() + 1, args.end()), st, out);
   }
-  if (cmd == "build") return cmdBuild(args[0], st, out);
+  if (cmd == "build") {
+    // `build [--static] <项目目录>`：开关位置不限，但只认一个位置参数——
+    // 多出来的参数以前被静默忽略，`thesis build app --static` 会悄悄丢掉静态链接。
+    bool staticLink = false;
+    for (size_t i = 0; i < args.size();) {
+      if (args[i] != "--static") {
+        ++i;
+        continue;
+      }
+      staticLink = true;
+      args.erase(args.begin() + i);
+    }
+    if (args.size() != 1)
+      throw ThesisError("用法: thesis build [--static] <项目目录>")
+          .withHint("build 只接受一个项目目录；--static 可以写在目录前后");
+    return cmdBuild(args[0], staticLink, st, out);
+  }
   if (cmd == "cache") return cmdCache(args, st, out);
   if (cmd == "run") {
     // `run [--aot|--build] <文件> [程序参数…]`：开关必须在文件**之前**，文件
