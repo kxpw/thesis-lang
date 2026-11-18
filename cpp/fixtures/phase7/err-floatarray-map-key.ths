@@ -1,0 +1,5 @@
+fn invalid() -> Int
+  intent "FloatArray 的元素是 Float，NaN 不等于自己，所以不能做 Map 的键。"
+  let mapping = map_new(floatarray_new(2, 0.0), 1)
+  otherwise → len(mapping)
+

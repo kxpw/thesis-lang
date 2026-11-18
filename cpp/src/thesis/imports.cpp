@@ -1,5 +1,7 @@
 #include "thesis/imports.h"
 
+#include "thesis/numeric_builtins.h"
+
 #include <algorithm>
 #include <fstream>
 #include <map>
@@ -60,11 +62,14 @@ bool builtin(const std::string &name) {
       // ROADMAP 2.6：Bytes 上的按字节访问。
       "bytes_at", "bytes_slice", "text_from_codepoint",
       "float_from_int", "int_from_float", "text_from_float", "text_to_float",
+      // ROADMAP 7.4：三个数值类型的全部内建。名单的唯一来源是
+      // `numeric_builtins.h` —— 这里用 `isNumericBuiltinName` 查，不再抄一遍，
+      // 否则「加了一个内建但漏了导入判定」这种错一定会发生。
       // 假能力构造器：它们是内建，不是用户函数（specs/capability-design.md §1）。
       // `fake_foreign` 是 4.1 加的：外部函数的例子要传一个 `Foreign`，它是唯一来源。
       "fake_console", "fake_console_input", "fake_fs", "fake_fs_file", "fake_env", "fake_clock",
       "fake_foreign"};
-  return names.count(name) || collectionBuiltin(name);
+  return names.count(name) || collectionBuiltin(name) || isNumericBuiltinName(name);
 }
 
 struct Resolver {
@@ -108,6 +113,8 @@ struct Resolver {
           .withHint("1.9 删除了迭代器和组合子；遍历用 for");
     static const std::set<std::string> builtins = {"Unit", "Int", "Float", "Bool", "Text",
         "Path", "Bytes", "Result", "Option", "List", "Fn",
+        // ROADMAP 7.4 的三个数值类型。它们是内建具名类型，不带类型参数。
+        "Decimal", "BigInt", "FloatArray",
         // 能力类型也是内建的：它们只作为形参类型出现（能力名在其它位置是标签，
         // 见 specs/capability-design.md §1）。`Foreign` 是 4.1 调 C 库的能力。
         "Console", "Fs", "Env", "Clock", "Net", "Process", "Foreign"};

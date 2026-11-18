@@ -1,5 +1,6 @@
 #include "thesis/types_internal.h"
 #include "thesis/collections.h"
+#include "thesis/numeric_builtins.h"
 
 namespace thesis::types_detail {
 
@@ -173,6 +174,9 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
     if (name == "text_from_float") return Ty(Ty::Text);
     return Ty::option(Ty(Ty::Float));
   }
+  // ROADMAP 7.4：三个数值类型的全部内建。名字的名单在 `numeric_builtins.h`
+  // （一处定义、三处引用），这里只负责**签名**。
+  if (isNumericBuiltinName(name)) return numericBuiltinResult(impl, e, scope, name, argc);
   if (name == "path_join" || name == "path_name" || name == "env_get") {
     const size_t expected = name == "path_join" ? 2 : 1;
     if (argc != expected) {
@@ -239,6 +243,12 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
     }
     // ROADMAP 2.6：`len` 也认 `Bytes`（字节数），否则「一段字节多长」要另起一个名字。
     if (name == "len" && list.kind == Ty::Bytes) {
+      result = Ty(Ty::Int);
+      return result;
+    }
+    // ROADMAP 7.4：`len` 也认 `FloatArray`（元素个数）—— 和 `List` / `Map` / `Set`
+    // 同一个名字，读者不用记第二套。
+    if (name == "len" && list.kind == Ty::FloatArray) {
       result = Ty(Ty::Int);
       return result;
     }

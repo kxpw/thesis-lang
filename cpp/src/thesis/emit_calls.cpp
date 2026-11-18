@@ -2,6 +2,7 @@
 #include "thesis/emit_internal.h"
 #include "thesis/types_internal.h"
 #include "thesis/generics.h"
+#include "thesis/numeric_builtins.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -92,6 +93,8 @@ llvm::Value *Emitter::emitCallRaw(const Expr &e) {
     if (name == "Ok" || name == "Err") return emitCtor(e, name == "Ok");
     if (name == "float_from_int" || name == "int_from_float" ||
         name == "text_from_float" || name == "text_to_float") return emitFloatBuiltin(e, name);
+    // ROADMAP 7.4：三个数值类型的全部内建（`emit_numeric.cpp`）。
+    if (isNumericBuiltinName(name)) return emitNumericBuiltin(e, name);
     if (name == "path_join" || name == "path_name" || name == "env_get") {
       llvm::Value *a = emitArgument(e.argAt(0)).ir;
       if (name == "path_name") return builder_.CreateCall(mod_.getFunction("thesis_path_name"), {a}, "path.name");
@@ -496,6 +499,12 @@ llvm::Value *Emitter::emitBuiltin(const Expr &e, const std::string &name) {
       return builder_.CreateCall(
           runtimeFn("thesis_bytes_length", llvm::FunctionType::get(i64_, {ptr_}, false)),
           {value.ir}, "bytes.length");
+    // ROADMAP 7.4：`FloatArray` 的长度是元素个数（不是字节数 —— 字节数由
+    // `floatarray_bytes_view` 得到的 `Bytes` 自己的 `len` 回答）。
+    if (e.argAt(0).ty.kind == Ty::FloatArray)
+      return builder_.CreateCall(
+          runtimeFn("thesis_floatarray_len", llvm::FunctionType::get(i64_, {ptr_}, false)),
+          {value.ir}, "floatarray.length");
     return listCount(value.ir);
   }
   if (name == "list_get") {

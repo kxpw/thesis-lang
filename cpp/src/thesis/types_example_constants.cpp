@@ -1,7 +1,9 @@
 #include "thesis/types_internal.h"
 #include "thesis/collections.h"
 #include "thesis/float.h"
+#include "thesis/numeric_builtins.h"
 #include "../../runtime/int_parse.h"
+#include "../../runtime/numeric_ops.h"
 
 #include <cstdint>
 #include <cstring>
@@ -21,6 +23,10 @@ struct Value {
   std::string variant;
   bool present = false;
   std::vector<Value> parts;
+  /// ROADMAP 7.4：`Decimal` 的缩放整数（二补码 128 位，拆成 lo/hi）。
+  /// 和运行期 `ThesisDecimal` 的布局一字不差 —— 后端把它直接发成 `{ i64, i64 }`
+  /// 常量，不需要转换（见 `emit.cpp` 的 `decimalConstant`）。
+  thesis_runtime::numeric::Int128 decimal{};
 };
 
 bool enumType(const Ty &t) { return t.kind == Ty::Variant || t.kind == Ty::Payload; }
@@ -34,6 +40,11 @@ bool equal(const Value &a, const Value &b) {
   switch (a.type.kind) {
     case Ty::Int: case Ty::Bool: return a.number == b.number;
     case Ty::Float: return a.floating == b.floating;
+    // ROADMAP 7.4：表示唯一 ⇒ 相等就是比缩放整数。
+    case Ty::Decimal: return int128Compare(a.decimal, b.decimal) == 0;
+    // `BigInt` 的常量表示是它的**规范化十进制文本**，所以字符串相等就是数值
+    // 相等（规范化之后零只有一种写法、没有前导零）。
+    case Ty::BigInt: return a.text == b.text;
     case Ty::Text: case Ty::Path: return std::strcmp(a.text.c_str(), b.text.c_str()) == 0;
     case Ty::Unit: return true;
     case Ty::Option: case Ty::Result:
@@ -111,8 +122,22 @@ class Constants {
   }
 
   bool conversion(const Expr &e) const {
-    if (e.kind != ExprKind::Call || e.callee().kind != ExprKind::Ident || e.argCount() != 1) return false;
+    if (e.kind != ExprKind::Call || e.callee().kind != ExprKind::Ident) return false;
     const auto &name = e.callee().text;
+    // ROADMAP 7.4：`BigInt` 的构造、打印、比较。算数（`bigint_add` 等）**不**在这里：
+    // 它们在编译期的实现需要一份常量大整数，而这一包只保证 BigInt 的**构造和
+    // 打印**能在 example 的期望值里折叠 —— BigInt 的算术验收走 example 的左边
+    // （函数体），对照参考实现（PHASE-7.4.md 的 ①…③）。
+    if (name == "bigint_from_text" || name == "bigint_from_int") return e.argCount() == 1;
+    if (name == "text_from_bigint" || name == "bigint_to_int") return e.argCount() == 1;
+    if (name == "bigint_unwrap") return e.argCount() == 1;
+    if (name == "bigint_compare") return e.argCount() == 2;
+    // `Decimal` 的构造与打印（同上）。
+    if (name == "decimal_from_text" || name == "decimal_from_int") return e.argCount() == 1;
+    if (name == "text_from_decimal" || name == "int_from_decimal") return e.argCount() == 1;
+    if (name == "decimal_unwrap") return e.argCount() == 1;
+    if (name == "decimal_round") return e.argCount() == 2;
+    if (e.argCount() != 1) return false;
     return name == "float_from_int" || name == "int_from_float" ||
         name == "text_from_float" || name == "text_to_float" || name == "text_to_int";
   }
@@ -191,6 +216,110 @@ class Constants {
         if (conversion(e)) {
           const Value input = evaluate(e.argAt(0), depth + 1);
           const auto &name = e.callee().text;
+          // `bigint_compare` 有两个实参，单独处理（它在 `conversion` 里登记了）。
+          if (name == "bigint_compare") {
+            const Value other = evaluate(e.argAt(1), depth + 1);
+            thesis_runtime::numeric::BigIntValue left, right;
+            thesis_runtime::numeric::bigintParse(input.text.data(),
+                input.text.data() + input.text.size(), left);
+            thesis_runtime::numeric::bigintParse(other.text.data(),
+                other.text.data() + other.text.size(), right);
+            out.number = static_cast<uint64_t>(
+                thesis_runtime::numeric::bigintCompare(left, right));
+            return out;
+          }
+          // ROADMAP 7.4：`Decimal` 的四个函数。用的是**运行期同一份**算法
+          // （`runtime/numeric_ops.h`），所以编译期算出来的值和运行期算出来的
+          // 不可能是两个数 —— 这正是「逐位一致」的验收能成立的前提。
+          if (name == "decimal_from_text" || name == "decimal_from_int") {
+            thesis_runtime::numeric::DecimalValue parsed;
+            bool ok;
+            if (name == "decimal_from_text") {
+              ok = thesis_runtime::numeric::decimalParse(
+                  input.text.data(), input.text.data() + input.text.size(), parsed);
+            } else {
+              ok = thesis_runtime::numeric::decimalFromInt(
+                  signedNumber(input.number), parsed);
+            }
+            out.present = ok;
+            if (ok) {
+              Value payload;
+              payload.type = Ty(Ty::Decimal);
+              payload.decimal = parsed.unscaled;
+              out.parts.push_back(payload);
+            }
+            return out;
+          }
+          if (name == "text_from_decimal") {
+            thesis_runtime::numeric::DecimalValue source;
+            source.unscaled = input.decimal;
+            out.text = thesis_runtime::numeric::decimalFormat(source);
+            return out;
+          }
+          if (name == "int_from_decimal") {
+            thesis_runtime::numeric::DecimalValue source;
+            source.unscaled = input.decimal;
+            int64_t whole = 0;
+            out.present = thesis_runtime::numeric::decimalToInt(source, whole);
+            if (out.present) {
+              Value payload;
+              payload.type = Ty(Ty::Int);
+              payload.number = static_cast<uint64_t>(whole);
+              out.parts.push_back(payload);
+            }
+            return out;
+          }
+          if (name == "decimal_round") {
+            const Value places = evaluate(e.argAt(1), depth + 1);
+            thesis_runtime::numeric::DecimalValue source;
+            source.unscaled = input.decimal;
+            out.decimal = thesis_runtime::numeric::decimalRound(source, signedNumber(places.number)).unscaled;
+            return out;
+          }
+          if (name == "decimal_unwrap") {
+            // `None` 在这里是「这个常量写错了」：运行期是陷阱，编译期是诊断。
+            if (!input.present) fail(e, "decimal_unwrap 的实参是 None（文本解析失败了）");
+            out.decimal = input.parts.empty() ? thesis_runtime::numeric::Int128{} : input.parts[0].decimal;
+            return out;
+          }
+          // ROADMAP 7.4：`BigInt` 的构造与打印。Text 里存它的十进制写法 ——
+          // 常数求值只需要「构造出来、打印回去、比一比」，不需要一份常量大整数
+          // 的加法实现（那是函数体里的活）。
+          if (name == "bigint_from_text") {
+            thesis_runtime::numeric::BigIntValue parsed;
+            out.present = thesis_runtime::numeric::bigintParse(
+                input.text.data(), input.text.data() + input.text.size(), parsed);
+            if (out.present) {
+              Value payload;
+              payload.type = Ty(Ty::BigInt);
+              payload.text = thesis_runtime::numeric::bigintFormat(parsed);
+              out.parts.push_back(payload);
+            }
+            return out;
+          }
+          if (name == "bigint_from_int") {
+            thesis_runtime::numeric::BigIntValue parsed;
+            const int64_t value = signedNumber(input.number);
+            const std::string text = std::to_string(value);
+            out.present = thesis_runtime::numeric::bigintParse(
+                text.data(), text.data() + text.size(), parsed);
+            if (out.present) {
+              Value payload;
+              payload.type = Ty(Ty::BigInt);
+              payload.text = thesis_runtime::numeric::bigintFormat(parsed);
+              out.parts.push_back(payload);
+            }
+            return out;
+          }
+          if (name == "text_from_bigint") {
+            out.text = input.text;
+            return out;
+          }
+          if (name == "bigint_unwrap") {
+            if (!input.present) fail(e, "bigint_unwrap 的实参是 None（文本解析失败了）");
+            out.text = input.parts.empty() ? std::string("0") : input.parts[0].text;
+            return out;
+          }
           if (name == "float_from_int") { out.floating = static_cast<double>(signedNumber(input.number)); return out; }
           if (name == "text_from_float") { out.text = formatFloat(input.floating); return out; }
           Value payload;
@@ -226,6 +355,10 @@ class Constants {
       }
       case ExprKind::Unary: {
         const Value value = evaluate(e.childAt(0), depth + 1);
+        if (value.type.kind == Ty::Decimal) {
+          out.decimal = thesis_runtime::numeric::int128Negate(value.decimal);
+          return out;
+        }
         if (value.type.kind == Ty::Float) out.floating = -value.floating;
         else out.number = e.text == "-" ? uint64_t{0} - value.number : value.number == 0;
         return out;
@@ -263,6 +396,29 @@ class Constants {
     const auto &op = e.text;
     if (op == "and" || op == "or") { out.number = b.number != 0; return out; }
     if (op == "==" || op == "!=") { out.number = equal(a, b) == (op == "=="); return out; }
+    // ROADMAP 7.4：`Decimal` 的四则与比较 —— 走**运行期同一份**算法。
+    // 溢出在这里是 `fail`（常量求值不能陷阱整个编译器），而运行期是陷阱；
+    // 两者的判据是同一条（`decimalInRange`），所以「能编译」与「能跑」一致。
+    if (a.type.kind == Ty::Decimal) {
+      thesis_runtime::numeric::DecimalValue left, right, result;
+      left.unscaled = a.decimal;
+      right.unscaled = b.decimal;
+      bool ok = false;
+      if (op == "+") ok = thesis_runtime::numeric::decimalAdd(left, right, result);
+      else if (op == "-") ok = thesis_runtime::numeric::decimalSub(left, right, result);
+      else if (op == "*") ok = thesis_runtime::numeric::decimalMul(left, right, result);
+      else if (op == "/") {
+        if (right.unscaled.lo == 0 && right.unscaled.hi == 0) fail(e, "常量除以零");
+        ok = thesis_runtime::numeric::decimalDiv(left, right, result);
+      } else {
+        const int order = thesis_runtime::numeric::decimalCompare(left, right);
+        out.number = op == "<" ? order < 0 : op == "<=" ? order <= 0 : op == ">" ? order > 0 : order >= 0;
+        return out;
+      }
+      if (!ok) fail(e, "常量 Decimal 运算溢出（结果超出 1e14）");
+      out.decimal = result.unscaled;
+      return out;
+    }
     if (a.type.kind == Ty::Float) {
       if (op == "+") out.floating = a.floating + b.floating;
       else if (op == "-") out.floating = a.floating - b.floating;

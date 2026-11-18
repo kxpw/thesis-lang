@@ -1,0 +1,5 @@
+fn invalid() -> Int
+  intent "FloatArray 不能做 Set 的元素，理由和 Map 键同一条。"
+  let members = set_new(floatarray_new(2, 0.0))
+  otherwise → len(members)
+

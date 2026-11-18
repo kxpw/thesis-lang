@@ -1,0 +1,4 @@
+fn invalid() -> Decimal
+  intent "Decimal 和 Float 不做隐式转换：定点要精确，浮点不是。"
+  otherwise → decimal_unwrap(decimal_from_text("1")) + 1.5
+

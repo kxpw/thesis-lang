@@ -1,0 +1,4 @@
+fn invalid(left: BigInt, right: BigInt) -> BigInt
+  intent "BigInt 的四则是函数不是运算符：分配和可能的失败要看得见。"
+  otherwise → left + right
+

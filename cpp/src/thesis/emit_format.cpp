@@ -1,6 +1,7 @@
 // Type-directed display into the test runtime's opaque string builder.
 // These thunks only borrow values and never affect source-program stdout.
 #include "thesis/emit_internal.h"
+#include <cstdio>
 
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/Function.h"
@@ -75,6 +76,21 @@ llvm::Function *Emitter::valuePrinterFor(const Ty &type) {
       // `Bytes` 的打印必须是**逐字节稳定**的(标准②):用它自己的原语,
       // 十六进制 + 长度,而不是当文本读。任意字节可能不是合法 UTF-8。
       out.CreateCall(mod_.getFunction("thesis_format_bytes"), {sink, out.CreateLoad(ptr_, address)});
+      out.CreateBr(done);
+      break;
+    case Ty::Decimal:
+      // 固定的 4 位小数（specs/numeric-design.md §2.6）。走运行期的原语，
+      // 因为编译期常量求值用的是同一个 `decimalFormat`。**走指针**（16 字节
+      // 结构体的 MSVC ABI，见 emit_expr.cpp）。
+      out.CreateCall(mod_.getFunction("thesis_format_decimal"), {sink, address});
+      out.CreateBr(done);
+      break;
+    case Ty::BigInt:
+      out.CreateCall(mod_.getFunction("thesis_format_bigint"), {sink, out.CreateLoad(ptr_, address)});
+      out.CreateBr(done);
+      break;
+    case Ty::FloatArray:
+      out.CreateCall(mod_.getFunction("thesis_format_floatarray"), {sink, out.CreateLoad(ptr_, address)});
       out.CreateBr(done);
       break;
     case Ty::Collection:
@@ -180,3 +196,5 @@ llvm::Function *Emitter::valuePrinterFor(const Ty &type) {
 }
 
 }  // namespace thesis::emit_detail
+
+

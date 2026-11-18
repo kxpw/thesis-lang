@@ -1,0 +1,5 @@
+fn invalid() -> Int
+  intent "FloatArray 的元素是 Float，不是 Int —— 构造时就要对。"
+  let values: FloatArray = floatarray_from_list([1, 2, 3])
+  otherwise → len(values)
+

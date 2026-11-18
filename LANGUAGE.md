@@ -616,7 +616,69 @@ fn length_of(ffi: Foreign, s: Text) -> Int
 是 `const char*`（指向托管值的字节，只在调用期间有效）；要长度就在 thesis 侧把长度作为
 单独的 `Int` 形参传。完整的类型映射与边界见 [cpp/docs/ffi.md](cpp/docs/ffi.md)。
 
-### 3.5.9 还没做
+### 3.5.9 数值：`Decimal`、`BigInt`、`FloatArray`（7.4）
+
+`Int` 是 64 位、溢出回绕；`Float` 是 IEEE binary64；在这之上有三个更专的类型：
+
+- **`Decimal`**：scale 固定 4 位的十进制小数。`0.1 + 0.2` 正好是 `0.3`，
+  `19.99 * 3` 正好是 `59.97`。**没有字面量**，用 `decimal_from_text` 构造；
+  **没有隐式转换**（和 `Int` / `Float` 混用是 `T0411`）；除法**向零截断**，
+  四舍五入是显式的 `decimal_round`。表示唯一 ⇒ 能做 `Map` 的键。
+- **`BigInt`**：任意精度整数，永不溢出。四则是**函数**（`bigint_add` 等）
+  不是运算符 —— 分配和可能的失败要看得见；除零是**值**
+  （`Err(BigIntError.DivideByZero)`），不是陷阱。
+- **`FloatArray`**：连续的裸 `double`，值语义（`xs = floatarray_set(xs, i, v)`）。
+  元素是 `Float`，所以**不能**做 `Map` 的键。
+
+```thesis
+enum BigIntError
+  DivideByZero
+
+fn decimal_exact() -> Bool
+  intent "Decimal 的加法是精确的：0.1 加 0.2 正好是 0.3。"
+  example decimal_exact() => true
+  let tenth = decimal_from_text("0.1")
+  let fifth = decimal_from_text("0.2")
+  let third = decimal_from_text("0.3")
+  otherwise → decimal_sum_is(tenth, fifth, third)
+
+fn decimal_sum_is(left: Option<Decimal>, right: Option<Decimal>, expected: Option<Decimal>) -> Bool
+  intent "把三个 Option 都解开再比。"
+  example decimal_sum_is(decimal_from_text("1"), decimal_from_text("2"), decimal_from_text("3")) => true
+  otherwise → match left
+    Option.Some(first) → match right
+      Option.Some(second) → match expected
+        Option.Some(want) → first + second == want
+        Option.None → false
+      Option.None → false
+    Option.None → false
+
+fn big_power(exponent: Int) -> Text
+  intent "2 的幂超过 64 位之后 Int 会回绕，BigInt 不会。"
+  example big_power(100) => "1267650600228229401496703205376"
+  let value = bigint_from_int(1)
+  let two = bigint_from_int(2)
+  let step = 0
+  while step < exponent
+    value = bigint_mul(value, two)
+    step = step + 1
+  otherwise → text_from_bigint(value)
+
+fn array_sum() -> Float
+  intent "FloatArray 是连续的 double，求和不经过引用计数。"
+  example array_sum() => 3.5
+  let values = floatarray_from_list([1.0, 2.5])
+  otherwise → floatarray_sum(values)
+```
+
+现行规则见[数值文档](cpp/docs/numeric.md)。
+
+矩阵运算目前只有**纯 thesis 的参考实现**（[examples/matrix.ths](examples/matrix.ths)）。
+4.1 的 `extern fn` 已经合入，所以接 BLAS 只剩两件事：一台装了 BLAS 的机器，
+以及一个把 `FloatArray` 的布局和 `cblas_dgemm` 的列主序缓冲区对上的适配层
+（形状与接入计划见[数值设计稿](specs/numeric-design.md) §5）。
+
+### 3.5.10 还没做
 
 独立 `namespace` 声明、向上引用 `../` 的导入、`match` 分支条件、命名实参、远程 registry 与版本求解、JIT 的 IPC 边界。这些不在当前语法里，写出来会有带码的诊断。
 

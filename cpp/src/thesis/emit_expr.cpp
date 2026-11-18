@@ -181,6 +181,41 @@ llvm::Value *Emitter::emitBinary(const Expr &e) {
     if (op == ">=") return builder_.CreateFCmpOGE(l, r, "float.ge");
     bug("unsupported Float binary operator " + op);
   }
+  if (lt.kind == Ty::Decimal) {
+    // 四则与比较全部走运行期的原语：算数在 `runtime/numeric_ops.h`，前端常量求值
+    // 用的是同一份。溢出和除零都是**运行期陷阱**。
+    //
+    // **全部走指针**：MSVC 对 16 字节结构体的返回值用隐藏指针 ABI，和 LLVM 的
+    // 默认约定对不上（本包踩过：调用点直接段错误）。所以每个操作数落到栈上再
+    // 传地址，结果也从 `out` 参数写回来。
+    auto address = [&](llvm::Value *value, const char *name) {
+      auto *slot = createEntryAlloca(decimalTy_, name);
+      builder_.CreateStore(value, slot);
+      return slot;
+    };
+    if (op == "<" || op == "<=" || op == ">" || op == ">=") {
+      auto *compare = runtimeFn("thesis_decimal_compare",
+          llvm::FunctionType::get(i64_, {ptr_, ptr_}, false));
+      auto *a = address(l, "decimal.a");
+      auto *b = address(r, "decimal.b");
+      auto *order = builder_.CreateCall(compare, {a, b}, "decimal.cmp");
+      llvm::CmpInst::Predicate p = op == "<"   ? llvm::CmpInst::ICMP_SLT
+                                   : op == "<=" ? llvm::CmpInst::ICMP_SLE
+                                   : op == ">"  ? llvm::CmpInst::ICMP_SGT
+                                                : llvm::CmpInst::ICMP_SGE;
+      return builder_.CreateICmp(p, order, llvm::ConstantInt::get(i64_, 0), "decimal.rel");
+    }
+    const char *name = nullptr;
+    if (op == "+") name = "thesis_decimal_add";
+    else if (op == "-") name = "thesis_decimal_sub";
+    else if (op == "*") name = "thesis_decimal_mul";
+    else if (op == "/") name = "thesis_decimal_div";
+    if (name == nullptr) bug("unsupported Decimal binary operator " + op);
+    auto *out = createEntryAlloca(decimalTy_, "decimal.result");
+    auto *fn = runtimeFn(name, llvm::FunctionType::get(voidTy_, {ptr_, ptr_, ptr_}, false));
+    builder_.CreateCall(fn, {address(l, "decimal.a"), address(r, "decimal.b"), out});
+    return builder_.CreateLoad(decimalTy_, out, "decimal.value");
+  }
   if (op == "<" || op == "<=" || op == ">" || op == ">=") {
     if (lt.kind == Ty::Text) {
       llvm::Function *cmp = runtimeFn("thesis_text_compare",
@@ -236,8 +271,20 @@ llvm::Value *Emitter::emitUnary(const Expr &e) {
   llvm::Value *v = emitExpr(e.childAt(0));
   // 不加 nsw:`Int` 的溢出语义是 wrapping(见上面二元算术的注释)。
   // `nsw` 会把溢出变成 poison/UB,`-INT64_MIN` 在 -O2 下可能被折叠成任意值。
-  if (e.text == "-") return e.ty.kind == Ty::Float
-      ? builder_.CreateFNeg(v, "float.neg") : builder_.CreateNeg(v, "neg");
+  if (e.text == "-") {
+    if (e.ty.kind == Ty::Float) return builder_.CreateFNeg(v, "float.neg");
+    if (e.ty.kind == Ty::Decimal) {
+      // 取负走运行期原语，理由同二元算术：`Decimal` 的 16 字节返回值必须走指针。
+      auto *slot = createEntryAlloca(decimalTy_, "decimal.neg.arg");
+      builder_.CreateStore(v, slot);
+      auto *out = createEntryAlloca(decimalTy_, "decimal.neg.out");
+      auto *fn = runtimeFn("thesis_decimal_negate",
+          llvm::FunctionType::get(voidTy_, {ptr_, ptr_}, false));
+      builder_.CreateCall(fn, {slot, out});
+      return builder_.CreateLoad(decimalTy_, out, "decimal.negated");
+    }
+    return builder_.CreateNeg(v, "neg");
+  }
   if (e.text == "not") return builder_.CreateNot(v, "not");
   bug("没有处理的一元运算符 " + e.text);
 }
@@ -423,3 +470,4 @@ llvm::Value *Emitter::emitMatch(const Expr &e) {
 }
 
 }  // namespace thesis::emit_detail
+

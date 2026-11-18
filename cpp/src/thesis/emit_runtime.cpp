@@ -94,7 +94,20 @@ void Emitter::emitRuntime() {
   declare("thesis_test_record", voidTy_, {ptr_, i64_, i64_, ptr_, ptr_, ptr_});
   declare("thesis_test_leaks", voidTy_, {ptr_, i64_, i64_, i64_, i64_, i64_});
   declare("thesis_test_close", voidTy_, {ptr_});
-  // 能力参数（ROADMAP 2.1）的运行期原语是**按需声明**的（用它们的调用点调
-  // `runtimeFn`）。不在这里无条件声明，是为了让不用能力的程序 emit 字节不变。
+  // ROADMAP 7.4 的三个数值类型：**格式化**和 **Text 转换**是无条件声明的。
+  //
+  // 为什么这两个例外（而其余数值原语按需声明）：`valuePrinterFor` /
+  // `valueDescriptor` 在发射 example 的驱动时就要按名字找它们，那时代码块里
+  // 可能一个数值调用都没有 —— `getFunction` 拿不到就会返回 null，然后
+  // `CreateCall` 拿 null 当被调用者，**段错误**（而不是一条能看的诊断）。
+  // 声明两个 `void`/`ptr` 函数不会改变任何程序的行为，因为没人引用它们时
+  // LLVM 会把未使用的声明直接丢掉。
+  declare("thesis_format_decimal", voidTy_, {ptr_, ptr_});
+  declare("thesis_text_from_decimal", ptr_, {ptr_});
+  declare("thesis_format_bigint", voidTy_, {ptr_, ptr_});
+  declare("thesis_text_from_bigint", ptr_, {ptr_});
+  declare("thesis_format_floatarray", voidTy_, {ptr_, ptr_});
+  declare("thesis_text_from_floatarray", ptr_, {ptr_});
+  (void)decimalTy_;
 }
 }  // namespace thesis::emit_detail

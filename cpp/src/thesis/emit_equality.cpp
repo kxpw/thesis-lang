@@ -36,6 +36,14 @@ bool Emitter::valueComparable(const Ty &type) {
     switch (t.kind) {
       case Ty::Unit: case Ty::Int: case Ty::Float: case Ty::Bool: case Ty::Text: case Ty::Bytes: case Ty::Path:
         return true;
+      // ROADMAP 7.4：`Decimal` 的表示唯一（同一个数只有一种缩放整数），所以它的
+      // `==` 是良定义的等价关系 —— 它能做 `Map` 的键。`BigInt` 同理（规范化之后
+      // 零只有一种表示）。`FloatArray` 的元素是 `Float`，所以**不可比较**，
+      // 判据和 `Float` 本身是同一条（specs/numeric-design.md §4.4）。
+      case Ty::Decimal: case Ty::BigInt:
+        return true;
+      case Ty::FloatArray:
+        return false;
       case Ty::Closure:
         return false;
       // 能力没有相等性：它们不是数据，没法从源码里造一个能力去比较。
@@ -118,6 +126,29 @@ llvm::Function *Emitter::equalityFor(const Ty &type) {
       out.CreateCondBr(out.CreateICmpNE(same, llvm::ConstantInt::get(i64_, 0)), yes, no);
       break;
     }
+    case Ty::Decimal: {
+      // 表示唯一 ⇒ `==` 就是比整数：调用运行期原语的 `compare`（它返回 -1/0/1，
+      // 比「比两个 128 位字」省一处组合）。**走指针** —— 16 字节结构体的返回值
+      // 在 MSVC 上是隐藏指针 ABI（见 emit_expr.cpp 的说明）。
+      auto *a = out.CreateAlloca(decimalTy_);
+      auto *b = out.CreateAlloca(decimalTy_);
+      out.CreateStore(left, a);
+      out.CreateStore(right, b);
+      auto *compare = runtimeFn("thesis_decimal_compare",
+          llvm::FunctionType::get(i64_, {ptr_, ptr_}, false));
+      auto *order = out.CreateCall(compare, {a, b});
+      out.CreateCondBr(out.CreateICmpEQ(order, llvm::ConstantInt::get(i64_, 0)), yes, no);
+      break;
+    }
+    case Ty::BigInt: {
+      auto *same = runtimeFn("thesis_bigint_equal",
+          llvm::FunctionType::get(i64_, {ptr_, ptr_}, false));
+      auto *result = out.CreateCall(same, {left, right});
+      out.CreateCondBr(out.CreateICmpNE(result, llvm::ConstantInt::get(i64_, 0)), yes, no);
+      break;
+    }
+    case Ty::FloatArray:
+      bug("FloatArray is not comparable and must never reach the equality emitter");
     case Ty::List: {
       auto *leftCount = out.CreateLoad(i64_, left);
       auto *rightCount = out.CreateLoad(i64_, right);
