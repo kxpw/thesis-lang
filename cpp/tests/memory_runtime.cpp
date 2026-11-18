@@ -216,7 +216,6 @@ void testMemoryRuntime(const char *executable) {
   } else {
     std::printf("release-scale: no RSS sampler on this platform; live-object baseline still checked\n");
   }
-  for (const char *mode : {"negative-retain", "negative-release", "negative-unique", "invalid-heap", "invalid-size"}) {
   // ---- 6.1 三态计数：共享标记、原子加减、账目迁移、写时复制 ----
   const auto sharedBaseline = thesis_shared_live_objects();
   assert(sharedBaseline == 0 && thesis_shared_live_bytes() == 0);

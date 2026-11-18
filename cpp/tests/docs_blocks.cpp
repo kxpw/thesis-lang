@@ -140,7 +140,7 @@ void walkDocs(const fs::path &dir, std::vector<fs::path> &out) {
     const std::string name = p.filename().string();
     if (it->is_directory()) {
       if (name == ".git" || name == "node_modules" || name == ".llvm" || name == "build" ||
-          name == "archive")
+          name == "archive" || name == ".qoder")
         it.disable_recursion_pending();
       continue;
     }
