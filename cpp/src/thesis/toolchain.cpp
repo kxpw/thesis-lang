@@ -164,12 +164,15 @@ Toolchain Toolchain::find() {
   return tc;
 }
 
-void Toolchain::link(const std::string &objPath, const std::string &exePath) const {
+void Toolchain::link(const std::string &objPath, const std::string &exePath,
+                     const std::vector<std::string> &libraries) const {
   std::vector<std::string> args = {"-o", exePath, objPath};
 #ifdef _WIN32
   // 陷阱需要栈预算；默认 1 MiB 的栈太紧，先把可执行文件的栈固定下来。
   args.push_back("-Wl,/STACK:16777216");
 #endif
+  // 4.1 调 C 库：`extern fn` 的 `library` 子句汇总成 `-l` 参数。
+  for (const std::string &lib : libraries) args.push_back("-l" + lib);
 #ifdef THESIS_COLLECTIONS_RUNTIME
   args.push_back(THESIS_COLLECTIONS_RUNTIME);
 #if defined(__APPLE__)

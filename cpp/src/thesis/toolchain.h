@@ -26,7 +26,12 @@ struct Toolchain {
   static Toolchain find();
 
   /// `.obj` → 可执行文件。
-  void link(const std::string &objPath, const std::string &exePath) const;
+  ///
+  /// `libraries` 是 `extern fn` 的 `library` 子句汇总出来的 `-l` 参数
+  /// （4.1 调 C 库），已去重。POSIX 的 `-l名字`；Windows 上 lld-link 同样按
+  /// `名字.lib` 查找。
+  void link(const std::string &objPath, const std::string &exePath,
+            const std::vector<std::string> &libraries = {}) const;
 };
 
 /// 子进程的输出。
