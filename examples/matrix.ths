@@ -59,7 +59,7 @@ fn mat_min(left: Int, right: Int) -> Int
   example mat_min(3, 5) => 3
   example mat_min(7, 2) => 2
   when left < right → left
-  otherwise → right
+  otherwise         → right
 
 # ---- 构造 ----
 
@@ -179,18 +179,18 @@ fn mat_sub_sum(left: FloatArray, right: FloatArray) -> Float
 # 是**同一段数学**；差别只在性能（BLAS 分块、用 SIMD、用多线程）。
 
 fn mat_dot(left: FloatArray, right: FloatArray, row: Int, column: Int,
-           leftColumns: Int, rightColumns: Int, k: Int, total: Float) -> Float
+  leftColumns: Int, rightColumns: Int, k: Int, total: Float) -> Float
   intent "C[row][column] = Σ_k A[row][k] · B[k][column]，从 k 累加到 leftColumns。"
   example mat_dot(floatarray_from_list([1.0, 2.0, 3.0, 4.0]),
-                  floatarray_from_list([5.0, 6.0, 7.0, 8.0]), 0, 0, 2, 2, 0, 0.0) => 19.0
+    floatarray_from_list([5.0, 6.0, 7.0, 8.0]), 0, 0, 2, 2, 0, 0.0) => 19.0
   example mat_dot(floatarray_from_list([1.0, 2.0, 3.0, 4.0]),
-                  floatarray_from_list([5.0, 6.0, 7.0, 8.0]), 1, 1, 2, 2, 0, 0.0) => 50.0
+    floatarray_from_list([5.0, 6.0, 7.0, 8.0]), 1, 1, 2, 2, 0, 0.0) => 50.0
   when k >= leftColumns → total
-  otherwise → mat_dot(left, right, row, column, leftColumns, rightColumns, k + 1,
-      total + mat_at(left, row * leftColumns + k) * mat_at(right, k * rightColumns + column))
+  otherwise             → mat_dot(left, right, row, column, leftColumns, rightColumns, k + 1,
+    total + mat_at(left, row * leftColumns + k) * mat_at(right, k * rightColumns + column))
 
 fn mat_mul_get(left: FloatArray, leftRows: Int, leftColumns: Int,
-               right: FloatArray, rightColumns: Int) -> FloatArray
+  right: FloatArray, rightColumns: Int) -> FloatArray
   intent "朴素三重循环的矩阵乘，返回 C（返回 FloatArray，所以没有 example）。"
   let result = floatarray_new(leftRows * rightColumns, 0.0)
   let row = 0
@@ -198,36 +198,36 @@ fn mat_mul_get(left: FloatArray, leftRows: Int, leftColumns: Int,
     let column = 0
     while column < rightColumns
       result = floatarray_set(result, row * rightColumns + column,
-          mat_dot(left, right, row, column, leftColumns, rightColumns, 0, 0.0))
+        mat_dot(left, right, row, column, leftColumns, rightColumns, 0, 0.0))
       column = column + 1
     row = row + 1
   otherwise → result
 
 fn mat_mul_sum(left: FloatArray, leftRows: Int, leftColumns: Int,
-               right: FloatArray, rightColumns: Int) -> Float
+  right: FloatArray, rightColumns: Int) -> Float
   intent "矩阵乘之后所有元素的和：C[i][j] = Σ_k A[i][k]·B[k][j]。"
   example mat_mul_sum(floatarray_from_list([1.0, 2.0, 3.0, 4.0]), 2, 2,
-                      floatarray_from_list([1.0, 0.0, 0.0, 1.0]), 2) => 10.0
+    floatarray_from_list([1.0, 0.0, 0.0, 1.0]), 2) => 10.0
   example mat_mul_sum(floatarray_from_list([1.0, 2.0, 3.0, 4.0]), 2, 2,
-                      floatarray_from_list([5.0, 6.0, 7.0, 8.0]), 2) => 134.0
+    floatarray_from_list([5.0, 6.0, 7.0, 8.0]), 2) => 134.0
   otherwise → floatarray_sum(mat_mul_get(left, leftRows, leftColumns, right, rightColumns))
 
 fn mat_mul_element(left: FloatArray, leftRows: Int, leftColumns: Int,
-                   right: FloatArray, rightColumns: Int, row: Int, column: Int) -> Float
+  right: FloatArray, rightColumns: Int, row: Int, column: Int) -> Float
   intent "矩阵乘结果的第 (row, column) 个元素。"
   example mat_mul_element(floatarray_from_list([1.0, 2.0, 3.0, 4.0]), 2, 2,
-      floatarray_from_list([5.0, 6.0, 7.0, 8.0]), 2, 0, 0) => 19.0
+    floatarray_from_list([5.0, 6.0, 7.0, 8.0]), 2, 0, 0) => 19.0
   example mat_mul_element(floatarray_from_list([1.0, 2.0, 3.0, 4.0]), 2, 2,
-      floatarray_from_list([5.0, 6.0, 7.0, 8.0]), 2, 1, 1) => 50.0
+    floatarray_from_list([5.0, 6.0, 7.0, 8.0]), 2, 1, 1) => 50.0
   otherwise → mat_get(mat_mul_get(left, leftRows, leftColumns, right, rightColumns),
-      rightColumns, row, column)
+    rightColumns, row, column)
 
 fn mat_mul_equal(left: FloatArray, leftRows: Int, leftColumns: Int,
-                 right: FloatArray, rightColumns: Int, expected: FloatArray) -> Bool
+  right: FloatArray, rightColumns: Int, expected: FloatArray) -> Bool
   intent "矩阵乘的结果和期望矩阵逐元素相等。"
   example mat_mul_equal(floatarray_from_list([1.0, 2.0, 3.0, 4.0]), 2, 2,
-      floatarray_from_list([5.0, 6.0, 7.0, 8.0]), 2,
-      floatarray_from_list([19.0, 22.0, 43.0, 50.0])) => true
+    floatarray_from_list([5.0, 6.0, 7.0, 8.0]), 2,
+    floatarray_from_list([19.0, 22.0, 43.0, 50.0])) => true
   otherwise → mat_equal(mat_mul_get(left, leftRows, leftColumns, right, rightColumns), expected)
 
 fn mat_transpose_get(matrix: FloatArray, rows: Int, columns: Int) -> FloatArray
@@ -243,7 +243,7 @@ fn mat_transpose_get(matrix: FloatArray, rows: Int, columns: Int) -> FloatArray
   otherwise → result
 
 fn mat_transpose_at(matrix: FloatArray, rows: Int, columns: Int,
-                    row: Int, column: Int) -> Float
+  row: Int, column: Int) -> Float
   intent "转置之后第 (row, column) 个元素 —— 也就是原矩阵的 (column, row)。"
   example mat_transpose_at(floatarray_from_list([1.0, 2.0, 3.0, 4.0]), 2, 2, 0, 1) => 3.0
   example mat_transpose_at(floatarray_from_list([1.0, 2.0, 3.0, 4.0]), 2, 2, 1, 0) => 2.0
@@ -282,15 +282,15 @@ fn two_by_two_product() -> Bool
   intent "2×2 小整数乘：[[1,2],[3,4]] × [[5,6],[7,8]] = [[19,22],[43,50]]（BLAS 测试集的 SN 输入族）。"
   example two_by_two_product() => true
   otherwise → mat_mul_equal(floatarray_from_list([1.0, 2.0, 3.0, 4.0]), 2, 2,
-      floatarray_from_list([5.0, 6.0, 7.0, 8.0]), 2,
-      floatarray_from_list([19.0, 22.0, 43.0, 50.0]))
+    floatarray_from_list([5.0, 6.0, 7.0, 8.0]), 2,
+    floatarray_from_list([19.0, 22.0, 43.0, 50.0]))
 
 fn three_by_three_quarters() -> Bool
   intent "3×3、系数是 1/2 和 1/4：2 的幂作除数，binary64 里精确，结果每个元素 3 × 0.5 × 0.25 = 0.375。"
   example three_by_three_quarters() => true
   otherwise → mat_mul_equal(floatarray_from_list([0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5]), 3, 3,
-      floatarray_from_list([0.25, 0.25, 0.25, 0.25, 0.25, 0.25, 0.25, 0.25, 0.25]), 3,
-      floatarray_from_list([0.375, 0.375, 0.375, 0.375, 0.375, 0.375, 0.375, 0.375, 0.375]))
+    floatarray_from_list([0.25, 0.25, 0.25, 0.25, 0.25, 0.25, 0.25, 0.25, 0.25]), 3,
+    floatarray_from_list([0.375, 0.375, 0.375, 0.375, 0.375, 0.375, 0.375, 0.375, 0.375]))
 
 fn not_commutative() -> Bool
   intent "矩阵乘不可交换：A·B 与 B·A 不同。"

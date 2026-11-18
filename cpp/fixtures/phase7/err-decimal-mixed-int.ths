@@ -1,0 +1,4 @@
+fn invalid() -> Decimal
+  intent "Decimal 和 Int 不做隐式转换 —— 和 Float 同一条规则（ROADMAP §9 第 7 条）。"
+  otherwise → decimal_unwrap(decimal_from_text("1")) + 1
+

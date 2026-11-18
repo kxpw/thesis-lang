@@ -1,0 +1,8 @@
+fn invalid() -> FloatArray
+  intent "FloatArray 是具名类型，不是泛型数组：`Array<Float>` 不存在。"
+  otherwise → array_of_float()
+
+fn array_of_float() -> Array<Float>
+  intent "一个不该存在的类型。"
+  otherwise → floatarray_new(1, 0.0)
+

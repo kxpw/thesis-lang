@@ -1,0 +1,4 @@
+fn invalid() -> Decimal
+  intent "Decimal 没有余数运算符：定点余数没有广泛共识的含义，写成函数。"
+  otherwise → decimal_unwrap(decimal_from_text("1")) % decimal_unwrap(decimal_from_text("3"))
+

@@ -137,8 +137,19 @@ struct ThesisDecimal {   // 载荷是 16 字节，两个 i64 小端拼成一个 
 
 所以写法只有一个：
 
+```text
+const RATE: Decimal = decimal_unwrap(decimal_from_text("0.1300"))
+```
+
+**顶层 `const` 的 `Decimal` 目前还不支持**（`const` 只能放 LLVM 的不可变全局，
+而 `Decimal` 是结构体常量；见 §6 与 `cpp/docs/numeric.md` §1.2）。现行写法是在
+函数体里用 `let`：
+
 ```thesis
-const RATE: Decimal = decimal_from_text("0.1300")
+fn daily_rate() -> Decimal
+  intent "每天的利率是 0.1300 除 365，向零截断到 4 位小数。"
+  example daily_rate() => decimal_unwrap(decimal_from_text("0.0003"))
+  otherwise → decimal_unwrap(decimal_from_text("0.13")) / decimal_unwrap(decimal_from_text("365"))
 ```
 
 `decimal_from_text(s: Text) -> Option<Decimal>`：

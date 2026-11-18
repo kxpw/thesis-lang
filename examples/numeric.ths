@@ -306,6 +306,21 @@ fn bigint_from_integer(value: Int) -> Text
   example bigint_from_integer(-9223372036854775807) => "-9223372036854775807"
   otherwise → text_from_bigint(bigint_from_int(value))
 
+fn bigint_parsing_text(text: Text) -> Text
+  intent "十进制文本到 BigInt：可选符号、不认空白和别的进制；前导零和负零都归一。"
+  example bigint_parsing_text("123456789012345678901234567890") => "123456789012345678901234567890"
+  example bigint_parsing_text("-0") => "0"
+  example bigint_parsing_text("007") => "7"
+  example bigint_parsing_text("12x") => "不是数"
+  otherwise → bigint_of_text(bigint_from_text(text))
+
+fn bigint_of_text(value: Option<BigInt>) -> Text
+  intent "把可能是 None 的解析结果写成文本。"
+  example bigint_of_text(bigint_from_text("7")) => "7"
+  otherwise → match value
+    Option.Some(number) → text_from_bigint(number)
+    Option.None → "不是数"
+
 fn bigint_arithmetic(left: BigInt, right: BigInt) -> Text
   intent "四则是函数不是运算符：分配和可能的失败都要看得见。"
   example bigint_arithmetic(bigint_from_int(7), bigint_from_int(2)) => "9"
