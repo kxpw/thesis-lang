@@ -39,11 +39,11 @@
 | L3 诊断快照 | `fixtures/` 下样本的 `check` 输出逐字节比对，另记诊断码 | 28 条 | — |
 | L4 特性回归 | `phase3` 131、`generic` 65、`iterator` 45、`module` 69、`formatter` 9104 项检查、`collections_runtime` | 有 | — |
 | L5 规则夹具 | `fixtures/phaseN/`：每条规则的反例，断言诊断码、JSON 形状、`check` 与 `test` 结论一致 | 11 个 | 0.5 |
-| L6 示例 | `examples/` 下的 `.ths`，`thesis test` | **44 个文件、1025 条**（2026-11-19） | — |
+| L6 示例 | `examples/` 下的 `.ths`，`thesis test` | **50 个文件、1089 条**（2026-11-19，阶段 6 合入后） | — |
 | L7 文档代码块 | 文档里每个 ` ```thesis ` 块跑 `thesis check` | 没有 | 1.13 |
 | L8 性能预算 | 固定样本的耗时上限，超了就红 | 没有 | 2.9 |
-| L9 内存 | 每个测试结束时活对象数回到基线；压力样例 RSS 走平 | 只有集合句柄有（`thesis_collection_live`） | 1.4 |
-| L10 检查器 | 地址检查（ASan）、未定义行为检查（UBSan）、线程检查（TSan） | 只有运行时的 ASan 目标 | 1.4、6.1 |
+| L9 内存 | 每个测试结束时活对象数回到基线；压力样例 RSS 走平 | `live_baseline`（130 例）+ `release_scale`（11 例）进 CTest（6.3） | 1.4 |
+| L10 检查器 | 地址检查（ASan）、未定义行为检查（UBSan）、线程检查（TSan） | 只有运行时的 ASan 目标；**TSan 未做**（MSVC 无） | 1.4、6.1 |
 | L11 模糊测试 | 任意字节喂给词法、语法、格式化器，不许崩溃 | 没有 | 1.11 |
 | L12 平台矩阵 | 同一套测试在三个平台上跑 | Windows 本机 + `windows.yml` / `automation.yml` 两套 CI；ubuntu / macOS 本机没跑过 | 1.0、2.7 |
 | L13 一致性 | 规格的每条规则对应的 example 合集 | 没有 | 9.3 |
@@ -74,7 +74,7 @@
 最后一行是当时的问题：每个文件单独编译、链接、起进程，平均 0.84 秒一个文件。它不挡任何出口，但会随示例数线性变慢，记在 2.9。
 
 **2026-11-19 复测**（7.1 的编译缓存 + 进程内 JIT 落地后）：`thesis test examples` **44 个文件 / 1025 条**，
-冷缓存 **24.6 s**、热缓存 **0.9 s**；`thesis run examples/main.ths` **75–88 ms**（AOT 基线 3.96 s）。
+冷缓存 **24.6 s**、热缓存 **0.9 s**（阶段 6 合入后为 50 个文件 / 1089 条，热缓存 1.1 s）；`thesis run examples/main.ths` **75–88 ms**（AOT 基线 3.96 s）。
 示例数涨到 5 倍，冷缓存时间没变——线性变慢的问题已经消掉。
 
 ---
@@ -903,10 +903,10 @@ let next = recv(jobs)
 
 | | 词 |
 |---|---|
-| 现有（**27** 个真关键字） | `fn` `intent` `example` `when` `otherwise` `enum` `true` `false` `and` `or` `let` `const` `match` `not` `import` `as` `while` `for` `in` `break` `continue` `pub` `trait` `impl` `extern` `library` `symbol` |
-| 为将来保留（5 个） | `spawn`（4.4 / 6.1）、`derive`（4.3 / 6.4）、`select`、`type`、`where` |
+| 现有（**29** 个真关键字） | `fn` `intent` `example` `when` `otherwise` `enum` `true` `false` `and` `or` `let` `const` `match` `not` `import` `as` `while` `for` `in` `break` `continue` `pub` `trait` `impl` `extern` `library` `symbol` `spawn`（6.1）`derive`（6.4） |
+| 为将来保留（3 个） | `select`、`type`、`where` |
 | 保留下来只为了报错（14 个，1.10） | `if` `else` `return` `null` `nil` `try` `catch` `throw` `var` `mut` `class` `struct` `async` `await` |
-| 内建的类型名与能力名（16 + 7） | `Unit` `Int` `Float` `Bool` `Text` `Path` `Bytes` `Result` `Option` `List` `Map` `Set` `Fn` `Decimal` `BigInt` `FloatArray`，以及能力 `Console` `Fs` `Env` `Clock` `Net` `Process` `Foreign` |
+| 内建的类型名与能力名（19 + 7） | `Unit` `Int` `Float` `Bool` `Text` `Path` `Bytes` `Result` `Option` `List` `Map` `Set` `Fn` `Decimal` `BigInt` `FloatArray` `Task` `Listener` `Connection`，以及能力 `Console` `Fs` `Env` `Clock` `Net` `Process` `Foreign` |
 
 构造名 `Some`、`None`、`Ok`、`Err` 不是关键字。
 
