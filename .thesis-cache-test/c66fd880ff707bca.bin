@@ -1,0 +1,6 @@
+THESIS-EXAMPLES 1 2
+R 0 1 8 8
+"a path""a path"
+R 1 1 6 6
+"stop""stop"
+END 2

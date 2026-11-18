@@ -1,0 +1,6 @@
+THESIS-EXAMPLES 1 2
+R 0 1 14 14
+"hello, world""hello, world"
+R 1 1 15 15
+"hello, thesis""hello, thesis"
+END 2

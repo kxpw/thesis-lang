@@ -1,0 +1,70 @@
+THESIS-EXAMPLES 1 34
+R 0 1 4 4
+truetrue
+R 1 1 5 5
+falsefalse
+R 2 1 5 5
+falsefalse
+R 3 1 5 5
+falsefalse
+R 4 1 4 4
+truetrue
+R 5 1 4 4
+truetrue
+R 6 1 5 5
+falsefalse
+R 7 1 5 5
+falsefalse
+R 8 1 4 4
+truetrue
+R 9 1 4 4
+truetrue
+R 10 1 5 5
+falsefalse
+R 11 1 5 5
+falsefalse
+R 12 1 5 5
+falsefalse
+R 13 1 4 4
+truetrue
+R 14 1 4 4
+truetrue
+R 15 1 4 4
+truetrue
+R 16 1 4 4
+truetrue
+R 17 1 4 4
+truetrue
+R 18 1 4 4
+truetrue
+R 19 1 4 4
+truetrue
+R 20 1 4 4
+truetrue
+R 21 1 1 1
+77
+R 22 1 4 4
+truetrue
+R 23 1 4 4
+truetrue
+R 24 1 4 4
+truetrue
+R 25 1 2 2
+1010
+R 26 1 1 1
+22
+R 27 1 5 5
+"ten""ten"
+R 28 1 3 3
+"6""6"
+R 29 1 4 4
+[10][10]
+R 30 1 3 3
+[4][4]
+R 31 1 2 2
+1010
+R 32 1 4 4
+truetrue
+R 33 1 4 4
+truetrue
+END 34

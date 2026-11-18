@@ -1,0 +1,24 @@
+THESIS-EXAMPLES 1 11
+R 0 1 2 2
+-1-1
+R 1 1 1 1
+99
+R 2 1 44 44
+Expr.Add(Expr.Num(1), Expr.Neg(Expr.Num(2)))Expr.Add(Expr.Num(1), Expr.Neg(Expr.Num(2)))
+R 3 1 25 25
+MutualB.Back(MutualA.End)MutualB.Back(MutualA.End)
+R 4 1 53 53
+MutualB.Back(MutualA.Next(MutualB.Back(MutualA.End)))MutualB.Back(MutualA.Next(MutualB.Back(MutualA.End)))
+R 5 1 6 6
+"root""root"
+R 6 1 50 50
+Branches.Node("root", [Branches.Node("leaf", [])])Branches.Node("root", [Branches.Node("leaf", [])])
+R 7 1 23 23
+OptionalLink.Link(None)OptionalLink.Link(None)
+R 8 1 48 48
+OptionalLink.Link(Some(OptionalLink.Link(None)))OptionalLink.Link(Some(OptionalLink.Link(None)))
+R 9 1 4 4
+truetrue
+R 10 1 40 40
+GenericLink.Item("a", GenericLink.Empty)GenericLink.Item("a", GenericLink.Empty)
+END 11

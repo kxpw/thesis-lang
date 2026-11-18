@@ -153,7 +153,11 @@ std::string label(const fs::path &file) {
 
 Compiled load(const fs::path &target) {
   PackageGraph graph = resolvePackage(target);
-  return loadImports(graph.entries, graph.entry);
+  Compiled compiled = loadImports(graph.entries, graph.entry);
+  // 编译缓存（7.1）的输入清单：包入口；`cacheKeyFor` 再把每个入口的传递
+  // import 展开。放在这里是因为只有 `load` 看得见包解析的结果。
+  compiled.inputFiles = graph.entries;
+  return compiled;
 }
 
 /* ---------- check ---------- */
@@ -435,21 +439,49 @@ int cmdBuild(const std::string &target, const Style &st, std::ostream &out) {
   return 0;
 }
 
+/* ---------- cache ---------- */
+
+/// `thesis cache --stats`：报缓存目录、条目数、总字节数和开关状态。
+/// `thesis cache --clear`：清空缓存目录（下次运行自动重建）。
+int cmdCache(const std::vector<std::string> &args, const Style &st, std::ostream &out) {
+  if (args.size() != 1 || (args[0] != "--stats" && args[0] != "--clear"))
+    throw ThesisError("用法: thesis cache --stats | --clear");
+
+  const fs::path dir = cacheDirectory();
+  if (args[0] == "--clear") {
+    cacheClear();
+    out << st.green("已清空") << " " << dir.string() << "\n";
+    return 0;
+  }
+
+  const CacheStats stats = cacheStats();
+  out << st.bold("缓存") << " " << dir.string() << "\n";
+  out << "  " << st.dim("状态") << "   " << (cacheEnabled() ? "启用" : "已关闭（THESIS_CACHE=off）")
+      << "\n";
+  out << "  " << st.dim("条目") << "   " << stats.entries << "\n";
+  out << "  " << st.dim("字节") << "   " << stats.bytes << "\n";
+  return 0;
+}
+
 /* ---------- run ---------- */
 
 int cmdRun(const std::string &file, const std::vector<std::string> &programArgs, const Style &st,
-           std::ostream &out, const std::string &arg0) {
-  // IPC authentication and JIT stream handling are not release-ready.
-  requireToolchain();
+           std::ostream &out, bool aot) {
   Compiled compiled = load(fs::path(file));
   for (const Warning &w : compiled.warnings) {
     out << st.dim("warning:") << " " << w.message << "\n";
   }
   out.flush();
+
+  // 默认走**进程内 JIT**：不起链接器、不起 clang、不起子进程（ROADMAP 7.1）。
+  // `--build` / `--aot` 回到原来那条「链成真二进制再起子进程」的路——给要分发
+  // 产物、或者要看真实进程行为的场景留一个出口。
+  if (!aot) return runInJit(compiled, programArgs);
+
+  requireToolchain();
   const std::string exe = buildExecutable(compiled);
   // `thesis run <文件> [程序参数…]`：文件之后的位置参数原样交给被构建的程序
-  // （ROADMAP 2.2 标准①要靠它才跑得起来）。以前这里传的是空表，于是
-  // `main(args: List<Text>)` 永远只看到空列表。
+  // （ROADMAP 2.2 标准①要靠它才跑得起来）。
   const int64_t code = inheritProcess(exe, programArgs);
   discardBuild(exe, code);
   // 命令行退出码要回到 int:用低 8 位以外的没有意义,直接截。
@@ -1640,6 +1672,16 @@ std::vector<std::string> stripFlags(const std::vector<std::string> &argv, ErrorF
       rest.push_back(a);
       continue;
     }
+    // `cache --stats` / `cache --clear` 的开关跟着命令走，不是全局选项。
+    if ((a == "--stats" || a == "--clear") && !rest.empty() && rest[0] == "cache") {
+      rest.push_back(a);
+      continue;
+    }
+    // `run --aot|--build` 同理：它属于 run，不是全局选项。
+    if ((a == "--aot" || a == "--build") && !rest.empty() && rest[0] == "run") {
+      rest.push_back(a);
+      continue;
+    }
     if (a.rfind("--", 0) == 0 && a != "--help" &&
         !(a == "--check" && !rest.empty() && rest[0] == "format")) {
       throw ThesisError("未知选项 " + a).withHint("thesis --help 看全部选项");
@@ -1670,7 +1712,8 @@ const char *const kUsage =
     "  check    只做检查（词法 / 语法 / 规则）\n"
     "  test     跑文件里所有的 example（需要 LLVM）\n"
     "  build    构建项目到 build/\n"
-    "  run      编译并执行 main（需要 LLVM），文件后的参数转发给程序\n"
+    "  run      编译并执行 main（进程内 JIT，不经链接器），文件后的参数转发给程序\n"
+    "  cache    编译缓存：--stats 看状态，--clear 清空\n"
     "  emit     打印生成的 LLVM IR\n"
     "  tokens   打印 token 流（调试）\n"
     "  ast      打印 AST（调试）\n"
@@ -1692,10 +1735,12 @@ const char *const kUsage =
     "  --format=human|short|json         同上（ROADMAP 3.1 的机器接口名字）\n"
     "  --leak-check                      test 逐例检查对象数和字节数回到基线\n"
     "  --offline                         fetch 只用磁盘上已有的东西（add 不接受）\n"
+    "  --aot / --build                   run 回到 AOT：链成真二进制再起子进程\n"
     "\n"
     "例子:\n"
     "  thesis test examples/\n"
     "  thesis run  examples/main.ths\n"
+    "  thesis run  --aot examples/main.ths     # 走 AOT，要真二进制时用\n"
     "  thesis emit examples/greet.ths\n"
     "  thesis check --error-format=json examples/bad.ths\n"
     "  thesis add https://github.com/kxpw/thesis-json\n"
@@ -1704,7 +1749,7 @@ const char *const kUsage =
     "  thesis docs --output-format=markdown --out API.md";
 
 int runCli(const std::vector<std::string> &argv, std::ostream &out, ErrorFormat errorFormat,
-           bool leakCheck, const std::string &arg0) {
+           bool leakCheck) {
   Style st = Style::detect();
 
   if (argv.empty()) {
@@ -1733,8 +1778,21 @@ int runCli(const std::vector<std::string> &argv, std::ostream &out, ErrorFormat 
   if (cmd == "check") return cmdCheck(args, st, out, errorFormat);
   if (cmd == "test") return cmdTest(args, st, out, errorFormat, leakCheck);
   if (cmd == "build") return cmdBuild(args[0], st, out);
-  if (cmd == "run")
-    return cmdRun(args[0], std::vector<std::string>(args.begin() + 1, args.end()), st, out, arg0);
+  if (cmd == "cache") return cmdCache(args, st, out);
+  if (cmd == "run") {
+    // `run [--aot|--build] <文件> [程序参数…]`：开关必须在文件**之前**，文件
+    // 之后的一律是程序参数（ROADMAP 2.2 的转发约定）。
+    bool aot = false;
+    if (args[0] == "--aot" || args[0] == "--build") {
+      aot = true;
+      args.erase(args.begin());
+      if (args.empty()) {
+        std::cerr << kUsage << "\n";
+        return 1;
+      }
+    }
+    return cmdRun(args[0], std::vector<std::string>(args.begin() + 1, args.end()), st, out, aot);
+  }
   if (cmd == "tokens") return cmdTokens(args[0], st, out);
   if (cmd == "ast") return cmdAst(args[0], out);
   if (cmd == "emit") return cmdEmit(args[0], out);
@@ -1763,7 +1821,7 @@ int mainCli(const std::vector<std::string> &argv) {
     // 先摘选项再调用:实参的求值顺序没有规定,写在同一个调用里时 MSVC 会先把
     // `format` 按值拷走(还是 Human),`check` 逐文件报错就永远不认 --error-format。
     const std::vector<std::string> rest = stripFlags(argv, format, leakCheck);
-    int code = runCli(rest, out, format, leakCheck, argv.empty() ? "" : argv[0]);
+    int code = runCli(rest, out, format, leakCheck);
     out.flush();
     stdoutText().flush();
     return code;

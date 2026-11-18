@@ -1,0 +1,6 @@
+THESIS-EXAMPLES 1 2
+R 0 1 15 15
+"hello, world!""hello, world!"
+R 1 1 18 18
+"{literal} braces""{literal} braces"
+END 2

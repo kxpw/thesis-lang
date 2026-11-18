@@ -1,0 +1,6 @@
+THESIS-EXAMPLES 1 2
+R 0 1 5 5
+Ok(2)Ok(2)
+R 1 1 36 36
+Err(IoError.NotFound("missing.txt"))Err(IoError.NotFound("missing.txt"))
+END 2

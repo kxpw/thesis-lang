@@ -1,0 +1,24 @@
+THESIS-EXAMPLES 1 11
+R 0 1 2 2
+""""
+R 1 1 8 8
+"ababab""ababab"
+R 2 1 7 7
+"a|axx""a|axx"
+R 3 1 2 2
+""""
+R 4 1 5 5
+"xxx""xxx"
+R 5 1 3 3
+"x""x"
+R 6 1 6 6
+"xxxx""xxxx"
+R 7 1 1 1
+00
+R 8 1 1 1
+33
+R 9 1 4 4
+"aa""aa"
+R 10 1 8 8
+"ababab""ababab"
+END 11
