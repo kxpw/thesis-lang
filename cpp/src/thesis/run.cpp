@@ -125,7 +125,7 @@ std::filesystem::path exePathFor(const std::filesystem::path &dir, const std::st
 /// 出错时把 IR 落到临时目录,并把路径写进 hint:IR 文本现在是排查后端问题的
 /// 第一手证据,能直接喂给 `opt` / `llc` 复现,不该跟着模块一起析构掉。
 void toExecutable(Unit &unit, const std::filesystem::path &dir, const std::string &stem,
-                  std::filesystem::path &exeOut) {
+                  std::filesystem::path &exeOut, LinkMode mode = LinkMode::Dynamic) {
   Toolchain tc = Toolchain::find();
 
   const std::filesystem::path objPath = dir / (stem + ".obj");
@@ -134,7 +134,7 @@ void toExecutable(Unit &unit, const std::filesystem::path &dir, const std::strin
 
     try {
     emitObjectFile(*unit.mod, objPath.string());
-    tc.link(objPath.string(), exeOut.string(), unit.libraries);
+    tc.link(objPath.string(), exeOut.string(), unit.libraries, mode);
   } catch (ThesisError &e) {
     const std::string irText = moduleToIR(*unit.mod);
     std::ofstream out(irPath, std::ios::binary);
@@ -228,14 +228,16 @@ std::string compileIR(Compiled &compiled) {
   return moduleToIR(*unit->mod);
 }
 
-std::string buildExecutable(Compiled &compiled) {
+std::string buildExecutable(Compiled &compiled, bool staticLink) {
   // 缓存命中就跳过 IR 生成 + 出码 + 链接，直接用上次的 exe。
   //
-  // `run` 和 `build` 产物是同一个（同一份 IR 链出来的 exe），所以共用 `exe` 模式。
+  // `run` 和 `build` 产物是同一个（同一份 IR 链出来的 exe），所以共用 `exe` 模式；
+  // `--static` 是另一条链接参数，键里单列（`exe-static`），否则会拿到动态 CRT 的旧产物。
   // `THESIS_CACHE=off` 时一次键都不算——关掉之后和没有这套东西完全一样。
+  const char *cacheMode = staticLink ? "exe-static" : "exe";
   std::string key;
   if (cacheEnabled()) {
-    key = cacheKeyFor(compiled, "exe", false);
+    key = cacheKeyFor(compiled, cacheMode, false);
     const std::string hit = cacheLookup(key);
     if (!hit.empty()) return hit;
   }
@@ -250,7 +252,8 @@ std::string buildExecutable(Compiled &compiled) {
   const std::filesystem::path dir = makeBuildDir("thesis-build-");
 
   std::filesystem::path exe;
-  toExecutable(*unit, dir, stem, exe);
+  toExecutable(*unit, dir, stem, exe,
+               staticLink ? LinkMode::Static : LinkMode::Dynamic);
   if (cacheEnabled()) cacheStore(key, exe);
   return exe.string();
 }

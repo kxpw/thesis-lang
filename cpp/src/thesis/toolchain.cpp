@@ -182,12 +182,28 @@ Toolchain Toolchain::find() {
 }
 
 void Toolchain::link(const std::string &objPath, const std::string &exePath,
-                     const std::vector<std::string> &libraries) const {
+                     const std::vector<std::string> &libraries, LinkMode mode) const {
   std::vector<std::string> args = {"-o", exePath, objPath};
 #ifdef _WIN32
   // 陷阱需要栈预算；默认 1 MiB 的栈太紧，先把可执行文件的栈固定下来。
   args.push_back("-Wl,/STACK:16777216");
 #endif
+  if (mode == LinkMode::Static) {
+#if defined(_WIN32)
+    // MSVC 目标的静态 CRT：clang 驱动据此选 libcmt / libcpmt（而不是
+    // vcruntime140.dll + ucrtbase.dll）。`-static` 在 MSVC 目标上只是建议，
+    // 这个开关才是驱动认的写法。
+    args.push_back("-fms-runtime-lib=static");
+#elif defined(__APPLE__)
+    // 系统只提供动态 libSystem：不假装能静默降级，直接告诉用户换平台分发。
+    throw ThesisError("macOS 不提供静态 libSystem，无法生成不依赖系统动态库的产物")
+        .withHint("要分发给别的机器，请在 Windows 或 Linux 上用 --static；"
+                  "macOS 上请分发 --static 以外的普通产物，或随包附带运行库");
+#else
+    // GNU 目标：-static 让 clang 找 libc.a / libstdc++.a / libgcc_eh.a。
+    args.push_back("-static");
+#endif
+  }
   // 4.1 调 C 库：`extern fn` 的 `library` 子句汇总成链接输入。
   // 名字（`z`、`msvcrt`）走 `-l名字`；本身就是路径的（含分隔符或 `.lib` / `.a`
   // 后缀）原样交给链接器 —— 测试要链接一个刚编出来的自建库时走这一条。

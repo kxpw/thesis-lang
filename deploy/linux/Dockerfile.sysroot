@@ -1,0 +1,18 @@
+# 从 Debian/Ubuntu 容器导出交叉编译 sysroot（ROADMAP 6.6）。
+#
+# 用法（在任意有 Docker 的机器上）：
+#   docker build -t thesis-sysroot -f deploy/linux/Dockerfile.sysroot deploy/linux
+#   mkdir -p sysroot
+#   docker run --rm thesis-sysroot tar -C / -cf - usr | tar -xf - -C sysroot
+#   LINUX_SYSROOT="$PWD/sysroot" deploy/cross-linux.sh examples/main.ths
+#
+# 镜像只装构建 Linux 产物所需的最小包；导出的 /usr 里就是 crt*.o、libc.a、
+# libstdc++.a、libgcc*.a 和 glibc/libstdc++ 头文件。
+FROM debian:bookworm-slim
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      libc6-dev libstdc++-12-dev gcc g++ \
+ && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /sysroot
