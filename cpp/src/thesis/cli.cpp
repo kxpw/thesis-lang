@@ -665,7 +665,7 @@ const char *const kUsage =
     "  check    只做检查（词法 / 语法 / 规则）\n"
     "  test     跑文件里所有的 example（需要 LLVM）\n"
     "  build    构建项目到 build/\n"
-    "  run      编译并执行 main（需要 LLVM），文件后的参数转发给程序\n"
+    "  run      编译并执行 main（进程内 JIT，不经链接器），文件后的参数转发给程序\n"
     "  cache    编译缓存：--stats 看状态，--clear 清空\n"
     "  emit     打印生成的 LLVM IR\n"
     "  tokens   打印 token 流（调试）\n"
@@ -678,15 +678,17 @@ const char *const kUsage =
     "  --error-format=human|short|json   诊断怎么打印（默认 human）\n"
     "  --format=human|short|json         同上（ROADMAP 3.1 的机器接口名字）\n"
     "  --leak-check                      test 逐例检查对象数和字节数回到基线\n"
+    "  --aot / --build                   run 回到 AOT：链成真二进制再起子进程\n"
     "\n"
     "例子:\n"
     "  thesis test examples/\n"
     "  thesis run  examples/main.ths\n"
+    "  thesis run  --aot examples/main.ths     # 走 AOT，要真二进制时用\n"
     "  thesis emit examples/greet.ths\n"
     "  thesis check --error-format=json examples/bad.ths";
 
 int runCli(const std::vector<std::string> &argv, std::ostream &out, ErrorFormat errorFormat,
-           bool leakCheck, const std::string &arg0) {
+           bool leakCheck) {
   Style st = Style::detect();
 
   if (argv.empty()) {
@@ -749,7 +751,7 @@ int mainCli(const std::vector<std::string> &argv) {
     // 先摘选项再调用:实参的求值顺序没有规定,写在同一个调用里时 MSVC 会先把
     // `format` 按值拷走(还是 Human),`check` 逐文件报错就永远不认 --error-format。
     const std::vector<std::string> rest = stripFlags(argv, format, leakCheck);
-    int code = runCli(rest, out, format, leakCheck, argv.empty() ? "" : argv[0]);
+    int code = runCli(rest, out, format, leakCheck);
     out.flush();
     stdoutText().flush();
     return code;
