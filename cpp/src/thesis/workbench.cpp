@@ -403,6 +403,9 @@ AffectedPlan affectedExamples(const std::vector<WorkbenchFunction> &before,
     if (!stillThere) changed.insert(fn.name);
   }
 
+  // `changed` 只装摘要变了的函数（删除也算）；`functions` 才是要重跑的闭包。
+  plan.changed.assign(changed.begin(), changed.end());
+
   // 2. 函数行区间之外的字节（顶层 const / enum / import / extern / trait）。
   //    变了就保守地重跑全部：这些东西任何一个都可能影响任何函数。
   if (outsideFunctionText(beforeSource, before) != outsideFunctionText(afterSource, after)) {
@@ -429,8 +432,6 @@ AffectedPlan affectedExamples(const std::vector<WorkbenchFunction> &before,
       }
     }
   }
-  for (const std::string &name : changed)
-    if (affected.count(name) != 0) plan.changed.push_back(name);
   for (const WorkbenchFunction &fn : after)
     if (affected.count(fn.name) != 0) plan.functions.push_back(fn.name);
   return plan;
@@ -551,29 +552,18 @@ std::string insertExample(const std::string &source, const Compiled &compiled,
         .withHint("thesis example add <文件> <函数> \"<调用>\" —— 函数名照源码里的拼写写");
 
   // 插入位置：`intent` 的下一行（顺序是 intent → example* → prelude → clause+）。
-  // 没有 intent 时插在函数体第一行之前。两种情况都在 example 块里。
-  size_t beforeLine = 0;  // 1 起：插在这一行之前
-  size_t indentLine = 0;  // 1 起：照这一行的缩进
-  if (owner->hasIntent) {
-    beforeLine = owner->intent.line + 1;
-    indentLine = owner->intent.line;
-  } else {
-    size_t body = 0;
-    for (const Example &example : owner->examples)
-      body = body == 0 ? example.line : std::min(body, example.line);
-    for (const Stmt &stmt : owner->prelude) body = body == 0 ? stmt.line : std::min(body, stmt.line);
-    for (const Clause &clause : owner->clauses)
-      body = body == 0 ? clause.line : std::min(body, clause.line);
-    if (body == 0)
-      throw ThesisError("函数 " + functionName + " 没有函数体，放不下 example");
-    beforeLine = body;
-    indentLine = body;
-  }
-
+  //
+  // 语言要求**每个函数都写 intent**（checker.cpp 的 `MissingIntent`，实现里的方法
+  // 也一样），所以这里不需要「没有 intent 时怎么办」的分支；走到下面那个 throw
+  // 说明 AST 和规则不一致，那是 bug。
+  if (!owner->hasIntent)
+    throw ThesisError("函数 " + functionName + " 没有 intent")
+        .withHint("每个函数都必须先写 intent；这是 bug，不是你的程序的问题");
   std::vector<RawLine> lines = splitRaw(source);
   const size_t limit = lines.size() + 1;
-  beforeLine = std::min(std::max<size_t>(beforeLine, 1), limit);
-  const size_t indentIndex = std::min(std::max<size_t>(indentLine, 1), lines.size());
+  const size_t beforeLine = std::min(std::max<size_t>(owner->intent.line + 1, 1), limit);
+  const size_t indentIndex =
+      std::min(std::max<size_t>(owner->intent.line, 1), std::max<size_t>(lines.size(), 1));
   const std::string indent = indentIndex == 0 ? std::string("  ") : leadingWhitespace(lines[indentIndex - 1].text);
   const std::string eol = dominantEol(lines);
 
