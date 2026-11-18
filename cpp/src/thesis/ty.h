@@ -60,6 +60,10 @@ struct Ty {
                 ///< 释放。资源是「第二类值」：可以出现在 `let`、形参、实参和 match
                 ///< 绑定位置，不能作为返回值/容器元素/闭包捕获逃逸（T0475）。
                 ///< 见 specs/net-design.md §1。
+    Task,    ///< `Task<T>`（6.1）：`spawn` 的结果类型。运行期是一个不透明句柄
+                ///< （`ptr`），不是引用计数对象——它的寿命就是创建它的函数，
+                ///< 由函数出口序列 join + 销毁（concurrency-syntax-design 规则三/五）。
+                ///< `element` 就是 `T`：`join` 返回它。
   };
 
   Kind kind = Unit;
@@ -135,6 +139,8 @@ struct Ty {
   static Ty closure(std::vector<Ty> params, Ty ret);
   /// `List<T>`。元素类型未知时用 `elementUnknown` 标出来。
   static Ty list(Ty elem);
+  /// `Task<T>`：`spawn` 的结果类型（6.1）。
+  static Ty task(Ty result);
   /// `[]` —— 还没有元素类型的空列表。
   static Ty emptyList();
 

@@ -493,8 +493,8 @@ void foreign_habit_keywords_get_their_own_message() {
 
 void reserved_words_are_rejected_as_names() {
   g_case = "parser: reserved_words_are_rejected_as_names";
-  // `extern` 在 4.1、`derive` 在 6.4 已落地成真关键字，不再是保留词。
-  for (const char *word : {"spawn", "select", "type", "where"}) {
+  // `extern` 在 4.1、`derive` 在 6.4、`spawn` 在 6.1 都已落地成真关键字，不再是保留词。
+  for (const char *word : {"select", "type", "where"}) {
     Caught c = captureError([&] {
       parse(std::string("fn ") + word + "() -> Int\n  intent \"x\"\n  otherwise → 1\n",
             "t.ths");

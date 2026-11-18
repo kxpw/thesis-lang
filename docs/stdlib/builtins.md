@@ -6,7 +6,7 @@ thesis 内建函数的唯一事实来源。由 tools/gen_stdlib_docs.py 生成 b
 
 每条给出签名、能力、一句话说明，以及至少一条 `调用 => 期望`。例子里的 `=>` 右边是**跑出来的值**：`cpp/tests/stdlib_docs.cpp` 会把每条例子放进合成的 `.ths` 里过 `thesis check` 与 `thesis test`。能力函数用 `fake_*` 代替真实环境（`fake_console()` / `fake_fs()` / `fake_env()` / `fake_clock(0)` / `fake_process()` / `fake_net()`）。返回资源句柄（`Listener` / `Connection`）或 `Bytes` 的条目写成 `Ok(<Listener>)` / `Ok(<Bytes>)` 这种形状：它们没有可打印的字面量（`T0475`；`Bytes` 没有字面量语法），那一格只是它在类型上的样子，具体断言由条目的 `probe` 把 `Result` 折成可打印的值完成。
 
-共 98 条正文、21 个显式排除的名字。
+共 98 条正文、23 个显式排除的名字。
 
 ## println
 
@@ -1494,3 +1494,5 @@ len(floatarray_bytes_view(floatarray_from_list([1.0, 2.0]))) => 16
 | `fake_net_incoming` | 假能力构造器：只用于 example 的输入，往假网络里排一条进来的连接。 |
 | `fake_net_listener` | 假能力构造器：只用于 example 的输入，造一个假监听句柄（记住给定的端口）。 |
 | `fake_net_connection` | 假能力构造器：只用于 example 的输入，造一条带待读字节的假连接。 |
+| `join` | 语言级并发原语（6.1），不是标准库函数；`join(t)` 借任务句柄、返回被 spawn 调用的结果，规则见 specs/concurrency-syntax-design.md §1.3。 |
+| `join_until` | 语言级并发原语（6.1 设计、尚未落地），语法保留但运行期没有实现；规则见 specs/concurrency-syntax-design.md §1.2。 |

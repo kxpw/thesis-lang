@@ -1,0 +1,3 @@
+fn g(n: Int) -> Int
+  intent "join 只接任务句柄，不接普通值。"
+  otherwise → join(n)

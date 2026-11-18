@@ -2,6 +2,7 @@
 #undef NDEBUG
 #endif
 #include "runtime_test_types.h"
+#include "../runtime/collections.h"
 
 #include <algorithm>
 #include <cassert>
@@ -51,11 +52,7 @@ bool memoryDeathMode(const char *mode) {
     assert(thesis_live_objects() == 0 && thesis_live_bytes() == 0);
     return true;
   }
-  struct Literal { ThesisHeader head; int64_t length; char data[1]; } literal{{-1, THESIS_HEAP_TEXT}, 0, {'\0'}};
-  void *payload = &literal.length;
-  if (std::strcmp(mode, "negative-retain") == 0) { thesis_retain(payload); return true; }
-  if (std::strcmp(mode, "negative-release") == 0) { thesis_release(payload); return true; }
-  if (std::strcmp(mode, "negative-unique") == 0) { thesis_is_unique(payload); return true; }
+  // 6.1 起 refs 为负数表示「共享」，不再是致命错误；只有真正非法的入参才该死。
   if (std::strcmp(mode, "invalid-heap") == 0) { thesis_alloc(0, 8); return true; }
   if (std::strcmp(mode, "invalid-size") == 0) { thesis_alloc(NODE, sizeof(Node) + 1); return true; }
   return false;
@@ -220,6 +217,65 @@ void testMemoryRuntime(const char *executable) {
     std::printf("release-scale: no RSS sampler on this platform; live-object baseline still checked\n");
   }
   for (const char *mode : {"negative-retain", "negative-release", "negative-unique", "invalid-heap", "invalid-size"}) {
+  // ---- 6.1 三态计数：共享标记、原子加减、账目迁移、写时复制 ----
+  const auto sharedBaseline = thesis_shared_live_objects();
+  assert(sharedBaseline == 0 && thesis_shared_live_bytes() == 0);
+  thesis_reset_atomic_refcount_ops();
+  {
+    Owner list(thesis_list_alloc(LIST_INT, 4, sizeof(int64_t)));
+    auto *prefix = static_cast<ThesisListPayload *>(list.get());
+    data<int64_t>(list)[0] = 7;
+    prefix->count = 1;
+    assert(thesis_is_unique(list.get()) && header(list).refs == 1);
+    thesis_share(list.get());
+    thesis_share(list.get());  // 幂等：再标一次什么都不做
+    assert(header(list).refs == -1 && !thesis_is_unique(list.get()));
+    // 标记用普通写入，不是计数操作：单线程程序零原子计数。
+    assert(thesis_atomic_refcount_ops() == 0);
+    // 账目从线程本地挪到进程级，总数不变。
+    assert(thesis_live_objects() == baseline + 1 && thesis_shared_live_objects() == 1);
+    thesis_retain(list.get());
+    assert(header(list).refs == -2 && thesis_atomic_refcount_ops() == 1);
+    thesis_release(list.get());
+    assert(header(list).refs == -1 && thesis_atomic_refcount_ops() == 2);
+    // 写时复制：共享的缓冲区上追加必须拷贝，原值不动。
+    void *original = list.get();
+    int64_t appended = 9;
+    void *grown = thesis_list_append_take(thesis_retain(original), LIST_INT, sizeof(int64_t), &appended);
+    assert(grown != original);
+    assert(header(original).refs == -1);
+    assert(static_cast<ThesisListPayload *>(original)->count == 1 &&
+           data<int64_t>(original)[0] == 7);
+    assert(header(grown).refs == 1 && data<int64_t>(grown)[0] == 7 &&
+           data<int64_t>(grown)[1] == 9);
+    thesis_release(grown);
+    assert(thesis_shared_live_objects() == 1);
+  }
+  assert(header(thesis_empty_list()).refs == 0);
+  thesis_share(thesis_empty_list());  // 永久对象：标记是空操作
+  assert(header(thesis_empty_list()).refs == 0);
+  assert(thesis_live_objects() == baseline && thesis_shared_live_objects() == 0 &&
+         thesis_shared_live_bytes() == 0);
+  {
+    // 标记沿类型表 visit 走到子对象：列表和它的两个 Text 都变成共享。
+    thesis_reset_atomic_refcount_ops();
+    Owner list(thesis_list_alloc(LIST_POINTER, 2, sizeof(void *)));
+    auto *prefix = static_cast<ThesisListPayload *>(list.get());
+    void *first = thesis_text_from_utf8("a", 1);
+    void *second = thesis_text_from_utf8("bb", 2);
+    data<void *>(list)[0] = first;
+    data<void *>(list)[1] = second;
+    prefix->count = 2;
+    thesis_share(list.get());
+    assert(header(list).refs < 0 && header(first).refs < 0 && header(second).refs < 0);
+    assert(thesis_shared_live_objects() == 3 && thesis_atomic_refcount_ops() == 0);
+    assert(thesis_live_objects() == baseline + 3);
+  }
+  // 共享对象在别的线程上归零也要把账还回进程级基线（单线程下等价）。
+  assert(thesis_live_objects() == baseline && thesis_live_bytes() == bytes &&
+         thesis_shared_live_objects() == 0 && thesis_shared_live_bytes() == 0);
+  // 6.1 起 refs 为负数表示「共享」，不再是死亡模式。
+  for (const char *mode : {"invalid-heap", "invalid-size"}) {
     std::string command = std::string("\"") + executable + "\" " + mode;
 #ifdef _WIN32
     command += " >nul 2>nul";

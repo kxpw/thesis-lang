@@ -1,0 +1,8 @@
+fn f() -> Int
+  intent "被 spawn 的纯函数。"
+  otherwise → 1
+
+fn leak() -> Task<Int>
+  intent "任务句柄不能作为返回值逃出创建它的函数。"
+  let t = spawn f()
+  otherwise → t

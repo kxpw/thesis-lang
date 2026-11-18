@@ -22,6 +22,9 @@ bool Emitter::needsRc(const Ty &type) const {
       case Ty::Capability: return false;
       // 资源句柄同样不归发射器所有：它由 `net_close` 显式释放（幂等）。
       case Ty::Resource: return false;
+      // 6.1：任务句柄的寿命等于创建它的函数体，由出口序列 join + 销毁；
+      // 它不是引用计数对象，所以没有 RC 边。
+      case Ty::Task: return false;
       case Ty::Option: return t.element && check(*t.element);
       case Ty::Result: return (t.ok && check(*t.ok)) || (t.err && check(*t.err));
       case Ty::Variant: case Ty::Payload: {

@@ -134,6 +134,8 @@ void registerEnumShape(Impl &impl, size_t index) {
                        parameter.ty.line)
             .withHint("句柄只能出现在 let、形参、实参和 match 绑定位置；"
                       "需要留下「连接过」这件事时，记一个端口号或服务结果");
+      // 6.1：任务句柄不能当枚举 / 记录的字段（资源是二等值，T0475）。
+      requireNoTaskNesting(impl, field, declaration.line, "枚举字段");
       info.fields.push_back(std::move(field));
       info.fieldNames.push_back(parameter.name);
     }

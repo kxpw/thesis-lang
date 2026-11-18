@@ -974,6 +974,18 @@ Expr Parser::parseUnary() {
     const Token t = nextTok();
     return mkUnary("not", parseUnary(), t.line);
   }
+  // 6.1 规则一：`spawn` 的操作数是**一次普通调用**，`spawn` 本身是表达式，
+  // 值是 `Task<T>`。这里只读前缀形状；「只能是 `let` 初值」由类型层查（T0476）。
+  if (atKw("spawn")) {
+    const Token t = nextTok();
+    Expr call = parseUnary();
+    if (call.kind != ExprKind::Call) {
+      throw failAt(DiagCode::TaskNotConsumed, "spawn 后面必须跟一次调用",
+                   "写成 `let 名字 = spawn f(实参)`：spawn 只启动一次函数调用，操作数不能是任意表达式",
+                   t);
+    }
+    return mkSpawn(std::move(call), t.line);
+  }
   return parsePostfix();
 }
 

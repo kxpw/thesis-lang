@@ -1,0 +1,29 @@
+fn double(n: Int) -> Int
+  intent "被 spawn 的纯函数：翻倍。"
+  example double(21) => 42
+  otherwise → n * 2
+
+fn label(n: Int) -> Text
+  intent "被 spawn 的纯函数：返回一段文本，验证结果跨任务时按值取回。"
+  example label(3) => "job 3"
+  otherwise → "job " + text_from_int(n)
+
+fn sum_two(a: Int, b: Int) -> Int
+  intent "两个任务各算一半，join 之后相加：结果和串行写法完全一样。"
+  example sum_two(20, 22) => 84
+  example sum_two(0, 1) => 2
+  let left = spawn double(a)
+  let right = spawn double(b)
+  otherwise → join(left) + join(right)
+
+fn two_labels(a: Int, b: Int) -> Text
+  intent "结果是 Text 时也走同一条路：父任务 join 回来的是自己的一份值。"
+  example two_labels(1, 2) => "job 1 + job 2"
+  let first = spawn label(a)
+  let second = spawn label(b)
+  otherwise → join(first) + " + " + join(second)
+
+fn main(out: Console) -> Unit
+  intent "并发版的两个加法：spawn 一个任务，join 出结果再打印。"
+  let total = spawn sum_two(20, 22)
+  otherwise → println(out, join(total))

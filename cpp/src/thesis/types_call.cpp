@@ -185,6 +185,47 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
   }
   const std::string name = callee.text;
 
+  // 6.1：`join` / `join_until` 是内建（规则一：它们不是关键字）。用户自己声明
+  // 同名函数时用户那个优先 —— 和 1.13 的规矩一致。
+  if (!scope.count(name) && !impl.fnSig.count(name) &&
+      (name == "join" || name == "join_until")) {
+    const size_t want = name == "join" ? 1 : 3;
+    if (argc != want) {
+      throw impl.err(DiagCode::WrongArgCount,
+                     name + " 需要 " + std::to_string(want) + " 个参数，给了 " +
+                         std::to_string(argc) + " 个",
+                     e.line)
+          .withHint(name == "join" ? "写成 join(任务句柄)"
+                                   : "写成 join_until(任务句柄, clock, 绝对毫秒时刻)");
+    }
+    const Ty handle = implInfer(impl, e.argAt(0), scope);
+    if (handle.kind != Ty::Task || !handle.element) {
+      throw impl.err(DiagCode::JoinRequiresTask,
+                     name + " 的参数是 " + handle.displayName() + "，不是任务句柄", e.line)
+          .withHint("只能 join 同一个函数里 `let 名字 = spawn f(…)` 绑出来的句柄，"
+                    "或者一个 Task<T> 形参");
+    }
+    // 规则五：join 一次就算「用过」这个句柄。
+    if (e.argAt(0).kind == ExprKind::Ident && impl.taskHandles.count(e.argAt(0).text))
+      impl.consumedTasks.insert(e.argAt(0).text);
+    if (name == "join") return *handle.element;
+    // join_until(t, clock, deadline_ms)：第二个参数是 Clock 能力（真假编码在
+    // 指针里），第三个是绝对毫秒时刻；返回 Option<T>。
+    const Ty clockType = implInfer(impl, e.argAt(1), scope);
+    if (!clockType.isCapability() || clockType.displayName() != "Clock") {
+      throw impl.err(DiagCode::ArgTypeMismatch,
+                     "join_until 的第二个参数需要 Clock 能力，给的是 " +
+                         clockType.displayName(),
+                     e.line);
+    }
+    const Ty deadline(Ty::Int);
+    if (implInfer(impl, e.argAt(2), scope, &deadline).kind != Ty::Int) {
+      throw impl.err(DiagCode::ArgTypeMismatch,
+                     "join_until 的截止时刻需要 Int（Unix 毫秒的绝对时刻）", e.line);
+    }
+    return Ty::option(*handle.element);
+  }
+
   if (name == "float_from_int" || name == "int_from_float" ||
       name == "text_from_float" || name == "text_to_float") {
     if (argc != 1 || !callee.typeArgs.empty())
@@ -820,6 +861,12 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
     for (size_t i = 0; i < argc; ++i) {
       const Ty arg = implInfer(impl, e.argAt(i), scope);
       rejectPrintedResource(impl, arg, e.line);
+      // 6.1 规则十：句柄不能打印 —— 打印它会暴露对象身份（I7）。
+      if (containsTaskResource(arg)) {
+        throw impl.err(DiagCode::ResourceEscapes,
+                       "任务句柄不能打印", e.line)
+            .withHint("先 join 出结果，打印那个值");
+      }
     }
     result = Ty(Ty::Unit);
     return result;
@@ -920,6 +967,10 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
   for (size_t i = 0; i < argc; ++i) {
     const Ty &pt = params[i];
     const Ty at = implInfer(impl, e.argAt(i), scope, &pt);
+    // 6.1 规则五：句柄作为实参往下传，算「用过」——由被调方接住并 join。
+    if (pt.kind == Ty::Task && e.argAt(i).kind == ExprKind::Ident &&
+        impl.taskHandles.count(e.argAt(i).text))
+      impl.consumedTasks.insert(e.argAt(i).text);
     // Result 的实参按「标签 + 值」比:Ok(3) 能喂给 Result<Int, E>。
     if (!resultCompatible(at, pt)) {
       throw impl.err(DiagCode::ArgTypeMismatch,

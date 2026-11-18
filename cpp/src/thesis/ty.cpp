@@ -169,6 +169,12 @@ Ty Ty::emptyList() {
   return t;
 }
 
+Ty Ty::task(Ty result) {
+  Ty t(Task);
+  t.element = std::make_shared<Ty>(std::move(result));
+  return t;
+}
+
 bool Ty::isCollectionName(const std::string &name) {
   return name == "Map" || name == "Set";
 }
@@ -242,6 +248,7 @@ const char *Ty::llvmName() const {
     case Decimal: return "{ i64, i64 }";
     case BigInt: return "ptr";
     case FloatArray: return "ptr";
+    case Task: return "ptr";
   }
   return "void";
 }
@@ -296,6 +303,8 @@ std::string Ty::displayName() const {
     case Decimal: return "Decimal";
     case BigInt: return "BigInt";
     case FloatArray: return "FloatArray";
+    case Task:
+      return "Task<" + (element ? element->displayName() : std::string("?")) + ">";
   }
   return "Unit";
 }
@@ -305,6 +314,10 @@ bool Ty::operator==(const Ty &o) const {
   if (kind == Option) {
     return elementUnknown == o.elementUnknown &&
         (elementUnknown || (element && o.element && *element == *o.element));
+  }
+  if (kind == Task) {
+    if (!element || !o.element) return element == o.element;
+    return *element == *o.element;
   }
   if (kind == Result) {
     if (ok == nullptr || err == nullptr || o.ok == nullptr || o.err == nullptr) {

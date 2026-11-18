@@ -1,5 +1,6 @@
 #include "thesis/types_internal.h"
 #include "thesis/collections.h"
+#include <functional>
 
 namespace thesis::types_detail {
 
@@ -40,6 +41,39 @@ const std::vector<VariantDecl> &Impl::enumVariants(const std::string &enumName) 
   const auto it = enumNames.find(enumName);
   if (it == enumNames.end()) return kNone;
   return program.decls[it->second].en.variants;
+}
+
+bool containsTaskResource(const Ty &type) {
+  std::function<bool(const Ty &)> check = [&](const Ty &t) -> bool {
+    switch (t.kind) {
+      case Ty::Task: return true;
+      case Ty::Option: return t.element && check(*t.element);
+      case Ty::Result: return (t.ok && check(*t.ok)) || (t.err && check(*t.err));
+      case Ty::List: return t.element && check(*t.element);
+      case Ty::Collection: {
+        for (const Ty &field : t.fields) if (check(field)) return true;
+        return false;
+      }
+      case Ty::Closure: {
+        for (const Ty &param : t.params) if (check(param)) return true;
+        return t.ret && check(*t.ret);
+      }
+      case Ty::Payload: {
+        for (const Ty &field : t.fields) if (check(field)) return true;
+        return false;
+      }
+      default: return false;
+    }
+  };
+  return check(type);
+}
+
+void requireNoTaskNesting(Impl &impl, const Ty &inner, size_t line, const std::string &where) {
+  if (!containsTaskResource(inner)) return;
+  throw impl.err(DiagCode::ResourceEscapes,
+                 "任务句柄不能装进 " + where + "：" + inner.displayName(), line)
+      .withHint("Task<T> 只能出现在 let / 形参的最外层，或者作为实参往下传；"
+                "把任务在创建它的函数里 join 掉，别把它存起来");
 }
 
 Ty Impl::resolve(const TypeRef &t) {
@@ -108,13 +142,28 @@ Ty Impl::resolve(const TypeRef &t) {
                 "资源句柄 " + inner.displayName() + " 不能放进 Option", t.line)
           .withHint("句柄只能出现在 let、形参、实参和 match 绑定位置；"
                     "要表达「可能没有」，用 net_* 的 Result 或一个普通数据值");
+    requireNoTaskNesting(*this, inner, t.line, "Option");
     return Ty::option(std::move(inner));
+  }
+  // 6.1：`Task<T>` 只在这里成形。T 是 spawn 那次调用的返回类型。
+  if (t.name == "Task") {
+    if (t.args.size() != 1)
+      throw genericErr(DiagCode::ArgTypeMismatch, "Task 需要一个类型参数：Task<Int>", t.line,
+                       "Task<T> 的 T 就是被 spawn 的那次调用的返回类型，join 之后拿到的就是它");
+    Ty inner = resolve(t.args[0]);
+    if (containsTaskResource(inner))
+      throw genericErr(DiagCode::ResourceEscapes,
+                       "Task 的类型参数不能再是任务句柄：" + inner.displayName(), t.line,
+                       "Task<Task<Int>> 没有意义：join 只能拿回一个值，不能拿回一个还没结束的任务");
+    return Ty::task(std::move(inner));
   }
   if (t.name == "Result") {
     if (t.args.size() != 2) {
       throw err(DiagCode::ResultArity, "Result 需要两个类型参数", t.line);
     }
     Ty ok = resolve(t.args[0]), error = resolve(t.args[1]);
+    requireNoTaskNesting(*this, ok, t.line, "Result 的成功分支");
+    requireNoTaskNesting(*this, error, t.line, "Result 的错误分支");
     // 成功那一支可以是任何类型;失败那一支必须是具名类型(LANGUAGE.md §1.4)。
     // 运行期两支各有自己的位置,所以这里不再有「表示要相同」的限制。
     if (error.kind != Ty::Variant && error.kind != Ty::Payload) {
@@ -135,6 +184,7 @@ Ty Impl::resolve(const TypeRef &t) {
           .withHint("句柄只能出现在 let、形参、实参和 match 绑定位置；"
                     "`List<Listener>` 会让「谁在什么时候关它」失去唯一的答案");
     Ty value = Ty::list(std::move(element));
+    requireNoTaskNesting(*this, value, t.line, "List");
     collectionInputs.emplace_back(value, t.line);
     validateCollectionType(*this, value, t.line, true);
     return value;
@@ -163,6 +213,7 @@ Ty Impl::resolve(const TypeRef &t) {
       requireCollectionKey(*this, args[0], t.line, t.name + ".key");
     }
     Ty value = Ty::collection(t.name, std::move(args));
+    requireNoTaskNesting(*this, value, t.line, t.name);
     validateCollectionType(*this, value, t.line, true);
     return value;
   }
@@ -174,19 +225,23 @@ Ty Impl::resolve(const TypeRef &t) {
           .withHint("至少一个参数类型，并且 -> 后面写上返回类型");
     }
     std::vector<Ty> ps;
-    for (const TypeRef &a : t.args) ps.push_back(resolve(a));
-    Ty closureRet = resolve(t.ret[0]);
-    // 闭包是一类会活过函数返回的值：句柄进了它的签名，就等于让「谁在什么时候关它」
-    // 没有答案（specs/net-design.md §1）。
-    for (const Ty &parameter : ps)
-      if (parameter.isResource())
+    for (const TypeRef &a : t.args) {
+      Ty value = resolve(a);
+      // 闭包是一类会活过函数返回的值：句柄进了它的签名，就等于让「谁在什么时候关它」
+      // 没有答案（specs/net-design.md §1）。
+      if (value.isResource())
         throw err(DiagCode::ResourceEscapes,
-                  "资源句柄 " + parameter.displayName() + " 不能出现在闭包形参里", t.line)
+                  "资源句柄 " + value.displayName() + " 不能出现在闭包形参里", t.line)
             .withHint("句柄只能往下传给普通函数：`fn serve(net: Net, conn: Connection)`");
+      requireNoTaskNesting(*this, value, t.line, "Fn 的参数");
+      ps.push_back(std::move(value));
+    }
+    Ty closureRet = resolve(t.ret[0]);
     if (closureRet.isResource())
       throw err(DiagCode::ResourceEscapes,
                 "资源句柄 " + closureRet.displayName() + " 不能作为闭包返回值", t.line)
           .withHint("在这一层把句柄用完（net_close），闭包只交出普通数据值");
+    requireNoTaskNesting(*this, closureRet, t.line, "Fn 的返回类型");
     return Ty::closure(std::move(ps), std::move(closureRet));
   }
   throw err(DiagCode::UnknownType, "不认识的类型 " + t.name, t.line)

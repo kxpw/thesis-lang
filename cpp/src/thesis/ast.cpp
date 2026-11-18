@@ -27,6 +27,7 @@ const char *exprKindName(ExprKind k) {
     case ExprKind::Continue: return "continue";
     case ExprKind::Block: return "block";
     case ExprKind::Bind: return "bind";
+    case ExprKind::Spawn: return "spawn";
   }
   return "unit";
 }
@@ -163,6 +164,14 @@ Expr mkWhile(Expr cond, std::vector<Expr> body, size_t line) {
   // 两者共用一个数组就不会出现「体和条件在哪一份里」这个问题。
   e.children.push_back(std::move(cond));
   for (Expr &b : body) e.children.push_back(std::move(b));
+  return e;
+}
+
+Expr mkSpawn(Expr call, size_t line) {
+  Expr e;
+  e.kind = ExprKind::Spawn;
+  e.line = line;
+  e.children.push_back(std::move(call));
   return e;
 }
 

@@ -749,7 +749,8 @@ void packageCacheStore(const std::filesystem::path &key, const std::filesystem::
 
 }  // namespace
 
-PackageBuildResult buildExecutablePackages(Compiled &compiled, const PackageGraph &graph) {
+PackageBuildResult buildExecutablePackages(Compiled &compiled, const PackageGraph &graph,
+                                           bool staticLink) {
   if (graph.entries.size() < 2 || graph.entries.size() != graph.roots.size())
     throw ThesisError("按包构建只用于多包项目")
         .withHint("单个包继续走整程序单模块的构建路径（`thesis build` 会自动选）");
@@ -823,7 +824,7 @@ PackageBuildResult buildExecutablePackages(Compiled &compiled, const PackageGrap
     std::uint64_t h = fnv1a(selfIdentity());
     h = fnv1a(";os:" + platformTag(), h);
     h = fnv1a(";link:" + linkFingerprint(), h);
-    h = fnv1a(";mode:pkg-exe-v1", h);
+    h = fnv1a(std::string(";mode:pkg-exe-v1;static:") + (staticLink ? "1" : "0"), h);
     h = fnv1a(";content:" + plans[i].contentKey, h);
     for (size_t j = 0; j <= i; ++j) h = fnv1a(";iface:" + plans[j].interfaceKey, h);
     h = fnv1a(";symbols:" + symbolKey, h);
@@ -838,6 +839,7 @@ PackageBuildResult buildExecutablePackages(Compiled &compiled, const PackageGrap
     std::uint64_t h = fnv1a("thesis-pkg-exe-v1");
     for (const PackagePlan &plan : plans) h = fnv1a(";" + plan.key, h);
     h = fnv1a(";link:" + linkFingerprint(), h);
+    h = fnv1a(";static:" + std::string(staticLink ? "1" : "0"), h);
     return hex64(h);
   }();
   const std::filesystem::path cachedExe = packageCacheFile("pkg-" + exeKey + ".exe");
@@ -910,7 +912,8 @@ PackageBuildResult buildExecutablePackages(Compiled &compiled, const PackageGrap
   // 9. 链接。顺序按拓扑序（依赖在前），对常见链接器没有影响，但保持确定性。
   const std::filesystem::path exe = exePathFor(dir, "prog");
   try {
-    Toolchain::find().linkObjects(objects, exe.string(), collectLibraries(program));
+    Toolchain::find().linkObjects(objects, exe.string(), collectLibraries(program),
+                                  staticLink ? LinkMode::Static : LinkMode::Dynamic);
   } catch (ThesisError &e) {
     cleanup->keep();
     e.hint += "；目标文件留在 " + dir.string();

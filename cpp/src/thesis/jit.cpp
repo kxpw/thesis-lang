@@ -21,6 +21,7 @@
 #include "../../runtime/collections.h"
 #include "../../runtime/capability.h"
 #include "../../runtime/test_report.h"
+#include "../../runtime/task.h"
 #include "../../runtime/trap.h"
 #include "thesis/runtime_types_host.h"
 
@@ -239,6 +240,12 @@ llvm::orc::SymbolMap runtimeSymbols(llvm::orc::ExecutionSession &es,
   add("thesis_test_only", reinterpret_cast<void *>(&thesis_test_only));
   add("thesis_alloc", reinterpret_cast<void *>(&thesis_alloc));
   add("thesis_is_unique", reinterpret_cast<void *>(&thesis_is_unique));
+  // 6.1：三态计数与结构化任务。JIT 就是链接器，漏一条就是「AOT 能跑、run 不能」。
+  add("thesis_share", reinterpret_cast<void *>(&thesis_share));
+  add("thesis_task_context_new", reinterpret_cast<void *>(&thesis_task_context_new));
+  add("thesis_spawn", reinterpret_cast<void *>(&thesis_spawn));
+  add("thesis_join", reinterpret_cast<void *>(&thesis_join));
+  add("thesis_task_destroy", reinterpret_cast<void *>(&thesis_task_destroy));
   add("thesis_drain", reinterpret_cast<void *>(&thesis_drain));
   add("thesis_live_objects", reinterpret_cast<void *>(&thesis_live_objects));
   add("thesis_live_bytes", reinterpret_cast<void *>(&thesis_live_bytes));

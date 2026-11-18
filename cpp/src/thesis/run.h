@@ -86,7 +86,8 @@ struct PackageBuildResult {
 ///     接口（改了只重编自己那个包）；
 ///   - 每个包各自维护自己的堆类型编号区间（`EmitScope::heapBase`），入口包发
 ///     一张覆盖全部包的分派表。
-PackageBuildResult buildExecutablePackages(Compiled &compiled, const PackageGraph &graph);
+PackageBuildResult buildExecutablePackages(Compiled &compiled, const PackageGraph &graph,
+                                           bool staticLink = false);
 
 /// `thesis run` 的执行器：进程内的 ORC JIT（ROADMAP 7.1）。
 ///

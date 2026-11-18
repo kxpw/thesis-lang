@@ -63,6 +63,35 @@ int64_t thesis_is_unique(const void *payload) noexcept;
 void thesis_drain() noexcept;
 int64_t thesis_live_objects() noexcept;
 uint64_t thesis_live_bytes() noexcept;
+
+// ---- 6.1：三态计数（specs/concurrency-memory-design.md §5.1 / §7）----
+//
+// refs > 0  任务本地，普通加减；对象只属于当前任务，不会有两个线程同时改。
+// refs < 0  共享，数值取绝对值做原子加减；标记是单向、幂等的。
+// refs == 0 永久（字面量、冻结数据、计数溢出后粘住），不计数、不释放。
+//
+// 共享对象在值跨任务时由 `thesis_share` 沿类型表的 visit 标出来。6.1 用
+// 已有的 visit 当 share_children（同一份「怎么走到子对象」的知识），不新增
+// 表项。小对象拷贝优化（设计 §7 第 2 条，64 字节量级阈值）6.1 不做，一律标记。
+void thesis_share(void *payload) noexcept;
+
+/// 本线程执行过的原子引用计数操作次数（共享对象的加/减各算一次）。不开任务的
+/// 程序必须一直是 0 —— 这是「单线程零原子指令」的可测形式。共享标记本身的
+/// 负号写入不是计数操作，不计入。
+int64_t thesis_atomic_refcount_ops() noexcept;
+void thesis_reset_atomic_refcount_ops() noexcept;
+
+/// 6.1：本线程自己的记账（不含进程级共享部分）。任务线程退出前必须归零 ——
+/// 共享对象在 `thesis_share` 时已经挪到进程级，剩下的只可能是没被释放的本地对象。
+int64_t thesis_thread_live_objects() noexcept;
+uint64_t thesis_thread_live_bytes() noexcept;
+/// 任务线程不写 `THESIS_MEMORY_PROFILE`，否则会截断主线程正在采样的那个文件。
+void thesis_memory_profile_disable_thread() noexcept;
+
+/// 进程级共享对象存活数/字节数（本地 + 共享 = thesis_live_objects/bytes）。
+/// 共享对象可能在别的线程归零，所以这部分统计必须是进程级的。
+int64_t thesis_shared_live_objects() noexcept;
+uint64_t thesis_shared_live_bytes() noexcept;
 /// 从进程启动到现在已经分配过多少次（含已释放）。测试用它把「每次拼接都要
 /// 新分配一份」这种 O(n²) 的行为钉死：摊销追加一轮循环只动常数次分配。
 uint64_t thesis_total_allocations() noexcept;
