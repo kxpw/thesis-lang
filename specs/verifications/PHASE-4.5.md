@@ -28,7 +28,7 @@ ROADMAP 的字面意思是「经 4.1 接现成的 C 库」，但**4.1 自己的�
 
 ### 子进程（可用）
 
-```thesis
+```text
 fn run_process(proc: Process, command: Text) -> Result<ProcessOutput, ProcessError>
 ```
 

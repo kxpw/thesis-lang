@@ -12,6 +12,8 @@
 #include "../../runtime/list_ops.h"
 #include "../../runtime/bytes.h"
 #include "../../runtime/numeric.h"
+#include "../../runtime/clock.h"
+#include "../../runtime/process.h"
 #include "../../runtime/float.h"
 #include "../../runtime/collections.h"
 #include "../../runtime/capability.h"
@@ -208,6 +210,12 @@ llvm::orc::SymbolMap runtimeSymbols(llvm::orc::ExecutionSession &es,
   add("thesis_floatarray_mean", reinterpret_cast<void *>(&thesis_floatarray_mean));
   add("thesis_format_floatarray", reinterpret_cast<void *>(&thesis_format_floatarray));
   add("thesis_floatarray_bytes_view", reinterpret_cast<void *>(&thesis_floatarray_bytes_view));
+  // 标准库第二层（ROADMAP 4.5）：子进程与时间。同样是「JIT 就是链接器」的一部分。
+  add("thesis_process_run_raw", reinterpret_cast<void *>(&thesis_process_run_raw));
+  add("thesis_clock_now_seconds", reinterpret_cast<void *>(&thesis_clock_now_seconds));
+  add("thesis_clock_now_millis", reinterpret_cast<void *>(&thesis_clock_now_millis));
+  add("thesis_clock_sleep_seconds", reinterpret_cast<void *>(&thesis_clock_sleep_seconds));
+  add("thesis_clock_format_raw", reinterpret_cast<void *>(&thesis_clock_format_raw));
   add("thesis_trap", reinterpret_cast<void *>(&thesis_trap));
   add("thesis_stack_init", reinterpret_cast<void *>(&thesis_stack_init));
   add("thesis_stack_check", reinterpret_cast<void *>(&thesis_stack_check));
