@@ -214,6 +214,7 @@ void frontend_rules() {
   }
   require(count >= 30, "all typed-example negative fixtures are registered");
   for (const std::string &file : {"fixtures/phase1/ok-example-types.ths", "fixtures/phase1/ok-example-constants.ths",
+                                  "fixtures/phase1/ok-example-bytes.ths",
                                   "fixtures/phase1/ok-example-local-shadow.ths",
                                   "../examples/typed_examples.ths"}) {
     const auto result = run({"test", file});

@@ -96,6 +96,10 @@ void Emitter::emitRuntime() {
   declare("thesis_list_append_take", ptr_, {ptr_, i32_, i64_, ptr_});
   declare("thesis_list_set_take", ptr_, {ptr_, i64_, i32_, i64_, ptr_});
   declare("thesis_format_raw", voidTy_, {ptr_, ptr_}); declare("thesis_format_text", voidTy_, {ptr_, ptr_});
+  // `Bytes` 走 `valuePrinterFor` 的 `thesis_format_bytes`（`emit_format.cpp`），
+  // 它在发射 example 驱动时就按名字取用 —— 同下面三个数值格式化的理由，漏声明
+  // 就是 `CreateCall(nullptr)` 段错误，而不是一条诊断。
+  declare("thesis_format_bytes", voidTy_, {ptr_, ptr_});
   declare("thesis_format_int", voidTy_, {ptr_, i64_}); declare("thesis_format_collection", voidTy_, {ptr_, ptr_});
   declare("thesis_test_open", ptr_, {ptr_, i64_}); declare("thesis_test_open_leak", ptr_, {ptr_, i64_});
   declare("thesis_test_record", voidTy_, {ptr_, i64_, i64_, ptr_, ptr_, ptr_});

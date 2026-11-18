@@ -161,6 +161,9 @@ llvm::orc::SymbolMap runtimeSymbols(llvm::orc::ExecutionSession &es,
   add("thesis_bytes_at", reinterpret_cast<void *>(&thesis_bytes_at));
   add("thesis_bytes_length", reinterpret_cast<void *>(&thesis_bytes_length));
   add("thesis_bytes_slice", reinterpret_cast<void *>(&thesis_bytes_slice));
+  // `Bytes` 的结构相等与 example 打印（`==` 与值打印 thunk 都会调到）。
+  add("thesis_bytes_equal", reinterpret_cast<void *>(&thesis_bytes_equal));
+  add("thesis_format_bytes", reinterpret_cast<void *>(&thesis_format_bytes));
   add("thesis_text_from_codepoint", reinterpret_cast<void *>(&thesis_text_from_codepoint));
   // 列表与映射的读侧算法（ROADMAP 2.5）。
   add("thesis_list_slice", reinterpret_cast<void *>(&thesis_list_slice));

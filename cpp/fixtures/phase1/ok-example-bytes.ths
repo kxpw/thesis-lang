@@ -1,0 +1,11 @@
+fn bytes_missing(fs: Fs) -> Result<Bytes, IoError>
+  intent "读一个不存在的文件时返回具名错误。"
+  example bytes_missing(fake_fs()) => Err(IoError.NotFound("missing.txt"))
+  otherwise → fs_read_bytes(fs, "missing.txt")
+
+fn bytes_optional(fs: Fs) -> Option<Bytes>
+  intent "读文件失败时返回 None。"
+  example bytes_optional(fake_fs()) => None
+  otherwise → match fs_read_bytes(fs, "missing.txt")
+    Result.Ok(data) → Some(data)
+    Result.Err(error) → None
