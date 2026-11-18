@@ -458,7 +458,7 @@ thesis 每次 build 都要链接、Python 没编译段，两者不可比。它�
 
 ### 7.1 表格写法
 
-```thesis
+```thesis-sketch
 # 候选（不要）
 example double
   1 => 2
@@ -477,7 +477,7 @@ example double
 
 ### 7.2 性质写法（对所有输入都成立）
 
-```thesis
+```thesis-sketch
 # 候选（不要）
 example double(n) forall n in Int
   => n * 2 == double(n)
@@ -498,7 +498,7 @@ example double(n) forall n in Int
 
 ### 7.3 需要先准备数据的例子
 
-```thesis
+```thesis-sketch
 # 候选（要，但只做"纯绑定"这一种；落地归后续小包，本包不改编译器）
 example lines_of("a\nb\n") => ["a", "b"]
 

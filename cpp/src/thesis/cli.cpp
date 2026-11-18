@@ -465,6 +465,17 @@ int cmdCache(const std::vector<std::string> &args, const Style &st, std::ostream
 
 /* ---------- run ---------- */
 
+/// 程序里有没有 `extern fn`（4.1）。有的话 **`run` 必须走 AOT**：
+/// JIT 只认识 `jit.cpp` 里那张符号表，C 库的符号不在里面——`library "z"` 这种
+/// 链接期才能解析的东西，进程内 JIT 没有地方去解析。这不是缺陷，是两条路的
+/// 分工：JIT 给「改一行就跑」的脚本，AOT 给「要连外部代码」的程序。
+/// 所以这里**自动**退回 AOT，而不是让用户先撞一次「JIT 找不到符号」。
+bool hasExternalDecls(const Program &program) {
+  for (const Decl &d : program.decls)
+    if (d.kind == Decl::External) return true;
+  return false;
+}
+
 int cmdRun(const std::string &file, const std::vector<std::string> &programArgs, const Style &st,
            std::ostream &out, bool aot) {
   Compiled compiled = load(fs::path(file));
@@ -476,7 +487,8 @@ int cmdRun(const std::string &file, const std::vector<std::string> &programArgs,
   // 默认走**进程内 JIT**：不起链接器、不起 clang、不起子进程（ROADMAP 7.1）。
   // `--build` / `--aot` 回到原来那条「链成真二进制再起子进程」的路——给要分发
   // 产物、或者要看真实进程行为的场景留一个出口。
-  if (!aot) return runInJit(compiled, programArgs);
+  // 声明了 `extern fn` 的程序自动走 AOT（见 `hasExternalDecls`）。
+  if (!aot && !hasExternalDecls(compiled.program)) return runInJit(compiled, programArgs);
 
   requireToolchain();
   const std::string exe = buildExecutable(compiled);
