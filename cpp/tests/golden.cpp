@@ -496,6 +496,19 @@ const char *const kInlineOnlyCodes[] = {
     "T0442",  // 导入冲突：modules.cpp 的 alias/own-declaration 用例
     "T0419",  // 只写一支的 Result：unit.cpp:751 直接调 inferTypes 断言（CLI 被 T0304 抢先）
     "T0467",  // 找不到库：链接期诊断，`ffi_tests` 的 missing_library_is_reported 断言
+    // 4.2 的五条包管理诊断。它们**不可能**由 `fixtures/**.ths` 触发：那四个目录
+    // 里只有 `.ths`，而 `check` 根本不读 `thesis.toml` —— 这几条来自另一条输入
+    // 面（manifest / 锁文件 / git）。每条都在 package_tests 里有断言：
+    //   T0468 manifest_rejects_what_it_should（edition / registry / rev / hash …）
+    //   T0469 lock_file_round_trips_and_tolerates_crlf（缺字段、版本号不对）
+    //   T0470 add_fetch_and_hash_rejection（改一个字节，fetch 拒绝）
+    //   T0471 add_fetch_and_hash_rejection（删掉缓存 + --offline）
+    //   T0472 git_unavailable_is_reported（地址不是一个 git 仓库）
+    "T0468",
+    "T0469",
+    "T0470",
+    "T0471",
+    "T0472",
 };
 
 int checkCodeCoverage(const std::vector<Case> &cases) {

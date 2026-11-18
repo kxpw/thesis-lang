@@ -559,6 +559,1025 @@ int cmdFormat(const std::vector<std::string> &args, std::ostream &out) {
   return 0;
 }
 
+/* ---------- 4.2 包管理 ---------- */
+
+/// 这一节的全部流程都在**进程内**驱动 git：`thesis add` / `fetch` 自己不实现任何
+/// 网络协议，只调 `git`（`ls-remote` 解析提交、`clone` 取内容）。设计稿
+/// specs/package-manager-design.md §4 / §8 写了为什么不自己做：认证、镜像、
+/// 凭据存储各是另一件事的量，而 git 已经把它们做好了。
+
+/// 跑一条 git 命令并**捕获**输出；非 0 退出码转成 `T0472`。`cwd` 为空表示
+/// 用当前目录。
+thesis::ProcResult gitRun(const std::vector<std::string> &args, const fs::path &cwd,
+                          const std::string &why) {
+  // git 的参数里有 `-c core.autocrlf=false` 这种事：它们必须排在子命令**前面**，
+  // 所以这里不重组，调用方写全。
+  std::vector<std::string> full = args;
+  if (!cwd.empty()) {
+    // 有 cwd 时用 `-C` 而不是改进程自己的当前目录：改 cwd 是全局状态，失败时
+    // 回不去，而 `add` 要在临时目录和项目目录之间来回。
+    full.insert(full.begin(), {"-C", cwd.string()});
+  }
+  const thesis::ProcResult r = captureProcess("git", full);
+  if (r.code != 0) {
+    std::string cmd = "git";
+    for (const std::string &a : full) cmd += " " + a;
+    throw ThesisError(why + "（git 退出码 " + thesis::describeExitCode(r.code) + "）")
+        .withCode(DiagCode::GitUnavailable)
+        .withHint("退出码 127/9009 表示找不到 git；其余情况先在同一个目录下手动跑一遍：" + cmd +
+                  (r.stderrText.empty() ? "" : "\n  git stderr: " + r.stderrText));
+  }
+  return r;
+}
+
+std::string gitText(const std::vector<std::string> &args, const fs::path &cwd,
+                    const std::string &why) {
+  std::string text = gitRun(args, cwd, why).stdoutText;
+  while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
+  return text;
+}
+
+/// 临时目录：`%TEMP%/thesis-pkg-<pid>-<n>`。析构时删掉 —— 失败也要删，
+/// 否则「取件失败」会在磁盘上留一堆半截源码。
+struct ScratchDir {
+  fs::path path;
+  ScratchDir() {
+    static size_t counter = 0;
+    std::error_code ec;
+    for (int attempt = 0; attempt < 32; ++attempt) {
+      path = fs::temp_directory_path(ec) /
+             ("thesis-pkg-" + std::to_string(thesis::currentProcessId()) + "-" +
+              std::to_string(counter++));
+      if (ec) throw ThesisError("无法取临时目录: " + ec.message());
+      if (fs::create_directory(path, ec)) return;
+      if (ec) throw ThesisError("无法建立临时目录 " + path.string() + ": " + ec.message());
+    }
+    throw ThesisError("无法建立临时目录（32 次都撞名）");
+  }
+  ~ScratchDir() {
+    std::error_code ec;
+    fs::remove_all(path, ec);
+  }
+  ScratchDir(const ScratchDir &) = delete;
+  ScratchDir &operator=(const ScratchDir &) = delete;
+};
+
+/// 从一份 `thesis.toml` 往上找项目根（`thesis.toml` 所在的目录）。没写路径时
+/// 用当前目录。
+fs::path projectRoot(const std::string &target) {
+  std::error_code ec;
+  fs::path at = target.empty() ? fs::current_path(ec) : fs::path(target);
+  if (ec) throw ThesisError("无法取当前目录: " + ec.message());
+  at = fs::absolute(at, ec).lexically_normal();
+  if (ec) throw ThesisError("无法解析路径 " + target + ": " + ec.message());
+  if (fs::is_regular_file(at, ec)) at = at.parent_path();
+  for (int depth = 0; depth < 64; ++depth) {
+    if (fs::is_regular_file(at / "thesis.toml", ec)) return at;
+    if (!at.has_parent_path() || at.parent_path() == at) break;
+    at = at.parent_path();
+  }
+  throw ThesisError("找不到 thesis.toml：" + (target.empty() ? std::string("当前目录") : target))
+      .withCode(DiagCode::ManifestField)
+      .withHint("在项目根目录跑，或者给一个含 thesis.toml 的路径");
+}
+
+/// 内容寻址的缓存目录名：`sha256:abc…` → `abc…`。
+fs::path cacheDir(const fs::path &root, const std::string &hash) {
+  const std::string hex = stripHashPrefix(hash);
+  if (hex.empty()) throw ThesisError("哈希格式不对: " + hash).withCode(DiagCode::LockFileInvalid);
+  return root / ".thesis" / "packages" / hex;
+}
+
+/// 一个依赖键从 git 地址推出来的短名：最后一段，去掉 `.git`。
+///
+/// 为什么是短名而不是全名：设计稿 §5.1 —— 依赖表的键是**本项目的别名**，
+/// 全名在值里（`git = "…"` 和锁文件的 `url`）。撞名时 `add` 会报错让人换一个。
+std::string dependencyKey(const std::string &url) {
+  std::string last = url;
+  while (!last.empty() && (last.back() == '/' || last.back() == '\\')) last.pop_back();
+  for (size_t i = last.size(); i > 0; --i) {
+    const char c = last[i - 1];
+    if (c == '/' || c == '\\' || c == ':') {
+      last = last.substr(i);
+      break;
+    }
+  }
+  if (last.size() > 4 && last.compare(last.size() - 4, 4, ".git") == 0) last.resize(last.size() - 4);
+  std::string key;
+  for (const char c : last) {
+    const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                    c == '_' || c == '-';
+    key.push_back(ok ? c : '_');
+  }
+  if (key.empty() || (key[0] >= '0' && key[0] <= '9')) key = "dep_" + key;
+  return key;
+}
+
+/// `--rev <提交>` / `--rev=<提交>` 的取值。没给返回空串（= HEAD）。
+std::string takeRev(std::vector<std::string> &args) {
+  for (size_t i = 0; i < args.size(); ++i) {
+    if (args[i] == "--rev") {
+      if (i + 1 >= args.size())
+        throw ThesisError("--rev 后面要跟一个提交号").withHint("例子：thesis add <git 地址> --rev <40 位提交号>");
+      const std::string value = args[i + 1];
+      args.erase(args.begin() + i, args.begin() + i + 2);
+      return value;
+    }
+    if (args[i].rfind("--rev=", 0) == 0) {
+      const std::string value = args[i].substr(6);
+      args.erase(args.begin() + i);
+      return value;
+    }
+  }
+  return {};
+}
+
+/// 取一个 git 依赖到缓存目录。返回 `{解析到的提交, 内容哈希}`。
+///
+/// 三步，每一步失败都有独立的诊断：
+///   1. `git ls-remote` 把 rev 解析成完整的 40 位提交号 —— 没这一步，`--rev main`
+///      会写进锁文件，而分支会动，「钉死」就不成立；
+///   2. `git clone --no-checkout` + `git checkout` 取那个提交（**不取工作区的
+///      CRLF 版本**：checkout 之后我们按 §3 的规范化口径算哈希，行尾在算的时候
+///      归一，所以 autocrlf 开不开都不影响结果）；
+///   3. 算内容哈希。
+struct FetchedDependency {
+  std::string rev;
+  std::string hash;
+};
+
+/// 把「用户给的东西」解析成一个完整的 40 位提交号。空串 = HEAD。
+///
+/// **这一步不能省**：`--rev main` 是个会动的 ref，把它原样写进锁文件，「钉在提交上」
+/// 就不成立了。所以凡是分支名、tag、短 SHA 一律先经 `ls-remote` 变成完整 SHA
+/// （设计稿 §2.2）。
+std::string resolveGitRev(const std::string &url, const std::string &wantedRev) {
+  std::string rev = wantedRev;
+  if (rev.empty()) {
+    const std::string listed = gitText({"ls-remote", url, "HEAD"}, fs::path(),
+                                       "取不到 " + url + " 的 HEAD（仓库是空的？）");
+    const size_t tab = listed.find_first_of(" \t");
+    rev = tab == std::string::npos ? listed : listed.substr(0, tab);
+  } else if (!(rev.size() == 40 && std::all_of(rev.begin(), rev.end(), [](char c) {
+                 return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+               }))) {
+    const std::string listed = gitText({"ls-remote", url, rev}, fs::path(),
+                                       "在 " + url + " 上找不到 " + rev);
+    const size_t tab = listed.find_first_of(" \t");
+    rev = tab == std::string::npos ? listed : listed.substr(0, tab);
+  }
+  if (!(rev.size() == 40 && std::all_of(rev.begin(), rev.end(), [](char c) {
+          return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+        })))
+    throw ThesisError("git 返回的提交号不是 40 位十六进制: \"" + rev + "\"")
+        .withCode(DiagCode::GitUnavailable)
+        .withHint("仓库可能是空的（还没有提交），或者地址指向的不是一个 git 仓库");
+  return rev;
+}
+
+/// 取件到 `destination` 并算内容哈希。
+///
+/// **不直接落进缓存**：调用方（`add` / `fetch`）都是先取到一个临时目录、核对过哈希
+/// 之后才搬进 `.thesis/packages/<hash>/`。缓存目录一旦存在就是「这些字节可信」，
+/// 不能先写进去再校验（设计稿 §4.2）。
+///
+/// `rev` 必须是已经解析好的完整 40 位提交号 —— 解析那一步在 `resolveGitRev`，
+/// 单独放是为了让 `add` 能在**取件之前**就把会动的 ref 定死。
+FetchedDependency fetchGitVerifyOnly(const std::string &url, const std::string &rev,
+                                     const fs::path &destination) {
+  ScratchDir scratch;
+  const fs::path work = scratch.path / "repo";
+  // `--depth 1` 不行：按提交取的时候浅克隆可能拿不到那个对象。仓库一般很小，
+  // 全取一次比「取不到再重试」简单；`--no-checkout` 省掉检出，`core.autocrlf`
+  // 因此根本来不及参与（行尾在算哈希时才归一，见 package.cpp）。
+  gitRun({"clone", "--quiet", "--no-checkout", "--config", "core.autocrlf=false", url,
+          work.string()},
+         fs::path(), "取不下 " + url);
+  gitRun({"-c", "core.autocrlf=false", "checkout", "--quiet", "--detach", rev}, work,
+         "取不到 " + url + " 的提交 " + rev);
+  // 取到的必须就是要求的那个提交：clone 之后 `checkout --detach <sha>` 在对象
+  // 缺失时会失败（上面已拦），但显式核一次才能区分「取到了别的」和「什么都没取到」。
+  const std::string head = gitText({"rev-parse", "HEAD"}, work, "读不到 HEAD");
+  if (head != rev)
+    throw ThesisError("取到的提交和要的不一样：" + rev + " → " + head).withCode(DiagCode::GitUnavailable);
+
+  // 把工作树搬到 destination。`copy_options::recursive` 会跟着 `.git` 一起拷，
+  // 所以显式排除它 —— `.git` 不是包的源码（设计稿 §3.2 第 1 条）。
+  std::error_code ec;
+  fs::create_directories(destination, ec);
+  if (ec) throw ThesisError("无法建立目录 " + destination.string() + ": " + ec.message());
+  for (const fs::directory_entry &entry : fs::directory_iterator(work, ec)) {
+    if (ec) break;
+    if (entry.path().filename() == ".git") continue;
+    fs::copy(entry.path(), destination / entry.path().filename(),
+             fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
+    if (ec) throw ThesisError("拷贝到缓存失败: " + entry.path().string() + ": " + ec.message());
+  }
+  if (ec) throw ThesisError("读取取件目录失败: " + ec.message());
+  return {rev, contentHashOfTree(destination)};
+}
+
+/// `thesis add <git 地址> [--rev=<提交>]`
+///
+/// 解析到一个提交 → 算内容哈希 → 写进 `thesis.toml` 和 `thesis.lock`。
+/// **顺带把依赖取进缓存** —— 否则 `add` 之后还要人再跑一次 `fetch`，而
+/// 「刚 resolve 过的东西凭什么要再取一遍」。
+int cmdAdd(const std::vector<std::string> &argvIn, const Style &st, std::ostream &out) {
+  std::vector<std::string> args = argvIn;
+  // `add` 的全部工作就是**取一次新依赖**，所以 `--offline` 在这里没有意义。
+  // 明确拒绝比静默忽略好：`thesis add --offline <地址>` 看起来像一个合法的
+  // 组合，静默忽略会让人以为「加了、而且没联网」。
+  if (std::find(args.begin(), args.end(), "--offline") != args.end())
+    throw ThesisError("thesis add 不接受 --offline")
+        .withCode(DiagCode::OfflineCacheMiss)
+        .withHint("add 的工作就是取一次新依赖；离线时没有东西可加。"
+                  "要用已有的缓存构建，跑 thesis fetch --offline");
+  const std::string rev = takeRev(args);
+  if (args.size() != 1)
+    throw ThesisError("用法: thesis add <git 地址> [--rev <提交>]").withHint("例子：thesis add https://github.com/kxpw/thesis-json");
+  std::string url = args[0];
+  // Windows 路径当 git 地址时先转成正斜杠：`C:\Users\x\dep` 写进 thesis.toml
+  // 之后 `\U` 会被当成转义（写文件那一侧也会转义，但**存下来的形式**里不该
+  // 有反斜杠 —— 一份 `thesis.toml` 在三个平台上应该是同一个样子）。
+  for (char &c : url) {
+    if (c == '\\') c = '/';
+  }
+  if (url.empty() || url.find(' ') != std::string::npos)
+    throw ThesisError("git 地址不合法: " + url).withCode(DiagCode::GitUnavailable);
+
+  const fs::path root = projectRoot("");
+  Manifest manifest = parseManifest(root / "thesis.toml");
+  const std::string key = dependencyKey(url);
+  if (manifest.find(key) != nullptr) {
+    const Dependency *existing = manifest.find(key);
+    if (existing->source != DependencySource::Git || existing->git != url)
+      throw ThesisError("依赖名 " + key + " 已经被另一个依赖占了")
+          .withCode(DiagCode::ManifestField)
+          .withHint("两个依赖不能同名；换一个仓库名，或者手动改 " + (root / "thesis.toml").string() + " 里的键");
+  }
+
+  const fs::path scratchTarget = root / ".thesis" / "packages" / ".incoming";
+  std::error_code ec;
+  fs::remove_all(scratchTarget, ec);
+  // 先把 rev 解析成完整提交号：`--rev main` 这种 ref 名必须先变成 SHA，
+  // 否则写进锁文件的是会动的东西，「钉死」就不成立（设计稿 §2.2）。
+  const std::string resolvedRev = resolveGitRev(url, rev);
+  const FetchedDependency fetched = fetchGitVerifyOnly(url, resolvedRev, scratchTarget);
+  const fs::path finalDir = cacheDir(root, fetched.hash);
+  fs::remove_all(finalDir, ec);
+  ec.clear();
+  fs::rename(scratchTarget, finalDir, ec);
+  if (ec) {
+    // 跨设备（`%TEMP%` 和项目不在一个卷上）时 rename 会失败：退成拷贝。
+    ec.clear();
+    fs::copy(scratchTarget, finalDir, fs::copy_options::recursive, ec);
+    fs::remove_all(scratchTarget, ec);
+    if (ec) throw ThesisError("无法写入缓存 " + finalDir.string() + ": " + ec.message());
+  }
+
+  Dependency dep;
+  dep.source = DependencySource::Git;
+  dep.git = url;
+  dep.rev = fetched.rev;
+  dep.hash = fetched.hash;
+  if (manifest.find(key) != nullptr) {
+    for (auto &d : manifest.deps) {
+      if (d.first == key) d.second = dep;
+    }
+  } else {
+    manifest.deps.emplace_back(key, dep);
+  }
+  writeTextFile(root / "thesis.toml", manifestText(manifest));
+
+  LockFile lock;
+  lock.version = 1;
+  lock.name = manifest.name;
+  lock.edition = manifest.edition;
+  if (fs::is_regular_file(root / "thesis.lock", ec)) {
+    const LockFile previous = parseLockFile(readTextFile(root / "thesis.lock"), (root / "thesis.lock").string());
+    lock.deps = previous.deps;
+  }
+  bool replaced = false;
+  for (LockEntry &entry : lock.deps) {
+    if (entry.key != key) continue;
+    entry.source = DependencySource::Git;
+    entry.url = url;
+    entry.rev = fetched.rev;
+    entry.hash = fetched.hash;
+    replaced = true;
+  }
+  if (!replaced) {
+    LockEntry entry;
+    entry.key = key;
+    entry.source = DependencySource::Git;
+    entry.url = url;
+    entry.rev = fetched.rev;
+    entry.hash = fetched.hash;
+    lock.deps.push_back(entry);
+  }
+  writeTextFile(root / "thesis.lock", lockFileText(lock));
+
+  out << st.green("添加") << "  " << key << "\n";
+  out << "  " << st.dim("git") << "  " << url << "\n";
+  out << "  " << st.dim("rev") << "  " << fetched.rev << "\n";
+  out << "  " << st.dim("hash") << " " << fetched.hash << "\n";
+  out << "  写进 thesis.toml 和 thesis.lock；源码在 " << fs::relative(finalDir, root).generic_string() << "\n";
+  return 0;
+}
+
+/// `thesis fetch [--offline]`
+///
+/// 按锁文件取依赖，逐个核对哈希；哈希不符**拒绝**（`T0470`），不是警告。
+/// 已经是本地路径依赖的项不动 —— 它们是工作区里的东西，没有哈希可核。
+int cmdFetch(const std::vector<std::string> &argvIn, const Style &st, std::ostream &out) {
+  bool offline = false;
+  for (const std::string &a : argvIn) {
+    if (a == "--offline") {
+      offline = true;
+      continue;
+    }
+    throw ThesisError("fetch 不认识参数 " + a).withHint("用法: thesis fetch [--offline]");
+  }
+  const fs::path root = projectRoot("");
+  const fs::path lockPath = root / "thesis.lock";
+  std::error_code ec;
+  if (!fs::is_regular_file(lockPath, ec))
+    throw ThesisError("项目里没有 thesis.lock：" + lockPath.string())
+        .withCode(DiagCode::LockFileInvalid)
+        .withHint("先跑一次 thesis add <git 地址>");
+  LockFile lock = parseLockFile(readTextFile(lockPath), lockPath.string());
+  const Manifest manifest = parseManifest(root / "thesis.toml");
+
+  size_t cached = 0, fetchedCount = 0;
+  for (const LockEntry &entry : lock.deps) {
+    if (entry.source != DependencySource::Git) continue;
+    const fs::path dir = cacheDir(root, entry.hash);
+    if (fs::is_directory(dir, ec)) {
+      // 缓存在，但是不是**这份字节**？重新算一遍 —— 缓存目录被人动过、
+      // 或者磁盘坏了，都只有这一步能发现。这一条是验收②在本地的落点。
+      const std::string actual = contentHashOfTree(dir);
+      if (actual != entry.hash) {
+        throw ThesisError("缓存里的依赖和锁文件的哈希不符：" + entry.key)
+            .withCode(DiagCode::HashMismatch)
+            .withFile((dir / "").generic_string())
+            .withHint("锁文件 " + entry.hash + "，磁盘上 " + actual +
+                      "；删掉 " + dir.generic_string() + " 重新 thesis fetch");
+      }
+      ++cached;
+      out << st.green("缓存") << "  " << entry.key << "  " << entry.hash << "\n";
+      continue;
+    }
+    if (offline) {
+      throw ThesisError("离线，且缓存里没有 " + entry.key)
+          .withCode(DiagCode::OfflineCacheMiss)
+          .withFile(dir.generic_string())
+          .withHint("离线只用已经在磁盘上的东西：联网跑一次 thesis fetch");
+    }
+    // 先取到**临时**目录核对，通过了才落进缓存 —— 缓存目录一旦存在就是
+    // 「这些字节是可信的」，不能先写进去再校验。
+    ScratchDir scratch;
+    const fs::path landing = scratch.path / "landing";
+    const FetchedDependency got = fetchGitVerifyOnly(entry.url, entry.rev, landing);
+    if (got.hash != entry.hash) {
+      throw ThesisError("取到的依赖和锁文件的哈希不符：" + entry.key)
+          .withCode(DiagCode::HashMismatch)
+          .withFile(entry.url)
+          .withHint("锁文件 " + entry.hash + "，取到的是 " + got.hash +
+                    "；来源被改写，或者 thesis.lock 过期了");
+    }
+    fs::create_directories(dir.parent_path(), ec);
+    if (ec) throw ThesisError("无法建立缓存目录 " + dir.parent_path().string() + ": " + ec.message());
+    fs::remove_all(dir, ec);
+    ec.clear();
+    fs::rename(landing, dir, ec);
+    if (ec) {
+      ec.clear();
+      fs::copy(landing, dir, fs::copy_options::recursive, ec);
+      if (ec) throw ThesisError("无法写入缓存 " + dir.string() + ": " + ec.message());
+    }
+    ++fetchedCount;
+    out << st.green("取到") << "  " << entry.key << "  " << entry.rev << "\n";
+  }
+  // 锁文件和 thesis.toml 必须说同一件事：一边有 git 依赖、另一边没有，说明
+  // 有人只改了其中一个文件。这不是「取件失败」，是两份文件不一致。
+  for (const auto &pair : manifest.deps) {
+    if (pair.second.source != DependencySource::Git) continue;
+    const LockEntry *locked = lock.find(pair.first);
+    if (locked == nullptr)
+      throw ThesisError("thesis.toml 里的 git 依赖 " + pair.first + " 不在 thesis.lock 里")
+          .withCode(DiagCode::LockFileInvalid)
+          .withHint("跑一次 thesis add " + pair.second.git + " 重新生成锁文件");
+    if (locked->source != DependencySource::Git || locked->hash != pair.second.hash ||
+        locked->rev != pair.second.rev)
+      throw ThesisError("thesis.toml 和 thesis.lock 对 " + pair.first + " 说的不一样")
+          .withCode(DiagCode::LockFileInvalid)
+          .withHint("thesis.toml 写的是 rev " + pair.second.rev + " / hash " + pair.second.hash +
+                    "，锁文件写的是 rev " + locked->rev + " / hash " + locked->hash);
+  }
+  out << "\n" << (cached + fetchedCount) << " 个 git 依赖：" << cached << " 个命中缓存，"
+      << fetchedCount << " 个新取\n";
+  return 0;
+}
+
+/* ---------- api-diff ---------- */
+
+/// 一个**公开签名**：渲染成一行稳定文本就是它的身份（设计稿 §6.1）。
+struct PublicApi {
+  std::map<std::string, std::string> functions;
+  std::vector<std::string> order;  ///< 源码顺序，只给输出用
+};
+
+std::string typeRefText(const TypeRef &t) {
+  std::string out = t.name;
+  if (!t.args.empty()) {
+    out += "<";
+    for (size_t i = 0; i < t.args.size(); ++i) {
+      if (i) out += ", ";
+      out += typeRefText(t.args[i]);
+    }
+    out += ">";
+  }
+  if (!t.ret.empty()) {
+    out += " -> ";
+    for (size_t i = 0; i < t.ret.size(); ++i) {
+      if (i) out += ", ";
+      out += typeRefText(t.ret[i]);
+    }
+  }
+  return out;
+}
+
+/// `pub fn name<T: Trait>(参数名: 类型, …) -> 返回类型`
+///
+/// 形参**名字**不进签名：调用点是位置实参，改名不影响任何调用（设计稿 §6.1）。
+/// 默认值只记「有没有」，不记值。
+std::string functionSignature(const FnDecl &fn, bool isPublic) {
+  std::string out = isPublic ? "pub fn " : "fn ";
+  out += fn.name;
+  if (!fn.typeParams.empty()) {
+    out += "<";
+    for (size_t i = 0; i < fn.typeParams.size(); ++i) {
+      if (i) out += ", ";
+      out += fn.typeParams[i].name;
+      for (size_t k = 0; k < fn.typeParams[i].constraints.size(); ++k) {
+        out += (k == 0 ? ": " : " + ");
+        out += typeRefText(fn.typeParams[i].constraints[k]);
+      }
+    }
+    out += ">";
+  }
+  out += "(";
+  for (size_t i = 0; i < fn.params.size(); ++i) {
+    if (i) out += ", ";
+    out += fn.params[i].name + ": " + typeRefText(fn.params[i].ty);
+    if (fn.params[i].hasDefault) out += " = …";
+  }
+  out += ")";
+  if (fn.hasRet) out += " -> " + typeRefText(fn.ret);
+  return out;
+}
+
+/// 读一份包入口的公开面。`pub` 一个都没有时，按旧模块的约定**全部导出**
+/// （LANGUAGE.md §3.5「可见性按文件确定」）。
+bool hasAnyPublic(const Program &program) {
+  for (const Decl &d : program.decls) {
+    if (d.isPublic && (d.kind == Decl::Fn || d.kind == Decl::Enum || d.kind == Decl::Const)) return true;
+  }
+  return false;
+}
+
+PublicApi readPublicApi(const Program &program) {
+  PublicApi api;
+  const bool anyPub = hasAnyPublic(program);
+  for (const Decl &d : program.decls) {
+    const bool exported = (d.kind == Decl::Fn || d.kind == Decl::Enum || d.kind == Decl::Const) &&
+                          (anyPub ? d.isPublic : true);
+    if (!exported) continue;
+    std::string signature;
+    if (d.kind == Decl::Fn) {
+      if (!d.fn.genericOrigin.empty()) continue;  // 特化出来的副本不是声明
+      signature = functionSignature(d.fn, d.isPublic);
+      api.functions[d.fn.name] = signature;
+    } else if (d.kind == Decl::Enum) {
+      signature = "enum " + d.en.name + " { ";
+      for (size_t i = 0; i < d.en.variants.size(); ++i) {
+        if (i) signature += ", ";
+        signature += d.en.variants[i].name;
+        if (!d.en.variants[i].params.empty()) {
+          signature += "(";
+          for (size_t k = 0; k < d.en.variants[i].params.size(); ++k) {
+            if (k) signature += ", ";
+            signature += typeRefText(d.en.variants[i].params[k].ty);
+          }
+          signature += ")";
+        }
+      }
+      signature += " }";
+      api.functions["enum " + d.en.name] = signature;
+    } else {
+      signature = "const " + d.co.name;
+      if (d.co.hasAnno) signature += ": " + typeRefText(d.co.anno);
+      api.functions["const " + d.co.name] = signature;
+    }
+    api.order.push_back(signature);
+  }
+  return api;
+}
+
+/// 一条要重跑的旧 example。
+struct DiffExample {
+  std::string function;
+  std::string call;
+  std::string expected;
+  std::string intent;
+  bool compiled = true;
+  bool passed = false;
+  std::string actual;
+};
+
+/// 一条结论（设计稿 §6.4）。人读和机器读都从它渲染，两边不可能对不上。
+struct DiffFinding {
+  enum Kind { Added, Removed, Changed, ExampleFailed } kind = Added;
+  std::string name;
+  std::string before;
+  std::string after;
+  DiffExample example;
+};
+
+const char *findingKindName(DiffFinding::Kind kind) {
+  switch (kind) {
+    case DiffFinding::Added: return "added";
+    case DiffFinding::Removed: return "removed";
+    case DiffFinding::Changed: return "changed";
+    case DiffFinding::ExampleFailed: return "example";
+  }
+  return "added";
+}
+
+/// 旧版本的 example 在新版本上的判定（设计稿 §6.3）。
+///
+/// **怎么跑**：`example` 的语法规定它必须调用**它所在的那个函数**
+/// （`T0207` ExampleWrongCallee），所以不能另写一个壳函数挂上去。这里走的路是：
+///
+///   1. 取新版本入口的源码文本；
+///   2. 对旧版本里**每一条** example，如果它调用的函数在新版本里还在，就把
+///      「那一行 `example … => …`」按名字挂到新版本里同名函数的 `intent` 后面
+///      —— 也就是**扩展**那个函数自己的例子清单，而不是伪造调用；
+///   3. 合成一份临时 `.ths`，`loadImports` + `runExamples` 跑它，只读回来
+///      属于旧例子那些行的结果。
+///
+/// 为什么改文本而不是改 AST：新版本入口是**依赖的源码**，只能读；而
+/// `package.cpp` 的依赖边界不允许把文件写到包目录里。临时文件放在包目录**之外**，
+/// 由 `loadImports` 之外的入口表带进来，是唯一一条不动任何边界的手续。
+///
+/// 已知局限（写进 PHASE-4.2）：函数被删、或者签名变得让旧调用的实参类型对不上时，
+/// 旧 example 根本编译不过。那种情况归到「删函数 / 改签名」那一类结论里，
+/// 不在这里重复报一次。
+void runOldExamplesOnNew(const fs::path &newEntry, const std::vector<DiffExample> &examplesIn,
+                         std::vector<DiffExample> &examplesOut) {
+  examplesOut = examplesIn;
+  if (examplesOut.empty()) return;
+  const std::string text = readTextFile(newEntry);
+  std::vector<std::string> lines;
+  {
+    size_t row = 0;
+    while (row <= text.size()) {
+      const size_t nl = text.find('\n', row);
+      const size_t end = nl == std::string::npos ? text.size() : nl;
+      std::string line = text.substr(row, end - row);
+      if (!line.empty() && line.back() == '\r') line.pop_back();
+      lines.push_back(line);
+      if (nl == std::string::npos) break;
+      row = nl + 1;
+    }
+  }
+
+  // 每一行属于哪个函数：一个函数从它的 `fn` 行开始，到下一个**顶格**的非空行结束。
+  std::vector<std::string> owner(lines.size());
+  std::string current;
+  for (size_t i = 0; i < lines.size(); ++i) {
+    const std::string &line = lines[i];
+    if (line.empty() || line[0] == ' ' || line[0] == '\t' || line[0] == '#') {
+      owner[i] = current;
+      continue;
+    }
+    current.clear();
+    const size_t fnAt = line.rfind("fn ", 0) == 0 ? 0 : (line.rfind("pub fn ", 0) == 0 ? 4 : std::string::npos);
+    if (fnAt != std::string::npos) {
+      size_t at = fnAt + 3;
+      while (at < line.size() && line[at] == ' ') ++at;
+      const size_t begin = at;
+      while (at < line.size() && ((line[at] >= 'a' && line[at] <= 'z') || (line[at] >= 'A' && line[at] <= 'Z') ||
+                                  (line[at] >= '0' && line[at] <= '9') || line[at] == '_'))
+        ++at;
+      current = line.substr(begin, at - begin);
+    }
+    owner[i] = current;
+  }
+
+  // 每个函数「最后一条 example（或 intent）所在行」—— 插在它后面，格式不变。
+  std::map<std::string, size_t> insertAfter;
+  for (size_t i = 0; i < lines.size(); ++i) {
+    if (owner[i].empty()) continue;
+    const std::string &line = lines[i];
+    const size_t at = line.find_first_not_of(" \t");
+    if (at == std::string::npos) continue;
+    if (line.compare(at, 7, "example") == 0 || line.compare(at, 6, "intent") == 0) insertAfter[owner[i]] = i;
+  }
+
+  std::vector<size_t> slots;  // 哪些旧例子真的挂上去了，以及挂在哪一步
+  std::vector<std::string> appended(lines.size(), std::string());
+  // 每个函数追加了几条 —— 结果要靠它把「新版本自己的例子」跳过去。
+  std::map<std::string, size_t> appendedPerOwner;
+  size_t slot = 0;
+  for (const DiffExample &example : examplesIn) {
+    const size_t paren = example.call.find('(');
+    const std::string callee = paren == std::string::npos ? example.call : example.call.substr(0, paren);
+    auto where = insertAfter.find(callee);
+    if (where == insertAfter.end()) {
+      examplesOut[slot].compiled = false;  // 函数没了 —— 归到「删函数」那一类
+      ++slot;
+      continue;
+    }
+    appended[where->second] += "  example " + example.call + " => " + example.expected + "\n";
+    ++appendedPerOwner[callee];
+    slots.push_back(slot);
+    ++slot;
+  }
+  if (slots.empty()) return;
+
+  std::string source;
+  for (size_t i = 0; i < lines.size(); ++i) {
+    source += lines[i];
+    source += "\n";
+    if (!appended[i].empty()) source += appended[i];
+  }
+
+  std::error_code ec;
+  const fs::path beside = newEntry.parent_path() / ".thesis-api-diff.ths";
+  // **只把合成的这一份当入口**：它已经含有新版本入口的全部源码（我们只是往几个
+  // 函数体里插了几行 example）。再加上原来的入口会让每个声明出现两次
+  // （T0301「名字重复定义」）。它放在新版本入口**同级**，`import` 的相对路径
+  // 才和原文件一致；用完立刻删掉，失败也删。
+  writeTextFile(beside, source);
+  // 先**单独**把文本过一遍前端：`check` 那一层（词法 / 语法 / 规则）的报错在
+  // 这里就能拿到，「旧例子在新版本上编译不过」是它的一个正常结论，不是异常。
+  //
+  // 为什么不在 `loadImports` 外面包一层 try：`loadImports` 在 `imports.cpp`
+  // 里跨了多层调用，MSVC `/MT` 下把它的诊断接出来意味着一个跨模块的异常边界，
+  // 而这里要的只是一个布尔结论。`compileFrontend` 是同一套前端，报的错也一模一样。
+  bool loaded = false;
+  Compiled compiled;
+  // `compileFrontend` 只做词法 / 语法 / 规则；**example 的实参类型**要等类型推断
+  // 才查出来，而那一步在 `loadImports` 之后。所以这里照 `check` 的做法把后半段
+  // 也跑一遍：`checkProgram` 就是「这份程序能编译吗」的答案。
+  try {
+    Compiled probe = compileFrontend(source, beside.generic_string());
+    checkProgram(probe);
+    loaded = true;
+  } catch (const ThesisError &) {
+    loaded = false;
+  }
+  if (loaded) {
+    try {
+      compiled = loadImports({beside}, beside);
+    } catch (const ThesisError &) {
+      loaded = false;
+    }
+  }
+  fs::remove(beside, ec);
+  if (!loaded) {
+    for (DiffExample &entry : examplesOut) entry.compiled = false;
+    return;
+  }
+  const auto specs = collectExampleSpecs(compiled.program);
+  ExampleRun run = runExamples(compiled, specs, false);
+  // 按「第几条 example 属于哪个函数」把结果对回去：specs 的顺序就是
+  // `collectExampleSpecs` 的顺序（按 decl 顺序、每个 owner 的 examples 顺序），
+  // 和我们在文本里追加的顺序一致。
+  std::map<std::string, std::vector<size_t>> byOwner;
+  for (size_t i = 0; i < specs.size(); ++i) byOwner[specs[i].owner->name].push_back(i);
+  std::map<std::string, size_t> used;
+  for (const size_t s : slots) {
+    const DiffExample &example = examplesIn[s];
+    const size_t paren = example.call.find('(');
+    const std::string callee = paren == std::string::npos ? example.call : example.call.substr(0, paren);
+    const auto found = byOwner.find(callee);
+    if (found == byOwner.end()) continue;
+    const std::vector<size_t> &list = found->second;
+    // 新版本自己的例子排在前，旧例子是追加在后面的 —— 跳过前者。
+    const size_t added = appendedPerOwner[callee];
+    const size_t skip = list.size() > added ? list.size() - added : 0;
+    const size_t index = skip + used[callee]++;
+    if (index >= list.size()) continue;
+    const ExampleResult &result = run.results.at(list[index]);
+    examplesOut[s].passed = result.passed;
+    examplesOut[s].actual = result.actual;
+  }
+}
+
+int cmdApiDiff(const std::vector<std::string> &args, const Style &st, std::ostream &out,
+               ErrorFormat format) {
+  if (args.size() != 2)
+    throw ThesisError("用法: thesis api-diff <旧> <新>").withHint("两个参数都是包的目录或 thesis.toml");
+  const bool machine = format == ErrorFormat::Json;
+  const auto loadEntry = [](const std::string &target) {
+    PackageGraph graph = resolvePackage(target);
+    return graph.entry;
+  };
+  const fs::path oldEntry = loadEntry(args[0]);
+  const fs::path newEntry = loadEntry(args[1]);
+  const auto readApi = [](const fs::path &entry) {
+    const std::string text = readTextFile(entry);
+    Compiled compiled = compileFrontend(text, entry.generic_string());
+    return compiled.program;
+  };
+  const Program oldProgram = readApi(oldEntry);
+  const Program newProgram = readApi(newEntry);
+  const PublicApi before = readPublicApi(oldProgram);
+  const PublicApi after = readPublicApi(newProgram);
+
+  std::vector<DiffFinding> findings;
+  for (const auto &pair : before.functions) {
+    auto it = after.functions.find(pair.first);
+    if (it == after.functions.end()) {
+      DiffFinding f;
+      f.kind = DiffFinding::Removed;
+      f.name = pair.first;
+      f.before = pair.second;
+      findings.push_back(f);
+      continue;
+    }
+    if (it->second != pair.second) {
+      DiffFinding f;
+      f.kind = DiffFinding::Changed;
+      f.name = pair.first;
+      f.before = pair.second;
+      f.after = it->second;
+      findings.push_back(f);
+    }
+  }
+  for (const auto &pair : after.functions) {
+    if (before.functions.count(pair.first) != 0) continue;
+    DiffFinding f;
+    f.kind = DiffFinding::Added;
+    f.name = pair.first;
+    f.after = pair.second;
+    findings.push_back(f);
+  }
+
+  // 旧版本的 example：用新版本的实现跑。
+  std::vector<DiffExample> oldExamples;
+  for (const Decl &d : oldProgram.decls) {
+    if (d.kind != Decl::Fn || !d.fn.genericOrigin.empty()) continue;
+    for (const Example &example : d.fn.examples) {
+      DiffExample e;
+      e.function = d.fn.name;
+      e.call = formatExpr(example.call);
+      e.expected = formatExpr(example.expected);
+      e.intent = d.fn.intent.text;
+      oldExamples.push_back(e);
+    }
+  }
+  std::vector<DiffExample> results;
+  bool examplesRan = false;
+  if (!oldExamples.empty()) {
+    // 「旧 example 在新版本上跑」要真的**执行**，所以需要 clang。没有的话
+    // 不要假装判过：输出里明说跳过了，退出码按签名结论算。
+    bool haveClang = false;
+    try {
+      Toolchain::find();
+      haveClang = true;
+    } catch (const ThesisError &) {
+      haveClang = false;
+    }
+    if (haveClang) {
+      std::vector<DiffExample> evaluated;
+      runOldExamplesOnNew(newEntry, oldExamples, evaluated);
+      examplesRan = true;
+      for (DiffExample &e : evaluated) {
+        if (e.compiled && !e.passed) {
+          DiffFinding f;
+          f.kind = DiffFinding::ExampleFailed;
+          f.name = e.function;
+          f.example = e;
+          findings.push_back(f);
+        }
+      }
+      results = evaluated;
+    }
+  }
+
+  size_t breaking = 0, compatible = 0;
+  for (const DiffFinding &f : findings) {
+    if (f.kind == DiffFinding::Added) ++compatible;
+    else ++breaking;
+  }
+
+  if (machine) {
+    for (const DiffFinding &f : findings) {
+      switch (f.kind) {
+        case DiffFinding::Added:
+        case DiffFinding::Removed:
+        case DiffFinding::Changed:
+          // `jsonQuote` 自己带引号，所以拼接时不要再补一层。
+          out << "{\"schema_version\":1,\"kind\":\"change\",\"change\":\"" << findingKindName(f.kind)
+              << "\",\"symbol\":" << jsonQuote(f.name) << ",\"signature\":"
+              << jsonQuote(f.kind == DiffFinding::Removed ? f.before : f.after);
+          if (f.kind == DiffFinding::Changed) out << ",\"previous\":" << jsonQuote(f.before);
+          out << "}\n";
+          break;
+        case DiffFinding::ExampleFailed:
+          out << "{\"schema_version\":1,\"kind\":\"example\",\"function\":" << jsonQuote(f.name)
+              << ",\"call\":" << jsonQuote(f.example.call) << ",\"expected\":"
+              << jsonQuote(f.example.expected) << ",\"actual\":" << jsonQuote(f.example.actual)
+              << ",\"status\":\"fail\",\"intent\":" << jsonQuote(f.example.intent) << "}\n";
+          break;
+      }
+    }
+    out << "{\"schema_version\":1,\"kind\":\"summary\",\"breaking\":" << breaking
+        << ",\"compatible\":" << compatible << ",\"examples_rerun\":" << (examplesRan ? results.size() : 0)
+        << "}\n";
+  } else {
+    for (const DiffFinding &f : findings) {
+      switch (f.kind) {
+        case DiffFinding::Added:
+          out << st.green("added") << "     " << f.after << "\n";
+          break;
+        case DiffFinding::Removed:
+          out << st.red("removed") << "   " << f.before << "\n";
+          break;
+        case DiffFinding::Changed:
+          out << st.red("changed") << "   " << f.after << "\n";
+          out << "          " << st.dim("旧") << "  " << f.before << "\n";
+          break;
+        case DiffFinding::ExampleFailed:
+          out << st.red("example") << "   旧版本的一条例子在新版本上不通过：" << f.example.call << " => "
+              << f.example.expected << "\n";
+          out << "          " << st.dim("实际") << " " << f.example.actual << "\n";
+          out << "          " << st.dim("intent") << " " << f.example.intent << "\n";
+          break;
+      }
+    }
+    if (!examplesRan && !oldExamples.empty())
+      out << st.dim("（没找到 clang：跳过了旧 example 的重跑，行为变更没有判定）") << "\n";
+    if (breaking == 0)
+      out << "\n" << st.green("没有破坏性变更") << "（非破坏性 " << compatible << " 处）\n";
+    else
+      out << "\n" << st.red("破坏性 " + std::to_string(breaking) + " 处") << "，非破坏性 " << compatible
+          << " 处\n";
+  }
+  return breaking == 0 ? 0 : 1;
+}
+
+/* ---------- 包页面 ---------- */
+
+std::string escapeHtml(const std::string &text) {
+  std::string out;
+  for (const char c : text) {
+    switch (c) {
+      case '&': out += "&amp;"; break;
+      case '<': out += "&lt;"; break;
+      case '>': out += "&gt;"; break;
+      case '"': out += "&quot;"; break;
+      default: out.push_back(c);
+    }
+  }
+  return out;
+}
+
+/// `thesis docs [<包路径>] [--output-format=markdown|html] [--out <文件>]`
+///
+/// 页面的每一段都来自源码（设计稿 §7）：公开 `fn` 的 `intent` 是正文，
+/// 它的 `example` 是代码块；公开 `enum` / `const` 各占一行。**不需要另写文档。**
+///
+/// 为什么是 `--output-format` 而不是更顺手的 `--format`：`--format` 已经是
+/// **诊断**的渲染格式（`--format=human|short|json`，ROADMAP 3.1 的机器接口），
+/// 而 `stripFlags` 在分派到子命令**之前**就把它摘走了。两个不同的东西共用一个
+/// 选项名，读的人迟早会写出 `thesis docs --format=json`。
+int cmdDocs(const std::vector<std::string> &argvIn, const Style &st, std::ostream &out) {
+  std::vector<std::string> args = argvIn;
+  std::string formatName = "markdown";
+  std::string outPath;
+  for (size_t i = 0; i < args.size();) {
+    const std::string &a = args[i];
+    if (a.rfind("--output-format=", 0) == 0) {
+      formatName = a.substr(16);
+      args.erase(args.begin() + i);
+      continue;
+    }
+    if (a == "--output-format") {
+      if (i + 1 >= args.size()) throw ThesisError("--output-format 后面要跟 markdown 或 html");
+      formatName = args[i + 1];
+      args.erase(args.begin() + i, args.begin() + i + 2);
+      continue;
+    }
+    if (a.rfind("--out=", 0) == 0) {
+      outPath = a.substr(6);
+      args.erase(args.begin() + i);
+      continue;
+    }
+    if (a == "--out") {
+      if (i + 1 >= args.size()) throw ThesisError("--out 后面要跟一个文件路径");
+      outPath = args[i + 1];
+      args.erase(args.begin() + i, args.begin() + i + 2);
+      continue;
+    }
+    ++i;
+  }
+  if (args.size() > 1)
+    throw ThesisError("用法: thesis docs [<包路径>] [--output-format=markdown|html] [--out <文件>]");
+  if (formatName != "markdown" && formatName != "md" && formatName != "html")
+    throw ThesisError("docs 只认 --output-format=markdown 或 --output-format=html，给的是 " + formatName);
+  const bool html = formatName == "html";
+
+  const fs::path root = projectRoot(args.empty() ? "" : args[0]);
+  const Manifest manifest = parseManifest(root / "thesis.toml");
+  PackageGraph graph = resolvePackage(root);
+  const std::string text = readTextFile(graph.entry);
+  Compiled compiled = compileFrontend(text, graph.entry.generic_string());
+  const PublicApi api = readPublicApi(compiled.program);
+
+  std::string page;
+  if (html) {
+    page += "<!doctype html>\n<html lang=\"zh\">\n<head>\n<meta charset=\"utf-8\">\n<title>";
+    page += escapeHtml(manifest.name);
+    page += "</title>\n</head>\n<body>\n<h1>" + escapeHtml(manifest.name) + "</h1>\n";
+    page += "<p>edition " + escapeHtml(manifest.edition);
+    if (!manifest.version.empty()) page += " · version " + escapeHtml(manifest.version);
+    page += "</p>\n";
+  } else {
+    page += "# " + manifest.name + "\n\n";
+    page += "edition " + manifest.edition;
+    if (!manifest.version.empty()) page += " · version " + manifest.version;
+    page += "\n";
+  }
+
+  // 顺序按源码出现顺序：作者已经排过版了，生成器不重排（设计稿 §7）。
+  const bool anyPub = hasAnyPublic(compiled.program);
+  for (const Decl &d : compiled.program.decls) {
+    const bool exported = (d.kind == Decl::Fn || d.kind == Decl::Enum || d.kind == Decl::Const) &&
+                          (anyPub ? d.isPublic : true);
+    if (!exported) continue;
+    if (d.kind == Decl::Fn) {
+      if (!d.fn.genericOrigin.empty()) continue;
+      const std::string signature = functionSignature(d.fn, d.isPublic);
+      if (html) {
+        page += "<h2><code>" + escapeHtml(signature) + "</code></h2>\n";
+        page += "<p>" + escapeHtml(d.fn.hasIntent ? d.fn.intent.text : "（没有 intent）") + "</p>\n";
+        if (!d.fn.examples.empty()) {
+          page += "<pre><code>";
+          for (const Example &example : d.fn.examples)
+            page += escapeHtml("example " + formatExpr(example.call) + " => " + formatExpr(example.expected) + "\n");
+          page += "</code></pre>\n";
+        }
+      } else {
+        page += "\n## " + signature + "\n\n";
+        page += (d.fn.hasIntent ? d.fn.intent.text : "（没有 intent）") + "\n\n";
+        if (!d.fn.examples.empty()) {
+          page += "```thesis\n";
+          for (const Example &example : d.fn.examples)
+            page += "example " + formatExpr(example.call) + " => " + formatExpr(example.expected) + "\n";
+          page += "```\n\n";
+        }
+      }
+    } else if (d.kind == Decl::Enum) {
+      std::string variants;
+      for (size_t i = 0; i < d.en.variants.size(); ++i) {
+        if (i) variants += ", ";
+        variants += d.en.variants[i].name;
+        if (!d.en.variants[i].params.empty()) {
+          variants += "(";
+          for (size_t k = 0; k < d.en.variants[i].params.size(); ++k) {
+            if (k) variants += ", ";
+            variants += typeRefText(d.en.variants[i].params[k].ty);
+          }
+          variants += ")";
+        }
+      }
+      if (html)
+        page += "<h2><code>enum " + escapeHtml(d.en.name) + "</code></h2>\n<p>" + escapeHtml(variants) +
+                "</p>\n";
+      else
+        page += "\n## enum " + d.en.name + "\n\n" + variants + "\n";
+    } else if (d.kind == Decl::Const) {
+      std::string line = "const " + d.co.name;
+      if (d.co.hasAnno) line += ": " + typeRefText(d.co.anno);
+      if (html) page += "<p><code>" + escapeHtml(line) + "</code></p>\n";
+      else page += "\n" + line + "\n";
+    }
+  }
+  if (html) page += "</body>\n</html>\n";
+
+  if (outPath.empty()) {
+    out << page;
+    return 0;
+  }
+  writeTextFile(fs::path(outPath), page);
+  out << st.green("生成") << "  " << outPath << "  （" << page.size() << " 字节）\n";
+  return 0;
+}
+
 /* ---------- 诊断输出格式 ---------- */
 
 /// 从 argv 里摘掉选项，返回剩下的位置参数。
@@ -586,6 +1605,34 @@ std::vector<std::string> stripFlags(const std::vector<std::string> &argv, ErrorF
     }
     if (a == "--leak-check") {
       leakCheck = true;
+      continue;
+    }
+    // `--offline` 是 fetch / add 的选项，但它落在这两个子命令自己的参数解析里
+    // （`cmdFetch` / `cmdAdd` 各自认）。这里只是**放行**，不然会被当成未知选项。
+    if (a == "--offline") {
+      rest.push_back(a);
+      continue;
+    }
+    // `--rev <提交>` 同理（只有 `thesis add` 认）。
+    // 只能按 `--rev=` 写：`stripFlags` 是**先**把所有 `--` 开头的都过一遍的，
+    // 那时还看不出谁是 `--rev` 的值 —— 放行裸 `--rev` 会让下一个位置参数
+    // 被当成未知选项。所以 `add` 里两种写法都收，命令行只留一种。
+    if (a.rfind("--rev=", 0) == 0) {
+      rest.push_back(a);
+      continue;
+    }
+    // `docs` 的两个选项也走同一条路：`--output-format=<…>` 和 `--out=<文件>` /
+    // `--out <文件>`。`--out` 的取值不能以 `--` 开头，所以裸写法是安全的。
+    if (a.rfind("--output-format=", 0) == 0) {
+      rest.push_back(a);
+      continue;
+    }
+    if (a == "--out" || a == "--output-format") {
+      rest.push_back(a);
+      continue;
+    }
+    if (a.rfind("--out=", 0) == 0) {
+      rest.push_back(a);
       continue;
     }
     // `--jit-host` 是命令本身,不是选项:它必须原样留着给 runCli 分派到宿主模式。
@@ -631,16 +1678,30 @@ const char *const kUsage =
     "  codes    列出全部诊断码\n"
     "  explain  讲清一条诊断码（thesis explain T0101）\n"
     "\n"
+    "包（thesis.toml / thesis.lock，见 cpp/docs/packages.md）:\n"
+    "  add      加一个 git 依赖：解析到提交、算内容哈希、写进 thesis.toml 和锁文件\n"
+    "           thesis add <git 地址> [--rev <提交>]\n"
+    "  fetch    按锁文件取依赖、逐个核对哈希（--offline 只用缓存）\n"
+    "  api-diff 比较两个版本的公开签名与 example（退出码 1 = 有破坏性变更）\n"
+    "           thesis api-diff <旧> <新>\n"
+    "  docs     由公开函数的 intent 和 example 生成包页面（不需要另写文档）\n"
+    "           thesis docs [<包路径>] [--output-format=markdown|html] [--out <文件>]\n"
+    "\n"
     "选项:\n"
     "  --error-format=human|short|json   诊断怎么打印（默认 human）\n"
     "  --format=human|short|json         同上（ROADMAP 3.1 的机器接口名字）\n"
     "  --leak-check                      test 逐例检查对象数和字节数回到基线\n"
+    "  --offline                         fetch 只用磁盘上已有的东西（add 不接受）\n"
     "\n"
     "例子:\n"
     "  thesis test examples/\n"
     "  thesis run  examples/main.ths\n"
     "  thesis emit examples/greet.ths\n"
-    "  thesis check --error-format=json examples/bad.ths";
+    "  thesis check --error-format=json examples/bad.ths\n"
+    "  thesis add https://github.com/kxpw/thesis-json\n"
+    "  thesis fetch --offline\n"
+    "  thesis api-diff ../v1 ../v2\n"
+    "  thesis docs --output-format=markdown --out API.md";
 
 int runCli(const std::vector<std::string> &argv, std::ostream &out, ErrorFormat errorFormat,
            bool leakCheck, const std::string &arg0) {
@@ -660,7 +1721,10 @@ int runCli(const std::vector<std::string> &argv, std::ostream &out, ErrorFormat 
   if (cmd == "codes") return cmdCodes(out);
 
   std::vector<std::string> args(argv.begin() + 1, argv.end());
-  if (args.empty()) {
+  // 4.2 的 `fetch` / `docs` 没有位置参数也能跑（用当前目录的 thesis.toml），
+  // 所以「没有参数就打印用法」这条只管别的命令。
+  const bool acceptsNoArgs = cmd == "fetch" || cmd == "docs";
+  if (args.empty() && !acceptsNoArgs) {
     std::cerr << kUsage << "\n";
     return 1;
   }
@@ -675,6 +1739,12 @@ int runCli(const std::vector<std::string> &argv, std::ostream &out, ErrorFormat 
   if (cmd == "ast") return cmdAst(args[0], out);
   if (cmd == "emit") return cmdEmit(args[0], out);
   if (cmd == "explain") return cmdExplain(args[0], out);
+  // 4.2：四个包命令。`add` / `fetch` / `docs` 的第一个位置参数**可以**省略
+  // （用当前目录），所以这里不能像上面那样先要求 args 非空。
+  if (cmd == "add") return cmdAdd(args, st, out);
+  if (cmd == "fetch") return cmdFetch(args, st, out);
+  if (cmd == "api-diff") return cmdApiDiff(args, st, out, errorFormat);
+  if (cmd == "docs") return cmdDocs(args, st, out);
 
   std::cerr << "未知命令 " << cmd << "\n\n" << kUsage << "\n";
   return 1;

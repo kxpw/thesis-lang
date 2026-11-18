@@ -48,7 +48,12 @@ const char *exeSuffix() {
 /// MSVCRT 的命令行切分规则:参数里的反斜杠紧邻引号(含结尾)时要加倍。
 /// 直接把带空格的路径原样拼进去,`C:\Users\some user\...` 会当场碎成两个参数。
 std::string quoteArg(const std::string &s) {
-  if (!s.empty() && s.find_first_of(" \t\"") == std::string::npos) return s;
+  // 空参数必须显式写成 `""`：`CreateProcessA` 拼的是一条命令行，省略它会让
+  // 后面的实参整体左移一位 —— 症状是「git 说 pathspec 是空串」这种和参数表
+  // 完全对不上的报错。这里以前直接返回空串，4.2 的 `git checkout --detach <rev>`
+  // 是第一个会传空实参的调用点。
+  if (s.empty()) return "\"\"";
+  if (s.find_first_of(" \t\"") == std::string::npos) return s;
   std::string out = "\"";
   size_t slashes = 0;
   for (char c : s) {
