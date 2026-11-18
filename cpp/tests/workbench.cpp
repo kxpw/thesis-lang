@@ -10,18 +10,27 @@
 // 出 `.obj` + clang 链接 + 起子进程上。这条测试跑得通，就说明那条路可以不走。
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <random>
 #include <string>
 #include <vector>
 
 #include "thesis/examples.h"
 #include "thesis/run.h"
+#include "thesis/toolchain.h"
 #include "thesis/workbench.h"
+
+namespace fs = std::filesystem;
 
 namespace {
 
 int failures = 0;
 int cases = 0;
 std::string label;
+/// `thesis` 可执行文件路径（argv[1]）。没有就给空串，端到端用例跳过。
+std::string thesisExe;
 
 void require(bool condition, const std::string &message) {
   if (!condition) {
@@ -308,9 +317,71 @@ void probe_unknown_function_is_an_error() {
   require(caught, "找不到函数要报错");
 }
 
+/* ---------- 端到端：真跑 `thesis example add` + `thesis check` ---------- */
+
+/// 这两条都不需要 clang：`example add` 走进程内 JIT，`check` 不出码。
+/// 所以这个用例在没装 LLVM 的机器上也跑得动。
+void cli_end_to_end_add_then_check() {
+  if (thesisExe.empty()) {
+    std::printf("（跳过端到端用例：没有给 thesis 可执行文件路径）\n");
+    return;
+  }
+  std::error_code ec;
+  const fs::path dir = fs::temp_directory_path() /
+      ("thesis-workbench-cli-" + std::to_string(std::random_device{}()));
+  require(fs::create_directory(dir, ec), "建临时目录");
+  const fs::path file = dir / "greet.ths";
+  {
+    std::ofstream out(file, std::ios::binary);
+    out << "fn greet(name: Text) -> Text\n"
+           "\n"
+           "  intent \"返回一行问候。\"\n"
+           "  example greet(\"world\") => \"hello, world\"\n"
+           "\n"
+           "  otherwise → \"hello, \" + name\n";
+  }
+
+  const thesis::ProcResult added =
+      thesis::captureProcess(thesisExe, {"example", "add", file.string(), "greet", "greet(\"Ada\")"});
+  require(added.code == 0, "example add 成功：" + added.stderrText);
+
+  // 期望值是**跑出来的**：「试出来的调用」那行里应该有真实返回值。
+  require(added.stdoutText.find("\"hello, Ada\"") != std::string::npos,
+          "example add 打印了试出来的返回值：" + added.stdoutText);
+  {
+    std::ifstream in(file, std::ios::binary);
+    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    require(text.find("  example greet(\"Ada\") => \"hello, Ada\"") != std::string::npos,
+            "新 example 写进了文件，且缩进是两格");
+  }
+
+  const thesis::ProcResult checked = thesis::captureProcess(thesisExe, {"check", file.string()});
+  require(checked.code == 0, "落盘之后 check 通过：" + checked.stderrText);
+
+  // 反例：显式给错的期望值，必须被拒绝，而且文件一个字节都不动。
+  std::string before;
+  {
+    std::ifstream in(file, std::ios::binary);
+    before.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+  }
+  const thesis::ProcResult rejected =
+      thesis::captureProcess(thesisExe, {"example", "add", file.string(), "greet", "greet(\"Zed\")",
+                                         "\"definitely wrong\""});
+  require(rejected.code != 0, "错的期望值要被拒绝");
+  std::string after;
+  {
+    std::ifstream in(file, std::ios::binary);
+    after.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+  }
+  require(after == before, "被拒绝时文件没有改动");
+
+  fs::remove_all(dir, ec);
+}
+
 }  // namespace
 
-int main() {
+int main(int argc, char **argv) {
+  if (argc > 1) thesisExe = argv[1];
   test("plan_first_compile_runs_everything", plan_first_compile_runs_everything);
   test("plan_comment_only_change_runs_nothing", plan_comment_only_change_runs_nothing);
   test("plan_function_body_change_is_narrow", plan_function_body_change_is_narrow);
@@ -329,6 +400,7 @@ int main() {
   test("probe_synthesizes_a_placeholder_when_there_is_no_example",
        probe_synthesizes_a_placeholder_when_there_is_no_example);
   test("probe_unknown_function_is_an_error", probe_unknown_function_is_an_error);
+  test("cli_end_to_end_add_then_check", cli_end_to_end_add_then_check);
 
   std::printf("workbench: %d 个用例，%d 个失败\n", cases, failures);
   return failures ? 1 : 0;

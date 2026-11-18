@@ -661,12 +661,47 @@ int cmdExampleAdd(const std::vector<std::string> &args, const Style &st, std::os
     out << st.dim("返回类型") << " " << probe.typeName << "\n";
   }
 
+  // **先跑一遍，过了才落盘。**
+  //
+  // 这里编译两次、各只做一次类型推断，是**故意的**：在同一份 AST 上先跑
+  // `checkBackend` 再跑 example，第二次推断看不到已经定型的 example 节点
+  // （实测报 `example missing concrete types`）。两次全新编译各 ≈12 ms，
+  // 换来的是「落盘之后 `check` 一定过、这条 example 一定过」这两个独立保证。
   size_t line = 0;
   const std::string updated = insertExample(source, compiled, functionName, callText, expected, &line);
 
-  // 写完即验：不过就**不落盘**，把诊断原样透出。
-  Compiled verified = compileFrontend(updated, file);
-  checkBackend(verified, collectExampleSpecs(verified.program));
+  {
+    // 第一遍：真的跑一次这条新 example。它同时说明这份源码编译得出来。
+    Compiled runnable = compileFrontend(updated, file);
+    // `insertExample` 把新 example 插在 intent 下一行，所以它是该函数的**第一条**。
+    // 不按调用文本去找：源码里的写法（空格、类型实参）未必和命令行里写的一模一样。
+    //
+    // `specs` 必须是**具名**的：range-for 遍历临时 vector 时保存下来的指针对
+    // 临时对象析构后就是悬垂指针（实测 0xC0000005）。
+    const std::vector<ExampleSpec> specs = collectExampleSpecs(runnable.program);
+    const ExampleSpec *added = nullptr;
+    for (const ExampleSpec &spec : specs) {
+      if (exampleOwnerName(*spec.owner) != functionName) continue;
+      added = &spec;
+      break;
+    }
+    if (added == nullptr)
+      throw ThesisError("新 example 没有进到程序里（这是 bug，不是你的程序的问题）");
+    const ExampleSpec only = *added;
+    const InProcessRun check = runExamplesInProcess(runnable, {only});
+    if (check.results.size() != 1 || !check.results.front().passed)
+      throw ThesisError("新 example 没有通过，文件没有改动")
+          .withFile(file)
+          .withHint(check.results.empty() ? std::string()
+                                          : "实际值: " + check.results.front().actual);
+  }
+
+  {
+    // 第二遍（全新 AST）：`check` 的后半段。落盘之后用户会跑 `thesis check`，
+    // 保证它一定过。
+    Compiled rechecked = compileFrontend(updated, file);
+    checkBackend(rechecked, collectExampleSpecs(rechecked.program));
+  }
 
   if (dryRun) {
     out << st.dim("（--dry-run，没有写文件）") << " 第 " << line << " 行会是：" << "\n";
@@ -674,23 +709,6 @@ int cmdExampleAdd(const std::vector<std::string> &args, const Style &st, std::os
     return 0;
   }
   replaceFileAtomically(target, updated);
-
-  // 落盘之后再确认一次：这条新 example 真的进了集合，并且真的通过。
-  std::vector<ExampleSpec> specs = collectExampleSpecs(verified.program);
-  const ExampleSpec *added = nullptr;
-  for (const ExampleSpec &spec : specs) {
-    if (exampleOwnerName(*spec.owner) != functionName) continue;
-    if (formatExpr(*spec.call) != callText) continue;
-    added = &spec;
-    break;
-  }
-  if (added == nullptr)
-    throw ThesisError("新 example 没有进到程序里（这是 bug，不是你的程序的问题）");
-  const ExampleSpec only = *added;
-  const InProcessRun check = runExamplesInProcess(verified, {only});
-  if (check.results.size() != 1 || !check.results.front().passed)
-    throw ThesisError("新 example 没有通过").withHint(
-        check.results.empty() ? std::string() : "实际值: " + check.results.front().actual);
 
   out << st.green("added") << "  " << label(target) << " 第 " << line << " 行："
       << "example " << callText << " => " << expected << "\n";

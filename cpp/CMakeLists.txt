@@ -327,4 +327,6 @@ target_sources(thesis_lib PRIVATE src/thesis/workbench.cpp)
 # 这个目标本身也是「这条路上没有链接器」的证据。
 add_executable(workbench_tests tests/workbench.cpp)
 target_link_libraries(workbench_tests PRIVATE thesis_lib)
-add_test(NAME workbench COMMAND workbench_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+# 端到端那一条要起真的 `thesis example add` / `thesis check`（都不需要 clang）。
+add_dependencies(workbench_tests thesis)
+add_test(NAME workbench COMMAND workbench_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
