@@ -404,7 +404,8 @@ void option_api_acceptance() {
       {"list-get", "list_get(xs, i) 返回 Option<T>"},
       {"map-get", "map_get(m, k) 返回 Option<V>"},
       {"text-to-int", "text_to_int(s) 返回 Option<Int>"},
-      {"env-get", "env_get(name) 返回 Option<Text>"}};
+      // 7.6 起 `env_get` 的第一个参数是 `Env` 能力，1.9 的一参数写法同样报 T0413。
+      {"env-get", "env_get(env, name) 返回 Option<Text>"}};
   for (const auto &entry : removed) {
     const std::string file = "fixtures/phase1/err-" + entry.first + "-fallback.ths";
     for (const std::string &command : {"check", "test"}) {

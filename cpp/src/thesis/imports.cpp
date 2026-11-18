@@ -73,7 +73,10 @@ bool builtin(const std::string &name) {
       // ROADMAP 4.5：子进程（要 `Process` 能力，名字由 `isIoBuiltinName` 那张表管）。
       "run_process",
       // ROADMAP 4.5：时钟（要 `Clock` 能力）。`fake_clock` 上面已经有了。
-      "now_seconds", "now_millis", "sleep_seconds", "format_time"};
+      "now_seconds", "now_millis", "sleep_seconds", "format_time",
+      // ROADMAP 7.6：路径匹配（**纯**内建，不进 `isIoBuiltinName`：它只比较两个
+      // Text）与假 `Env` 的预置器。`env_get` 上面已经有了，7.6 只改它的签名。
+      "path_match", "fake_env_var"};
   return names.count(name) || collectionBuiltin(name) || isNumericBuiltinName(name);
 }
 

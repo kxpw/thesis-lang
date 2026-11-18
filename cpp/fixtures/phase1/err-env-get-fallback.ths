@@ -1,3 +1,3 @@
-fn bad() -> Text
-  intent "旧的两参数写法已删除。"
-  otherwise → env_get("THESIS_19_NAME", "fallback")
+fn bad(env: Env) -> Text
+  intent "1.9 的一参数写法已删除：7.6 起第一个参数是 Env 能力。"
+  otherwise → env_get("THESIS_19_NAME")

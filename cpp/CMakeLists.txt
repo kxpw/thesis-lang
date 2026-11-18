@@ -381,3 +381,25 @@ target_link_libraries(stdlib2_tests PRIVATE thesis_lib)
 add_dependencies(stdlib2_tests thesis)
 add_test(NAME stdlib2 COMMAND stdlib2_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 set_tests_properties(stdlib2 PROPERTIES TIMEOUT 300)
+
+# ---- ROADMAP 7.6：自动化（路径匹配 + 环境 + tools/build.ths）----
+#
+# 和 4.5 同一个追加方式：新源文件用 `target_sources` 追加，上面那两张清单一行不动。
+#   * `runtime/path_match.cpp`：纯内建 `path_match` 的实现（码点级、三通配符）。
+#   * `runtime/env.cpp`：`Env` 能力的三条原语（假表的建/预置，以及真假合流入口
+#     `thesis_env_lookup`）。真的那一半仍然复用 2.3 的 `thesis_env_get`，一行不改。
+#   * `src/thesis/emit_automation.cpp`：这四条的发射（分派在 emit_calls.cpp）。
+target_sources(thesis_lib PRIVATE src/thesis/emit_automation.cpp)
+target_sources(thesis_collections PRIVATE runtime/path_match.cpp)
+target_sources(thesis_collections PRIVATE runtime/env.cpp)
+
+# ROADMAP 7.6 的验收：
+#   * `path_match` 的正反例（纯内建，例子可以逐条钉语义）；
+#   * `env_get(env, name)` 的真假两条路（真进程环境 / 假宿主表）；
+#   * `tools/build.ths` 的 `--dry-run`：它打印的命令行必须和 `build.cmd` 一致。
+# 真起子进程的用例在没有 shell 时跳过 —— 和 cli_tests / stdlib2 一个规矩。
+add_executable(automation_tests tests/automation.cpp)
+target_link_libraries(automation_tests PRIVATE thesis_lib)
+add_dependencies(automation_tests thesis)
+add_test(NAME automation COMMAND automation_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(automation PROPERTIES TIMEOUT 300)

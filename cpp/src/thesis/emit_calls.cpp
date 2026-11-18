@@ -95,20 +95,17 @@ llvm::Value *Emitter::emitCallRaw(const Expr &e) {
         name == "text_from_float" || name == "text_to_float") return emitFloatBuiltin(e, name);
     // ROADMAP 7.4：三个数值类型的全部内建（`emit_numeric.cpp`）。
     if (isNumericBuiltinName(name)) return emitNumericBuiltin(e, name);
-    if (name == "path_join" || name == "path_name" || name == "env_get") {
+    if (name == "path_join" || name == "path_name") {
       llvm::Value *a = emitArgument(e.argAt(0)).ir;
       if (name == "path_name") return builder_.CreateCall(mod_.getFunction("thesis_path_name"), {a}, "path.name");
-      if (name == "env_get") {
-        // 运行时用 null 表示「未设置」;这里包成 Option<Text>,空串仍是 Some。
-        auto *value = builder_.CreateCall(mod_.getFunction("thesis_env_get"), {a}, "env.value");
-        auto *present = builder_.CreateICmpNE(value, llvm::Constant::getNullValue(ptr_));
-        llvm::Value *result = llvm::Constant::getNullValue(llvmType(e.ty));
-        result = builder_.CreateInsertValue(result, builder_.CreateZExt(present, i8_), 0);
-        return builder_.CreateInsertValue(result, value, 1);
-      }
       llvm::Value *b = emitArgument(e.argAt(1)).ir;
       return builder_.CreateCall(mod_.getFunction("thesis_path_join"), {a, b}, "stdlib.text");
     }
+    // ROADMAP 7.6：路径匹配（纯）与环境变量（`Env` 能力）。两个都带
+    // `!fns_.count(name)` —— 内建名可以被用户函数遮蔽（1.9 释放了这些名字），
+    // 遮蔽时走的是普通调用，不能在这里被拦下。
+    if (!fns_.count(name) && name == "path_match") return emitPathMatch(e);
+    if (!fns_.count(name) && name == "env_get") return emitEnvGet(e);
     // These language runtime operations declare owned Text returns; scalar results are trivial.
     if (name == "text_len" || name == "text_slice" || name == "text_contains" ||
         name == "text_from_int" || name == "text_to_int") {
@@ -316,6 +313,10 @@ llvm::Value *Emitter::emitCallRaw(const Expr &e) {
                     llvm::FunctionType::get(ptr_, {ptr_, ptr_}, false)),
           {console, line}, "fake.console.input");
     }
+    // ROADMAP 7.6：假 `Env` 是**有状态**的（`fake_env_var` 要往里放东西），
+    // 所以不能走下面那条「哨兵指针 1」的路 —— 那条造出来的句柄没有状态。
+    if (!fns_.count(name) && (name == "fake_env" || name == "fake_env_var"))
+      return emitFakeEnv(e, name);
     if (!fns_.count(name) && isFakeCapabilityBuiltin(name)) {
       // 假能力 = 一个**非 null** 的哨兵指针。真的能力是 null，所以非 null 就是假。
       //

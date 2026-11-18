@@ -230,6 +230,12 @@ class Emitter {
   /// `format_time`）与假时钟的构造器。
   llvm::Value *emitClockBuiltin(const Expr &e, const std::string &name);
   llvm::Value *emitClockFormat(const Expr &e);
+  /// ROADMAP 7.6（`emit_automation.cpp`）：路径匹配是**纯**内建（两个 Text 进、
+  /// Bool 出，不碰外部世界）；`env_get(env, name)` 与假 `Env` 的两个构造器
+  /// 走能力那一侧。设计见 specs/automation-design.md §2 / §3。
+  llvm::Value *emitPathMatch(const Expr &e);
+  llvm::Value *emitEnvGet(const Expr &e);
+  llvm::Value *emitFakeEnv(const Expr &e, const std::string &name);
   /// 装一个单字段变体（`emit_stdlib2.cpp`）：`{ i64 编号, 负载槽 }`。
   llvm::Value *variantFor(const std::string &enumName, const std::string &variant,
                           llvm::Value *value, unsigned lane);
