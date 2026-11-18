@@ -49,12 +49,15 @@ void checkBackend(Compiled &compiled, const std::vector<ExampleSpec> &examples);
 /// 返回可执行文件的路径。`build` 和默认的 `run` 都走这条原生路径。
 std::string buildExecutable(Compiled &compiled);
 
-/// 实验性 JIT 实现；CLI 已禁用宿主入口，完成 IPC 身份校验和输出契约后再启用。
-/// 类型推断 + IR 生成,然后把模块交给常驻 JIT 宿主执行。
-/// 返回程序的退出码;宿主回的 stdout 已经原样写回终端了。
+/// `thesis run` 的执行器：进程内的 ORC JIT（ROADMAP 7.1）。
 ///
-/// `arg0` 是 thesis.exe 自己的路径:宿主是同一个二进制的 `--jit-host` 模式。
-int runInJit(Compiled &compiled, const std::string &arg0);
+/// 类型推断 + IR 生成,然后把模块交给**本进程**的 LLJIT 执行。不起链接器、不起
+/// clang、不起子进程——`kJitHostCommand` / IPC 那条路完全不经由这里。返回程序的
+/// 退出码：`Unit`/`Ok` → 0，`Err` → 1，陷阱 → 70（入口包装负责，specs/entry-design.md §2）。
+///
+/// `programArgs` 是文件之后的用户参数。JIT 没有 argv[0] 可以继承，所以拿
+/// `compiled.file` 当代替品；运行期会跳过 argv[0]（specs/entry-design.md §3）。
+int runInJit(Compiled &compiled, const std::vector<std::string> &programArgs);
 
 /// 跑完之后的清理:成功就把临时目录删掉,非 0 退出留着当现场。
 void discardBuild(const std::string &exePath, int64_t exitCode);

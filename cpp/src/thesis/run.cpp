@@ -28,6 +28,7 @@
 #include "thesis/codegen.h"
 #include "thesis/emit.h"
 #include "thesis/host.h"
+#include "thesis/jit.h"
 #include "thesis/out.h"
 #include "thesis/parser.h"
 #include "thesis/toolchain.h"
@@ -60,8 +61,11 @@ Compiled compileFrontend(const std::string &source, const std::string &file) {
 namespace {
 
 /// 上下文和模块必须一起活到出码结束:模块借上下文,先析构上下文就是野指针。
+///
+/// 上下文用 `unique_ptr` 而不是值成员：JIT 路径要把整对交出去（`JitSession`
+/// 接管它们），值成员没法移走。
 struct Unit {
-  llvm::LLVMContext ctx;
+  std::unique_ptr<llvm::LLVMContext> ctx;
   std::unique_ptr<llvm::Module> mod;
 };
 
@@ -76,7 +80,8 @@ std::unique_ptr<Unit> buildModule(Compiled &compiled, const std::vector<ExampleS
     compiled.warnings.insert(compiled.warnings.end(), typed.warnings.begin(),
                              typed.warnings.end());
     auto unit = std::make_unique<Unit>();
-    unit->mod = std::make_unique<llvm::Module>("thesis", unit->ctx);
+    unit->ctx = std::make_unique<llvm::LLVMContext>();
+    unit->mod = std::make_unique<llvm::Module>("thesis", *unit->ctx);
     emitProgram(compiled.program, typed, examples, *unit->mod, testResultPath, leakCheck);
     return unit;
   } catch (ThesisError &e) {
@@ -574,23 +579,34 @@ bool cacheStore(const std::string &key, const std::filesystem::path &artifact) {
   return !ec;
 }
 
-int runInJit(Compiled &compiled, const std::string &arg0) {
+int runInJit(Compiled &compiled, const std::vector<std::string> &programArgs) {
   static const std::vector<ExampleSpec> noCalls;
   // 不需要 Toolchain::find():这条路上没有 clang、没有链接器、没有 CRT。
   std::unique_ptr<Unit> unit = buildModule(compiled, noCalls);
 
-  JitRunResult r = runInHost(arg0, *unit->mod);
-  if (!r.error.empty()) {
-    throw ThesisError(r.error);
-  }
-  // 宿主的 stdout 已经抓回来了:原样写出去。先 flush 自己的缓冲,顺序才对。
+  // JIT 不起子进程，没有 argv[0] 可以继承；拿程序文件当代替品（运行期
+  // `thesis_args_list` 跳过 argv[0]，所以它不会落进程序的 `args`）。
+  std::vector<const char *> argv;
+  argv.reserve(programArgs.size() + 1);
+  argv.push_back(compiled.file.c_str());
+  for (const std::string &arg : programArgs) argv.push_back(arg.c_str());
+  argv.push_back(nullptr);
+
+  // 程序在同一个进程里 printf，直接写 stdout。先把自己这边的缓冲推出去，
+  // 顺序才和「起子进程」那条路一致；跑完再推一次，程序的最后一行不会留在缓冲里。
   stdoutText().flush();
-  stdoutText().write(r.stdoutText);
-  if (!r.stderrText.empty()) {
-    std::fwrite(r.stderrText.data(), 1, r.stderrText.size(), stderr);
-    std::fflush(stderr);
-  }
-  return r.code;
+  std::fflush(stdout);
+  std::fflush(stderr);
+
+  JitSession session;
+  const int code = session.runModule(std::move(unit->ctx), std::move(unit->mod),
+                                     static_cast<int32_t>(programArgs.size() + 1),
+                                     argv.data(), /*strictMemory=*/false);
+
+  stdoutText().flush();
+  std::fflush(stdout);
+  std::fflush(stderr);
+  return code;
 }
 
 }  // namespace thesis

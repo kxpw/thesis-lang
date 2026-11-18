@@ -466,18 +466,22 @@ int cmdCache(const std::vector<std::string> &args, const Style &st, std::ostream
 /* ---------- run ---------- */
 
 int cmdRun(const std::string &file, const std::vector<std::string> &programArgs, const Style &st,
-           std::ostream &out, const std::string &arg0) {
-  // IPC authentication and JIT stream handling are not release-ready.
-  requireToolchain();
+           std::ostream &out, bool aot) {
   Compiled compiled = load(fs::path(file));
   for (const Warning &w : compiled.warnings) {
     out << st.dim("warning:") << " " << w.message << "\n";
   }
   out.flush();
+
+  // 默认走**进程内 JIT**：不起链接器、不起 clang、不起子进程（ROADMAP 7.1）。
+  // `--build` / `--aot` 回到原来那条「链成真二进制再起子进程」的路——给要分发
+  // 产物、或者要看真实进程行为的场景留一个出口。
+  if (!aot) return runInJit(compiled, programArgs);
+
+  requireToolchain();
   const std::string exe = buildExecutable(compiled);
   // `thesis run <文件> [程序参数…]`：文件之后的位置参数原样交给被构建的程序
-  // （ROADMAP 2.2 标准①要靠它才跑得起来）。以前这里传的是空表，于是
-  // `main(args: List<Text>)` 永远只看到空列表。
+  // （ROADMAP 2.2 标准①要靠它才跑得起来）。
   const int64_t code = inheritProcess(exe, programArgs);
   discardBuild(exe, code);
   // 命令行退出码要回到 int:用低 8 位以外的没有意义,直接截。
@@ -626,6 +630,11 @@ std::vector<std::string> stripFlags(const std::vector<std::string> &argv, ErrorF
       rest.push_back(a);
       continue;
     }
+    // `run --aot|--build` 同理：它属于 run，不是全局选项。
+    if ((a == "--aot" || a == "--build") && !rest.empty() && rest[0] == "run") {
+      rest.push_back(a);
+      continue;
+    }
     if (a.rfind("--", 0) == 0 && a != "--help" &&
         !(a == "--check" && !rest.empty() && rest[0] == "format")) {
       throw ThesisError("未知选项 " + a).withHint("thesis --help 看全部选项");
@@ -704,8 +713,20 @@ int runCli(const std::vector<std::string> &argv, std::ostream &out, ErrorFormat 
   if (cmd == "test") return cmdTest(args, st, out, errorFormat, leakCheck);
   if (cmd == "build") return cmdBuild(args[0], st, out);
   if (cmd == "cache") return cmdCache(args, st, out);
-  if (cmd == "run")
-    return cmdRun(args[0], std::vector<std::string>(args.begin() + 1, args.end()), st, out, arg0);
+  if (cmd == "run") {
+    // `run [--aot|--build] <文件> [程序参数…]`：开关必须在文件**之前**，文件
+    // 之后的一律是程序参数（ROADMAP 2.2 的转发约定）。
+    bool aot = false;
+    if (args[0] == "--aot" || args[0] == "--build") {
+      aot = true;
+      args.erase(args.begin());
+      if (args.empty()) {
+        std::cerr << kUsage << "\n";
+        return 1;
+      }
+    }
+    return cmdRun(args[0], std::vector<std::string>(args.begin() + 1, args.end()), st, out, aot);
+  }
   if (cmd == "tokens") return cmdTokens(args[0], st, out);
   if (cmd == "ast") return cmdAst(args[0], out);
   if (cmd == "emit") return cmdEmit(args[0], out);

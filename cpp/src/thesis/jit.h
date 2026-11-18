@@ -49,8 +49,16 @@ class JitSession {
   /// 把模块交给 JIT 并调用 `main`,返回它的返回值。
   ///
   /// 模块的上下文由 JIT 接管(ThreadSafeModule),调用方之后不能再碰它。
+  ///
+  /// `argc` / `argv` 原样递给程序入口（`i32 @main(i32, ptr)`）。注意 `argv[0]` 是
+  /// 程序名：运行期 `thesis_args_list` 会跳过它（specs/entry-design.md §3）。
+  ///
+  /// `strictMemory` 为真时，执行结束要求活对象和字节回到基线，否则中止——测试
+  /// 路径要这个契约。`thesis run` 传假：用户程序允许有界泄漏（ROADMAP §1.1）。
   int runModule(std::unique_ptr<llvm::LLVMContext> ctx,
-                std::unique_ptr<llvm::Module> module);
+                std::unique_ptr<llvm::Module> module,
+                int32_t argc = 0, const char *const *argv = nullptr,
+                bool strictMemory = true);
 
   /// 上一次失败的原因;`runModule` 抛 `ThesisError` 之前先写这里,
   /// 给宿主把诊断原样带回客户端用。

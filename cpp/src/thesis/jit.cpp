@@ -62,7 +62,8 @@ using ModuleTypesFn = const ThesisModuleTypes *(*)();
 
 class RuntimeTypeDomain {
  public:
-  explicit RuntimeTypeDomain(const ThesisModuleTypes *types) {
+  explicit RuntimeTypeDomain(const ThesisModuleTypes *types, bool strict)
+      : strict_(strict) {
     thesis_drain();
     beforeObjects_ = thesis_live_objects();
     beforeBytes_ = thesis_live_bytes();
@@ -75,7 +76,7 @@ class RuntimeTypeDomain {
     thesis_drain();
     const auto objects = thesis_live_objects();
     const auto bytes = thesis_live_bytes();
-    if (objects != beforeObjects_ || bytes != beforeBytes_) {
+    if (strict_ && (objects != beforeObjects_ || bytes != beforeBytes_)) {
       std::fprintf(stderr,
           "thesis JIT memory domain leaked: objects %lld -> %lld, bytes %llu -> %llu\n",
           static_cast<long long>(beforeObjects_), static_cast<long long>(objects),
@@ -84,9 +85,12 @@ class RuntimeTypeDomain {
       // restore the dispatcher or unload code while a leaked object still needs it.
       std::abort();
     }
+    // `thesis run` 允许有界泄漏（ROADMAP §1.1）：不中止，但仍然把类型表还回去。
+    // 泄漏的对象和机器码都在进程退出时一起回收，这里不再碰它们。
     setRuntimeTypes(previous_);
   }
  private:
+  bool strict_ = true;
   const ThesisModuleTypes *previous_ = nullptr;
   int64_t beforeObjects_ = 0;
   uint64_t beforeBytes_ = 0;
@@ -249,7 +253,8 @@ JitSession::JitSession() : impl_(std::make_unique<Impl>()) {}
 JitSession::~JitSession() = default;
 
 int JitSession::runModule(std::unique_ptr<llvm::LLVMContext> contextArgument,
-                          std::unique_ptr<llvm::Module> moduleArgument) {
+                          std::unique_ptr<llvm::Module> moduleArgument,
+                          int32_t argc, const char *const *argv, bool strictMemory) {
   // Own the pair before any throwing validation. Module must be destroyed before
   // its context even when an old or malformed ABI is rejected before ORC takes it.
   struct OwnedUnit {
@@ -341,7 +346,7 @@ int JitSession::runModule(std::unique_ptr<llvm::LLVMContext> contextArgument,
     lastError_ = "类型表版本、动态索引范围或布局不兼容";
     throw ThesisError("JIT 内存ABI无效：" + lastError_);
   }
-  RuntimeTypeDomain domain(types);
+  RuntimeTypeDomain domain(types, strictMemory);
   auto sym = impl_->jit->lookup("main");
   if (!sym) {
     lastError_ = takeMessage(sym.takeError());
@@ -353,7 +358,9 @@ int JitSession::runModule(std::unique_ptr<llvm::LLVMContext> contextArgument,
     lastError_ = "入口 main 的地址是空的";
     throw ThesisError("JIT 入口无效:" + lastError_);
   }
-  return fn(0, nullptr);
+  // argc/argv 原样递给入口（`i32 @main(i32, ptr)`，ROADMAP 2.2）。`argv[0]` 是
+  // 程序名，运行期 `thesis_args_list` 会跳过它。
+  return fn(argc, argv);
 }
 
 std::string moduleToBitcode(llvm::Module &module) {
