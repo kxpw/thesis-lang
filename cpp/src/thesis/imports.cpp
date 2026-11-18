@@ -166,6 +166,10 @@ struct Resolver {
         t.name != "Result" && t.name != "Fn" && !t.args.empty())
       throw error(DiagCode::ArgTypeMismatch, "基础类型 " + t.name + " 不能带类型实参", t.line, file)
           .withHint("Int / Bool / Text / Unit / Float / Path 都是单个类型，没有参数");
+    // 6.4 派生：`Eq` / `Show` 的 trait 由编译器按 `derive` 生成，导入层查不到
+    // 声明（生成发生在合并之后）。名字原样留给类型层；没有 derive 也没有手写
+    // trait 时，`prepareTraits` 会报「没有这个 trait 约束」。
+    if ((t.name == "Eq" || t.name == "Show") && !names.count(t.name)) return;
     if (names.count(t.name) || (!isBuiltinType(t.name) && !Ty::isCollectionName(t.name))) {
       Symbol s = lookup(t.name, t.line, DiagCode::UnknownType);
       if (s.kind == Decl::Trait)
@@ -207,6 +211,9 @@ struct Resolver {
       // 「没有定义的类型名 Result」—— 单个文件的解析不走这条路径（2.6 的 JSON
       // 库是第一个撞到它的程序）。
       if ((base == "Option" || base == "Result") && !names.count(base)) return;
+      // 6.4 派生：`Eq.equal(…)` / `Show.show(…)` 里作为 trait 名出现的 Eq / Show
+      // 没有声明可查（编译器在合并之后才生成），原样留给类型层做静态分发。
+      if ((base == "Eq" || base == "Show") && !names.count(base)) return;
       Symbol s = lookup(base, e.line, DiagCode::UnknownTypeName);
       if (s.kind != Decl::Enum && s.kind != Decl::Const && s.kind != Decl::Trait)
         throw error(DiagCode::UnknownTypeName, "没有定义的类型名 " + base, e.line, file);
@@ -313,6 +320,10 @@ struct Resolver {
     }
     auto &binders = d.kind == Decl::Fn ? d.fn.typeParams : d.en.typeParams;
     for (auto &p : binders) for (auto &c : p.constraints) {
+      // 6.4 派生：`T: Eq` / `T: Show` 的 trait 由编译器在合并之后按 derive 生成，
+      // 导入层查不到声明。名字原样留给 `prepareTraits`：真的没有 derive 也没有
+      // 手写 trait 时，那里会报「没有这个 trait 约束」。
+      if ((c.name == "Eq" || c.name == "Show") && !names.count(c.name)) continue;
       const auto s = lookup(c.name, c.line, DiagCode::UnknownType);
       if (s.kind != Decl::Trait || !c.args.empty() || !c.ret.empty())
         throw error(DiagCode::TypeArgMismatch, "约束必须是本文件声明的非泛型 trait：" + c.name, c.line, file)

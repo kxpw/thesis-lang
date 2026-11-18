@@ -115,6 +115,22 @@
     {
       "code": 1,
       "command": "check",
+      "diag_code": "T0478",
+      "name": "err-derive-field.ths",
+      "stderr": "fixtures/err-derive-field.ths:1:1: Holder 不能派生 Eq：Put.xs -> FloatArray（元素是裸 Float，没有结构相等）\n  hint: 把这个字段从枚举里拿掉，或者不派生 Eq、改用手写 impl 或普通函数\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0478",
+      "name": "err-derive-json.ths",
+      "stderr": "fixtures/err-derive-json.ths:1:1: derive Json 还没有实现\n  hint: 当前只落地 Eq 与 Show；Json 的数据语义见 specs/derive-design.md §5\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
       "diag_code": "T0301",
       "name": "err-duplicate-name.ths",
       "stderr": "fixtures/err-duplicate-name.ths:7:1: 名字 f 重复定义\n  fn f() -> Int\n  ^\n  hint: 一个文件里只能声明一次\n",

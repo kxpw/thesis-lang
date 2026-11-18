@@ -204,7 +204,7 @@ Result<Int, Text>             →  错误类型必须是 enum：Result<Int, MyEr
 ## 4. 常见诊断
 
 1. `T0205` 别的语言的习惯写法。`if`、`else`、`return`、`var`、`mut`、`null`、`nil`、`try`、`catch`、`throw`、`class`、`struct`、`async`、`await` 在 thesis 里没有。改：按提示改写，`return` 是把值写在分支的 `→` 后。
-2. `T0206` 保留字。`spawn`、`extern`、`derive`、`select`、`type`、`where` 留给以后。改：换名字。
+2. `T0206` 保留字。`spawn`、`select`、`type`、`where` 留给以后。改：换名字。
 3. `T0302` 缺 `intent`。每个 `fn` 必须有一句非空 `intent`。改：在函数体第一行补上。
 4. `T0304` 缺 `otherwise`。`when` 链必须以 `otherwise` 收尾。改：补一条；「不该发生」用 `Result` 表示。
 5. `T0402` Result 的错误类型不是具名类型。`Result<T, E>` 的 `E` 必须是 `enum`，不能是 `Text` 或 `Int`。改：声明 `enum MyError`，需要原因就给变体加字段。

@@ -141,6 +141,10 @@ class Emitter {
   llvm::GlobalVariable *valueDescriptor(const Ty &type);
   llvm::Function *valueOwnershipFor(const Ty &type, bool retain);
   llvm::Function *valuePrinterFor(const Ty &type);
+  /// 6.4 派生：`derive Eq` / `derive Show` 生成的方法没有 AST 函数体，
+  /// 这里按结构直接发：Eq 转调 `equalityFor`（和 `==` 同一套），Show 转调
+  /// `valuePrinterFor`（和 example 报告同一个渲染器），结果收成 `Text`。
+  void emitDerivedFunction(const FnDecl &fn);
   std::string enumDisplayName(const Ty &type) const;
   llvm::Value *emitBoxedBuiltin(const Expr &e, const std::string &name);
   llvm::GlobalVariable *collectionDescriptor(const Ty &type);

@@ -764,10 +764,25 @@ EnumDecl Parser::parseEnum() {
   e.line = expect(TokenKind::Kw, "enum").line;
   e.name = expect(TokenKind::Ident, nullptr).text();
   e.typeParams = parseTypeParameters();
+  // `derive Eq, Show` 写在声明行末尾（类型参数之后、换行之前）：
+  // `derive` 后面只可能是派生的名字，不存在第二种解释。
+  if (atKw("derive")) {
+    const Token keyword = nextTok();
+    while (true) {
+      const Token name = expect(TokenKind::Ident, nullptr);
+      e.derives.push_back({name.text(), keyword.line});
+      if (!atOp(",")) break;
+      nextTok();
+    }
+  }
   expect(TokenKind::Newline, nullptr);
   expect(TokenKind::Indent, nullptr);
 
   while (!at(TokenKind::Dedent, nullptr)) {
+    if (atKw("derive"))
+      throw fail(DiagCode::DeriveUnsupported,
+                 "derive 要写在 enum 声明那一行的末尾",
+                 "写成 `enum 名字 derive Eq, Show`；缩进块里只列变体");
     const Token v = expect(TokenKind::Ident, nullptr);
     VariantDecl var;
     var.name = v.text();

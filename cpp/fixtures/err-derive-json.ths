@@ -1,0 +1,2 @@
+enum Point derive Json
+  Make(x: Int, y: Int)

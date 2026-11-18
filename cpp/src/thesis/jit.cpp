@@ -299,6 +299,9 @@ llvm::orc::SymbolMap runtimeSymbols(llvm::orc::ExecutionSession &es,
   add("thesis_list_append_take", reinterpret_cast<void *>(&thesis_list_append_take));
   add("thesis_list_set_take", reinterpret_cast<void *>(&thesis_list_set_take));
   add("thesis_format_raw", reinterpret_cast<void *>(&thesis_format_raw));
+  // 6.4 派生：`derive Show` 的 Text sink。
+  add("thesis_format_sink_new", reinterpret_cast<void *>(&thesis_format_sink_new));
+  add("thesis_format_sink_finish", reinterpret_cast<void *>(&thesis_format_sink_finish));
   add("thesis_format_text", reinterpret_cast<void *>(&thesis_format_text));
   add("thesis_format_int", reinterpret_cast<void *>(&thesis_format_int));
   add("thesis_format_collection", reinterpret_cast<void *>(&thesis_format_collection));

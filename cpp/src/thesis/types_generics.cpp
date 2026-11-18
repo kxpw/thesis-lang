@@ -18,6 +18,190 @@ void Impl::checkConstraint(const TypeParameter &parameter, const TypeRef &argume
   }
 }
 
+void Impl::prepareDerives() {
+  // 产出顺序固定：Eq 先于 Show；请求按枚举声明顺序。这样生成的 trait / impl
+  // 顺序只取决于源码，诊断与目标码都稳定。
+  struct Request {
+    size_t decl = 0;
+    std::string kind;
+    size_t line = 0;
+  };
+  std::vector<Request> requests;
+  size_t firstJsonLine = 0;
+  bool sawDerive = false;
+
+  auto shownName = [](const EnumDecl &en) {
+    const size_t hash = en.canonicalIdentity.rfind('#');
+    return hash == std::string::npos ? en.name : en.canonicalIdentity.substr(hash + 1);
+  };
+  auto unsupported = [&](const std::string &message, size_t line, const std::string &hint) {
+    return genericErr(DiagCode::DeriveUnsupported, message, line, hint);
+  };
+
+  // 第一遍：名字、重复、泛型。字段检查留到 Json 被拒之后 —— 一个还没实现的
+  // 派生不该先把读者引到别的问题上。
+  for (size_t i = 0; i < program.decls.size(); ++i) {
+    const Decl &d = program.decls[i];
+    if (d.kind != Decl::Enum || d.en.derives.empty()) continue;
+    sawDerive = true;
+    const EnumDecl &en = d.en;
+    if (!en.typeParams.empty())
+      throw unsupported("泛型枚举不能派生：" + shownName(en), en.line,
+                        "4.3 的范围里没有泛型 impl；给具体类型写一份手写 impl Eq / Show");
+    std::set<std::string> seen;
+    for (const DeriveSpec &spec : en.derives) {
+      if (spec.name != "Eq" && spec.name != "Show" && spec.name != "Json")
+        throw unsupported("不认识的派生 " + spec.name, spec.line,
+                          "可派生的只有 Eq、Show、Json 三个，且区分大小写");
+      if (!seen.insert(spec.name).second)
+        throw unsupported("派生 " + spec.name + " 写了两次", spec.line,
+                          "同一个派生只写一遍");
+      if (spec.name == "Json") {
+        if (!firstJsonLine) firstJsonLine = spec.line;
+      } else {
+        requests.push_back({i, spec.name, spec.line});
+      }
+    }
+  }
+  if (!sawDerive) return;
+  if (firstJsonLine)
+    throw unsupported("derive Json 还没有实现", firstJsonLine,
+                      "当前只落地 Eq 与 Show；Json 的数据语义见 specs/derive-design.md §5");
+
+  // 声明处校验字段：不可比较 / 不可显示的字段在 enum 那一行就报出来，
+  // 而不是等一百行之外的 `==` 或 example 才炸。递归类型要沿有环的类型图
+  // 终止：同一个枚举名第二次出现就是回到了圈上，按「已经检查过」处理。
+  std::set<std::string> visiting;
+  std::function<std::string(const Ty &)> problemOf = [&](const Ty &type) -> std::string {
+    switch (type.kind) {
+      case Ty::Unit: case Ty::Int: case Ty::Float: case Ty::Bool: case Ty::Text: case Ty::Path:
+      case Ty::Bytes: case Ty::Decimal: case Ty::BigInt:
+        return "";
+      case Ty::FloatArray:
+        return "FloatArray（元素是裸 Float，没有结构相等）";
+      case Ty::Closure:
+        return "Fn（闭包没有结构相等，也没有稳定文本）";
+      case Ty::Capability:
+        return "能力（不是数据，不能比较或打印）";
+      case Ty::Option: case Ty::List:
+        if (!type.element || type.elementUnknown) return "元素类型还没定下来";
+        return problemOf(*type.element);
+      case Ty::Result:
+        if (type.resultPartial || !type.ok || !type.err) return "未定分支的 Result";
+        return problemOf(*type.ok) + problemOf(*type.err);
+      case Ty::Collection:
+        if (type.enumName != "Map" && type.enumName != "Set")
+          return type.enumName + "（集合以外的句柄没有结构相等）";
+        for (const Ty &field : type.fields) {
+          const std::string why = problemOf(field);
+          if (!why.empty()) return why;
+        }
+        return "";
+      case Ty::Variant: case Ty::Payload: {
+        if (!visiting.insert(type.enumName).second) return "";
+        std::string why;
+        for (const Decl &decl : program.decls) {
+          if (decl.kind != Decl::Enum || decl.en.name != type.enumName) continue;
+          for (const VariantDecl &variant : decl.en.variants) {
+            for (const Param &field : variant.params) {
+              why = problemOf(resolve(field.ty));
+              if (!why.empty()) break;
+            }
+            if (!why.empty()) break;
+          }
+          break;
+        }
+        visiting.erase(type.enumName);
+        if (!why.empty()) return why;
+        for (const Decl &decl : program.decls)
+          if (decl.kind == Decl::Enum && decl.en.name == type.enumName) return "";
+        return type.displayName() + "（找不到枚举声明）";
+      }
+    }
+    return "";
+  };
+  for (const Request &request : requests) {
+    const Decl &d = program.decls[request.decl];
+    for (const VariantDecl &variant : d.en.variants)
+      for (const Param &field : variant.params) {
+        const std::string why = problemOf(resolve(field.ty));
+        if (!why.empty())
+          throw unsupported(shownName(d.en) + " 不能派生 " + request.kind + "：" + variant.name +
+                                "." + field.name + " -> " + why,
+                            request.line,
+                            "把这个字段从枚举里拿掉，或者不派生 " + request.kind +
+                                "、改用手写 impl 或普通函数");
+      }
+  }
+
+  // 派生用的 trait 名由编译器提供。用户在同一文件里声明同名的 trait 会打架，
+  // 打开门见山地说，而不是静默覆盖。
+  for (const Request &request : requests) {
+    for (const Decl &d : program.decls)
+      if (d.name() == request.kind)
+        throw unsupported("trait 名 " + request.kind + " 是派生保留名", d.line(),
+                          "改一个名字；derive " + request.kind + " 用的 trait 由编译器提供");
+  }
+
+  std::set<std::string> addedTraits;
+  for (const Request &request : requests) {
+    const bool eq = request.kind == "Eq";
+    if (addedTraits.insert(request.kind).second) {
+      Decl traitDecl;
+      traitDecl.kind = Decl::Trait;
+      traitDecl.tr.name = request.kind;
+      traitDecl.tr.line = request.line;
+      FnDecl method;
+      method.line = request.line;
+      method.name = eq ? "equal" : "show";
+      Param selfParam;
+      selfParam.name = "self";
+      selfParam.ty = TypeRef{"Self", {}, {}, request.line};
+      selfParam.line = request.line;
+      method.params.push_back(std::move(selfParam));
+      if (eq) {
+        Param otherParam;
+        otherParam.name = "other";
+        otherParam.ty = TypeRef{"Self", {}, {}, request.line};
+        otherParam.line = request.line;
+        method.params.push_back(std::move(otherParam));
+      }
+      method.hasRet = true;
+      method.ret = TypeRef{eq ? "Bool" : "Text", {}, {}, request.line};
+      traitDecl.tr.methods.push_back(std::move(method));
+      traits[request.kind] = program.decls.size();
+      program.decls.push_back(std::move(traitDecl));
+    }
+    const Decl &source = program.decls[request.decl];
+    Decl impl;
+    impl.kind = Decl::Implementation;
+    impl.implementation.line = request.line;
+    impl.implementation.name = "$impl$derive$" + request.kind + "$" + source.en.name;
+    impl.implementation.trait = TypeRef{request.kind, {}, {}, request.line};
+    impl.implementation.target = TypeRef{source.en.name, {}, {}, request.line};
+    FnDecl method;
+    method.line = request.line;
+    method.name = eq ? "equal" : "show";
+    Param selfParam;
+    selfParam.name = "self";
+    selfParam.ty = TypeRef{source.en.name, {}, {}, request.line};
+    selfParam.line = request.line;
+    method.params.push_back(std::move(selfParam));
+    if (eq) {
+      Param otherParam;
+      otherParam.name = "other";
+      otherParam.ty = TypeRef{source.en.name, {}, {}, request.line};
+      otherParam.line = request.line;
+      method.params.push_back(std::move(otherParam));
+    }
+    method.hasRet = true;
+    method.ret = TypeRef{eq ? "Bool" : "Text", {}, {}, request.line};
+    method.derived = eq ? DerivedKind::Eq : DerivedKind::Show;
+    impl.implementation.methods.push_back(std::move(method));
+    program.decls.push_back(std::move(impl));
+  }
+}
+
 void Impl::prepareTraits() {
   preparingTraits = true;
   for (const auto &entry : traits) {

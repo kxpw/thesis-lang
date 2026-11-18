@@ -52,6 +52,19 @@ extern "C" void thesis_format_raw(void *sink, const char *text) noexcept {
     buffer(sink).append(text);
   });
 }
+// 6.4 派生：`derive Show` 的 sink 生命周期。`new` 之后同一串 `thesis_format_*`
+// 往里追加；`finish` 拿走内容（拷贝成 Text）并释放 builder。中途 trap 会漏掉
+// 这个 builder —— 和 example 报告路径一样，只在不正常退出时发生。
+extern "C" void *thesis_format_sink_new() noexcept {
+  return boundary([]() -> void * { return new std::string(); });
+}
+extern "C" void *thesis_format_sink_finish(void *sink) noexcept {
+  return boundary([&]() -> void * {
+    std::unique_ptr<std::string> owned(static_cast<std::string *>(sink));
+    if (!owned) reportFailure("null formatting buffer");
+    return thesis_text_from_utf8(owned->data(), static_cast<int64_t>(owned->size()));
+  });
+}
 extern "C" void thesis_format_int(void *sink, int64_t value) noexcept {
   boundary([&] { buffer(sink).append(std::to_string(value)); });
 }

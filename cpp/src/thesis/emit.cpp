@@ -487,7 +487,8 @@ void Emitter::run(const std::vector<ExampleSpec> &examples, const std::string &t
   for (const Decl &d : program_.decls) {
     if (d.kind != Decl::Fn || !d.fn.typeParams.empty()) continue;
     if (package_ != nullptr && !package_->ownedFunctions.count(d.fn.name)) continue;
-    emitFunction(d.fn);
+    if (d.fn.derived != DerivedKind::None) emitDerivedFunction(d.fn);
+    else emitFunction(d.fn);
   }
   if (!examples.empty()) emitTestDriver(examples, testResultPath);
   emitCFunctions();

@@ -108,6 +108,11 @@ Typed thesis::inferTypes(Program &program, bool requireExhaustive, const Constra
     for (const VariantDecl &v : d.en.variants) impl.variants.intern(d.en.name, v.name);
   }
 
+  // 1.5 派生（6.4）：`enum T derive Eq, Show` 在这里变成编译器提供的 trait
+  // 声明与 impl。必须在枚举名字表就位之后、`prepareTraits` 之前跑 —— 前者
+  // 提供字段类型解析，后者负责把 impl 变成静态分发的符号。
+  impl.prepareDerives();
+
   // Restore the existing engine's cache from concrete declaration metadata.
   // Revalidate constraints in this pass, including instances whose calls have
   // already been rewritten to concrete symbols by an earlier inference.
@@ -210,6 +215,9 @@ Typed thesis::inferTypes(Program &program, bool requireExhaustive, const Constra
       continue;
     }
     if (d.kind != Decl::Fn) continue;
+    // 派生的方法没有 AST 函数体：签名已经在步骤 3 记进 typed，函数体由发射器
+    // 按结构直接生成（emit_functions 的 emitDerivedFunction）。
+    if (d.fn.derived != DerivedKind::None) continue;
     if (!d.fn.typeParams.empty()) {
       struct GenericBindings {
         Impl &impl;

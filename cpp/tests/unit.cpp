@@ -493,8 +493,8 @@ void foreign_habit_keywords_get_their_own_message() {
 
 void reserved_words_are_rejected_as_names() {
   g_case = "parser: reserved_words_are_rejected_as_names";
-  // `extern` 在 4.1 已落地成真关键字（调 C 库），不再是保留词。
-  for (const char *word : {"spawn", "derive", "select", "type", "where"}) {
+  // `extern` 在 4.1、`derive` 在 6.4 已落地成真关键字，不再是保留词。
+  for (const char *word : {"spawn", "select", "type", "where"}) {
     Caught c = captureError([&] {
       parse(std::string("fn ") + word + "() -> Int\n  intent \"x\"\n  otherwise → 1\n",
             "t.ths");
@@ -502,6 +502,13 @@ void reserved_words_are_rejected_as_names() {
     REQUIRE(c.threw);
     REQUIRE_EQ(c.code, DiagCode::ReservedWord);
   }
+  // `derive` 当名字用：报的是「读到了一个关键字」，不是「保留给将来」。
+  Caught c = captureError([&] {
+    parse("fn derive() -> Int\n  intent \"x\"\n  otherwise → 1\n", "t.ths");
+  });
+  REQUIRE(c.threw);
+  REQUIRE_EQ(c.code, DiagCode::TokenExpected);
+  REQUIRE(c.message.find("关键字 derive") != std::string::npos);
 }
 
 void redundant_annotation_warns_with_a_fix() {
@@ -2565,6 +2572,72 @@ void negative_int_literals_render_canonically() {
     }
 }
 
+/* ---------- 6.4 派生 ---------- */
+
+void derive_clauses_become_eq_and_show() {
+  g_case = "types: derive_clauses_become_eq_and_show";
+  Program prog = p("enum Point derive Eq, Show\n  Make(x: Int, y: Int)\n");
+  REQUIRE_EQ(prog.decls.size(), size_t(1));
+  const EnumDecl &en = prog.decls.front().en;
+  REQUIRE_EQ(en.derives.size(), size_t(2));
+  REQUIRE_EQ(en.derives.at(0).name, std::string("Eq"));
+  REQUIRE_EQ(en.derives.at(1).name, std::string("Show"));
+
+  // 检查层把 derive 变成编译器提供的 trait 声明与 impl，方法标成 derived。
+  inferTypes(prog);
+  bool sawEqTrait = false, sawShowTrait = false;
+  bool sawEqImpl = false, sawShowImpl = false;
+  for (const Decl &d : prog.decls) {
+    if (d.kind == Decl::Trait && d.tr.name == "Eq") sawEqTrait = true;
+    if (d.kind == Decl::Trait && d.tr.name == "Show") sawShowTrait = true;
+    if (d.kind != Decl::Implementation) continue;
+    for (const FnDecl &method : d.implementation.methods) {
+      if (method.derived == DerivedKind::Eq) sawEqImpl = true;
+      if (method.derived == DerivedKind::Show) sawShowImpl = true;
+    }
+  }
+  REQUIRE(sawEqTrait);
+  REQUIRE(sawShowTrait);
+  REQUIRE(sawEqImpl);
+  REQUIRE(sawShowImpl);
+}
+
+void derive_rejections_use_one_diagnostic() {
+  g_case = "types: derive_rejections_use_one_diagnostic";
+  const struct {
+    const char *src;
+    const char *why;
+  } cases[] = {
+      {"enum Box derive Json\n  Value(v: Int)\n", "Json 未实现"},
+      {"enum Box derive Eq\n  Value(xs: FloatArray)\n", "字段不可比较"},
+      {"enum Box derive Eq, Eq\n  Value(v: Int)\n", "重复"},
+      {"enum Box derive Ord\n  Value(v: Int)\n", "不认识的名字"},
+      {"enum Box<T> derive Eq\n  Value(v: T)\n", "泛型枚举"},
+      {"enum Box\n  derive Eq\n  Value(v: Int)\n", "写在块里"},
+  };
+  for (const auto &test : cases) {
+    Caught caught = captureError([&] {
+      Program prog = p(test.src);
+      inferTypes(prog);
+    });
+    REQUIRE(caught.threw);
+    REQUIRE_EQ(caught.code, DiagCode::DeriveUnsupported);
+    if (caught.code != DiagCode::DeriveUnsupported)
+      report(__FILE__, __LINE__, std::string(test.why) + ": " + caught.message);
+  }
+}
+
+void derived_show_reuses_the_example_renderer() {
+  g_case = "emit: derived_show_reuses_the_example_renderer";
+  Compiled c = compileFrontend(
+      "enum Point derive Eq, Show\n  Make(x: Int, y: Int)\n", "derive.ths");
+  const std::string ir = compileIR(c);
+  // Show 收进 Text 用的是 example 报告那个 sink，而不是另写一套渲染。
+  REQUIRE(ir.find("thesis_format_sink_new") != std::string::npos);
+  REQUIRE(ir.find("thesis_format_sink_finish") != std::string::npos);
+  REQUIRE(ir.find("__thesis_equal_") != std::string::npos);
+}
+
 /* ---------- 清单 ---------- */
 
 struct Case {
@@ -2803,12 +2876,14 @@ const Case kCases[] = {
     {"missing_intent_does_not_produce_intent_contradiction", missing_intent_does_not_produce_intent_contradiction},
     {"code_does_not_touch_the_human_rendering", code_does_not_touch_the_human_rendering},
     {"each_stage_carries_its_code", each_stage_carries_its_code},
-    {"text_builtins_check_argument_count", text_builtins_check_argument_count},
-    {"text_builtins_reject_wrong_argument_types", text_builtins_reject_wrong_argument_types},
+    {"text_builtins_check_argument_count", text_builtins_check_argument_count},    {"text_builtins_reject_wrong_argument_types", text_builtins_reject_wrong_argument_types},
     {"text_builtins_return_the_declared_types", text_builtins_return_the_declared_types},
     {"negative_int_literals_render_canonically", negative_int_literals_render_canonically},
     {"code_table_is_a_contract", code_table_is_a_contract},
     {"the_first_code_keeps_its_id", the_first_code_keeps_its_id},
+    {"derive_clauses_become_eq_and_show", derive_clauses_become_eq_and_show},
+    {"derive_rejections_use_one_diagnostic", derive_rejections_use_one_diagnostic},
+    {"derived_show_reuses_the_example_renderer", derived_show_reuses_the_example_renderer},
 };
 
 }  // namespace

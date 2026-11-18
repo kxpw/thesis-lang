@@ -220,6 +220,9 @@ int main() {
          "wordClassOf(\"extern\") 应为 Keyword");
   expect(thesis::isKeyword("library"), "isKeyword(\"library\") 应为 true（4.1 真关键字）");
   expect(thesis::isKeyword("symbol"), "isKeyword(\"symbol\") 应为 true（4.1 真关键字）");
+  expect(thesis::isKeyword("derive"), "isKeyword(\"derive\") 应为 true（6.4 真关键字）");
+  expect(!thesis::isReservedWord("derive"),
+         "isReservedWord(\"derive\") 应为 false（6.4 从保留词升格）");
 
   expect(thesis::isKeyword("if"), "isKeyword(\"if\") 应为 true");
   expect(thesis::wordClassOf("if") == thesis::WordClass::ForeignAdvice,
