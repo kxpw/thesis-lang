@@ -1,5 +1,6 @@
 #include "task.h"
 #include "memory.h"
+#include "sched.h"
 #include "trap.h"
 
 #include <atomic>
@@ -11,6 +12,9 @@ namespace {
 
 std::atomic<int64_t> liveTasks{0};
 
+// A 期（一对一）的句柄。B 期用 `ThesisTaskBlock`（sched.h）；两条路只在
+// `thesis_spawn` / `thesis_join` / `thesis_task_destroy` 三个入口分叉，
+// `task.h` 的 ABI 与编译器发射的调用点一个字节都不动。
 struct ThesisTask {
   std::thread worker;
   void *result = nullptr;
@@ -36,18 +40,8 @@ void taskBody(ThesisTask *task, ThesisTaskEntry entry, void *context) noexcept {
   thesis_trap(reason, nullptr, 0, nullptr);
 }
 
-}  // namespace
-
-extern "C" void *thesis_task_context_new(int64_t bytes) noexcept {
-  if (bytes < 0) taskTrap("任务上下文大小非法");
-  void *block = std::malloc(bytes == 0 ? 1 : static_cast<size_t>(bytes));
-  if (!block) taskTrap("内存耗尽");
-  return block;
-}
-
-extern "C" void *thesis_spawn(ThesisTaskEntry entry, void *context, int64_t result_size,
-                              ThesisTaskDrop drop) noexcept {
-  if (!entry || result_size <= 0) taskTrap("运行时内部错误");
+void *spawnThread(ThesisTaskEntry entry, void *context, int64_t result_size,
+                  ThesisTaskDrop drop) noexcept {
   auto *task = new (std::nothrow) ThesisTask;
   if (!task) {
     std::free(context);
@@ -71,30 +65,63 @@ extern "C" void *thesis_spawn(ThesisTaskEntry entry, void *context, int64_t resu
     // 线程创建失败不许静默降级成「在父线程内联执行」：那会改变语义。
     taskTrap("无法创建任务线程");
   }
+  return task;
+}
+
+}  // namespace
+
+extern "C" void *thesis_task_context_new(int64_t bytes) noexcept {
+  if (bytes < 0) taskTrap("任务上下文大小非法");
+  void *block = std::malloc(bytes == 0 ? 1 : static_cast<size_t>(bytes));
+  if (!block) taskTrap("内存耗尽");
+  return block;
+}
+
+extern "C" void *thesis_spawn(ThesisTaskEntry entry, void *context, int64_t result_size,
+                              ThesisTaskDrop drop) noexcept {
+  if (!entry || result_size <= 0) taskTrap("运行时内部错误");
+  if (thesis::sched::threadBackend()) {
+    void *handle = spawnThread(entry, context, result_size, drop);
+    liveTasks.fetch_add(1, std::memory_order_relaxed);
+    return handle;
+  }
+  // B 期：分配任务控制块 + 结果槽，交给 M:N 调度器。第一次 spawn 才会惰性
+  // 启动工作线程；没有任务的程序仍然一个线程都不建。
+  ThesisTaskBlock *task = thesis::sched::createTask(entry, context, result_size, drop);
   liveTasks.fetch_add(1, std::memory_order_relaxed);
+  thesis::sched::submit(task);
   return task;
 }
 
 extern "C" void *thesis_join(void *handle) noexcept {
   if (!handle) taskTrap("join 拿到空任务句柄");
-  auto *task = static_cast<ThesisTask *>(handle);
-  if (!task->joined) {
-    task->worker.join();
-    task->joined = true;
+  if (thesis::sched::threadBackend()) {
+    auto *task = static_cast<ThesisTask *>(handle);
+    if (!task->joined) {
+      task->worker.join();
+      task->joined = true;
+    }
+    return task->result;
   }
-  return task->result;
+  return thesis::sched::join(static_cast<ThesisTaskBlock *>(handle));
 }
 
 extern "C" void thesis_task_destroy(void *handle) noexcept {
   if (!handle) return;
-  auto *task = static_cast<ThesisTask *>(handle);
-  if (!task->joined) {
-    task->worker.join();
-    task->joined = true;
+  if (thesis::sched::threadBackend()) {
+    auto *task = static_cast<ThesisTask *>(handle);
+    if (!task->joined) {
+      task->worker.join();
+      task->joined = true;
+    }
+    if (task->drop) task->drop(task->result);
+    std::free(task->result);
+    delete task;
+    liveTasks.fetch_sub(1, std::memory_order_relaxed);
+    return;
   }
-  if (task->drop) task->drop(task->result);
-  std::free(task->result);
-  delete task;
+  // 调度器负责「必要时等结束、drop 缓存结果、释放控制块」。
+  thesis::sched::destroy(static_cast<ThesisTaskBlock *>(handle));
   liveTasks.fetch_sub(1, std::memory_order_relaxed);
 }
 
