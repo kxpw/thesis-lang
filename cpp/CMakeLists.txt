@@ -250,6 +250,11 @@ target_link_libraries(grammar_tests PRIVATE thesis_lib)
 add_executable(stdlib_docs_tests tests/stdlib_docs.cpp src/lsp/json.cpp)
 target_link_libraries(stdlib_docs_tests PRIVATE thesis_lib)
 
+# 5.3 ②：纯标量函数的 IR 里没有计数调用。读 `thesis emit` 的文本，
+# 不跑程序、不改编译器语义。
+add_executable(ir_scalar_tests tests/ir_scalar.cpp)
+target_link_libraries(ir_scalar_tests PRIVATE thesis_lib)
+
 enable_testing()
 add_test(NAME phase3 COMMAND phase3_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME generics COMMAND generic_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
@@ -455,3 +460,5 @@ target_link_libraries(corpus_tests PRIVATE thesis_lib)
 add_dependencies(corpus_tests thesis)
 add_test(NAME corpus COMMAND corpus_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 set_tests_properties(corpus PROPERTIES TIMEOUT 600)
+
+add_test(NAME ir_scalar COMMAND ir_scalar_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})

@@ -1,0 +1,34 @@
+enum AppError
+  Io(cause: IoError)
+
+fn parse_column(parts: List<Text>, at: Int) -> Int
+  intent "把一列解析成十进制整数；缺列或格式不对都当 0。"
+  let text = match list_get(parts, at)
+    Option.Some(value) → value
+    Option.None → "0"
+  otherwise → match text_to_int(text)
+    Option.Some(value) → value
+    Option.None → 0
+
+fn aggregate(lines: List<Text>) -> Int
+  intent "逐行拆列，累加 id 与 value，并记下最大值。"
+  let total = 0
+  let count = 0
+  let peak = 0
+  for line in lines
+    let parts = text_split(line, ",")
+    let id = parse_column(parts, 0)
+    let value = parse_column(parts, 2)
+    total = total + id + value
+    count = count + 1
+    peak = when value > peak → value otherwise → peak
+  otherwise → total + count * 1000000 + peak
+
+fn main(out: Console, fs: Fs, args: List<Text>) -> Result<Unit, AppError>
+  intent "读入 CSV 基准数据并打印聚合校验和。"
+  let path = match list_get(args, 0)
+    Option.Some(value) → value
+    Option.None → "missing"
+  otherwise → match fs_read(fs, path)
+    Result.Err(cause) → Err(AppError.Io(cause))
+    Result.Ok(text) → Ok(println(out, aggregate(text_lines(text))))

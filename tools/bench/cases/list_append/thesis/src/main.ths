@@ -1,0 +1,17 @@
+const N = 1000000
+
+fn workload() -> Int
+  intent "向列表追加一百万个整数，再遍历求和。"
+  let xs: List<Int> = []
+  let i = 0
+  while i < N
+    xs = list_append(xs, i * 7)
+    i = i + 1
+  let total = 0
+  for x in xs
+    total = total + x
+  otherwise → total + len(xs)
+
+fn main(out: Console) -> Unit
+  intent "跑 List 追加基准并打印校验和。"
+  otherwise → println(out, workload())

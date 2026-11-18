@@ -1,0 +1,50 @@
+# 5.3 ② 的 IR 探针。`cpp/tests/ir_scalar.cpp` 对 `thesis emit` 的输出做断言：
+# 前六个纯标量函数的函数体里，retain / release / alloc 计数必须是 0；
+# 后三个堆值函数只记录实际计数，作为 last-use（2.10）的对照基线。
+# 这个文件没有 main：`thesis emit` 不需要入口。
+
+fn add(a: Int, b: Int) -> Int
+  intent "两个整数相加。"
+  otherwise → a + b
+
+fn is_even(n: Int) -> Bool
+  intent "整数是不是偶数。"
+  otherwise → n % 2 == 0
+
+fn scale(x: Float) -> Float
+  intent "浮点数乘 2.5。"
+  otherwise → x * 2.5
+
+fn fib(n: Int) -> Int
+  intent "朴素递归斐波那契，覆盖直接递归。"
+  when n < 2 → n
+  otherwise → fib(n - 1) + fib(n - 2)
+
+fn sum_to(n: Int) -> Int
+  intent "从 1 加到 n，覆盖循环里的标量状态。"
+  let total = 0
+  let i = 1
+  while i <= n
+    total = total + i
+    i = i + 1
+  otherwise → total
+
+fn classify(n: Int) -> Int
+  intent "按符号分三支，覆盖 when 表的标量结果。"
+  when n < 0 → 0 - 1
+  when n == 0 → 0
+  otherwise → 1
+
+fn keep(s: Text) -> Text
+  intent "原样返回形参：当前实现会经包装 retain 一次。"
+  otherwise → s
+
+fn pack(s: Text) -> List<Text>
+  intent "把同一个 Text 放进列表：当前实现分配列表并逐个 retain。"
+  otherwise → [s, s, "z"]
+
+fn tally(n: Int) -> Map<Int, Int>
+  intent "建一个 Map 并写一次：当前实现走集合分配与更新入口。"
+  let m: Map<Int, Int> = map_new()
+  m = map_put(m, n, n)
+  otherwise → m
