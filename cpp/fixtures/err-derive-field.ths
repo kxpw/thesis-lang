@@ -1,0 +1,2 @@
+enum Holder derive Eq
+  Put(xs: FloatArray)

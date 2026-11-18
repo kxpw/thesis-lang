@@ -471,7 +471,9 @@ void Emitter::run(const std::vector<ExampleSpec> &examples, const std::string &t
   // 顶层 const 要在函数体之前发:引用它们的地方可能在任何函数里。
   emitGlobalConsts();
   for (const Decl &d : program_.decls) {
-    if (d.kind == Decl::Fn && d.fn.typeParams.empty()) emitFunction(d.fn);
+    if (d.kind != Decl::Fn || !d.fn.typeParams.empty()) continue;
+    if (d.fn.derived != DerivedKind::None) emitDerivedFunction(d.fn);
+    else emitFunction(d.fn);
   }
   if (!examples.empty()) emitTestDriver(examples, testResultPath);
   emitCFunctions();

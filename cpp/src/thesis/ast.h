@@ -323,6 +323,18 @@ struct LetBinding {
   size_t line = 0;
 };
 
+/// 编译器内建的派生（ROADMAP 6.4 / §10 第 3 条）：`enum Point derive Eq, Show`。
+///
+/// 只允许固定三个名字（`Eq` / `Show` / `Json`），不开放自定义、也没有字段级
+/// 配置。`EnumDecl::derives` 保存源码写下的词，检查层把它们变成编译器提供的
+/// trait 实现；`FnDecl::derived` 标记「这份方法的函数体由发射器按结构生成」。
+enum class DerivedKind { None, Eq, Show };
+
+struct DeriveSpec {
+  std::string name;
+  size_t line = 0;
+};
+
 struct FnDecl {
   std::string name;
   std::string canonicalIdentity;
@@ -349,6 +361,9 @@ struct FnDecl {
   std::vector<Stmt> prelude;
   std::vector<Clause> clauses;
   size_t line = 0;
+  /// 这份函数体是派生出来的（`derive Eq` / `derive Show`）：AST 里没有
+  /// prelude / clauses，检查层跳过函数体的推断，发射器按结构直接生成。
+  DerivedKind derived = DerivedKind::None;
 };
 
 struct VariantDecl {
@@ -364,6 +379,8 @@ struct EnumDecl {
   std::string genericOrigin;
   std::vector<TypeRef> typeArgs;
   std::vector<VariantDecl> variants;
+  /// `derive` 子句里的词（按书写顺序、含重复）。检查层负责校验与生成实现。
+  std::vector<DeriveSpec> derives;
   size_t line = 0;
 };
 

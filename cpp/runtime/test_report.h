@@ -9,6 +9,10 @@ void thesis_format_raw(void *sink, const char *text) noexcept;
 void thesis_format_int(void *sink, int64_t value) noexcept;
 void thesis_format_text(void *sink, const void *text) noexcept;
 void thesis_format_collection(void *sink, void *handle) noexcept;
+// 6.4 派生：`derive Show` 需要把同一个渲染器的输出收成 `Text`。
+// `new` 造一个 sink，`finish` 消费它并返回 Text（所有权归调用方）。
+void *thesis_format_sink_new() noexcept;
+void *thesis_format_sink_finish(void *sink) noexcept;
 // Native collection storage contains std::string bytes, not Thesis Text headers.
 void thesis_format_quoted_bytes(void *sink, const char *bytes, int64_t length) noexcept;
 

@@ -87,16 +87,19 @@
 
 **决定**：**不做宏，也不开放自定义派生。** 编译器内建一组**固定**的派生：
 相等（结构相等）、打印、JSON 编解码。语法是 `derive Eq, Show` 这样的列表；
-`derive` 保持为保留词（`specs/reserved-words.md` §4）。派生由编译器实现，
+`derive` 是关键字（6.4 从保留词升格，`specs/reserved-words.md` §2.2）。派生由编译器实现，
 用户不能注册新的派生名，也不能写宏来展开代码。
 
 **理由**：ROADMAP-DETAIL §4.3 的规则行写着「派生是编译器内建的固定几样（相等、打印、
-JSON 编解码），不开放自定义」；[LANGUAGE.md](../LANGUAGE.md) §3.5.4 末段把
-「`derive` 自动生成实现」列为 4.3 明确不做、留给 6.4 的事。`ROADMAP.md` §10 第 3 条的
-倾向也是「不解决的话每个库都要手写编解码」——固定集合正好覆盖这三个高频场景。
+JSON 编解码），不开放自定义」；[LANGUAGE.md](../LANGUAGE.md) §3.5.11 是 6.4 之后的正式条目。
+`ROADMAP.md` §10 第 3 条的倾向也是「不解决的话每个库都要手写编解码」——固定集合正好
+覆盖这三个高频场景。
 
-**现状**：**已定 + 实现待做**。`derive` 仍是保留词，今天写 `derive Eq` 会得到
-「保留给将来的语法」的报错；6.4 在 `specs/STATUS.md` 里标为未开始。
+**现状**：**已定 + 大部分已实现**（6.4）。`enum T derive Eq, Show` 由编译器校验并合成
+`trait Eq` / `Show` 的 `impl`；`Eq` 与 `==` 走同一个结构相等 helper，`Show` 与 `example`
+报告走同一个渲染器。`Json` 只完成了语义设计（编码 + 解码返回 `Result`），实现未落地：
+写 `derive Json` 在 `check` 阶段报 `T0478`，不留运行期什么都不做的假派生。详见
+[derive-design.md](derive-design.md) 与 [verifications/PHASE-6.4.md](verifications/PHASE-6.4.md)。
 
 **什么会重开它**：出现**三个以上**的库各自手写同一种编解码，而它不是相等 / 打印 / JSON
 之一；或者内建派生无法表达某个必需语义（例如自定义字段名映射）。重开只允许「往固定
@@ -314,17 +317,18 @@ ROADMAP §10 第 10 条的倾向；`compatibility.md` T1 / T2 说明 `api-diff` 
 - 泛型约束只有**静态 trait**：`fn f<T: Trait>(x: T)`，`impl Trait for 具体类型`；
   调用点在编译期选定实现（无 vtable、无动态派发）。
 - **不做**：关联类型、泛型 `impl`（`impl<T> Trait for T`）、兜底 `impl`、trait 继承 /
-  超 trait、默认方法体、trait 对象、`derive` 自动生成（`derive` 是 6.4 的编译器内建，
-  不开放用户自定义）。
+  超 trait、默认方法体、trait 对象。`derive` 自动生成是 6.4 的编译器内建，不开放
+  用户自定义，也不属于 4.3 的 trait 特性。
 - 范围只做到「够写集合和派生」；直到有库被它卡住才重审。
 
 **理由**：ROADMAP §10 第 12 条的倾向；ROADMAP-DETAIL §4.3 的规则行；
 [LANGUAGE.md](../LANGUAGE.md) §3.5.4 把「明确不做」逐条列出，并写明泛型 `impl`
 会立刻要求约束求解（重叠判定），那是另一门语言的中心问题；
-`specs/reserved-words.md` §4 把 `derive` 留作 6.4 的保留词。
+`derive` 的固定集合与边界见 §3.5.11。
 
 **现状**：**已定 + 已实现**（4.3）。trait / impl 进 `LANGUAGE.md`，静态分发与
-「明确不做」的硬错误由 `ctest -R trait_dispatch` 钉住；`derive` 本身待 6.4。
+「明确不做」的硬错误由 `ctest -R trait_dispatch` 钉住；`derive` 已由 6.4 落地
+（`Eq` / `Show` 可用，`Json` 仅设计）。
 
 **什么会重开它**：一个真实库被「没有关联类型」或「没有泛型 impl」卡住，且无法用
 具体类型的 impl 展开（例如集合库要为所有 `T: Eq` 写 `Set<T>` 的相等）。重开的最小

@@ -68,6 +68,11 @@ fn pick<T: Measured>(x: T, fallback: Int = 0) -> Int
 
 const char *kImport = "import lib/math\n\nfn f() -> Int\n  intent \"x\"\n  otherwise → 1\n";
 
+// 6.4：`derive` 列表写在 enum 声明行末尾，块里只列变体。
+const char *kDerive = R"THS(enum Box derive Eq, Show
+  Value(value: Int)
+)THS";
+
 const Row kRows[] = {
     {"program", kFull, true},
     {"decl", kFull, true},
@@ -81,6 +86,7 @@ const Row kRows[] = {
     {"stmt", kFull, true},
     {"constDecl", kFull, true},
     {"enumDecl", kFull, true},
+    {"deriveClause", kDerive, true},
     {"variant", kFull, true},
     {"traitDecl", kFull, true},
     {"implDecl", kFull, true},

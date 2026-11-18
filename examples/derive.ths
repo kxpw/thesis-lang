@@ -1,0 +1,34 @@
+enum Point derive Eq, Show
+  Make(x: Int, y: Int)
+
+enum Tree derive Eq, Show
+  Leaf(value: Int)
+  Node(left: Tree, right: Tree)
+
+fn point_equal(a: Point, b: Point) -> Bool
+  intent "派生 Eq 与 == 逐项相同：同一支、每个字段相等才算相等。"
+  example point_equal(Point.Make(1, 2), Point.Make(1, 2)) => true
+  example point_equal(Point.Make(1, 2), Point.Make(1, 3)) => false
+  otherwise → Eq.equal(a, b)
+
+fn tree_equal(a: Tree, b: Tree) -> Bool
+  intent "递归枚举按结构递归比较。"
+  example tree_equal(Tree.Node(Tree.Leaf(1), Tree.Leaf(2)), Tree.Node(Tree.Leaf(1), Tree.Leaf(2))) => true
+  example tree_equal(Tree.Node(Tree.Leaf(1), Tree.Leaf(2)), Tree.Node(Tree.Leaf(1), Tree.Leaf(3))) => false
+  otherwise → Eq.equal(a, b)
+
+fn point_text(p: Point) -> Text
+  intent "派生 Show 走 example 报告同一个渲染器，输出逐字相同。"
+  example point_text(Point.Make(1, 2)) => "Point.Make(1, 2)"
+  otherwise → Show.show(p)
+
+fn tree_text(t: Tree) -> Text
+  intent "递归枚举的 Show 也沿结构递归。"
+  example tree_text(Tree.Node(Tree.Leaf(1), Tree.Leaf(2))) => "Tree.Node(Tree.Leaf(1), Tree.Leaf(2))"
+  otherwise → Show.show(t)
+
+fn agree<T: Eq>(a: T, b: T) -> Bool
+  intent "泛型约束 T: Eq 认编译器按 derive 生成的实现。"
+  example agree(Point.Make(1, 2), Point.Make(1, 2)) => true
+  example agree(Point.Make(1, 2), Point.Make(3, 4)) => false
+  otherwise → Eq.equal(a, b)

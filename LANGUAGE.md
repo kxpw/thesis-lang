@@ -531,9 +531,9 @@ d3.ths:4:5: impl 不支持泛型或兜底写法
 `impl` 的方法集合必须逐一对上，签名（形参类型、返回类型）也必须一致。
 
 **明确不做**（4.3 重审范围的结论）：泛型 `impl`、兜底 `impl`、
-trait 继承/超 trait、关联类型、默认方法体、trait 对象与动态派发、
-`derive` 自动生成实现（那是工作包 6.4，语法是 `derive Eq, Show`，
-当前仍是保留字）。
+trait 继承/超 trait、关联类型、默认方法体、trait 对象与动态派发。
+编译器内建的固定派生（`derive Eq, Show`）是 6.4 加的另一种东西：
+它不改 `impl` 的写法，只替你把实现写出来，见 §3.5.11。
 
 ### 3.5.5 一种写法（1.10）
 
@@ -712,7 +712,38 @@ $ thesis run tool.ths
 [设计稿](specs/single-file-script-design.md)。这一版**不做** shebang 执行、
 多文件脚本、版本求解。
 
-### 3.5.11 还没做
+### 3.5.11 派生：`enum T derive Eq, Show`（6.4）
+
+枚举声明行的末尾可以写 `derive`，让编译器按结构把实现写出来：
+
+```thesis
+enum Point derive Eq, Show
+  Make(x: Int, y: Int)
+
+fn same(a: Point, b: Point) -> Bool
+  intent "派生的 Eq 与 == 逐项相同。"
+  example same(Point.Make(1, 2), Point.Make(1, 2)) => true
+  example same(Point.Make(1, 2), Point.Make(1, 3)) => false
+  otherwise → Eq.equal(a, b)
+```
+
+- **语法位置**：`enum 名字 [类型参数] derive Eq, Show`，整句在同一行；`derive`
+  列表按书写顺序、大小写敏感。块里只列变体，写在那儿会报 `T0478`。
+- **只有编译器内建的固定几样**：`Eq`（结构相等）、`Show`（显示文本）。没有
+  自定义派生，也没有字段级配置。`Json` 的解码还没做，今天写 `derive Json`
+  在 `check` 阶段就被拒绝，不留运行期什么都不做的假派生。
+- **生成的是普通 trait 实现**：编译器补上 `trait Eq { fn equal(self: Self,
+  other: Self) -> Bool }` 与对应 `impl`，`Show` 同理（`show(self: Self) ->
+  Text`）。分发规则和手写 `impl` 完全一样，是静态分发；`fn f<T: Eq>` 这种
+  约束也认派生出来的实现。手写同名 `trait Eq` / `Show` 与派生冲突（保留名）。
+- **语义借用现成路径**：`Eq.equal` 走 `==` 用的同一个结构相等 helper；
+  `Show.show` 走 `example` 报告用的同一个渲染器，所以结果和报告里的值逐字相同。
+- **前提**：只能派生非泛型枚举；每个变体的每个字段都要满足该派生——`Eq`
+  要求字段可比较（闭包、`FloatArray` 不行），`Show` 要求字段可显示（能力不行）。
+  递归枚举可以派生，自引用字段按结构递归比较/打印。违反时是 `T0478`，诊断
+  点名 `变体.字段 -> 原因` 并给改法。
+
+### 3.5.12 还没做
 
 独立 `namespace` 声明、向上引用 `../` 的导入、`match` 分支条件、命名实参、远程 registry 与版本求解、JIT 的 IPC 边界。这些不在当前语法里，写出来会有带码的诊断。
 

@@ -51,6 +51,9 @@ struct Impl {
   bool preparingTraits = false;
   std::vector<std::pair<TypeParameter, TypeRef>> traitObligations;
   void prepareTraits();
+  /// 6.4 派生：校验 `enum T derive Eq, Show` 并把它们变成编译器提供的
+  /// trait 声明与 `impl`。必须在枚举名字表就位之后、`prepareTraits` 之前调用。
+  void prepareDerives();
   void validateTraitCalls(FnDecl &function);
   void checkConstraint(const TypeParameter &parameter, const TypeRef &argument);
   std::map<std::string, Ty> enumTypes;

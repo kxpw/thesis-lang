@@ -143,6 +143,34 @@ void Emitter::emitFor(const Expr &e) {
   builder_.CreateBr(condition); builder_.SetInsertPoint(end); endLifetime();
 }
 
+void Emitter::emitDerivedFunction(const FnDecl &fn) {
+  auto found = fns_.find(fn.name);
+  if (found == fns_.end()) return;
+  auto *function = found->second;
+  const size_t declaration = functionIndex(fn.name);
+  const Ty target = typed_.fnParams.at(declaration).at(0);
+  builder_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", function));
+  currentFunction_ = fn.sourceName.empty() ? fn.name : fn.sourceName;
+  currentFnKey_ = fn.name;
+  currentLlvmFn_ = function;
+  if (fn.derived == DerivedKind::Eq) {
+    llvm::Value *self = function->getArg(0);
+    llvm::Value *other = function->arg_size() > 1 ? function->getArg(1) : self;
+    // 和 `==` 逐项相同：同一个结构相等 helper，同一套比较判据。
+    builder_.CreateRet(builder_.CreateCall(equalityFor(target), {self, other}));
+    return;
+  }
+  // Show：借用一份 self 的地址交给 example 报告用的那个渲染器，把它的
+  // 输出收成 Text。两条路径共用一个渲染器，`Show.show` 与报告里的值一模一样。
+  auto *fnTy = llvm::FunctionType::get(ptr_, {}, false);
+  llvm::Value *sink = builder_.CreateCall(runtimeFn("thesis_format_sink_new", fnTy), {});
+  auto *slot = createEntryAlloca(target.isUnit() ? i8_ : llvmType(target), "show.value");
+  builder_.CreateStore(function->getArg(0), slot);
+  builder_.CreateCall(valuePrinterFor(target), {slot, sink});
+  auto *finish = runtimeFn("thesis_format_sink_finish", llvm::FunctionType::get(ptr_, {ptr_}, false));
+  builder_.CreateRet(builder_.CreateCall(finish, {sink}));
+}
+
 void Emitter::emitFunction(const FnDecl &fn) {
   auto found = fns_.find(fn.name); if (found == fns_.end()) return;
   auto savedScope = std::move(scope_), savedSlots = std::move(slots_);
