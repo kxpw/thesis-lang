@@ -329,3 +329,19 @@ target_link_libraries(script_tests PRIVATE thesis_lib)
 add_dependencies(script_tests thesis)
 add_test(NAME script COMMAND script_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 set_tests_properties(script PROPERTIES TIMEOUT 300)
+
+# ROADMAP 7.3：交互（example workbench）。
+#
+# 本文件前面没动：新源文件用 target_sources 追加，这样「在末尾追加」是真的，
+# 而不是把一个已有列表重写一遍。
+# 它要链进 thesis_lib —— `thesis workbench` / `thesis example add` 走的就是这一层；
+# 测试也要在进程内直接驱动（和 lsp 一样的理由：常驻循环没法从子进程里测）。
+target_sources(thesis_lib PRIVATE src/thesis/workbench.cpp)
+
+# ROADMAP 7.3 的验收：受影响集合、一键存 example、进程内跑 example。
+#
+# 全部在**进程内**驱动（不起子进程、不调 clang、不落 `.obj`）—— 正因为如此，
+# 这个目标本身也是「这条路上没有链接器」的证据。
+add_executable(workbench_tests tests/workbench.cpp)
+target_link_libraries(workbench_tests PRIVATE thesis_lib)
+add_test(NAME workbench COMMAND workbench_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
