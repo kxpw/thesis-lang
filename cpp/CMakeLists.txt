@@ -507,6 +507,37 @@ endif()
 #     的发射（分派在 emit_calls.cpp）。
 target_sources(thesis_lib PRIVATE src/thesis/emit_http.cpp)
 target_sources(thesis_collections PRIVATE runtime/http.cpp)
+# ROADMAP 6.2：TLS 客户端（Windows 自带 SChannel，零第三方依赖）。
+#
+# 和上面同一条追加方式：新源文件用 `target_sources` 追加，清单一行不动。
+# `runtime/tls.cpp` 进 `thesis_collections`（它和 `runtime/net.cpp` 是同一层：
+# 都是运行期原语，不是编译器前端），所以它声明的 `thesis_tls_*` 在链接期
+# 对所有链到 `thesis_lib` 的可执行文件（含测试）都可见。
+#
+# `secur32` 给 SChannel（SSPI），`crypt32` 给证书链的建链与 `CERT_CHAIN_POLICY_SSL`
+# 校验。两个都是 Windows 系统库，**不是第三方依赖**（设计稿 §1）。
+# 只在 Windows 上链：非 Windows 的 `tls.cpp` 每个入口都返回 `Unsupported`，
+# 不需要这两个库，也不该为它们放宽「零第三方依赖」这条线。
+target_sources(thesis_collections PRIVATE runtime/tls.cpp)
+if(WIN32)
+  target_link_libraries(thesis_collections PUBLIC secur32 crypt32)
+endif()
+
+# ROADMAP 6.2 的 TLS 验收。一个目标、四条用例（`tests/tls.cpp` 文件头写清了）：
+#   * 明文对端必须报 `HandshakeFailed`（本进程在 127.0.0.1 上起明文端口）；
+#   * 有外网时连 example.com:443，`verify=1` 完成握手并收到 `HTTP/1.1 200`；
+#   * 句柄与参数的边界（null / 已关闭 / max_bytes <= 0 / 幂等关闭）；
+#   * 无外网（`THESIS_TLS_ONLINE=0` 或裸 TCP 连不上）打印 SKIP 并返回 0。
+#
+# 和 `net_tests` 一样要链 `thesis_lib`：它要 `thesis_text_from_utf8` 与
+# `thesis_bytes_from_raw` 这一整套运行期原语，以及真 `thesis_type_info` 的解析器。
+# 不需要 `thesis` 可执行文件 —— 这个用例全程进程内。
+add_executable(tls_tests tests/tls.cpp)
+target_link_libraries(tls_tests PRIVATE thesis_lib)
+add_test(NAME tls_runtime COMMAND tls_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+# 外网那条有 30 s 的读超时兜底，握手本身几毫秒；60 s 足够，也不会因为一次
+# 抖动把整条 ctest 拖到全局超时。
+set_tests_properties(tls_runtime PROPERTIES TIMEOUT 60)
 
 # ROADMAP 7.6 的验收：
 #   * `path_match` 的正反例（纯内建，例子可以逐条钉语义）；

@@ -18,6 +18,7 @@
 #include "../../runtime/env.h"
 #include "../../runtime/net.h"
 #include "../../runtime/http.h"
+#include "../../runtime/tls.h"
 #include "../../runtime/float.h"
 #include "../../runtime/collections.h"
 #include "../../runtime/capability.h"
@@ -282,6 +283,17 @@ llvm::orc::SymbolMap runtimeSymbols(llvm::orc::ExecutionSession &es,
   // 6.2 的 HTTP 客户端（runtime/http.h）：和上面同一张表的同一套理由。
   add("thesis_fake_net_response_put", reinterpret_cast<void *>(&thesis_fake_net_response_put));
   add("thesis_http_request_raw", reinterpret_cast<void *>(&thesis_http_request_raw));
+  // ROADMAP 6.2 的 TLS 客户端（`runtime/tls.h`，设计见 `specs/tls-design.md`）。
+  // 语言层的 `https` 还没接（设计稿 §4 写清了接入点），但 JIT 就是链接器：
+  // 先把名字注册上去，下一步接发射时不用再改 `jit.cpp`，也不会出现
+  // 「AOT 能跑、`thesis run` 不能」这类只在运行期才炸的缺口。
+  // `thesis_tls_set_recv_timeout_ms` 是测试接缝，和
+  // `thesis_net_set_recv_timeout_ms` 一样**不注册**：语言层拿不到它。
+  add("thesis_tls_connect", reinterpret_cast<void *>(&thesis_tls_connect));
+  add("thesis_tls_send", reinterpret_cast<void *>(&thesis_tls_send));
+  add("thesis_tls_recv", reinterpret_cast<void *>(&thesis_tls_recv));
+  add("thesis_tls_close", reinterpret_cast<void *>(&thesis_tls_close));
+  add("thesis_tls_peer_subject", reinterpret_cast<void *>(&thesis_tls_peer_subject));
   // thesis_type_info is defined by IR for AOT. Native runtime calls in this host
   // resolve through runtime_types_host.cpp; never absolute-register its name.
   add("thesis_collection_new_typed", reinterpret_cast<void *>(&thesis_collection_new_typed));
