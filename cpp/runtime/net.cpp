@@ -21,10 +21,12 @@
 #include <atomic>
 #include <climits>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <string>
 #include <vector>
 
@@ -49,8 +51,11 @@
 #include <mswsock.h>
 #else
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
@@ -387,6 +392,62 @@ NativeSocket connectIocpSocket(const std::string &host, int64_t port, int64_t *e
 }
 #endif
 
+NativeSocket openListenerSocket(const char *host, const char *service, int backlog,
+                                int64_t *errorCode, bool http = false) noexcept {
+  addrinfo hints{};
+  hints.ai_family = AF_INET;
+  hints.ai_socktype = SOCK_STREAM;
+  hints.ai_protocol = IPPROTO_TCP;
+  const bool anyAddress = !host || *host == '\0' || std::strcmp(host, "0.0.0.0") == 0;
+  if (anyAddress) hints.ai_flags = AI_PASSIVE;
+  addrinfo *resolved = nullptr;
+  if (::getaddrinfo(anyAddress ? nullptr : host, service, &hints, &resolved) != 0)
+    return static_cast<NativeSocket>(fail(errorCode, kResolveFailed));
+
+#ifdef _WIN32
+  NativeSocket socket = usesIocp()
+      ? ::WSASocket(AF_INET, SOCK_STREAM, IPPROTO_TCP, nullptr, 0, WSA_FLAG_OVERLAPPED)
+      : ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+#else
+  NativeSocket socket = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+#endif
+  if (socket == kInvalidSocket) {
+    ::freeaddrinfo(resolved);
+    return static_cast<NativeSocket>(fail(errorCode, kBindFailed));
+  }
+  int reuse = 1;
+#ifdef _WIN32
+  // Windows SO_REUSEADDR can let another listener bind the same port.
+  // HTTP opts into exclusive ownership without changing the old ABI's policy.
+  if (http) {
+    if (::setsockopt(socket, SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
+                     reinterpret_cast<const char *>(&reuse), sizeof(reuse)) != 0) {
+      const int64_t code = socketErrorCode();
+      ::freeaddrinfo(resolved);
+      closeSocket(socket);
+      return static_cast<NativeSocket>(fail(errorCode, code));
+    }
+  } else
+#else
+  (void)http;
+#endif
+    ::setsockopt(socket, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char *>(&reuse),
+                 static_cast<SockLen>(sizeof(reuse)));
+  if (::bind(socket, resolved->ai_addr, static_cast<SockLen>(resolved->ai_addrlen)) != 0) {
+    const int64_t code = socketErrorCode();
+    ::freeaddrinfo(resolved);
+    closeSocket(socket);
+    return static_cast<NativeSocket>(fail(errorCode, code));
+  }
+  ::freeaddrinfo(resolved);
+  if (::listen(socket, backlog) != 0) {
+    const int64_t code = socketErrorCode();
+    closeSocket(socket);
+    return static_cast<NativeSocket>(fail(errorCode, code));
+  }
+  return socket;
+}
+
 }  // namespace
 
 extern "C" {
@@ -430,44 +491,9 @@ void *thesis_net_listen_raw(void *net, const void *host, int64_t port,
   ensureNetworkStarted();
   const std::string hostText = borrowedText(host);
   const std::string service = std::to_string(port);
-  addrinfo hints{};
-  hints.ai_family = AF_INET;
-  hints.ai_socktype = SOCK_STREAM;
-  hints.ai_protocol = IPPROTO_TCP;
-  // 空串或 0.0.0.0 = 所有网卡。空串交给 AI_PASSIVE。
-  const bool anyAddress = hostText.empty() || hostText == "0.0.0.0";
-  if (anyAddress) hints.ai_flags = AI_PASSIVE;
-  addrinfo *resolved = nullptr;
-  if (::getaddrinfo(anyAddress ? nullptr : hostText.c_str(), service.c_str(), &hints,
-                    &resolved) != 0)
-    return failPointer(errorCode, kResolveFailed);
-
-#ifdef _WIN32
-  NativeSocket socket = usesIocp()
-      ? ::WSASocket(AF_INET, SOCK_STREAM, IPPROTO_TCP, nullptr, 0, WSA_FLAG_OVERLAPPED)
-      : ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-#else
-  NativeSocket socket = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-#endif
-  if (socket == kInvalidSocket) {
-    ::freeaddrinfo(resolved);
-    return failPointer(errorCode, kBindFailed);
-  }
-  int reuse = 1;
-  ::setsockopt(socket, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char *>(&reuse),
-               static_cast<SockLen>(sizeof(reuse)));
-  if (::bind(socket, resolved->ai_addr, static_cast<SockLen>(resolved->ai_addrlen)) != 0) {
-    const int64_t code = socketErrorCode();
-    ::freeaddrinfo(resolved);
-    closeSocket(socket);
-    return failPointer(errorCode, code);
-  }
-  ::freeaddrinfo(resolved);
-  if (::listen(socket, SOMAXCONN) != 0) {
-    const int64_t code = socketErrorCode();
-    closeSocket(socket);
-    return failPointer(errorCode, code);
-  }
+  const NativeSocket socket = openListenerSocket(hostText.c_str(), service.c_str(), SOMAXCONN,
+                                                 errorCode);
+  if (socket == kInvalidSocket) return nullptr;
 #ifdef _WIN32
   const bool nonblocking = thesis::io::backend() == thesis::io::Backend::Poll;
   if (nonblocking ? !setNonblocking(socket) : (usesIocp() && !associateIocp(socket))) {
@@ -713,3 +739,364 @@ void thesis_net_set_recv_timeout_ms(void *handle, int64_t ms) noexcept {
 }
 
 }  // extern "C"
+
+namespace thesis::http_transport {
+
+struct Listener {
+  std::mutex mutex;
+  std::atomic<bool> closed{false};
+  NativeSocket socket = kInvalidSocket;
+  int port = 0;
+#ifndef _WIN32
+  // Leave the write end closed on stop so every waiter observes persistent HUP.
+  int wake[2] = {-1, -1};
+#endif
+  // Native poll may still use the descriptor after close() signals stop. Keep
+  // the descriptor reserved until the last native poll returns.
+  std::size_t nativeWaiters = 0;
+};
+
+struct Connection {
+  NativeSocket socket = kInvalidSocket;
+#ifdef _WIN32
+  // The Windows backends take these for submission/wait registration. HTTP
+  // sends and receives stay serialized by the owning worker.
+  std::atomic<bool> closed{false};
+  std::mutex mutex;
+#endif
+};
+
+namespace {
+
+bool expired(Deadline deadline) noexcept { return deadline <= Clock::now(); }
+
+int waitMilliseconds(Deadline deadline) noexcept {
+  if (deadline == Deadline::max()) return -1;
+  const auto now = Clock::now();
+  if (deadline <= now) return 0;
+  const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(deadline - now);
+  return static_cast<int>(std::min<decltype(remaining.count())>(remaining.count(), INT_MAX));
+}
+
+#ifdef _WIN32
+Status waitStatus(Result result) noexcept {
+  switch (result) {
+    case Result::Ready: return Status::ok;
+    case Result::Timeout: return Status::timeout;
+    case Result::Closed:
+    case Result::Cancelled: return Status::closed;
+    default: return Status::error;
+  }
+}
+#endif
+
+bool wouldBlock(int error) noexcept {
+#ifdef _WIN32
+  return error == WSAEWOULDBLOCK;
+#else
+  return error == EAGAIN || error == EWOULDBLOCK;
+#endif
+}
+
+int nativeError() noexcept {
+#ifdef _WIN32
+  return ::WSAGetLastError();
+#else
+  return errno;
+#endif
+}
+
+bool interrupted(int error) noexcept {
+#ifdef _WIN32
+  return error == WSAEINTR;
+#else
+  return error == EINTR;
+#endif
+}
+
+bool configureNonblocking(NativeSocket socket) noexcept {
+#ifdef _WIN32
+  return setNonblocking(socket);
+#else
+  const int flags = ::fcntl(socket, F_GETFL);
+  return flags != -1 && ::fcntl(socket, F_SETFL, flags | O_NONBLOCK) != -1 &&
+         ::fcntl(socket, F_SETFD, FD_CLOEXEC) != -1;
+#endif
+}
+
+// On the native fallback a worker blocks in poll, with its socket always in
+// nonblocking mode. Retrying the syscall after readiness cannot hang on a race.
+Status nativeWait(NativeSocket socket, Interest interest, Deadline deadline,
+                  const Listener *listener = nullptr) noexcept {
+  for (;;) {
+    if (listener && listener->closed.load(std::memory_order_acquire)) return Status::closed;
+    int milliseconds = waitMilliseconds(deadline);
+    if (milliseconds == 0) return Status::timeout;
+#ifdef _WIN32
+    // Block backend: bounded probes let shutdown observe the stop flag.
+    if (listener) milliseconds = 25;
+    WSAPOLLFD fd{socket, static_cast<short>(interest == Interest::Read ? POLLRDNORM : POLLWRNORM), 0};
+    const int ready = ::WSAPoll(&fd, 1, milliseconds);
+    const auto events = fd.revents;
+#else
+    pollfd fds[2]{{socket, static_cast<short>(interest == Interest::Read ? POLLIN : POLLOUT), 0},
+                   {listener ? listener->wake[0] : -1, POLLIN, 0}};
+    const int ready = ::poll(fds, listener ? 2 : 1, milliseconds);
+    if (ready > 0 && fds[1].revents != 0) return Status::closed;
+    const auto events = fds[0].revents;
+#endif
+    if (ready > 0) return (events & POLLNVAL) != 0 ? Status::error : Status::ok;
+    if (ready < 0 && !interrupted(nativeError())) return Status::error;
+    // A timer may be rounded or capped. Recompute from the absolute deadline.
+  }
+}
+
+void closeNativeListener(Listener *listener) noexcept {
+  if (listener->socket != kInvalidSocket) {
+    closeSocket(listener->socket);
+    listener->socket = kInvalidSocket;
+  }
+}
+
+Status waitAccept(Listener *listener, NativeSocket socket) noexcept {
+#ifdef _WIN32
+  if (io::backend() == io::Backend::Poll) {
+    return waitStatus(io::wait(static_cast<uintptr_t>(socket), listener->closed, Interest::Read));
+  }
+#endif
+  const Status status = nativeWait(socket, Interest::Read, Deadline::max(), listener);
+  std::lock_guard<std::mutex> lock(listener->mutex);
+  --listener->nativeWaiters;
+  if (listener->closed.load(std::memory_order_relaxed)) {
+    if (listener->nativeWaiters == 0) closeNativeListener(listener);
+    return Status::closed;
+  }
+  return status;
+}
+
+Status acceptNative(Listener *listener, NativeSocket &accepted) noexcept {
+#ifdef _WIN32
+  const bool nativePolling = io::backend() != io::Backend::Poll;
+#else
+  constexpr bool nativePolling = true;
+#endif
+  for (;;) {
+    NativeSocket socket;
+    {
+      std::lock_guard<std::mutex> lock(listener->mutex);
+      if (listener->closed.load(std::memory_order_relaxed)) return Status::closed;
+      socket = listener->socket;
+      accepted = ::accept(socket, nullptr, nullptr);
+      if (accepted != kInvalidSocket) return Status::ok;
+      const int error = nativeError();
+#ifdef _WIN32
+      if (error == WSAECONNRESET || error == WSAECONNABORTED) continue;
+#else
+      if (error == ECONNABORTED) continue;
+#endif
+      if (interrupted(error)) continue;
+      if (!wouldBlock(error)) return Status::error;
+      if (nativePolling) ++listener->nativeWaiters;
+    }
+    const Status status = waitAccept(listener, socket);
+    if (status != Status::ok) return status;
+  }
+}
+
+#ifdef _WIN32
+Status acceptIocp(Listener *listener, NativeSocket &accepted) noexcept {
+  for (;;) {
+    NativeSocket socket;
+    {
+      std::lock_guard<std::mutex> lock(listener->mutex);
+      if (listener->closed.load(std::memory_order_relaxed)) return Status::closed;
+      socket = listener->socket;
+    }
+    accepted = ::WSASocket(AF_INET, SOCK_STREAM, IPPROTO_TCP, nullptr, 0, WSA_FLAG_OVERLAPPED);
+    if (accepted == kInvalidSocket) return Status::error;
+    AcceptRequest request{socket, accepted};
+    const auto completed = io::overlapped(static_cast<uintptr_t>(socket), listener->closed,
+                                          listener->mutex, issueAccept, &request);
+    if (completed.result == Result::Failed &&
+        (completed.error == WSAECONNRESET || completed.error == WSAECONNABORTED ||
+         completed.error == ERROR_NETNAME_DELETED || completed.error == ERROR_CONNECTION_ABORTED)) {
+      // A client reset a pending accept. Reissue with a fresh socket; do not
+      // stop the entire accept loop or reuse a potentially connected socket.
+      closeSocket(accepted);
+      accepted = kInvalidSocket;
+      continue;
+    }
+    if (completed.result != Result::Ready) return waitStatus(completed.result);
+    {
+      std::lock_guard<std::mutex> lock(listener->mutex);
+      if (listener->closed.load(std::memory_order_relaxed)) return Status::closed;
+      if (::setsockopt(accepted, SOL_SOCKET, SO_UPDATE_ACCEPT_CONTEXT,
+                       reinterpret_cast<const char *>(&socket), sizeof(socket)) == SOCKET_ERROR)
+        return Status::error;
+    }
+    return associateIocp(accepted) ? Status::ok : Status::error;
+  }
+}
+#endif
+
+IoResult transferResult(std::size_t bytes, bool receive) noexcept {
+  if (bytes != 0) return {Status::ok, bytes};
+  return {receive ? Status::eof : Status::error, 0};
+}
+
+IoResult transfer(Connection *connection, void *buffer, std::size_t length,
+                  Deadline deadline, bool receive) noexcept {
+  if (!connection) return {Status::closed, 0};
+  if (length == 0) return {Status::ok, 0};
+  if (!buffer) return {Status::error, 0};
+  const int size = static_cast<int>(std::min(length, static_cast<std::size_t>(INT_MAX)));
+  const NativeSocket socket = connection->socket;
+#ifdef _WIN32
+  if (usesIocp()) {
+    TransferRequest request{socket, static_cast<char *>(buffer), size, receive};
+    const auto completed = io::overlapped(static_cast<uintptr_t>(socket), connection->closed,
+                                          connection->mutex, issueTransfer, &request, deadline);
+    if (completed.result != Result::Ready) return {waitStatus(completed.result), 0};
+    return transferResult(completed.bytes, receive);
+  }
+#endif
+  const Interest interest = receive ? Interest::Read : Interest::Write;
+#ifdef MSG_NOSIGNAL
+  constexpr int sendFlags = MSG_NOSIGNAL;
+#else
+  constexpr int sendFlags = 0;
+#endif
+  auto *data = static_cast<char *>(buffer);
+  for (;;) {
+    if (expired(deadline)) return {Status::timeout, 0};
+    const auto result = receive ? ::recv(socket, data, size, 0)
+                                : ::send(socket, data, size, sendFlags);
+    if (result >= 0) return transferResult(static_cast<std::size_t>(result), receive);
+    const int error = nativeError();
+    if (interrupted(error)) continue;
+    if (!wouldBlock(error)) return {Status::error, 0};
+    Status waited;
+#ifdef _WIN32
+    if (io::backend() == io::Backend::Poll)
+      waited = waitStatus(io::wait(static_cast<uintptr_t>(socket), connection->closed,
+                                   interest, deadline));
+    else
+#endif
+      waited = nativeWait(socket, interest, deadline);
+    if (waited != Status::ok) return {waited, 0};
+  }
+}
+
+}  // namespace
+
+Listener *listen(const char *host, int port, int backlog) noexcept {
+  if (port < 0 || port > UINT16_MAX || backlog <= 0) return nullptr;
+  ensureNetworkStarted();
+  auto *listener = new (std::nothrow) Listener;
+  if (!listener) return nullptr;
+
+  char service[6];
+  std::snprintf(service, sizeof(service), "%d", port);
+  listener->socket = openListenerSocket(host, service, backlog, nullptr, /*http=*/true);
+  if (listener->socket != kInvalidSocket) {
+    listener->port = static_cast<int>(portOf(listener->socket));
+#ifdef _WIN32
+    const bool ready = usesIocp() ? associateIocp(listener->socket)
+                                 : configureNonblocking(listener->socket);
+#else
+    const bool ready = configureNonblocking(listener->socket) && ::pipe(listener->wake) == 0 &&
+                       ::fcntl(listener->wake[0], F_SETFD, FD_CLOEXEC) != -1 &&
+                       ::fcntl(listener->wake[1], F_SETFD, FD_CLOEXEC) != -1;
+#endif
+    if (ready && listener->port > 0) return listener;
+  }
+  destroy(listener);
+  return nullptr;
+}
+
+int local_port(const Listener *listener) noexcept { return listener ? listener->port : -1; }
+
+void close(Listener *listener) noexcept {
+  if (!listener) return;
+  std::lock_guard<std::mutex> lock(listener->mutex);
+  if (listener->closed.load(std::memory_order_relaxed)) return;
+#ifdef _WIN32
+  if (listener->socket != kInvalidSocket && usesIocp()) io::closeOverlapped(listener->closed);
+  else if (listener->socket != kInvalidSocket && io::backend() == io::Backend::Poll)
+    io::closeWaits(listener->closed);
+  else listener->closed.store(true, std::memory_order_release);
+#else
+  listener->closed.store(true, std::memory_order_release);
+  if (listener->wake[1] != -1) {
+    ::close(listener->wake[1]);
+    listener->wake[1] = -1;
+  }
+#endif
+  if (listener->nativeWaiters == 0) closeNativeListener(listener);
+}
+
+void destroy(Listener *listener) noexcept {
+  if (!listener) return;
+  close(listener);
+#ifndef _WIN32
+  if (listener->wake[0] != -1) ::close(listener->wake[0]);
+#endif
+  delete listener;
+}
+
+Status accept(Listener *listener, Connection *&out) noexcept {
+  out = nullptr;
+  if (!listener) return Status::closed;
+  NativeSocket socket = kInvalidSocket;
+#ifdef _WIN32
+  Status status = usesIocp() ? acceptIocp(listener, socket) : acceptNative(listener, socket);
+  if (status == Status::ok && !usesIocp() && !configureNonblocking(socket)) status = Status::error;
+#else
+  Status status = acceptNative(listener, socket);
+  if (status == Status::ok && !configureNonblocking(socket)) status = Status::error;
+#ifdef SO_NOSIGPIPE
+  int enabled = 1;
+  if (status == Status::ok && ::setsockopt(socket, SOL_SOCKET, SO_NOSIGPIPE,
+                                           &enabled, sizeof(enabled)) != 0)
+    status = Status::error;
+#endif
+#endif
+  if (status == Status::ok) {
+    // HTTP responses often contain separate small header and body writes.
+    int noDelay = 1;
+    (void)::setsockopt(socket, IPPROTO_TCP, TCP_NODELAY,
+                       reinterpret_cast<const char *>(&noDelay), sizeof(noDelay));
+  }
+  // Reject an accept that completed concurrently with shutdown if close won
+  // before this publication check. An already published connection stays open.
+  if (listener->closed.load(std::memory_order_acquire)) status = Status::closed;
+  if (status == Status::ok) {
+    out = new (std::nothrow) Connection;
+    if (out) {
+      out->socket = socket;
+      return Status::ok;
+    }
+    status = Status::error;
+  }
+  if (socket != kInvalidSocket) closeSocket(socket);
+  return status;
+}
+
+IoResult recv(Connection *connection, void *buffer, std::size_t capacity,
+              Deadline deadline) noexcept {
+  return transfer(connection, buffer, capacity, deadline, true);
+}
+
+IoResult send(Connection *connection, const void *buffer, std::size_t length,
+              Deadline deadline) noexcept {
+  return transfer(connection, const_cast<void *>(buffer), length, deadline, false);
+}
+
+void destroy(Connection *connection) noexcept {
+  if (!connection) return;
+  // All IOCP completions were drained before their owning call returned.
+  closeSocket(connection->socket);
+  delete connection;
+}
+
+}  // namespace thesis::http_transport

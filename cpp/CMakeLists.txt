@@ -506,7 +506,27 @@ endif()
 #   * `src/thesis/emit_http.cpp`：`http_get` / `http_post` 与 `fake_net_response`
 #     的发射（分派在 emit_calls.cpp）。
 target_sources(thesis_lib PRIVATE src/thesis/emit_http.cpp)
-target_sources(thesis_collections PRIVATE runtime/http.cpp)
+target_sources(thesis_collections PRIVATE runtime/http.cpp runtime/http_server.cpp runtime/http_server_protocol.cpp)
+
+add_executable(thesis-http src/http_server_main.cpp)
+target_link_libraries(thesis-http PRIVATE thesis_lib)
+add_executable(http_server_protocol_tests tests/http_server_protocol.cpp)
+target_link_libraries(http_server_protocol_tests PRIVATE thesis_collections)
+add_test(NAME http_server_protocol COMMAND http_server_protocol_tests)
+set_tests_properties(http_server_protocol PROPERTIES TIMEOUT 15 LABELS "net")
+if(WIN32)
+  add_executable(http_server_integration_tests tests/http_server_integration.cpp)
+  target_link_libraries(http_server_integration_tests PRIVATE thesis_lib)
+  add_test(NAME http_server_io COMMAND http_server_integration_tests)
+  add_test(NAME http_server_poll COMMAND http_server_integration_tests)
+  add_test(NAME http_server_block COMMAND http_server_integration_tests)
+  add_test(NAME http_server_load COMMAND http_server_integration_tests 256 4)
+  set_tests_properties(http_server_io http_server_load PROPERTIES ENVIRONMENT "THESIS_IO=iocp")
+  set_tests_properties(http_server_poll PROPERTIES ENVIRONMENT "THESIS_IO=poll")
+  set_tests_properties(http_server_block PROPERTIES ENVIRONMENT "THESIS_IO=block")
+  set_tests_properties(http_server_io http_server_poll http_server_block http_server_load
+    PROPERTIES TIMEOUT 60 LABELS "net")
+endif()
 # ROADMAP 6.2：TLS 客户端（Windows 自带 SChannel，零第三方依赖）。
 #
 # 和上面同一条追加方式：新源文件用 `target_sources` 追加，清单一行不动。
