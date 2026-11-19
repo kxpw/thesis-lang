@@ -1532,6 +1532,66 @@
           "expected": "16"
         }
       ]
+    },
+    {
+      "name": "regex_match",
+      "signature": "regex_match(pattern: Text, text: Text) -> Result<Bool, RegexError>",
+      "intent": "整串匹配：整段文本都要被 pattern 吃掉；加了 `^`/`$` 也只是同一件事。引擎自带（Thompson 构造 + Pike VM），最坏 O(n·m)，没有 ReDoS。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "regex_match(\"a[0-9]+\", \"a42\")",
+          "expected": "Ok(true)"
+        },
+        {
+          "call": "regex_match(\"a[0-9]+\", \"a42!\")",
+          "expected": "Ok(false)"
+        },
+        {
+          "call": "regex_match(\"(\", \"x\")",
+          "expected": "Err(RegexError.InvalidPattern(\"(\", 0))"
+        }
+      ]
+    },
+    {
+      "name": "regex_find",
+      "signature": "regex_find(pattern: Text, text: Text) -> Result<Option<RegexMatch>, RegexError>",
+      "intent": "找第一处匹配；下标按码点，`groups` 是捕获组 1..n 的文本，没参与的组是空串。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "regex_find(\"([a-z]+)-([0-9]+)\", \"id: ab-12\")",
+          "expected": "Ok(Some(RegexMatch.RegexMatch(4, 9, [\"ab\", \"12\"])))"
+        },
+        {
+          "call": "regex_find(\"[0-9]+\", \"abc\")",
+          "expected": "Ok(None)"
+        },
+        {
+          "call": "regex_find(\"a**\", \"aaa\")",
+          "expected": "Err(RegexError.InvalidPattern(\"a**\", 2))"
+        }
+      ]
+    },
+    {
+      "name": "regex_replace",
+      "signature": "regex_replace(pattern: Text, text: Text, to: Text) -> Result<Text, RegexError>",
+      "intent": "替换所有不重叠的匹配；`$0`–`$9` 取捕获组，`$$` 是字面 `$`。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "regex_replace(\"(\\\\w+)@(\\\\w+)\", \"bob@a\", \"$2:$1\")",
+          "expected": "Ok(\"a:bob\")"
+        },
+        {
+          "call": "regex_replace(\"[0-9]+\", \"a1b22\", \"<$0>\")",
+          "expected": "Ok(\"a<1>b<22>\")"
+        },
+        {
+          "call": "regex_replace(\"(\", \"x\", \"y\")",
+          "expected": "Err(RegexError.InvalidPattern(\"(\", 0))"
+        }
+      ]
     }
   ],
   "excluded": [

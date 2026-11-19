@@ -1,0 +1,114 @@
+# 线性时间的三个正则内建（`regex_match` / `regex_find` / `regex_replace`）。
+#
+# 引擎是自带的：pattern 解析 → Thompson 构造 → Pike VM，最坏 O(n·m)，
+# 没有回溯，所以 `(a*)*b` 这种在回溯引擎里会爆炸的 pattern 这里也是线性的
+# （`cpp/tests/regex.cpp` 里拿 10 万字符压过，1 秒的预算用掉约 0.03 秒）。
+#
+# 支持的子集：字面量、`.`（除换行之外的任意码点）、字符类 `[abc]` / `[a-z]` /
+# `[^…]`、转义 `\d \w \s \n \t \r \\`、锚点 `^ $`、分组 `(…)`、或 `|`、
+# 量词 `* + ?` 与有界重复 `{m}` / `{m,}` / `{m,n}`。
+# 不支持：反向引用、环视、递归、具名分组 —— 一律是
+# `Err(RegexError.InvalidPattern(pattern, at))`，`at` 是第一个看不懂的码点位置。
+#
+# 下标全部按**码点**算（和 `text_len` / `text_slice` 一致），不是字节。
+
+fn matches(pattern: Text, s: Text) -> Bool
+  intent "整串匹配；pattern 看不懂时算 false，把错误留给 bad_at 演示。"
+  example matches("abc", "abc") => true
+  example matches("abc", "abcd") => false
+  example matches("a.c", "abc") => true
+  example matches("a.c", "a\nc") => false
+  example matches("[abc]+", "cab") => true
+  example matches("[a-z]+", "Hello") => false
+  example matches("[^0-9]+", "abc") => true
+  example matches("\\d+", "2026") => true
+  example matches("\\w+", "a_b1") => true
+  example matches("\\s+", " \t\n") => true
+  example matches("a\\tb", "a\tb") => true
+  example matches("a\\.c", "abc") => false
+  example matches("a\\.c", "a.c") => true
+  example matches("(cat|dog)s?", "dogs") => true
+  example matches("a|bc", "bc") => true
+  example matches("ab*c", "ac") => true
+  example matches("ab+c", "ac") => false
+  example matches("ab?c", "abc") => true
+  example matches("(ab)+", "abab") => true
+  example matches("[0-9]\{4\}", "2026") => true
+  example matches("[0-9]\{2,3\}", "12") => true
+  example matches("[0-9]\{2,3\}", "1") => false
+  example matches("a\{2,\}", "aaaa") => true
+  example matches("^abc$", "abc") => true
+  example matches("", "") => true
+  example matches("", "a") => false
+  example matches("你.", "你好") => true
+  example matches("[你他]好", "他好") => true
+  example matches("(", "x") => false
+  otherwise → match regex_match(pattern, s)
+    Result.Ok(hit) → hit
+    Result.Err(e) → false
+
+fn find_span(pattern: Text, s: Text) -> Text
+  intent "找第一处匹配，回报 `起点..终点`（按码点）；找不到是 none。"
+  example find_span("(\\d+)-(\\d+)", "ab 12-34") => "3..8"
+  example find_span("好", "你好world") => "1..2"
+  example find_span("z", "abc") => "none"
+  example find_span("^b", "abc") => "none"
+  example find_span("c$", "abc") => "2..3"
+  example find_span("a*", "baaa") => "0..0"
+  otherwise → match regex_find(pattern, s)
+    Result.Err(e) → "err"
+    Result.Ok(hit) → match hit
+      Option.None → "none"
+      Option.Some(m) → text_from_int(m.start) + ".." + text_from_int(m.end)
+
+fn group_list(pattern: Text, s: Text) -> Text
+  intent "把捕获组 1..n 的文本用逗号连起来；没参与的组是空串。"
+  example group_list("((a)(b))", "ab") => "ab,a,b"
+  example group_list("(a)(b)?", "a") => "a,"
+  example group_list("a+", "aaa") => ""
+  example group_list("(你)(好)", "你好") => "你,好"
+  otherwise → match regex_find(pattern, s)
+    Result.Err(e) → "err"
+    Result.Ok(hit) → match hit
+      Option.None → "none"
+      Option.Some(m) → text_join(m.groups, ",")
+
+fn sub(pattern: Text, s: Text, to: Text) -> Text
+  intent "把**所有**不重叠的匹配换成 to；`$0`–`$9` 是捕获组，`$$` 是字面 `$`。"
+  example sub("a", "banana", "o") => "bonono"
+  example sub("\\d+", "a12b3", "<$0>") => "a<12>b<3>"
+  example sub("(\\w+)@(\\w+)", "bob@a al@b", "$2:$1") => "a:bob b:al"
+  example sub("a", "a", "$$") => "$"
+  example sub("(a)", "a", "[$9]") => "[]"
+  example sub("好", "你好世界", "-") => "你-世界"
+  example sub("a*", "baa", "-") => "-b--"
+  example sub("z", "abc", "!") => "abc"
+  example sub("^a", "aaa", "X") => "Xaa"
+  example sub("a$", "aaa", "X") => "aaX"
+  otherwise → match regex_replace(pattern, s, to)
+    Result.Ok(out) → out
+    Result.Err(e) → "err"
+
+fn bad_at(pattern: Text) -> Text
+  intent "pattern 看不懂时，`at` 是第一个看不懂的码点位置；合法 pattern 给 ok。"
+  example bad_at("(") => "0"
+  example bad_at("ab(") => "2"
+  example bad_at("[a") => "0"
+  example bad_at("a\{3,2\}") => "1"
+  example bad_at("\\q") => "0"
+  example bad_at("(?=a)") => "0"
+  example bad_at("\\1") => "0"
+  example bad_at("a**") => "2"
+  example bad_at("abc") => "ok"
+  otherwise → match regex_match(pattern, "")
+    Result.Ok(_) → "ok"
+    Result.Err(e) → match e
+      RegexError.InvalidPattern(_, at) → text_from_int(at)
+
+fn bad_desc() -> Text
+  intent "错误值自己带着那个 pattern 和位置，调用方不用再传一遍。"
+  example bad_desc() => "(@0"
+  otherwise → match regex_match("(", "x")
+    Result.Ok(_) → "ok"
+    Result.Err(e) → match e
+      RegexError.InvalidPattern(pattern, at) → pattern + "@" + text_from_int(at)

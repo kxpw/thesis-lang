@@ -179,6 +179,13 @@ class Emitter {
   llvm::Value *emitTextOp(const Expr &e, const std::string &name);
   /// ROADMAP 2.5 的列表与映射算法（`emit_list_ops.cpp`）。
   llvm::Value *emitListOp(const Expr &e, const std::string &name);
+  /// 线性时间正则的三个内建（`emit_regex.cpp`）。
+  llvm::Value *emitRegex(const Expr &e, const std::string &name);
+  llvm::Value *emitRegexResult(const Expr &e, llvm::Value *invalid, llvm::Value *atSlot,
+                               llvm::Value *pattern, const std::string &label, llvm::Value *ok);
+  llvm::Value *emitRegexMatchResult(const Expr &e);
+  llvm::Value *emitRegexFindResult(const Expr &e);
+  llvm::Value *emitRegexReplaceResult(const Expr &e);
   /// `Result<Text, TextError>` 的组装（`emit_text.cpp`）。
   llvm::Value *emitTextErrorResult(const Expr &e, llvm::Value *payload, llvm::Value *atSlot,
                                    const std::string &label);

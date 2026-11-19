@@ -243,6 +243,58 @@ Decl makeTimeErrorDecl() {
   return d;
 }
 
+/// `RegexError` / `RegexMatch`：正则三内建的结果类型（specs/verifications/REGEX.md）。
+///
+/// 和 `TextError` / `ProcessError` 同一套做法：合成声明注入，复用现成的枚举机制
+/// （变体、字段、`match`、发射布局），不特判。
+/// `RegexError.InvalidPattern(pattern, at)` 带上**那个** pattern 与第一个看不懂
+/// 的字符的码点下标 —— 写错的正则和没匹配上是两件事（specs/stdlib2-design.md §5）。
+Decl makeRegexErrorDecl() {
+  Decl d;
+  d.kind = Decl::Enum;
+  d.en.name = "RegexError";
+  VariantDecl v;
+  v.name = "InvalidPattern";
+  Param pattern;
+  pattern.name = "pattern";
+  pattern.ty.name = "Text";
+  v.params.push_back(std::move(pattern));
+  Param at;
+  at.name = "at";
+  at.ty.name = "Int";
+  v.params.push_back(std::move(at));
+  d.en.variants.push_back(std::move(v));
+  return d;
+}
+
+/// `RegexMatch(start, end, groups)`：单变体枚举（记录）。`start`/`end` 是**码点**
+/// 下标（与 `text_len` / `text_slice` 同一套），`groups` 只装捕获组 1..n，
+/// 整串匹配由 start/end 表示，不在列表里重复一份。
+Decl makeRegexMatchDecl() {
+  Decl d;
+  d.kind = Decl::Enum;
+  d.en.name = "RegexMatch";
+  VariantDecl v;
+  v.name = "RegexMatch";
+  Param start;
+  start.name = "start";
+  start.ty.name = "Int";
+  v.params.push_back(std::move(start));
+  Param end;
+  end.name = "end";
+  end.ty.name = "Int";
+  v.params.push_back(std::move(end));
+  Param groups;
+  groups.name = "groups";
+  groups.ty.name = "List";
+  TypeRef element;
+  element.name = "Text";
+  groups.ty.args.push_back(std::move(element));
+  v.params.push_back(std::move(groups));
+  d.en.variants.push_back(std::move(v));
+  return d;
+}
+
 /// `NetError`：六个 `net_*` 内建的失败类型（ROADMAP 6.2，specs/net-design.md §3）。
 ///
 /// 十个变体都不带字段：原因由函数名 + 变体说清，地址不进错误值。运行期只回报
@@ -592,6 +644,29 @@ Program Parser::parseProgram() {
   }
   if (needsHttp && !hasHttpError) program.decls.push_back(makeHttpErrorDecl());
   if (needsHttp && !hasHttpResponse) program.decls.push_back(makeHttpResponseDecl());
+
+  // 正则三内建：`RegexError` 与 `RegexMatch`。判据同上：出现任何一个内建名或
+  // 类型名就注入；用户自己写了同名枚举就不覆盖他的类型。
+  static const char *const kRegexNames[] = {"regex_match", "regex_find",  "regex_replace",
+                                            "RegexError",  "RegexMatch"};
+  bool needsRegex = false;
+  for (const Token &t : toks_) {
+    for (const char *name : kRegexNames)
+      if (t.text() == name) {
+        needsRegex = true;
+        break;
+      }
+    if (needsRegex) break;
+  }
+  bool hasRegexError = false;
+  bool hasRegexMatch = false;
+  for (const Decl &d : program.decls) {
+    if (d.kind != Decl::Enum) continue;
+    if (d.en.name == "RegexError") hasRegexError = true;
+    if (d.en.name == "RegexMatch") hasRegexMatch = true;
+  }
+  if (needsRegex && !hasRegexError) program.decls.push_back(makeRegexErrorDecl());
+  if (needsRegex && !hasRegexMatch) program.decls.push_back(makeRegexMatchDecl());
   return program;
 }
 

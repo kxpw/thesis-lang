@@ -599,6 +599,29 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
     else result = Ty::result(Ty(Ty::Text), Ty::variant(builtinEnumName(impl, "TextError"), ""));
     return result;
   }
+  if (name == "regex_match" || name == "regex_find" || name == "regex_replace") {
+    // 正则三内建：纯函数（没有能力形参），参数一律 Text。
+    // 失败是**具名的运行期值**（`RegexError.InvalidPattern(pattern, at)`），
+    // 不是诊断码 —— 写错的正则和没匹配上是两件事，但都是程序的输入问题。
+    const size_t want = name == "regex_replace" ? 3 : 2;
+    if (argc != want)
+      throw impl.err(DiagCode::WrongArgCount,
+                     name + " 需要 " + std::to_string(want) + " 个参数，给了 " +
+                         std::to_string(argc) + " 个",
+                     e.line);
+    const Ty textType(Ty::Text);
+    for (size_t i = 0; i < argc; ++i)
+      if (implInfer(impl, e.argAt(i), scope, &textType).kind != Ty::Text)
+        throw impl.err(DiagCode::ArgTypeMismatch, name + " 的参数需要 Text", e.line);
+    if (name == "regex_match")
+      result = Ty::result(Ty(Ty::Bool), Ty::variant("RegexError", ""));
+    else if (name == "regex_find")
+      result = Ty::result(Ty::option(Ty::variant("RegexMatch", "")),
+                          Ty::variant("RegexError", ""));
+    else
+      result = Ty::result(Ty(Ty::Text), Ty::variant("RegexError", ""));
+    return result;
+  }
   if (isIoBuiltinName(name)) {
     // 能力规则：I/O 内建只能在带了对应能力形参的函数里调 —— 没有能力形参的
     // 函数是纯的，这不是约定而是编译器保证（ROADMAP 2.1）。

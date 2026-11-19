@@ -125,8 +125,23 @@ target_link_libraries(collections_runtime_tests PRIVATE thesis_collections)
 add_executable(fs_stream_tests tests/fs_stream.cpp tests/runtime_type_resolver.cpp)
 target_link_libraries(fs_stream_tests PRIVATE thesis_collections)
 
+# ---- 独立工作包：线性时间正则（`regex_match` / `regex_find` / `regex_replace`）----
+#
+# 和 4.5 / 7.6 同一个追加方式：新文件用 `target_sources` 追加。
+#   * `runtime/regex.cpp`：解析 + Thompson 构造 + Pike VM（O(n·m)，无 ReDoS）；
+#   * `src/thesis/emit_regex.cpp`：三个内建的 `Result<…, RegexError>` 组装。
+# 测试只碰运行期原语（匹配/查找/替换/捕获/非法 pattern 的位置/码点下标/
+# 10 万字符的 ReDoS 回归）；语法层的端到端在 `examples/regex.ths`。
+target_sources(thesis_collections PRIVATE runtime/regex.cpp)
+add_executable(regex_tests tests/regex.cpp tests/runtime_type_resolver.cpp)
+target_link_libraries(regex_tests PRIVATE thesis_collections)
+add_test(NAME regex COMMAND regex_tests)
+set_tests_properties(regex PROPERTIES TIMEOUT 120)
+
 add_library(thesis_lib STATIC ${THESIS_FRONTEND_SOURCES} ${THESIS_COMPAT_SOURCES})
 add_dependencies(thesis_lib thesis_collections)
+# 独立工作包：三个正则内建的 `Result<…, RegexError>` 组装（见上文注释）。
+target_sources(thesis_lib PRIVATE src/thesis/emit_regex.cpp)
 # 运行时(.lib)同时以两种身份存在:
 #   1. 链接期给**产物**用的路径(THESIS_COLLECTIONS_RUNTIME,给 toolchain 的 clang 链接);
 #   2. 链进 thesis_lib 本身 —— jit.cpp 要拿运行时函数的地址注册给 JIT,
