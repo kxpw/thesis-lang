@@ -8,8 +8,9 @@
 //    `send_raw` / `recv_raw` / `close_raw`，真网络传 `nullptr`。这里不打开任何
 //    套接字，也不改 `net.cpp` —— 所以「客户端」和「服务端」共享同一套真/假分派，
 //    而不是各写一份。
-// 2. **只做明文 HTTP/1.1**。TLS 没接入：`https://` 的 URL 明确回报
-//    `HttpError.Tls`，不假装成功（specs/net-design.md §8 记了 TLS 的三个阻塞点）。
+// 2. **HTTP/1.1，明文与 `https` 两条路**。`https://` 在连接后先走
+//    `runtime/tls.h`（Windows SChannel；证书校验默认开启），再把 TLS 记录层
+//    当成字节管道；握手/证书失败回报 `HttpError.Tls`，不假装成功。
 // 3. **布局归发射器**：这里只回报「几个出口值 + 一个原因码」，`Result` 与
 //    `HttpError` / `HttpResponse` 在 IR 里怎么装由 `emit_http.cpp` 决定
 //    （和 `net.h` / `capability.h` 同一条约定）。
@@ -50,8 +51,8 @@ struct Url {
 };
 
 enum class UrlOutcome {
-  Ok,   ///< 解析成功。
-  Tls,  ///< `https://` —— 认识但不支持，调用方回报 `HttpError.Tls`。
+  Ok,   ///< 解析成功（`Url::tls` 区分 http / https）。
+  Tls,  ///< 历史值，保留给旧调用点；`parseUrl` 现在不返回它。
   Bad,  ///< 不是合法 URL（含空串、没 scheme、端口不是 1..65535）。
 };
 
@@ -64,9 +65,9 @@ struct UrlResult {
 
 /// 解析 `http://host[:port][/path][?query]`。
 ///
-/// 只支持明文 `http`；`https` 报 `Tls`（认识但不支持）；其余一切不合法形状报
-/// `Bad`，并把原因写进 `cause`。规则刻意窄：不做百分号编码、不认 IPv6 字面量、
-/// 不认 `user:pass@`，因为这些在 6.2 的客户端里没有语义位置。
+/// 支持 `http` 与 `https`；`https` 记 `Url::tls`、默认端口 443。其余一切不合法
+/// 形状报 `Bad`，并把原因写进 `cause`。规则刻意窄：不做百分号编码、不认 IPv6
+/// 字面量、不认 `user:pass@`，因为这些在 6.2 的客户端里没有语义位置。
 UrlResult parseUrl(const std::string &url);
 
 /// 拼一个完整请求（含结尾空行，POST 还带正文）。

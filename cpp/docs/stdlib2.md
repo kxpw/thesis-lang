@@ -8,7 +8,7 @@
 |---|---|
 | 子进程（`Process`） | **可用**，`run_process(proc, command)` |
 | 时间（`Clock`） | **可用**，`now_seconds` / `now_millis` / `sleep_seconds` / `format_time` |
-| HTTP 客户端 | **可用（明文 HTTP/1.1）**：`http_get` / `http_post`，一次请求一个连接，响应上限 8 MiB。TLS **未接入**（`https://` 回报 `HttpError.Tls`，不假装成功）。详见 `docs/stdlib/builtins.md` 与 `examples/http-client.ths` |
+| HTTP 客户端 | **可用（HTTP/1.1 + `https`）**：`http_get` / `http_post`，一次请求一个连接，响应上限 8 MiB。`https` 走 Windows SChannel，证书校验默认开启（握手/证书失败是 `HttpError.Tls`，不假装成功）。**边界**：只有 Windows 有 TLS 实现；无 keep-alive、连接池、HTTP/2、重定向、gzip。详见 `docs/stdlib/builtins.md` 与 `examples/http-client.ths` |
 | 正则 | **未实现**（本机没有正则库）。设计稿 §5 有接口与接入计划 |
 
 ## 1. 子进程

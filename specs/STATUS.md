@@ -4,8 +4,8 @@
 > 汇到一处，每条都指到它的验收记录。**ROADMAP 仍是顺序与出口的权威**；这一页只回答
 > 「哪一条做完了、做到什么程度、没做完的是什么」。
 >
-> 主分支实测（2026-11-19，阶段 6 全部合入后）：`ctest` **45/45**（214.38 s） ·
-> `thesis test examples` **1089 条**（在 `cpp/` 下跑；`record_replay.ths` 的磁带路径相对工作目录）·
+> 主分支实测（2026-11-19，HTTP 客户端 / TLS / M:N 调度器合入后）：`ctest` **51/51**（379.89 s）·
+> `thesis test examples` **1720 条**（在 `cpp/` 下跑；`record_replay.ths` 的磁带路径相对工作目录）·
 > `thesis run examples/main.ths` **75–88 ms**（基线 3.96 s）。
 
 ## 一眼看完
@@ -15,7 +15,7 @@
 | 3 验证卖点 | 5/6（3.5 设计完成、**无模型数字**） | **未过**——「公开一个数字」需要真跑模型 |
 | 4 生态 | 4/6 完成 + 1 部分（4.5） | **未过**——出口是「有外人发布了一个包」 |
 | 5 1.0 | **5/5 完成（5.1–5.5）** | **未过**——出口要阶段 2 的三个 CLI 工具（2.7 部分 / 2.8 未开始），且条文要打 `1.0` 标签才生效 |
-| 6 网络服务 | 5/8 完成 + 2 部分（6.1、6.6）+ 1 切片（6.3） | **未过**——出口要注册表服务端外部运行 90 天 |
+| 6 网络服务 | 5/8 完成 + 3 部分（6.1、6.3、6.6） | **未过**——出口要注册表服务端外部运行 90 天 |
 | 7 脚本与数据 | **6/6** | **未过**——出口要外部人实测与采用 |
 
 ## 阶段 3：验证卖点
@@ -37,7 +37,7 @@
 | 4.2 | 包管理 | ✅ 完成 | `thesis.toml` / `thesis.lock` / 规范化内容哈希 + `add` / `fetch` / `api-diff` / `docs`。[验收](verifications/PHASE-4.2.md)。**缺口**：注册表索引那一半按设计未做；「三平台逐字节相同」本机只验了规范化口径 |
 | 4.3 | 解冻 trait | ✅ 完成 | LANGUAGE.md §3.5.4 正式条目（本会话之前完成） |
 | 4.4 | 并发设计稿 | ✅ 完成（设计） | [specs/concurrency-syntax-design.md](concurrency-syntax-design.md)；**实现归 6.1** |
-| 4.5 | 标准库第二层 | ⚠️ **部分** | 子进程（`Process` + `run_process`）与时间（`now_*` / `sleep_seconds` / `format_time`）可用。[验收](verifications/PHASE-4.5.md)。**HTTP 与正则未实现**（本机无 libcurl / RE2 / PCRE），只交付设计稿 §4/§5 的接口与接入计划 |
+| 4.5 | 标准库第二层 | ⚠️ **部分** | 子进程（`Process` + `run_process`）与时间（`now_*` / `sleep_seconds` / `format_time`）可用；**HTTP 客户端已由 6.2 补上**（明文 + `https`，见 6.2 行）。[验收](verifications/PHASE-4.5.md)。**正则未实现**（本机无 RE2 / PCRE），只交付设计稿 §5 的接口与接入计划 |
 | 4.6 | 调试 | ❌ 未做 | 1.12 留下的「调用栈第三行」仍空着。**派出去过两轮 agent，都因预算耗尽零产出** |
 
 **出口**：有外人用它写出并发布了一个包 —— **未过**（需要外部用户）。
@@ -54,14 +54,14 @@
 
 ## 阶段 6：网络服务
 
-**5/8 完成（6.2 / 6.4 / 6.5 / 6.7 / 6.8），2 部分（6.1 / 6.6），1 切片（6.3）。**
+**5/8 完成（6.2 / 6.4 / 6.5 / 6.7 / 6.8），3 部分（6.1 / 6.3 / 6.6）。**
 8 条工作包是并行分派、逐条合流的；每条验收记录都按证据类型标注（实测 / 脚本 / 设计）。
 
 | # | 工作包 | 状态 | 证据 / 缺口 |
 |---|---|---|---|
 | 6.1 | 并发 A 期 | ⚠️ **部分** | `spawn`/`join` 一对一线程、三态引用计数、`thesis_share` 标记、零原子路径、`T0475`–`T0477` 落地。[验收](verifications/PHASE-6.1.md)。**未做**：M:N、确定性调度器、TSan（MSVC 无）、mimalloc、取消/超时、通道、`join_until` 运行期；五条标准里 ①原语级通过、②③⑤未做、④结构成立但出口断言未接 |
-| 6.2 | 网络能力 | ✅ 完成 | 阻塞 IPv4 TCP 七个内建 + 四个假构造器 + `Listener`/`Connection` + 最小 HTTP/1.1（[examples/net-http.ths](../examples/net-http.ths)）。[验收](verifications/PHASE-6.2.md)。**未实现**：TLS / HTTP/2 / 连接池；真套接字只有 Windows 实跑 |
-| 6.3 | 高并发 B 期 | ⚠️ **切片** | 活对象基线进 CTest（`live_baseline` 130 例 / `release_scale` 11 例）+ [调度器设计](mn-scheduler-design.md) + 16 线程原型 10.63×。[验收](verifications/PHASE-6.3.md)。**10 万连接、p99、换调度器对比都不是语言运行时实测** |
+| 6.2 | 网络能力 | ✅ 完成 | 阻塞 IPv4 TCP 七个内建 + 四个假构造器 + `Listener`/`Connection` + 最小 HTTP/1.1（[examples/net-http.ths](../examples/net-http.ths)）；**HTTP 客户端** `http_get`/`http_post`（[examples/http-client.ths](../examples/http-client.ths)）；**TLS 客户端**由 Windows SChannel 补上，`https://` 走系统根证书校验（[验收](verifications/PHASE-6.2-TLS.md)）。**未实现**：HTTP/2 / 连接池 / TLS 服务端；TLS 与真套接字只有 Windows 实跑 |
+| 6.3 | 高并发 B 期 | ⚠️ **部分实现** | M:N 调度器（Fiber 栈、任务控制块、`spawn`/`join`/`park`/`wake`、`THESIS_SCHED=thread` 逃生）+ 分批释放（单次停顿 0.04–0.11 ms）+ 活对象基线。[调度器验收](verifications/PHASE-6.3-B.md)、[释放验收](verifications/PHASE-6.3-release.md)。**未做**：编译器安全点发射、IOCP/epoll 轮询、10 万连接、p99、取消/超时/通道——都不是语言运行时实测 |
 | 6.4 | 派生 | ✅ 完成 | `derive Eq, Show`；`Eq` 与 `==` 同一 helper、`Show` 与报告同一渲染器；`derive Json` 报 `T0478`。[验收](verifications/PHASE-6.4.md)。**Json 只有语义设计** |
 | 6.5 | 可观测 | ✅ 完成 | 64 帧线程局部帧表、`Err` 链快照、[log.ths](../examples/log.ths) + [error_context.ths](../examples/error_context.ths)；补齐 4.6 的调用栈第三行。[验收](verifications/PHASE-6.5.md)。**未做**：`.ths` 行号进 `!dbg` |
 | 6.6 | 部署 | ⚠️ **部分** | `build --static` 实测（只依赖 `KERNEL32.dll`）+ 依赖审计 + WSL 交叉脚本。[验收](verifications/PHASE-6.6.md)。**容器只有脚本；Linux 产物测试阻塞**（WSL clang 19 ≠ 23） |
