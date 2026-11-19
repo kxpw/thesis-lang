@@ -614,12 +614,12 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
       if (implInfer(impl, e.argAt(i), scope, &textType).kind != Ty::Text)
         throw impl.err(DiagCode::ArgTypeMismatch, name + " 的参数需要 Text", e.line);
     if (name == "regex_match")
-      result = Ty::result(Ty(Ty::Bool), Ty::variant("RegexError", ""));
+      result = Ty::result(Ty(Ty::Bool), Ty::variant(builtinEnumName(impl, "RegexError"), ""));
     else if (name == "regex_find")
-      result = Ty::result(Ty::option(Ty::variant("RegexMatch", "")),
-                          Ty::variant("RegexError", ""));
+      result = Ty::result(Ty::option(Ty::variant(builtinEnumName(impl, "RegexMatch"), "")),
+                          Ty::variant(builtinEnumName(impl, "RegexError"), ""));
     else
-      result = Ty::result(Ty(Ty::Text), Ty::variant("RegexError", ""));
+      result = Ty::result(Ty(Ty::Text), Ty::variant(builtinEnumName(impl, "RegexError"), ""));
     return result;
   }
   if (isIoBuiltinName(name)) {
@@ -786,7 +786,7 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
       if (implInfer(impl, e.argAt(1), scope, &textType).kind != Ty::Text)
         throw impl.err(DiagCode::ArgTypeMismatch, name + " 的路径需要 Text", e.line);
       result = Ty::result(Ty::resource(name == "fs_open_read" ? "FileReader" : "FileWriter"),
-                          Ty::variant("IoError", ""));
+                          Ty::variant(builtinEnumName(impl, "IoError"), ""));
       return result;
     }
     if (name == "fs_read_chunk") {
@@ -808,7 +808,7 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
             .withHint("读句柄来自 fs_open_read：`let reader = fs_open_read(fs, path)`");
       if (implInfer(impl, e.argAt(2), scope).kind != Ty::Int)
         throw impl.err(DiagCode::ArgTypeMismatch, "fs_read_chunk 的上限需要 Int", e.line);
-      result = Ty::result(Ty(Ty::Bytes), Ty::variant("IoError", ""));
+      result = Ty::result(Ty(Ty::Bytes), Ty::variant(builtinEnumName(impl, "IoError"), ""));
       return result;
     }
     if (name == "fs_read_line") {
@@ -829,7 +829,7 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
                            reader.displayName(),
                        e.line)
             .withHint("读句柄来自 fs_open_read：`let reader = fs_open_read(fs, path)`");
-      result = Ty::result(Ty::option(Ty(Ty::Text)), Ty::variant("IoError", ""));
+      result = Ty::result(Ty::option(Ty(Ty::Text)), Ty::variant(builtinEnumName(impl, "IoError"), ""));
       return result;
     }
     if (name == "fs_write_bytes") {
@@ -856,7 +856,7 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
                        "fs_write_bytes 的负载需要 Bytes，给的是 " + bytesType.displayName(),
                        e.line)
             .withHint("文本先过 text_bytes：`fs_write_bytes(fs, writer, text_bytes(s))`");
-      result = Ty::result(Ty(Ty::Unit), Ty::variant("IoError", ""));
+      result = Ty::result(Ty(Ty::Unit), Ty::variant(builtinEnumName(impl, "IoError"), ""));
       return result;
     }
     if (name == "fs_close") {
@@ -896,8 +896,8 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
       const Ty textType(Ty::Text);
       if (implInfer(impl, e.argAt(1), scope, &textType).kind != Ty::Text)
         throw impl.err(DiagCode::ArgTypeMismatch, name + " 的路径需要 Text", e.line);
-      result = Ty::result(name == "fs_stat" ? Ty::variant("FileStat", "") : Ty(Ty::Unit),
-                          Ty::variant("IoError", ""));
+      result = Ty::result(name == "fs_stat" ? Ty::variant(builtinEnumName(impl, "FileStat"), "") : Ty(Ty::Unit),
+                          Ty::variant(builtinEnumName(impl, "IoError"), ""));
       return result;
     }
     if (name == "fs_rename") {
@@ -913,7 +913,7 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
       for (size_t i = 1; i < argc; ++i)
         if (implInfer(impl, e.argAt(i), scope, &textType).kind != Ty::Text)
           throw impl.err(DiagCode::ArgTypeMismatch, "fs_rename 的路径需要 Text", e.line);
-      result = Ty::result(Ty(Ty::Unit), Ty::variant("IoError", ""));
+      result = Ty::result(Ty(Ty::Unit), Ty::variant(builtinEnumName(impl, "IoError"), ""));
       return result;
     }
     if (isNetBuiltinName(name)) {

@@ -1,7 +1,7 @@
 fn drain(fs: Fs, rd: FileReader, acc: Text, chunk: Bytes) -> Result<Text, IoError>
   intent "把这一块解成文本拼上去；0 字节是 EOF（和 net_recv 一致）。"
   when len(chunk) == 0 → Ok(acc)
-  otherwise → match text_from_bytes(chunk)
+  otherwise            → match text_from_bytes(chunk)
     Result.Err(_) → Err(IoError.Invalid("drain.txt"))
     Result.Ok(part) → drain_more(fs, rd, acc + part)
 

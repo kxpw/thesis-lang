@@ -165,7 +165,8 @@ llvm::Value *Emitter::emitFsStream(const Expr &e, const std::string &name) {
 
   const Ty &resultTy = e.ty;
   llvm::StructType *st = resultStruct(resultTy);
-  const EnumLayout &layout = layoutOf("IoError");
+  const auto &errorName = resultTy.err->enumName;
+  const EnumLayout &layout = layoutOf(errorName);
   const unsigned pathLane = layout.indices.at("NotFound").front();
 
   llvm::Function *fn = builder_.GetInsertBlock()->getParent();
@@ -191,10 +192,11 @@ llvm::Value *Emitter::emitFsStream(const Expr &e, const std::string &name) {
   ok = builder_.CreateInsertValue(ok, llvm::ConstantInt::get(i8_, 1), 0, "ok.tag");
   if (statMode) {
     // `FileStat { size, is_dir }`：两个出口参数在 ok 块里读，装进单变体枚举。
-    const EnumLayout &statLayout = layoutOf("FileStat");
+    const auto &statName = resultTy.ok->enumName;
+    const EnumLayout &statLayout = layoutOf(statName);
     const std::vector<unsigned> &lanes = statLayout.indices.at("FileStat");
     const auto tag = statLayout.tags.at("FileStat");
-    llvm::Value *statSlot = llvm::Constant::getNullValue(slotType("FileStat"));
+    llvm::Value *statSlot = llvm::Constant::getNullValue(slotType(statName));
     statSlot = builder_.CreateInsertValue(statSlot, llvm::ConstantInt::get(i64_, tag), 0,
                                           "stat.slot.tag");
     statSlot = builder_.CreateInsertValue(statSlot,
@@ -242,7 +244,7 @@ llvm::Value *Emitter::emitFsStream(const Expr &e, const std::string &name) {
         runtimeFn("thesis_fs_handle_path", llvm::FunctionType::get(ptr_, {ptr_}, false)),
         {handle}, "fs.err.path");
   }
-  llvm::Value *slot = llvm::Constant::getNullValue(slotType("IoError"));
+  llvm::Value *slot = llvm::Constant::getNullValue(slotType(errorName));
   slot = builder_.CreateInsertValue(slot, tag, 0, "err.slot.tag");
   slot = builder_.CreateInsertValue(slot, errorPath, pathLane, "err.slot.path");
   llvm::Value *io = llvm::Constant::getNullValue(layout.type);

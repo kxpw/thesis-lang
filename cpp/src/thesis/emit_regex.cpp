@@ -47,12 +47,13 @@ llvm::Value *Emitter::emitRegexResult(const Expr &e, llvm::Value *invalid, llvm:
   llvm::BasicBlock *okEnd = builder_.GetInsertBlock();
 
   builder_.SetInsertPoint(errBlock);
-  const EnumLayout &layout = layoutOf("RegexError");
+  const auto &errorName = e.ty.err->enumName;
+  const EnumLayout &layout = layoutOf(errorName);
   const std::vector<unsigned> &lanes = layout.indices.at("InvalidPattern");
   const auto tag = layout.tags.at("InvalidPattern");
   // 错误值里那一份 pattern 是**新持有的一份引用**：Result 可能活得比表达式久。
   llvm::Value *patternCopy = copyValue(pattern, Ty(Ty::Text));
-  llvm::Value *slot = llvm::Constant::getNullValue(slotType("RegexError"));
+  llvm::Value *slot = llvm::Constant::getNullValue(slotType(errorName));
   slot = builder_.CreateInsertValue(slot, llvm::ConstantInt::get(i64_, tag), 0, "err.regex.tag");
   slot = builder_.CreateInsertValue(slot, patternCopy, lanes.at(0), "err.regex.pattern");
   slot = builder_.CreateInsertValue(slot, builder_.CreateLoad(i64_, atSlot, "err.regex.at.read"),
@@ -114,10 +115,11 @@ llvm::Value *Emitter::emitRegexFindResult(const Expr &e) {
   llvm::Value *present = builder_.CreateICmpEQ(raw, llvm::ConstantInt::get(i64_, 1), "regex.found?");
 
   // `RegexMatch(start, end, groups)` —— 单变体枚举，tag + 三个字段槽。
-  const EnumLayout &matchLayout = layoutOf("RegexMatch");
+  const auto &matchName = e.ty.ok->element->enumName;
+  const EnumLayout &matchLayout = layoutOf(matchName);
   const std::vector<unsigned> &matchLanes = matchLayout.indices.at("RegexMatch");
   const auto matchTag = matchLayout.tags.at("RegexMatch");
-  llvm::Value *payload = llvm::Constant::getNullValue(slotType("RegexMatch"));
+  llvm::Value *payload = llvm::Constant::getNullValue(slotType(matchName));
   payload = builder_.CreateInsertValue(payload, llvm::ConstantInt::get(i64_, matchTag), 0,
                                        "match.tag");
   payload = builder_.CreateInsertValue(payload, builder_.CreateLoad(i64_, startSlot, "match.start"),
