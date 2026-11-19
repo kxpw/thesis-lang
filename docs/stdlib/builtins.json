@@ -125,6 +125,184 @@
       ]
     },
     {
+      "name": "fs_open_read",
+      "signature": "fs_open_read(fs: Fs, path: Text) -> Result<FileReader, IoError>",
+      "intent": "打开文件用于分段读；句柄用 fs_close 关闭。路径不存在是 NotFound。",
+      "capability": "Fs",
+      "examples": [
+        {
+          "fake": "fake_fs_file(fake_fs(), \"a.txt\", \"hello\")",
+          "call": "fs_open_read(fs, \"a.txt\")",
+          "expected": "Ok(<FileReader>)",
+          "probe": {
+            "type": "Bool",
+            "body": "match fs_open_read(fs, \"a.txt\")\n  Result.Ok(rd) → match fs_read_chunk(fs, rd, 100)\n    Result.Ok(b) → len(b) == 5\n    Result.Err(_) → false\n  Result.Err(_) → false",
+            "expected": "true"
+          }
+        }
+      ]
+    },
+    {
+      "name": "fs_open_write",
+      "signature": "fs_open_write(fs: Fs, path: Text) -> Result<FileWriter, IoError>",
+      "intent": "打开文件用于流式写；已有内容被清空，文件不存在时创建。",
+      "capability": "Fs",
+      "examples": [
+        {
+          "fake": "fake_fs_file(fake_fs(), \"a.txt\", \"ab\")",
+          "call": "fs_open_write(fs, \"a.txt\")",
+          "expected": "Ok(<FileWriter>)",
+          "probe": {
+            "type": "Bool",
+            "body": "match fs_open_write(fs, \"a.txt\")\n  Result.Ok(w) → match fs_write_bytes(fs, w, text_bytes(\"cd\"))\n    Result.Ok(_) → match fs_read(fs, \"a.txt\")\n      Result.Ok(t) → t == \"cd\"\n      Result.Err(_) → false\n    Result.Err(_) → false\n  Result.Err(_) → false",
+            "expected": "true"
+          }
+        }
+      ]
+    },
+    {
+      "name": "fs_open_append",
+      "signature": "fs_open_append(fs: Fs, path: Text) -> Result<FileWriter, IoError>",
+      "intent": "打开文件用于追加；已有内容保留，文件不存在时创建。",
+      "capability": "Fs",
+      "examples": [
+        {
+          "fake": "fake_fs_file(fake_fs(), \"a.txt\", \"ab\")",
+          "call": "fs_open_append(fs, \"a.txt\")",
+          "expected": "Ok(<FileWriter>)",
+          "probe": {
+            "type": "Bool",
+            "body": "match fs_open_append(fs, \"a.txt\")\n  Result.Ok(w) → match fs_write_bytes(fs, w, text_bytes(\"cd\"))\n    Result.Ok(_) → match fs_read(fs, \"a.txt\")\n      Result.Ok(t) → t == \"abcd\"\n      Result.Err(_) → false\n    Result.Err(_) → false\n  Result.Err(_) → false",
+            "expected": "true"
+          }
+        }
+      ]
+    },
+    {
+      "name": "fs_read_chunk",
+      "signature": "fs_read_chunk(fs: Fs, reader: FileReader, max_bytes: Int) -> Result<Bytes, IoError>",
+      "intent": "从当前偏移读至多 max_bytes 字节；0 字节表示 EOF（和 net_recv 一致），max_bytes <= 0 是 Invalid。",
+      "capability": "Fs",
+      "examples": [
+        {
+          "fake": "fake_fs_file(fake_fs(), \"a.txt\", \"hello\")",
+          "call": "fs_read_chunk(fs, reader, 100)",
+          "expected": "Ok(<5 bytes>)",
+          "probe": {
+            "type": "Bool",
+            "body": "match fs_open_read(fs, \"a.txt\")\n  Result.Ok(rd) → match fs_read_chunk(fs, rd, 100)\n    Result.Ok(first) → match fs_read_chunk(fs, rd, 100)\n      Result.Ok(second) → len(first) == 5 and len(second) == 0\n      Result.Err(_) → false\n    Result.Err(_) → false\n  Result.Err(_) → false",
+            "expected": "true"
+          }
+        }
+      ]
+    },
+    {
+      "name": "fs_read_line",
+      "signature": "fs_read_line(fs: Fs, reader: FileReader) -> Result<Option<Text>, IoError>",
+      "intent": "读一行（不含换行）；EOF 是 Ok(None)，空行是 Ok(Some(\"\")），非法 UTF-8 是 Err(Invalid)。",
+      "capability": "Fs",
+      "examples": [
+        {
+          "fake": "fake_fs_file(fake_fs(), \"a.txt\", \"one\\ntwo\\n\")",
+          "call": "fs_read_line(fs, reader)",
+          "expected": "Ok(Some(\"one\"))",
+          "probe": {
+            "type": "Bool",
+            "body": "match fs_open_read(fs, \"a.txt\")\n  Result.Ok(rd) → match fs_read_line(fs, rd)\n    Result.Ok(line) → match line\n      Option.Some(t) → t == \"one\"\n      Option.None → false\n    Result.Err(_) → false\n  Result.Err(_) → false",
+            "expected": "true"
+          }
+        }
+      ]
+    },
+    {
+      "name": "fs_write_bytes",
+      "signature": "fs_write_bytes(fs: Fs, writer: FileWriter, bytes: Bytes) -> Result<Unit, IoError>",
+      "intent": "把一段字节写到当前偏移；不要求单条记录原子，关闭时一定落盘。",
+      "capability": "Fs",
+      "examples": [
+        {
+          "fake": "fake_fs()",
+          "call": "fs_write_bytes(fs, writer, text_bytes(\"hi\"))",
+          "expected": "Ok(())",
+          "probe": {
+            "type": "Bool",
+            "body": "match fs_open_write(fs, \"out.txt\")\n  Result.Ok(w) → match fs_write_bytes(fs, w, text_bytes(\"hi\"))\n    Result.Ok(_) → match fs_read(fs, \"out.txt\")\n      Result.Ok(t) → t == \"hi\"\n      Result.Err(_) → false\n    Result.Err(_) → false\n  Result.Err(_) → false",
+            "expected": "true"
+          }
+        }
+      ]
+    },
+    {
+      "name": "fs_close",
+      "signature": "fs_close(fs: Fs, handle: FileReader) -> Unit",
+      "intent": "关闭读或写句柄；幂等，重复关闭是无操作（和 net_close 一致）。",
+      "capability": "Fs",
+      "examples": [
+        {
+          "fake": "fake_fs_file(fake_fs(), \"a.txt\", \"x\")",
+          "call": "fs_close(fs, reader)",
+          "expected": "()",
+          "probe": {
+            "type": "Unit",
+            "body": "match fs_open_read(fs, \"a.txt\")\n  Result.Ok(rd) → fs_close(fs, rd)\n  Result.Err(_) → ()",
+            "expected": "()"
+          }
+        }
+      ]
+    },
+    {
+      "name": "fs_remove",
+      "signature": "fs_remove(fs: Fs, path: Text) -> Result<Unit, IoError>",
+      "intent": "删除文件或空目录；不存在是 NotFound。",
+      "capability": "Fs",
+      "examples": [
+        {
+          "fake": "fake_fs_file(fake_fs(), \"a.txt\", \"x\")",
+          "call": "fs_remove(fs, \"a.txt\")",
+          "expected": "Ok(())"
+        }
+      ]
+    },
+    {
+      "name": "fs_rename",
+      "signature": "fs_rename(fs: Fs, from: Text, to: Text) -> Result<Unit, IoError>",
+      "intent": "改名或移动；源不存在是 NotFound。",
+      "capability": "Fs",
+      "examples": [
+        {
+          "fake": "fake_fs_file(fake_fs(), \"a.txt\", \"x\")",
+          "call": "fs_rename(fs, \"a.txt\", \"b.txt\")",
+          "expected": "Ok(())"
+        }
+      ]
+    },
+    {
+      "name": "fs_mkdir",
+      "signature": "fs_mkdir(fs: Fs, path: Text) -> Result<Unit, IoError>",
+      "intent": "建目录；已存在不是错误。",
+      "capability": "Fs",
+      "examples": [
+        {
+          "fake": "fake_fs()",
+          "call": "fs_mkdir(fs, \"d\")",
+          "expected": "Ok(())"
+        }
+      ]
+    },
+    {
+      "name": "fs_stat",
+      "signature": "fs_stat(fs: Fs, path: Text) -> Result<FileStat, IoError>",
+      "intent": "路径的大小与类型（目录的 size 是 0）；不存在是 NotFound。",
+      "capability": "Fs",
+      "examples": [
+        {
+          "fake": "fake_fs_file(fake_fs(), \"a.txt\", \"abc\")",
+          "call": "fs_stat(fs, \"a.txt\")",
+          "expected": "Ok(FileStat.FileStat(3, false))"
+        }
+      ]
+    },
+    {
       "name": "env_get",
       "signature": "env_get(env: Env, name: Text) -> Option<Text>",
       "intent": "读环境变量；未设置是 None，设为空串是 Some(\"\")。",
@@ -1392,6 +1570,10 @@
     {
       "name": "fake_fs_file",
       "reason": "假能力构造器：只用于 example 的输入，预置一个文件。"
+    },
+    {
+      "name": "fake_fs_bytes",
+      "reason": "假能力构造器（测试用），不是标准库函数：往假 Fs 里放任意字节，用来构造 Text 装不下的内容（例如非法 UTF-8）。"
     },
     {
       "name": "fake_env",

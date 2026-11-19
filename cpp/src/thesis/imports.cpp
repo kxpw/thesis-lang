@@ -26,7 +26,9 @@ const std::vector<std::string> &builtinTypeNames() {
       // ROADMAP 6.2：两个资源句柄类型（specs/net-design.md §1）。
       "Listener", "Connection",
       // specs/foreign-handle-design.md：C 侧不透明句柄。
-      "ForeignHandle"};
+      "ForeignHandle",
+      // 流式文件 I/O 的两个文件句柄（和 `Listener` / `Connection` 同属资源）。
+      "FileReader", "FileWriter"};
   return names;
 }
 
@@ -76,6 +78,9 @@ void bindImported(Names &names, const std::string &name, const Symbol &symbol, s
 const std::set<std::string> &builtinNameSet() {
   static const std::set<std::string> names = {"println", "fs_read", "fs_read_bytes", "fs_write", "fs_append",
       "fs_list", "fs_exists", "read_line", "eprintln",
+      // 流式文件 I/O（文件句柄）：打开/读块/读行/写块/关闭 + 三个文件系统变更。
+      "fs_open_read", "fs_open_write", "fs_open_append", "fs_read_chunk", "fs_read_line",
+      "fs_write_bytes", "fs_close", "fs_remove", "fs_rename", "fs_mkdir", "fs_stat",
       "Ok", "Err", "Some", "None", "none", "len",
       "list_get", "list_append", "list_set", "path_join", "path_name", "env_get",
       // ROADMAP 2.5：列表与映射的读侧算法。
@@ -95,7 +100,8 @@ const std::set<std::string> &builtinNameSet() {
       // 假能力构造器：它们是内建，不是用户函数（specs/capability-design.md §1）。
       // `fake_foreign` 是 4.1 加的：外部函数的例子要传一个 `Foreign`，它是唯一来源。
       // `fake_process` / `fake_process_result` 是 4.5 加的（子进程的假能力）。
-      "fake_console", "fake_console_input", "fake_fs", "fake_fs_file", "fake_env", "fake_clock",
+      "fake_console", "fake_console_input", "fake_fs", "fake_fs_file", "fake_fs_bytes",
+      "fake_env", "fake_clock",
       "fake_foreign", "fake_process", "fake_process_result",
       // ROADMAP 4.5：子进程（要 `Process` 能力，名字由 `isIoBuiltinName` 那张表管）。
       "run_process",

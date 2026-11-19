@@ -221,6 +221,17 @@ llvm::Value *Emitter::emitCallRaw(const Expr &e) {
                     llvm::FunctionType::get(ptr_, {ptr_, ptr_, ptr_}, false)),
           {fs, path, content}, "fake.fs.file");
     }
+    if (!fns_.count(name) && name == "fake_fs_bytes") {
+      // `fake_fs_bytes(fs, path, content: Bytes)`：和 `fake_fs_file` 同一条通道，
+      // 但内容是任意字节（用来构造非法 UTF-8 这类 `Text` 装不下的内容）。
+      llvm::Value *fs = emitArgument(e.argAt(0)).ir;
+      llvm::Value *path = emitArgument(e.argAt(1)).ir;
+      llvm::Value *content = emitArgument(e.argAt(2)).ir;
+      return builder_.CreateCall(
+          runtimeFn("thesis_fake_fs_put_bytes",
+                    llvm::FunctionType::get(ptr_, {ptr_, ptr_, ptr_}, false)),
+          {fs, path, content}, "fake.fs.bytes");
+    }
     if (!fns_.count(name) && (name == "bytes_at" || name == "bytes_slice" || name == "text_from_codepoint"))
       return emitTextOp(e, name);
     if (!fns_.count(name) && name == "text_lines") {
@@ -249,6 +260,13 @@ llvm::Value *Emitter::emitCallRaw(const Expr &e) {
         (name == "fs_read" || name == "fs_read_bytes" || name == "fs_write" ||
          name == "fs_append" || name == "fs_list")) {
       return emitFsResult(e, name);
+    }
+    if (!fns_.count(name) &&
+        (name == "fs_open_read" || name == "fs_open_write" || name == "fs_open_append" ||
+         name == "fs_read_chunk" || name == "fs_read_line" || name == "fs_write_bytes" ||
+         name == "fs_close" || name == "fs_remove" || name == "fs_rename" ||
+         name == "fs_mkdir" || name == "fs_stat")) {
+      return emitFsStream(e, name);
     }
     if (!fns_.count(name) && name == "fs_exists") {
       // `fs_exists(fs, path) -> Bool`：唯一一个不返回 `Result` 的文件函数。
@@ -698,6 +716,9 @@ llvm::Value *Emitter::emitFsResult(const Expr &e, const std::string &name) {
   builder_.SetInsertPoint(errBlock);
   llvm::Value *code = builder_.CreateLoad(i64_, errSlot, "fs.err.code");
   llvm::Value *tag = llvm::ConstantInt::get(i64_, layout.tags.at("Other"));
+  tag = builder_.CreateSelect(builder_.CreateICmpEQ(code, llvm::ConstantInt::get(i64_, 2)),
+                              llvm::ConstantInt::get(i64_, layout.tags.at("Invalid")), tag,
+                              "err.invalid");
   tag = builder_.CreateSelect(builder_.CreateICmpEQ(code, llvm::ConstantInt::get(i64_, 1)),
                               llvm::ConstantInt::get(i64_, layout.tags.at("Denied")), tag,
                               "err.denied");

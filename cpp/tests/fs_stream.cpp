@@ -298,6 +298,302 @@ void one_gigabyte_file_reads_whole() {
   thesis_release(path);
 }
 
+/* ---------- 流式文件 I/O：句柄、分块、按行、变更 ---------- */
+
+void *textArg(const std::string &text) {
+  return thesis_text_from_utf8(text.data(), static_cast<int64_t>(text.size()));
+}
+
+/// `open_read` + `read_chunk`：4 字节一块读完，EOF 是 0 字节（不是错误），
+/// `max_bytes <= 0` 与关闭后使用都是 Invalid。
+void stream_read_chunk_reaches_eof() {
+  TempDir dir;
+  const auto file = dir.path / "seq.txt";
+  writeRaw(file, "abcdefghij");
+  void *path = textArg(file.string());
+
+  int64_t code = 1;
+  void *reader = thesis_fs_open_raw(nullptr, path, 0, &code);
+  check(code == -1 && reader != nullptr, "open_read 打开已有文件");
+
+  std::string all;
+  int chunks = 0;
+  for (;;) {
+    code = 1;
+    void *chunk = thesis_fs_read_chunk_raw(nullptr, reader, 4, &code);
+    check(code == -1 && chunk != nullptr, "read_chunk 成功");
+    if (chunk == nullptr) break;
+    const int64_t length = thesis_bytes_length(chunk);
+    if (length == 0) {
+      thesis_release(chunk);
+      break;
+    }
+    all.append(thesis_bytes_data(chunk), static_cast<size_t>(length));
+    thesis_release(chunk);
+    ++chunks;
+  }
+  check(all == "abcdefghij", "分块拼起来等于原文");
+  check(chunks == 3, "10 字节按 4 字节一块 = 3 块");
+
+  code = 1;
+  void *zero = thesis_fs_read_chunk_raw(nullptr, reader, 0, &code);
+  check(code == 2 && zero == nullptr, "max_bytes = 0 是 Invalid，不是 EOF");
+
+  thesis_fs_close_raw(nullptr, reader);
+  thesis_fs_close_raw(nullptr, reader);  // 幂等：重复关闭不崩、不报错
+  code = 1;
+  void *after = thesis_fs_read_chunk_raw(nullptr, reader, 4, &code);
+  check(code == 2 && after == nullptr, "关闭后再读是 Invalid");
+
+  code = 1;
+  void *missing = thesis_fs_open_raw(nullptr, textArg((dir.path / "nope.txt").string()), 0, &code);
+  check(code == 0 && missing == nullptr, "open_read 不存在是 NotFound");
+  thesis_release(path);
+}
+
+/// `read_line`：EOF → null + eof=1；空行 → ""；\r\n 去掉 \r；非法 UTF-8 → Invalid。
+void stream_read_line_contract() {
+  TempDir dir;
+  const auto file = dir.path / "lines.txt";
+  writeRaw(file, "one\r\n\nthree");
+  void *path = textArg(file.string());
+
+  int64_t code = 1;
+  int64_t eof = 0;
+  void *reader = thesis_fs_open_raw(nullptr, path, 0, &code);
+  check(code == -1 && reader != nullptr, "open_read（按行）");
+
+  void *first = thesis_fs_read_line_raw(nullptr, reader, &code, &eof);
+  check(code == -1 && eof == 0 && first != nullptr && textOf(first) == "one",
+        "第一行是 one，\\r 被去掉");
+  void *second = thesis_fs_read_line_raw(nullptr, reader, &code, &eof);
+  check(code == -1 && eof == 0 && second != nullptr && textOf(second) == "",
+        "空行是 Some(\"\")，不是 EOF");
+  void *third = thesis_fs_read_line_raw(nullptr, reader, &code, &eof);
+  check(code == -1 && eof == 0 && third != nullptr && textOf(third) == "three",
+        "没有末尾换行的最后一行也能读到");
+  void *fourth = thesis_fs_read_line_raw(nullptr, reader, &code, &eof);
+  check(code == -1 && eof == 1 && fourth == nullptr, "读完之后是 None");
+  thesis_fs_close_raw(nullptr, reader);
+  thesis_release(first);
+  thesis_release(second);
+  thesis_release(third);
+
+  const auto bad = dir.path / "bad.bin";
+  writeRaw(bad, std::string("\xff\n", 2));
+  void *badPath = textArg(bad.string());
+  code = 1;
+  reader = thesis_fs_open_raw(nullptr, badPath, 0, &code);
+  check(code == -1 && reader != nullptr, "open_read（非法 UTF-8）");
+  code = 1;
+  eof = 0;
+  void *line = thesis_fs_read_line_raw(nullptr, reader, &code, &eof);
+  check(code == 2 && line == nullptr, "非法 UTF-8 的行是 Invalid");
+  thesis_fs_close_raw(nullptr, reader);
+  thesis_release(badPath);
+  thesis_release(path);
+}
+
+/// 写句柄：`open_write` 清空、`open_append` 保留；写完必须能整文件读回。
+void stream_write_modes() {
+  TempDir dir;
+  const auto file = dir.path / "w.txt";
+  writeRaw(file, "OLD");
+  void *path = textArg(file.string());
+
+  int64_t code = 1;
+  void *writer = thesis_fs_open_raw(nullptr, path, 1, &code);
+  check(code == -1 && writer != nullptr, "open_write 成功");
+  void *bytes = thesis_bytes_from_raw("abc", 3);
+  check(thesis_fs_write_bytes_raw(nullptr, writer, bytes) == -1, "write_bytes 成功");
+  thesis_fs_close_raw(nullptr, writer);
+  check(readRaw(file) == "abc", "open_write 清空了旧内容并落盘");
+
+  code = 1;
+  writer = thesis_fs_open_raw(nullptr, path, 2, &code);
+  check(code == -1 && writer != nullptr, "open_append 成功");
+  void *more = thesis_bytes_from_raw("cd", 2);
+  check(thesis_fs_write_bytes_raw(nullptr, writer, more) == -1, "append 写成功");
+  thesis_fs_close_raw(nullptr, writer);
+  check(readRaw(file) == "abccd", "open_append 保留已有内容（abc + cd = abccd）");
+
+  // 读句柄不能写、写句柄不能读：类型层已分开，运行期也要拒绝。
+  code = 1;
+  void *reader = thesis_fs_open_raw(nullptr, path, 0, &code);
+  check(thesis_fs_write_bytes_raw(nullptr, reader, more) == 2, "读句柄写入是 Invalid");
+  code = 1;
+  writer = thesis_fs_open_raw(nullptr, path, 2, &code);
+  void *chunk = thesis_fs_read_chunk_raw(nullptr, writer, 4, &code);
+  check(code == 2 && chunk == nullptr, "写句柄读块是 Invalid");
+  thesis_fs_close_raw(nullptr, reader);
+  thesis_fs_close_raw(nullptr, writer);
+
+  thesis_release(bytes);
+  thesis_release(more);
+  thesis_release(path);
+}
+
+/// 变更类：mkdir / stat / rename / remove，成功都是 -1，缺路径是 NotFound。
+void stream_mutations_and_stat() {
+  TempDir dir;
+  const auto file = dir.path / "a.txt";
+  writeRaw(file, "abc");
+  const auto folder = dir.path / "d";
+  void *path = textArg(file.string());
+  void *dirPath = textArg(folder.string());
+  void *missing = textArg((dir.path / "gone.txt").string());
+
+  check(thesis_fs_mkdir_raw(nullptr, dirPath) == -1, "mkdir 成功");
+  check(thesis_fs_mkdir_raw(nullptr, dirPath) == -1, "mkdir 已存在不是错误");
+
+  int64_t size = -1;
+  int64_t isDir = -1;
+  int64_t code = 1;
+  check(thesis_fs_stat_raw(nullptr, path, &size, &isDir, &code) == 1 && code == -1,
+        "stat 文件成功");
+  check(size == 3 && isDir == 0, "stat 给文件大小 3、不是目录");
+  code = 1;
+  check(thesis_fs_stat_raw(nullptr, dirPath, &size, &isDir, &code) == 1 && isDir == 1,
+        "stat 目录：is_dir = true");
+  code = 1;
+  check(thesis_fs_stat_raw(nullptr, missing, &size, &isDir, &code) == 0 && code == 0,
+        "stat 不存在是 NotFound");
+
+  void *moved = textArg((dir.path / "b.txt").string());
+  check(thesis_fs_rename_raw(nullptr, path, moved) == -1, "rename 成功");
+  check(std::filesystem::exists(dir.path / "b.txt"), "改名后目标存在");
+  check(thesis_fs_remove_raw(nullptr, missing) == 0, "remove 不存在是 NotFound");
+  check(thesis_fs_remove_raw(nullptr, moved) == -1, "remove 成功");
+  check(!std::filesystem::exists(dir.path / "b.txt"), "删除后不存在");
+  check(thesis_fs_remove_raw(nullptr, dirPath) == -1, "remove 空目录成功");
+
+  thesis_release(path);
+  thesis_release(dirPath);
+  thesis_release(missing);
+  thesis_release(moved);
+}
+
+/// 假 `Fs` 上的流式路径：同一套原语，同一套语义，结果可确定重放。
+void fake_fs_stream_roundtrip() {
+  void *fs = thesis_fake_fs_new();
+  void *path = textArg("f.txt");
+  int64_t code = 1;
+  void *reader = thesis_fs_open_raw(fs, path, 0, &code);
+  check(code == 0 && reader == nullptr, "假 Fs：open_read 不存在是 NotFound");
+
+  void *seed = thesis_bytes_from_raw("line1\nline2", 11);
+  check(thesis_fake_fs_put_bytes(fs, path, seed) != nullptr, "fake_fs_bytes 放入原始字节");
+  thesis_release(seed);
+
+  code = 1;
+  reader = thesis_fs_open_raw(fs, path, 0, &code);
+  check(code == -1 && reader != nullptr, "假 Fs：open_read 成功");
+  code = 1;
+  int64_t eof = 0;
+  void *line = thesis_fs_read_line_raw(fs, reader, &code, &eof);
+  check(code == -1 && line != nullptr && textOf(line) == "line1", "假 Fs：读第一行");
+  void *rest = thesis_fs_read_chunk_raw(fs, reader, 100, &code);
+  check(code == -1 && rest != nullptr && thesis_bytes_length(rest) == 5, "假 Fs：读剩下 5 字节");
+  void *handlePath = thesis_fs_handle_path(reader);
+  check(handlePath != nullptr && textOf(handlePath) == "f.txt", "句柄能反查路径（错误值用）");
+  thesis_fs_close_raw(fs, reader);
+
+  code = 1;
+  void *writer = thesis_fs_open_raw(fs, path, 2, &code);
+  check(code == -1 && writer != nullptr, "假 Fs：open_append 成功");
+  void *bang = thesis_bytes_from_raw("!", 1);
+  check(thesis_fs_write_bytes_raw(fs, writer, bang) == -1, "假 Fs：write_bytes 成功");
+  thesis_fs_close_raw(fs, writer);
+  code = -1;
+  void *whole = thesis_fs_read_raw(fs, path, &code);
+  check(code == -1 && whole != nullptr && textOf(whole) == "line1\nline2!",
+        "假 Fs：追加后的内容整读回来");
+
+  code = 1;
+  writer = thesis_fs_open_raw(fs, path, 1, &code);
+  check(code == -1 && writer != nullptr, "假 Fs：open_write 成功");
+  void *z = thesis_bytes_from_raw("z", 1);
+  check(thesis_fs_write_bytes_raw(fs, writer, z) == -1, "假 Fs：覆盖写成功");
+  thesis_fs_close_raw(fs, writer);
+  code = -1;
+  void *truncated = thesis_fs_read_raw(fs, path, &code);
+  check(code == -1 && truncated != nullptr && textOf(truncated) == "z",
+        "假 Fs：open_write 清空旧内容");
+
+  check(thesis_fs_mkdir_raw(fs, textArg("d")) == -1, "假 Fs：mkdir 成功");
+  check(thesis_fs_exists_raw(fs, textArg("d")) == 1, "假 Fs：目录存在");
+  code = 1;
+  int64_t size = -1;
+  int64_t isDir = -1;
+  check(thesis_fs_stat_raw(fs, textArg("d"), &size, &isDir, &code) == 1 && isDir == 1,
+        "假 Fs：stat 目录");
+
+  thesis_release(line);
+  thesis_release(rest);
+  thesis_release(handlePath);
+  thesis_release(whole);
+  thesis_release(truncated);
+  thesis_release(bang);
+  thesis_release(z);
+  thesis_release(path);
+}
+
+/// 端到端的内存口径（见 specs/verifications/STREAM-IO.md）：
+///
+/// 生成 64 MB 文件，用 `fs_read_chunk` 按 4 KB 一块读完，逐块释放。度量用的是
+/// 运行期自己的 `thesis_live_bytes()`（托管堆存活字节，GC 式口径里的「在堆上」），
+/// 不是进程 RSS：RSS 含分块缓冲区、分配器碎片与运行时基线，噪声比信号大。
+/// 断言的是**读取过程中的峰值堆增长 < 1 MB** —— 整文件读入会让它涨到 64 MB 上下。
+/// 稀疏文件让 64 MB 在磁盘上不真占空间，读出来仍是 64 MB 的零。
+void stream_read_chunk_does_not_buffer_whole_file() {
+  if (std::getenv("THESIS_SKIP_BIG") != nullptr) {
+    std::printf("  跳过 64 MB 流式用例（THESIS_SKIP_BIG）\n");
+    return;
+  }
+  TempDir dir;
+  const auto file = dir.path / "stream64.bin";
+  constexpr int64_t kBytes = int64_t{64} << 20;
+  std::error_code ec;
+  { std::ofstream create(file, std::ios::binary); }
+  std::filesystem::resize_file(file, static_cast<uintmax_t>(kBytes), ec);
+  if (ec) {
+    std::printf("  跳过 64 MB 流式用例（无法建稀疏文件）\n");
+    return;
+  }
+
+  void *path = textArg(file.string());
+  int64_t code = 1;
+  void *reader = thesis_fs_open_raw(nullptr, path, 0, &code);
+  check(code == -1 && reader != nullptr, "64 MB：open_read 成功");
+
+  const uint64_t baseline = thesis_live_bytes();
+  uint64_t peak = baseline;
+  int64_t total = 0;
+  bool eachOk = true;
+  for (;;) {
+    code = -1;
+    void *chunk = thesis_fs_read_chunk_raw(nullptr, reader, 4096, &code);
+    if (code != -1 || chunk == nullptr) {
+      eachOk = false;
+      break;
+    }
+    const uint64_t live = thesis_live_bytes();
+    if (live > peak) peak = live;
+    const int64_t length = thesis_bytes_length(chunk);
+    total += length;
+    thesis_release(chunk);
+    if (length == 0) break;
+  }
+  check(eachOk, "64 MB：每一块都读成功");
+  check(total == kBytes, "64 MB：总量精确等于文件大小");
+  const uint64_t grown = peak > baseline ? peak - baseline : 0;
+  check(grown < (uint64_t{1} << 20), "64 MB：读取过程中堆增长 < 1 MB（没有整文件读入）");
+  std::printf("  64 MB 流式：块 4 KB，峰值堆增长 %llu 字节\n",
+              static_cast<unsigned long long>(grown));
+  thesis_fs_close_raw(nullptr, reader);
+  thesis_release(path);
+}
+
 }  // namespace
 
 int main() {
@@ -309,6 +605,12 @@ int main() {
   exists_is_a_plain_bool();
   read_line_distinguishes_empty_from_end();
   one_gigabyte_file_reads_whole();
+  stream_read_chunk_reaches_eof();
+  stream_read_line_contract();
+  stream_write_modes();
+  stream_mutations_and_stat();
+  fake_fs_stream_roundtrip();
+  stream_read_chunk_does_not_buffer_whole_file();
   thesis_drain();
   if (failures == 0) {
     std::printf("2.3 文件与流：运行时契约通过\n");

@@ -179,6 +179,14 @@
     {
       "code": 1,
       "command": "check",
+      "diag_code": "T0475",
+      "name": "err-file-resource-closure.ths",
+      "stderr": "fixtures/err-file-resource-closure.ths:7:1: 闭包不能捕获资源句柄 FileReader\n  hint: 句柄只能出现在 let、形参、实参和 match 绑定位置：把 FileReader 作为形参直接传给需要的函数，用完 fs_close\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
       "diag_code": "T0423",
       "name": "err-fn-type-arity.ths",
       "stderr": "fixtures/err-fn-type-arity.ths:3:1: Fn 类型要写全：Fn<参数类型…> -> 返回类型\n  hint: 至少一个参数类型，并且 -> 后面写上返回类型\n",

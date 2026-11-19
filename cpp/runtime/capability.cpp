@@ -19,6 +19,7 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <set>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -60,6 +61,7 @@ enum HandleKind : uint32_t {
   kReplayFs = 2,
   kFakeConsole = 3,
   kReplayConsole = 4,
+  kFileHandle = 5,
 };
 
 struct HandleHeader {
@@ -68,9 +70,13 @@ struct HandleHeader {
 };
 
 /// 假 `Fs` 的宿主存储：路径 → 内容。`std::string` 可以含 NUL，和 `Text` 一样。
+/// `dirs` 只记 `fs_mkdir` 造出来的空目录：假文件系统没有真正的目录，`fs_list`
+/// 靠 key 前缀推目录，空目录推不出来，所以要单独记一份（不记也能工作，但
+/// `fs_stat` / `fs_list` 对一个刚造出来的空目录会自相矛盾）。
 struct FakeFs {
   HandleHeader header;
   std::map<std::string, std::string> files;
+  std::set<std::string> dirs;
 };
 
 uint32_t handleKind(const void *handle) {
@@ -98,6 +104,48 @@ struct Replay {
   size_t cursor = 0;  // 下一条**本 cap** 条目的位置
   size_t used = 0;    // 本 cap 已经消费了几条
 };
+
+/// 一个打开的文件句柄（`FileReader` / `FileWriter`）。
+///
+/// 和网络句柄同一套寿命规则：宿主结构**不单独回收**，`fs_close` 只关掉底层的
+/// `FILE*` / 标记 `closed`；那块几十字节的内存在进程退出时一起释放。为什么
+/// 接受这个已知边界见 specs/net-design.md §1.2 —— 语言没有析构，句柄的寿命
+/// 是 `let` 的作用域，而发射器还没有「作用域出口统一回收」的登记表。
+struct FileHandle {
+  HandleHeader header;
+  bool writer = false;
+  bool closed = false;
+  bool fake = false;
+  FakeFs *fakeFs = nullptr;  // 假 Fs 上的句柄：从表里按 path 读/写
+  std::string path;
+  std::FILE *file = nullptr;  // 真文件系统上的句柄
+  int64_t offset = 0;         // 假 Fs 的读游标
+};
+
+bool isFileHandle(const void *handle) { return handleKind(handle) == kFileHandle; }
+
+FileHandle *fileHandleOf(const void *handle) {
+  return isFileHandle(handle) ? const_cast<FileHandle *>(static_cast<const FileHandle *>(handle))
+                              : nullptr;
+}
+
+/// 从 `errno` 归到原因码：0 = NotFound、1 = Denied、2 = Invalid。
+int64_t errorCodeOfErrno(int reason) noexcept {
+  if (reason == ENOENT || reason == ENOTDIR) return 0;
+  if (reason == EACCES || reason == EPERM) return 1;
+  return 2;
+}
+
+/// 测试「这个路径在假 Fs 上是不是一个目录」（`fs_mkdir` 造的，或者是某个文件
+/// 的前缀）。`fs_list` 的行为因此和真实目录一致。
+bool fakeHasDir(const FakeFs &fake, const std::string &path) {
+  const std::string prefix = path.empty() || path.back() == '/' ? path : path + "/";
+  if (fake.dirs.count(path) != 0) return true;
+  for (const auto &kv : fake.files) {
+    if (kv.first.size() > prefix.size() && kv.first.rfind(prefix, 0) == 0) return true;
+  }
+  return false;
+}
 
 void *textFromBytes(const std::string &bytes) {
   return thesis_text_from_utf8(bytes.data(), static_cast<int64_t>(bytes.size()));
@@ -606,13 +654,15 @@ void *thesis_fs_list_raw(void *fs, const void *dir, int64_t *errorCode,
     // 这样 `fake_fs_file(fs, "a/b.txt", "x")` 之后 `fs_list(fs, "a")` 得到 `["b.txt"]`。
     // 这是假能力的刻意简化（specs/io-design.md §4.3），真 `Fs` 照文件系统。
     const std::string prefix = name.empty() || name.back() == '/' ? name : name + "/";
-    for (const auto &kv : static_cast<FakeFs *>(fs)->files) {
-      if (kv.first.rfind(prefix, 0) != 0) continue;
-      const std::string rest = kv.first.substr(prefix.size());
-      if (rest.empty()) continue;
+    auto addEntry = [&](const std::string &key) {
+      if (key.rfind(prefix, 0) != 0) return;
+      const std::string rest = key.substr(prefix.size());
+      if (rest.empty()) return;
       const size_t slash = rest.find('/');
       entries.push_back(slash == std::string::npos ? rest : rest.substr(0, slash));
-    }
+    };
+    for (const auto &kv : static_cast<FakeFs *>(fs)->files) addEntry(kv.first);
+    for (const std::string &dir : static_cast<FakeFs *>(fs)->dirs) addEntry(dir);
     std::sort(entries.begin(), entries.end());
     entries.erase(std::unique(entries.begin(), entries.end()), entries.end());
   } else {
@@ -650,8 +700,10 @@ void *thesis_fs_list_raw(void *fs, const void *dir, int64_t *errorCode,
 int64_t thesis_fs_exists_raw(void *fs, const void *path) noexcept {
   const std::string name = borrowedText(path);
   if (handleKind(fs) == kReplayFs) return replayFsExists(static_cast<Replay *>(fs), path);
-  if (fs != nullptr)
-    return static_cast<FakeFs *>(fs)->files.count(name) != 0 ? 1 : 0;
+  if (fs != nullptr) {
+    auto *fake = static_cast<FakeFs *>(fs);
+    return fake->files.count(name) != 0 || fakeHasDir(*fake, name) ? 1 : 0;
+  }
   std::error_code ec;
   const int64_t exists =
       std::filesystem::exists(std::filesystem::path(name), ec) && !ec ? 1 : 0;
@@ -663,6 +715,322 @@ int64_t thesis_fs_exists_raw(void *fs, const void *path) noexcept {
   record.value = exists;
   thesis_tape_record(record);
   return exists;
+}
+
+// ---- 流式文件 I/O（文件句柄）----
+
+/// `fake_fs_bytes(fs, path, bytes)`：预置一段**任意字节**。`fake_fs_file` 收的是
+/// `Text`，而 `Text` 在语言里永远是合法 UTF-8 —— 要测「读行遇到非法 UTF-8」
+/// 就必须能放非法字节，否则那条路径在 example 里根本走不到。
+void *thesis_fake_fs_put_bytes(void *fs, const void *path, const void *bytes) noexcept {
+  if (fs == nullptr || handleKind(fs) != kFakeFs) return fs;
+  std::string content;
+  if (bytes != nullptr)
+    content.assign(thesis_bytes_data(bytes),
+                   static_cast<size_t>(thesis_bytes_length(bytes)));
+  static_cast<FakeFs *>(fs)->files[borrowedText(path)] = std::move(content);
+  return fs;
+}
+
+/// `fs_open_read|write|append(fs, path)` 的原语。
+///
+/// `mode`：0 = 读、1 = 写（截断/创建）、2 = 追加（创建）。真文件系统走
+/// `fopen` 的 `rb` / `wb` / `ab`；假 Fs 直接改表（读要求 key 存在，写清空，
+/// 追加建空串）。返回的句柄由 `fs_close` 关闭，不参与引用计数。
+void *thesis_fs_open_raw(void *fs, const void *path, int64_t mode,
+                         int64_t *errorCode) noexcept {
+  if (errorCode != nullptr) *errorCode = -1;
+  const std::string name = borrowedText(path);
+  const bool writer = mode != 0;
+  const bool fake = fs != nullptr && handleKind(fs) == kFakeFs;
+  if (fs != nullptr && !fake) {
+    // 重放句柄上的流式原语还没有磁带格式；显式报 Invalid，而不是悄悄返回
+    // 一个空句柄让重放结果和录制结果不一样（记在 STREAM-IO 的未完成项里）。
+    if (errorCode != nullptr) *errorCode = 2;
+    return nullptr;
+  }
+  if (fake) {
+    auto *table = static_cast<FakeFs *>(fs);
+    if (mode == 0) {
+      if (table->files.find(name) == table->files.end()) {
+        if (errorCode != nullptr) *errorCode = 0;  // NotFound
+        return nullptr;
+      }
+    } else if (mode == 1) {
+      table->files[name].clear();  // 覆盖：截断
+    } else {
+      table->files[name];  // 追加：不存在时创建，已有内容保留
+    }
+    return new FileHandle{{kHandleMagic, kFileHandle}, writer, false, true, table, name,
+                          nullptr, 0};
+  }
+  const char *openMode = mode == 0 ? "rb" : (mode == 1 ? "wb" : "ab");
+  std::FILE *file = std::fopen(name.c_str(), openMode);
+  if (file == nullptr) {
+    if (errorCode != nullptr) *errorCode = errorCodeOfErrno(errno);
+    return nullptr;
+  }
+  return new FileHandle{{kHandleMagic, kFileHandle}, writer, false, false, nullptr, name,
+                        file, 0};
+}
+
+/// `fs_read_chunk(fs, reader, max_bytes)`：最多读 `max_bytes` 字节。
+///
+/// 0 字节 = EOF（`Ok(b"")`），和 `net_recv` 一致；`max_bytes <= 0` 是调用方
+/// 错误，报 Invalid（不把它伪装成 EOF —— 那会让循环静默地提前结束）。
+void *thesis_fs_read_chunk_raw(void *fs, void *handle, int64_t maxBytes,
+                               int64_t *errorCode) noexcept {
+  if (errorCode != nullptr) *errorCode = -1;
+  FileHandle *reader = fileHandleOf(handle);
+  if (reader == nullptr || reader->writer || reader->closed || maxBytes <= 0) {
+    if (errorCode != nullptr) *errorCode = 2;  // Invalid
+    return nullptr;
+  }
+  if (reader->fake) {
+    auto found = reader->fakeFs->files.find(reader->path);
+    if (found == reader->fakeFs->files.end()) {
+      if (errorCode != nullptr) *errorCode = 0;
+      return nullptr;
+    }
+    const std::string &content = found->second;
+    if (reader->offset >= static_cast<int64_t>(content.size()))
+      return thesis_bytes_from_raw("", 0);  // EOF
+    const int64_t available = static_cast<int64_t>(content.size()) - reader->offset;
+    const int64_t count = available < maxBytes ? available : maxBytes;
+    void *bytes = thesis_bytes_from_raw(content.data() + reader->offset, count);
+    reader->offset += count;
+    return bytes;
+  }
+  // 真文件：按 64 KB 一段读，攒满 `maxBytes` 或读到短读为止。不先分配
+  // `maxBytes` 那么大的零串 —— `max_bytes` 可能是 1 GB，而文件可能只有 3 字节。
+  std::string bytes;
+  char buffer[65536];
+  while (static_cast<int64_t>(bytes.size()) < maxBytes) {
+    int64_t want = maxBytes - static_cast<int64_t>(bytes.size());
+    if (want > static_cast<int64_t>(sizeof(buffer))) want = sizeof(buffer);
+    const size_t got = std::fread(buffer, 1, static_cast<size_t>(want), reader->file);
+    if (got > 0) bytes.append(buffer, got);
+    if (got < static_cast<size_t>(want)) {
+      if (std::ferror(reader->file)) {
+        if (errorCode != nullptr) *errorCode = 2;
+        return nullptr;
+      }
+      break;  // EOF 或短读
+    }
+  }
+  return thesis_bytes_from_raw(bytes.data(), static_cast<int64_t>(bytes.size()));
+}
+
+/// `fs_read_line(fs, reader)`：一行（不含换行符），`\r\n` 的 `\r` 去掉。
+///
+/// `*eof` 1 = 输入结束（发射器装成 `Ok(None)`）；空行是 `Ok(Some(""))`。
+/// 非法 UTF-8 是 Invalid —— 和 `fs_read` 同一条规则，不能拿非法字节序冒充
+/// `Text`。错误发生时这一行已经被消费掉，下一次从下一行继续。
+void *thesis_fs_read_line_raw(void *fs, void *handle, int64_t *errorCode,
+                              int64_t *eof) noexcept {
+  if (errorCode != nullptr) *errorCode = -1;
+  if (eof != nullptr) *eof = 0;
+  FileHandle *reader = fileHandleOf(handle);
+  if (reader == nullptr || reader->writer || reader->closed) {
+    if (errorCode != nullptr) *errorCode = 2;
+    return nullptr;
+  }
+  std::string line;
+  if (reader->fake) {
+    auto found = reader->fakeFs->files.find(reader->path);
+    if (found == reader->fakeFs->files.end()) {
+      if (errorCode != nullptr) *errorCode = 0;
+      return nullptr;
+    }
+    const std::string &content = found->second;
+    if (reader->offset >= static_cast<int64_t>(content.size())) {
+      if (eof != nullptr) *eof = 1;  // EOF
+      return nullptr;
+    }
+    const size_t newline = content.find('\n', static_cast<size_t>(reader->offset));
+    if (newline == std::string::npos) {
+      line = content.substr(static_cast<size_t>(reader->offset));
+      reader->offset = static_cast<int64_t>(content.size());
+    } else {
+      line = content.substr(static_cast<size_t>(reader->offset),
+                            newline - static_cast<size_t>(reader->offset));
+      reader->offset = static_cast<int64_t>(newline) + 1;
+    }
+  } else {
+    int ch = 0;
+    bool any = false;
+    while ((ch = std::fgetc(reader->file)) != EOF) {
+      any = true;
+      if (ch == '\n') break;
+      line.push_back(static_cast<char>(ch));
+    }
+    if (!any) {
+      if (std::ferror(reader->file)) {
+        if (errorCode != nullptr) *errorCode = 2;
+        return nullptr;
+      }
+      if (eof != nullptr) *eof = 1;  // EOF
+      return nullptr;
+    }
+  }
+  if (!line.empty() && line.back() == '\r') line.pop_back();
+  if (!isValidUtf8(line.data(), static_cast<int64_t>(line.size()))) {
+    if (errorCode != nullptr) *errorCode = 2;  // Invalid
+    return nullptr;
+  }
+  if (eof != nullptr) *eof = 0;
+  return thesis_text_from_utf8(line.data(), static_cast<int64_t>(line.size()));
+}
+
+/// `fs_write_bytes(fs, writer, bytes)`：整段写出。返回原因码（-1 = 成功）。
+///
+/// 不要求每条记录原子（`fs_write` 的整文件原子性语义不变）；流式写的契约是
+/// 「调用了就写出去，关闭时一定落盘」。
+int64_t thesis_fs_write_bytes_raw(void *fs, void *handle, const void *bytes) noexcept {
+  FileHandle *writer = fileHandleOf(handle);
+  if (writer == nullptr || !writer->writer || writer->closed) return 2;  // Invalid
+  const char *data = thesis_bytes_data(bytes);
+  const int64_t length = thesis_bytes_length(bytes);
+  if (writer->fake) {
+    // 假 Fs 没有 fd：按**路径**写回表。文件在打开后被 `fs_remove` 删掉时，
+    // 这里会重新创建它 —— 和真 fd 仍然能写已经 unlink 的文件在语义上相近，
+    // 只是假 Fs 没有 inode 可以继续持有。
+    writer->fakeFs->files[writer->path].append(data, static_cast<size_t>(length));
+    return -1;
+  }
+  int64_t written = 0;
+  while (written < length) {
+    const size_t chunk = static_cast<size_t>(
+        std::min<int64_t>(length - written, static_cast<int64_t>(1 << 16)));
+    const size_t put = std::fwrite(data + written, 1, chunk, writer->file);
+    if (put == 0) return 2;  // 写不进去：Invalid（IoError 没有第五个变体）
+    written += static_cast<int64_t>(put);
+  }
+  return -1;
+}
+
+/// `fs_close(fs, handle)`：关闭 Reader 或 Writer，**幂等**。
+///
+/// 和 `net_close` 同一条规则：关一个已经关掉的句柄是空操作，不返回 `Result`。
+/// 非文件句柄（比如把 `Connection` 传错了）也是空操作，由类型检查在调用点拦。
+void thesis_fs_close_raw(void *fs, void *handle) noexcept {
+  (void)fs;
+  FileHandle *file = fileHandleOf(handle);
+  if (file == nullptr || file->closed) return;
+  if (file->file != nullptr) {
+    std::fclose(file->file);
+    file->file = nullptr;
+  }
+  file->closed = true;
+}
+
+/// 句柄的路径：失败支的 `IoError.变体(path)` 要说是哪个文件。
+void *thesis_fs_handle_path(const void *handle) noexcept {
+  const FileHandle *file = fileHandleOf(handle);
+  const std::string name = file == nullptr ? std::string() : file->path;
+  return thesis_text_from_utf8(name.data(), static_cast<int64_t>(name.size()));
+}
+
+/// `fs_remove(fs, path)`：删文件或空目录。不存在是 NotFound。
+int64_t thesis_fs_remove_raw(void *fs, const void *path) noexcept {
+  const std::string name = borrowedText(path);
+  if (handleKind(fs) == kFakeFs) {
+    auto *fake = static_cast<FakeFs *>(fs);
+    const bool file = fake->files.erase(name) != 0;
+    const bool dir = fake->dirs.erase(name) != 0;
+    if (!file && !dir) return 0;  // NotFound
+    return -1;
+  }
+  if (fs != nullptr) return 2;  // 重放句柄：见 fs_open 的理由
+  std::error_code ec;
+  const bool removed = std::filesystem::remove(std::filesystem::path(name), ec);
+  if (ec) return errorCodeOf(ec);
+  return removed ? -1 : 0;  // 不存在 = NotFound
+}
+
+/// `fs_rename(fs, from, to)`：改名 / 移动。
+int64_t thesis_fs_rename_raw(void *fs, const void *from, const void *to) noexcept {
+  const std::string source = borrowedText(from);
+  const std::string target = borrowedText(to);
+  if (handleKind(fs) == kFakeFs) {
+    auto *fake = static_cast<FakeFs *>(fs);
+    const auto found = fake->files.find(source);
+    if (found != fake->files.end()) {
+      fake->files[target] = std::move(found->second);
+      fake->files.erase(found);
+      return -1;
+    }
+    if (fake->dirs.count(source) != 0) {
+      fake->dirs.erase(source);
+      fake->dirs.insert(target);
+      return -1;
+    }
+    return 0;  // NotFound
+  }
+  if (fs != nullptr) return 2;
+  std::error_code ec;
+  std::filesystem::rename(std::filesystem::path(source), std::filesystem::path(target), ec);
+  return errorCodeOf(ec);
+}
+
+/// `fs_mkdir(fs, path)`：建一级目录（和 POSIX `mkdir` 一样，不递归）。
+int64_t thesis_fs_mkdir_raw(void *fs, const void *path) noexcept {
+  const std::string name = borrowedText(path);
+  if (handleKind(fs) == kFakeFs) {
+    static_cast<FakeFs *>(fs)->dirs.insert(name);
+    return -1;
+  }
+  if (fs != nullptr) return 2;
+  std::error_code ec;
+  const bool created = std::filesystem::create_directory(std::filesystem::path(name), ec);
+  if (ec) return errorCodeOf(ec);
+  return created ? -1 : -1;  // 已经存在也算成功（幂等）
+}
+
+/// `fs_stat(fs, path)`：大小（字节）与是不是目录。成功返回 1。
+int64_t thesis_fs_stat_raw(void *fs, const void *path, int64_t *size, int64_t *isDir,
+                           int64_t *errorCode) noexcept {
+  if (errorCode != nullptr) *errorCode = -1;
+  const std::string name = borrowedText(path);
+  if (handleKind(fs) == kFakeFs) {
+    auto *fake = static_cast<FakeFs *>(fs);
+    const auto found = fake->files.find(name);
+    if (found != fake->files.end()) {
+      if (size != nullptr) *size = static_cast<int64_t>(found->second.size());
+      if (isDir != nullptr) *isDir = 0;
+      return 1;
+    }
+    if (fakeHasDir(*fake, name)) {
+      if (size != nullptr) *size = 0;
+      if (isDir != nullptr) *isDir = 1;
+      return 1;
+    }
+    if (errorCode != nullptr) *errorCode = 0;  // NotFound
+    return 0;
+  }
+  if (fs != nullptr) {
+    if (errorCode != nullptr) *errorCode = 2;
+    return 0;
+  }
+  std::error_code ec;
+  const std::filesystem::path target(name);
+  const bool dir = std::filesystem::is_directory(target, ec);
+  if (ec) {
+    if (errorCode != nullptr) *errorCode = errorCodeOf(ec);
+    return 0;
+  }
+  if (!dir) {
+    const auto bytes = std::filesystem::file_size(target, ec);
+    if (ec) {
+      if (errorCode != nullptr) *errorCode = errorCodeOf(ec);
+      return 0;
+    }
+    if (size != nullptr) *size = static_cast<int64_t>(bytes);
+  } else if (size != nullptr) {
+    *size = 0;
+  }
+  if (isDir != nullptr) *isDir = dir ? 1 : 0;
+  return 1;
 }
 
 /// `text_lines(s)`：按 `\n` 切行，`\r\n` 当作一个分隔符，末尾换行不产生空行。

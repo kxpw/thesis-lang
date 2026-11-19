@@ -241,6 +241,9 @@ class Emitter {
   /// `fs_*` 的 `Result<…, IoError>` 发射：五个函数只用参数表和目标类型区分，
   /// 所以归一到一个地方 —— 否则就是五份不可能一致的 PHI 拼装。
   llvm::Value *emitFsResult(const Expr &e, const std::string &name);
+  /// 流式文件 I/O（`emit_fs_stream.cpp`）：文件句柄的打开/读块/读行/写块/关闭，
+  /// 以及 `fs_remove` / `fs_rename` / `fs_mkdir` / `fs_stat`。
+  llvm::Value *emitFsStream(const Expr &e, const std::string &name);
   /// ROADMAP 4.5（`emit_stdlib2.cpp`）：`run_process` 的
   /// `Result<ProcessOutput, ProcessError>` 组装，以及假 `Process` 的两个构造器。
   llvm::Value *emitProcessResult(const Expr &e);

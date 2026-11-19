@@ -1,0 +1,220 @@
+fn drain(fs: Fs, rd: FileReader, acc: Text, chunk: Bytes) -> Result<Text, IoError>
+  intent "把这一块解成文本拼上去；0 字节是 EOF（和 net_recv 一致）。"
+  when len(chunk) == 0 → Ok(acc)
+  otherwise → match text_from_bytes(chunk)
+    Result.Err(_) → Err(IoError.Invalid("drain.txt"))
+    Result.Ok(part) → drain_more(fs, rd, acc + part)
+
+fn drain_more(fs: Fs, rd: FileReader, acc: Text) -> Result<Text, IoError>
+  intent "再读一块（最多 4 字节），直到 EOF。"
+  otherwise → match fs_read_chunk(fs, rd, 4)
+    Result.Err(e) → Err(e)
+    Result.Ok(chunk) → drain(fs, rd, acc, chunk)
+
+fn close_text(fs: Fs, rd: FileReader, text: Text) -> Result<Text, IoError>
+  intent "读完关句柄，把内容原样交回。"
+  fs_close(fs, rd)
+  otherwise → Ok(text)
+
+fn read_all(fs: Fs) -> Result<Text, IoError>
+  intent "分段读：每次最多 4 字节，EOF 之前的内容按块拼起来。"
+  example read_all(fake_fs_file(fake_fs(), "drain.txt", "abcdefghij")) => Ok("abcdefghij")
+  example read_all(fake_fs_file(fake_fs(), "drain.txt", "")) => Ok("")
+  example read_all(fake_fs()) => Err(IoError.NotFound("drain.txt"))
+  otherwise → match fs_open_read(fs, "drain.txt")
+    Result.Err(e) → Err(e)
+    Result.Ok(rd) → match drain_more(fs, rd, "")
+      Result.Err(e) → Err(e)
+      Result.Ok(text) → close_text(fs, rd, text)
+
+fn lines_step(fs: Fs, rd: FileReader, acc: List<Text>, line: Text) -> List<Text>
+  intent "把这一行接在末尾，再读下一行。"
+  let next = list_append(acc, line)
+  otherwise → lines_of(fs, rd, next)
+
+fn lines_of(fs: Fs, rd: FileReader, acc: List<Text>) -> List<Text>
+  intent "按行读到 EOF；空行是 Some(\"\")，EOF 是 None。"
+  otherwise → match fs_read_line(fs, rd)
+    Result.Err(_) → acc
+    Result.Ok(line) → match line
+      Option.Some(t) → lines_step(fs, rd, acc, t)
+      Option.None → acc
+
+fn close_lines(fs: Fs, rd: FileReader, xs: List<Text>) -> List<Text>
+  intent "读完关句柄，把行原样交回。"
+  fs_close(fs, rd)
+  otherwise → xs
+
+fn read_lines(fs: Fs) -> List<Text>
+  intent "按行读整个文件；末尾换行不产生空行，空行保留。"
+  example read_lines(fake_fs_file(fake_fs(), "lines.txt", "one\n\nthree\n")) => ["one", "", "three"]
+  example read_lines(fake_fs_file(fake_fs(), "lines.txt", "")) => []
+  example read_lines(fake_fs()) => []
+  otherwise → match fs_open_read(fs, "lines.txt")
+    Result.Err(_) → []
+    Result.Ok(rd) → close_lines(fs, rd, lines_of(fs, rd, []))
+
+fn write_then(fs: Fs, w: FileWriter, text: Text) -> Result<Text, IoError>
+  intent "写进去、关句柄，再用整文件 API 读回来。"
+  let written = fs_write_bytes(fs, w, text_bytes(text))
+  fs_close(fs, w)
+  otherwise → match written
+    Result.Err(e) → Err(e)
+    Result.Ok(_) → fs_read(fs, "written.txt")
+
+fn streamed_write(fs: Fs) -> Result<Text, IoError>
+  intent "流式写 + 整文件读回；整文件 API 的语义没有变。"
+  example streamed_write(fake_fs()) => Ok("hello")
+  otherwise → match fs_open_write(fs, "written.txt")
+    Result.Err(e) → Err(e)
+    Result.Ok(w) → write_then(fs, w, "hello")
+
+fn append_then(fs: Fs, w: FileWriter) -> Result<Text, IoError>
+  intent "追加一句、关句柄，再整读回来。"
+  let written = fs_write_bytes(fs, w, text_bytes("cd"))
+  fs_close(fs, w)
+  otherwise → match written
+    Result.Err(e) → Err(e)
+    Result.Ok(_) → fs_read(fs, "written.txt")
+
+fn streamed_append(fs: Fs) -> Result<Text, IoError>
+  intent "追加句柄保留已有内容；文件不存在时创建。"
+  example streamed_append(fake_fs_file(fake_fs(), "written.txt", "ab")) => Ok("abcd")
+  example streamed_append(fake_fs()) => Ok("cd")
+  otherwise → match fs_open_append(fs, "written.txt")
+    Result.Err(e) → Err(e)
+    Result.Ok(w) → append_then(fs, w)
+
+fn close_len(fs: Fs, rd: FileReader, chunk: Bytes) -> Result<Int, IoError>
+  intent "关句柄，交回这一块的字节数。"
+  fs_close(fs, rd)
+  otherwise → Ok(len(chunk))
+
+fn eof_chunk(fs: Fs) -> Result<Int, IoError>
+  intent "空文件第一次读就是 0 字节：0 表示 EOF，不是错误。"
+  example eof_chunk(fake_fs_file(fake_fs(), "empty.txt", "")) => Ok(0)
+  otherwise → match fs_open_read(fs, "empty.txt")
+    Result.Err(e) → Err(e)
+    Result.Ok(rd) → match fs_read_chunk(fs, rd, 8)
+      Result.Err(e) → Err(e)
+      Result.Ok(chunk) → close_len(fs, rd, chunk)
+
+fn bad_line(fs: Fs, rd: FileReader) -> Bool
+  intent "非法 UTF-8 的行是 Err(Invalid)，不是静默替换。"
+  let line = fs_read_line(fs, rd)
+  fs_close(fs, rd)
+  otherwise → match line
+    Result.Err(_) → true
+    Result.Ok(_) → false
+
+fn invalid_utf8_line(fs: Fs) -> Bool
+  intent "用假 Fs 放进半个码点，按行读必须报错。"
+  example invalid_utf8_line(fake_fs_bytes(fake_fs(), "bad.bin", bytes_slice(text_bytes("你"), 0, 1))) => true
+  otherwise → match fs_open_read(fs, "bad.bin")
+    Result.Err(_) → false
+    Result.Ok(rd) → bad_line(fs, rd)
+
+fn bad_limit(fs: Fs, rd: FileReader) -> Bool
+  intent "max_bytes <= 0 是 Invalid；不能伪装成 EOF。"
+  let chunk = fs_read_chunk(fs, rd, 0)
+  fs_close(fs, rd)
+  otherwise → match chunk
+    Result.Err(_) → true
+    Result.Ok(_) → false
+
+fn invalid_variant(fs: Fs) -> Result<Text, IoError>
+  intent "非法 UTF-8 的行报 Err(Invalid)，不是 Err(Other)。"
+  example invalid_variant(fake_fs_bytes(fake_fs(), "bad.bin", bytes_slice(text_bytes("你"), 0, 1))) => Err(IoError.Invalid("bad.bin"))
+  otherwise → match fs_open_read(fs, "bad.bin")
+    Result.Err(e) → Err(e)
+    Result.Ok(rd) → match fs_read_line(fs, rd)
+      Result.Ok(_) → Ok("ok")
+      Result.Err(e) → Err(e)
+
+fn zero_limit(fs: Fs) -> Bool
+  intent "越界：读 0 字节的请求被拒绝。"
+  example zero_limit(fake_fs_file(fake_fs(), "a.txt", "x")) => true
+  otherwise → match fs_open_read(fs, "a.txt")
+    Result.Err(_) → false
+    Result.Ok(rd) → bad_limit(fs, rd)
+
+fn after_close(fs: Fs, rd: FileReader) -> Bool
+  intent "关闭后再读是 Invalid；关闭本身幂等。"
+  fs_close(fs, rd)
+  fs_close(fs, rd)
+  otherwise → match fs_read_chunk(fs, rd, 1)
+    Result.Err(_) → true
+    Result.Ok(_) → false
+
+fn used_after_close(fs: Fs) -> Bool
+  intent "句柄的生命周期由 fs_close 显式结束。"
+  example used_after_close(fake_fs_file(fake_fs(), "a.txt", "x")) => true
+  otherwise → match fs_open_read(fs, "a.txt")
+    Result.Err(_) → false
+    Result.Ok(rd) → after_close(fs, rd)
+
+fn size_of(fs: Fs) -> Result<Int, IoError>
+  intent "stat 给大小；目录的 size 是 0、is_dir 是 true。"
+  example size_of(fake_fs_file(fake_fs(), "a.txt", "abc")) => Ok(3)
+  example size_of(fake_fs()) => Err(IoError.NotFound("a.txt"))
+  otherwise → match fs_stat(fs, "a.txt")
+    Result.Err(e) → Err(e)
+    Result.Ok(info) → match info
+      FileStat.FileStat(size, is_dir) → Ok(size)
+
+fn made_dir(fs: Fs) -> Result<Bool, IoError>
+  intent "建一个目录，再 stat 确认它是目录。"
+  example made_dir(fake_fs()) => Ok(true)
+  otherwise → match fs_mkdir(fs, "d")
+    Result.Err(e) → Err(e)
+    Result.Ok(_) → match fs_stat(fs, "d")
+      Result.Err(e) → Err(e)
+      Result.Ok(info) → match info
+        FileStat.FileStat(size, is_dir) → Ok(is_dir)
+
+fn renamed(fs: Fs) -> Result<Text, IoError>
+  intent "改名后按新名字整读回来。"
+  example renamed(fake_fs_file(fake_fs(), "a.txt", "x")) => Ok("x")
+  otherwise → match fs_rename(fs, "a.txt", "b.txt")
+    Result.Err(e) → Err(e)
+    Result.Ok(_) → fs_read(fs, "b.txt")
+
+fn removed(fs: Fs) -> Result<Text, IoError>
+  intent "删掉之后再读就是 NotFound。"
+  example removed(fake_fs_file(fake_fs(), "a.txt", "x")) => Err(IoError.NotFound("a.txt"))
+  otherwise → match fs_remove(fs, "a.txt")
+    Result.Err(e) → Err(e)
+    Result.Ok(_) → fs_read(fs, "a.txt")
+
+fn remove_missing(fs: Fs) -> Bool
+  intent "删不存在的路径是 Err(NotFound)，不是默默成功。"
+  example remove_missing(fake_fs()) => true
+  otherwise → match fs_remove(fs, "gone.txt")
+    Result.Err(_) → true
+    Result.Ok(_) → false
+
+fn demo_write(fs: Fs, w: FileWriter) -> Result<Unit, IoError>
+  intent "真文件系统上的流式写。"
+  let written = fs_write_bytes(fs, w, text_bytes("streams demo\nsecond line\n"))
+  fs_close(fs, w)
+  otherwise → written
+
+fn demo_line(out: Console, fs: Fs, rd: FileReader) -> Result<Unit, IoError>
+  intent "按行读一行并打印，然后关掉句柄。"
+  let line = fs_read_line(fs, rd)
+  fs_close(fs, rd)
+  otherwise → match line
+    Result.Err(e) → Err(e)
+    Result.Ok(l) → match l
+      Option.Some(t) → Ok(println(out, t))
+      Option.None → Ok(println(out, "<empty>"))
+
+fn main(out: Console, fs: Fs) -> Result<Unit, IoError>
+  intent "在真文件系统上流式写一遍、按行读一行。"
+  otherwise → match fs_open_write(fs, "streams-demo.txt")
+    Result.Err(e) → Err(e)
+    Result.Ok(w) → match demo_write(fs, w)
+      Result.Err(e) → Err(e)
+      Result.Ok(_) → match fs_open_read(fs, "streams-demo.txt")
+        Result.Err(e) → Err(e)
+        Result.Ok(rd) → demo_line(out, fs, rd)
