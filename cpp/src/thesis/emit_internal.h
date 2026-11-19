@@ -391,6 +391,18 @@ class Emitter {
   std::map<llvm::AllocaInst *, TempId> ownedSlots_;
   TempId nextRoot_ = 1;
   bool leakCheck_ = false;
+  /// 程序里出现过 `spawn`：函数入口 + 循环回边要发 `thesis_safepoint`（6.3）。
+  bool tasksUsed_ = false;
+  /// 每个函数的回边采样计数器（入口块里的 i32 槽，惰性创建并初始化为 0）。
+  /// 按 `llvm::Function*` 存：闭包 thunk / 任务入口是**另外的函数**，发射期
+  /// 来回切换，用一个成员变量会拿到别的函数里的 alloca。
+  std::map<llvm::Function *, llvm::AllocaInst *> safepointCounters_;
+
+  /// 函数入口的安全点：每次调用都查一次（递归不让出也靠它）。
+  void emitFunctionSafepoint();
+  /// 循环回边的安全点：**采样**，每 kSafepointStride 次回边查一次。
+  /// 逐次调用实测把纯循环拖慢 26%（超过 §4 的 2% 门），采样把它压回噪声级。
+  void emitBackedgeSafepoint();
   AssignmentTransfer assignmentTransfer_;
   /// 当前函数的可转移读（`last_use.h` 的 `movableReads`）。
   std::set<const Expr *> movableReads_;

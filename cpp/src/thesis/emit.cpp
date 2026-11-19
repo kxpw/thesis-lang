@@ -60,6 +60,17 @@ namespace {
 /// 行为和普通程序一致(退出码 0),用户 `fn main` 返回非 Unit 也不影响退出码。
 std::string llvmName(const std::string &name) { return name == "main" ? "thesis_main" : "f__" + name; }
 
+/// 程序里有没有 `spawn`（6.3 的安全点只在有任务的程序里发射）。
+///
+/// 判据只看 AST，不看推断结果：`spawn` 是表达式种类，出现在任何函数体里都算。
+/// 没有任务的程序一条 `thesis_safepoint` 都不发（目标 2：单线程零开销）。
+bool exprUsesTask(const Expr &e) {
+  if (e.kind == ExprKind::Spawn) return true;
+  for (const Expr &child : e.children)
+    if (exprUsesTask(child)) return true;
+  return false;
+}
+
 }  // namespace
 
 namespace emit_detail {
@@ -477,6 +488,17 @@ void Emitter::emitGlobalConsts() {
 
 void Emitter::run(const std::vector<ExampleSpec> &examples, const std::string &testResultPath, bool leakCheck) {
   leakCheck_ = leakCheck;
+  // 6.3：只有程序里出现过 `spawn` 才发安全点；纯单线程程序零调用。
+  tasksUsed_ = false;
+  for (const Decl &d : program_.decls) {
+    if (d.kind != Decl::Fn) continue;
+    for (const Stmt &s : d.fn.prelude)
+      if (exprUsesTask(s.expr)) { tasksUsed_ = true; break; }
+    if (tasksUsed_) break;
+    for (const Clause &c : d.fn.clauses)
+      if (exprUsesTask(c.cond) || exprUsesTask(c.body)) { tasksUsed_ = true; break; }
+    if (tasksUsed_) break;
+  }
   emitRuntime();
   collectEnums();
   collectFunctions();

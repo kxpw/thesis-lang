@@ -570,6 +570,12 @@ set_tests_properties(corpus PROPERTIES TIMEOUT 600)
 
 add_test(NAME ir_scalar COMMAND ir_scalar_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
+# 6.3 B 期：安全点的发射门（有 `spawn` 才有调用；回边按 256 采样）。
+add_executable(safepoint_ir_tests tests/safepoint_ir.cpp)
+target_link_libraries(safepoint_ir_tests PRIVATE thesis_lib)
+add_test(NAME safepoint_ir COMMAND safepoint_ir_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(safepoint_ir PROPERTIES TIMEOUT 120 LABELS "sched")
+
 # ---- 工作包 6.3：B 期里不依赖 6.1 内部结构的内存切片 ----
 #
 # 两个门，共用一个可执行文件（第二个参数选模式）：

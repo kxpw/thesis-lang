@@ -75,6 +75,8 @@ void Emitter::emitWhile(const Expr &e) {
   breakStack_.push_back(end); continueStack_.push_back(condition);
   emitBlock(e.loopBody()); endLifetime(); popScope();
   loopOwned_.pop_back(); breakOwned_.pop_back(); breakStack_.pop_back(); continueStack_.pop_back();
+  // 6.3 安全点②：`while` 的回边（体结束 → 条件），按 §4 的逃生方案采样。
+  emitBackedgeSafepoint();
   closeTo(condition); builder_.SetInsertPoint(end); endLifetime();
 }
 void Emitter::emitFor(const Expr &e) {
@@ -140,7 +142,54 @@ void Emitter::emitFor(const Expr &e) {
   loopOwned_.pop_back(); breakOwned_.pop_back(); breakStack_.pop_back(); continueStack_.pop_back();
   closeTo(step); builder_.SetInsertPoint(step);
   builder_.CreateStore(builder_.CreateAdd(builder_.CreateLoad(i64_, index), llvm::ConstantInt::get(i64_, 1)), index);
+  // 6.3 安全点②：`for` 的回边（step → 条件），同样按采样策略。
+  emitBackedgeSafepoint();
   builder_.CreateBr(condition); builder_.SetInsertPoint(end); endLifetime();
+}
+
+/// 回边采样间隔：每 N 次回边查一次安全点。
+///
+/// 为什么不是逐次：实测（`spawn` 存在的纯整数 while 循环，5 000 万次迭代）
+/// 逐次调用 `thesis_safepoint` 把 157 ms 拖到 198 ms（+26%），越过设计 §4 的
+/// 「纯标量循环退化 < 2%」这条门。调用点跨模块，优化器没法把那条读标志的
+/// 分支折进来。按 §4 的逃生方案改成回边采样：每 256 次回边查一次，公平性上界
+/// 是「64 次迭代」而不是「无限」，取消的响应也仍然在毫秒级。
+constexpr uint64_t kSafepointStride = 256;
+
+void Emitter::emitFunctionSafepoint() {
+  if (!tasksUsed_) return;
+  builder_.CreateCall(mod_.getFunction("thesis_safepoint"), {});
+}
+
+void Emitter::emitBackedgeSafepoint() {
+  if (!tasksUsed_) return;
+  // 计数器槽按**当前函数**缓存，第一次用到时在它自己的入口块里建好并清零。
+  // （闭包 thunk / 任务入口是别的函数，共用一个槽会指向错误的栈帧。）
+  llvm::Function *owner = builder_.GetInsertBlock()->getParent();
+  llvm::AllocaInst *slot = nullptr;
+  auto cached = safepointCounters_.find(owner);
+  if (cached != safepointCounters_.end()) {
+    slot = cached->second;
+  } else {
+    llvm::IRBuilder<> entryBuilder(&owner->getEntryBlock(), owner->getEntryBlock().begin());
+    slot = entryBuilder.CreateAlloca(i32_, nullptr, "safepoint.tick");
+    entryBuilder.CreateStore(llvm::ConstantInt::get(i32_, 0), slot);
+    safepointCounters_[owner] = slot;
+  }
+  llvm::Value *tick = builder_.CreateAdd(builder_.CreateLoad(i32_, slot),
+                                         llvm::ConstantInt::get(i32_, 1), "tick");
+  builder_.CreateStore(tick, slot);
+  llvm::Value *due = builder_.CreateICmpEQ(
+      builder_.CreateAnd(tick, llvm::ConstantInt::get(i32_, kSafepointStride - 1)),
+      llvm::ConstantInt::get(i32_, 0), "tick.due");
+  auto *fn = builder_.GetInsertBlock()->getParent();
+  auto *check = llvm::BasicBlock::Create(ctx_, nextLabel("safepoint"), fn);
+  auto *after = llvm::BasicBlock::Create(ctx_, nextLabel("safepoint.after"), fn);
+  builder_.CreateCondBr(due, check, after);
+  builder_.SetInsertPoint(check);
+  builder_.CreateCall(mod_.getFunction("thesis_safepoint"), {});
+  builder_.CreateBr(after);
+  builder_.SetInsertPoint(after);
 }
 
 void Emitter::emitDerivedFunction(const FnDecl &fn) {
@@ -197,6 +246,9 @@ void Emitter::emitFunction(const FnDecl &fn) {
   // 行同一个来源；函数名用**源码名**（泛型实例显示用户写的那个名字）。
   builder_.CreateCall(mod_.getFunction("thesis_frame_push"),
                       {rawStringConstant(program_.file), rawStringConstant(currentFunction_)});
+  // 6.3 B 期安全点①：函数入口。它覆盖「递归不让出」；循环回边覆盖「长循环
+  // 不让出」。没有 `spawn` 的程序一条都不发（`tasksUsed_` 是程序级判据）。
+  emitFunctionSafepoint();
   const size_t declaration = functionIndex(fn.name);
   const Ty result = typed_.fnRet.count(declaration) ? typed_.fnRet.at(declaration) : Ty(Ty::Unit);
   returnType_ = result; auto argument = function->arg_begin();
@@ -284,3 +336,4 @@ void Emitter::emitFunction(const FnDecl &fn) {
   taskHandleSlots_ = std::move(savedHandles);
 }
 }  // namespace thesis::emit_detail
+

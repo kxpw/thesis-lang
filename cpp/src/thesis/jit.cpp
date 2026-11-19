@@ -24,6 +24,7 @@
 #include "../../runtime/capability.h"
 #include "../../runtime/test_report.h"
 #include "../../runtime/task.h"
+#include "../../runtime/sched.h"
 #include "../../runtime/trap.h"
 #include "thesis/runtime_types_host.h"
 
@@ -248,6 +249,8 @@ llvm::orc::SymbolMap runtimeSymbols(llvm::orc::ExecutionSession &es,
   add("thesis_spawn", reinterpret_cast<void *>(&thesis_spawn));
   add("thesis_join", reinterpret_cast<void *>(&thesis_join));
   add("thesis_task_destroy", reinterpret_cast<void *>(&thesis_task_destroy));
+  // 6.3 B 期：函数入口 + 循环回边的安全点（编译器发射，runtime/sched.cpp 实现）。
+  add("thesis_safepoint", reinterpret_cast<void *>(&thesis_safepoint));
   add("thesis_drain", reinterpret_cast<void *>(&thesis_drain));
   add("thesis_live_objects", reinterpret_cast<void *>(&thesis_live_objects));
   add("thesis_live_bytes", reinterpret_cast<void *>(&thesis_live_bytes));

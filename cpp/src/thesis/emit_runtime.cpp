@@ -64,6 +64,9 @@ void Emitter::emitRuntime() {
   declare("thesis_frame_push", voidTy_, {ptr_, ptr_});
   declare("thesis_frame_pop", voidTy_, {});
   declare("thesis_frame_line", voidTy_, {i64_});
+  // 6.3 B 期：函数入口 + 循环回边的安全点（runtime/sched.cpp）。没有 worker
+  // 时是一条空返回；有任务时检查本 worker 的 yield 请求。
+  declare("thesis_safepoint", voidTy_, {});
   declare("thesis_err_note", voidTy_, {i32_});
   declare("thesis_err_chain_print", voidTy_, {});
   declare("thesis_test_only", i64_, {});
