@@ -111,7 +111,7 @@ if(MSVC)
 endif()
 
 # AOT runtime deliberately excludes compiler TLS providers and native test resolvers.
-add_library(thesis_collections STATIC runtime/memory.cpp runtime/task.cpp runtime/sched.cpp runtime/text.cpp runtime/text_ops.cpp runtime/list_ops.cpp runtime/bytes.cpp runtime/float.cpp runtime/collections.cpp runtime/test_report.cpp runtime/trap.cpp runtime/capability.cpp runtime/tape.cpp runtime/numeric.cpp)
+add_library(thesis_collections STATIC runtime/memory.cpp runtime/task.cpp runtime/sched.cpp runtime/poller.cpp runtime/text.cpp runtime/text_ops.cpp runtime/list_ops.cpp runtime/bytes.cpp runtime/float.cpp runtime/collections.cpp runtime/test_report.cpp runtime/trap.cpp runtime/capability.cpp runtime/tape.cpp runtime/numeric.cpp)
 add_executable(collections_runtime_tests tests/collections_runtime.cpp tests/value_collections_runtime.cpp
   tests/collection_semantics.cpp tests/runtime_type_resolver.cpp tests/memory_runtime.cpp tests/float_runtime.cpp
   tests/text_runtime.cpp tests/list_runtime.cpp)
@@ -628,3 +628,25 @@ target_link_libraries(scheduler_tests PRIVATE thesis_collections)
 add_test(NAME scheduler_runtime COMMAND scheduler_tests)
 add_test(NAME scheduler_stress COMMAND scheduler_tests --stress)
 set_tests_properties(scheduler_runtime scheduler_stress PROPERTIES TIMEOUT 300 LABELS "memory;sched")
+
+# 6.3 B 期：I/O 轮询。
+#
+# 一个二进制、五个条目，全部只碰 127.0.0.1：
+#   io_poller / io_poller_block —— 同规模往返，poll 与非阻塞挂起必须与 6.2 的
+#                                 纯阻塞结果一致（`--suite roundtrip`）；
+#   io_poller_park             —— 单 worker 上「一个任务等在 recv 上时 worker
+#                                 还能跑别的任务」，并断言真的挂起过；
+#   io_poller_edge             —— 超时、已关闭句柄的读写、幂等关闭；
+#   io_poller_idle             —— N 条空闲连接的常驻内存增量（只记录）。
+# 只有 Windows 有轮询实现；其它平台这一层不接管等待，没有可测的东西。
+if(WIN32)
+  add_executable(io_poller_tests tests/io_poller.cpp tests/runtime_type_resolver.cpp)
+  target_link_libraries(io_poller_tests PRIVATE thesis_collections)
+  add_test(NAME io_poller COMMAND io_poller_tests --suite roundtrip --count 300)
+  add_test(NAME io_poller_block COMMAND io_poller_tests --suite roundtrip --count 300 --block)
+  add_test(NAME io_poller_park COMMAND io_poller_tests --suite park)
+  add_test(NAME io_poller_edge COMMAND io_poller_tests --suite edge)
+  add_test(NAME io_poller_idle COMMAND io_poller_tests --suite idle --count 2000)
+  set_tests_properties(io_poller io_poller_block io_poller_park io_poller_edge io_poller_idle
+    PROPERTIES TIMEOUT 300 LABELS "sched;net")
+endif()

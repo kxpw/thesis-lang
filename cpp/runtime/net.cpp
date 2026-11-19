@@ -1,4 +1,4 @@
-// `Net` 能力（ROADMAP 6.2）的运行期一侧：阻塞 TCP + 脚本化的假网络。
+// `Net` 能力的运行期：同步语义的 TCP（Windows 可挂起任务）+ 脚本化的假网络。
 // 设计见 specs/net-design.md §1–§4。
 //
 // 三件在这里说清的事：
@@ -16,20 +16,25 @@
 
 #include "net.h"
 
+#include <algorithm>
+#include <atomic>
+#include <climits>
 #include <cstdint>
 #include <cstring>
 #include <deque>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
-#ifdef _WIN32
-#else
+#ifndef _WIN32
 #include <cerrno>
 #endif
 
 #include "bytes.h"
 #include "memory.h"
+#include "poller.h"
+
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -120,6 +125,7 @@ std::string borrowedText(const void *text) noexcept {
 // ---- 假网络的队列 ----
 
 struct FakeNetwork {
+  std::mutex mutex;
   std::deque<std::string> incoming;
 };
 
@@ -128,25 +134,33 @@ struct FakeNetwork {
 struct NetHandle {
   bool listener = false;
   bool fake = false;
-  bool closed = false;
+  std::atomic<bool> closed{false};
+  bool nonblocking = false;
+  // 非阻塞系统调用和 close 互斥；park 前必须释放锁。假连接也用它保护读游标。
+  std::mutex mutex;
   NativeSocket socket = kInvalidSocket;
   int64_t port = 0;
+  // 测试接缝设的接收超时（毫秒，0 = 无限等）；轮询器拿它当等待截止时间。
+  std::atomic<int64_t> recvTimeoutMs{0};
   // 假连接待读的字节（真连接不用这两个字段）。
   std::string pending;
   size_t cursor = 0;
 };
 
 /// 进程级 arena：单个句柄的存储不单独回收（设计稿 §1.2）。
+std::mutex g_handlesMutex;
 std::vector<std::unique_ptr<NetHandle>> g_handles;
 
 NetHandle *newHandle() noexcept {
-  g_handles.emplace_back(new NetHandle());
+  auto handle = std::make_unique<NetHandle>();
+  std::lock_guard<std::mutex> lock(g_handlesMutex);
+  g_handles.push_back(std::move(handle));
   return g_handles.back().get();
 }
 
 /// 句柄可用吗：null / 已关闭 / 类型不符都算无效。
 bool usable(const NetHandle *handle, bool listener) noexcept {
-  return handle != nullptr && !handle->closed && handle->listener == listener;
+  return handle != nullptr && !handle->closed.load(std::memory_order_acquire) && handle->listener == listener;
 }
 
 /// `getsockname` / `getpeername` 里的端口。
@@ -157,8 +171,54 @@ int64_t portOf(NativeSocket socket) noexcept {
   return static_cast<int64_t>(ntohs(address.sin_port));
 }
 
+#ifdef _WIN32
+bool setNonblocking(NativeSocket socket) noexcept {
+  u_long enabled = 1;
+  return ::ioctlsocket(socket, FIONBIO, &enabled) == 0;
+}
+#endif
+
+using thesis::io::Clock;
+using thesis::io::Interest;
+using thesis::io::Result;
+
+// 阻塞回退直接调用原系统调用；Windows 轮询模式只在 WSAEWOULDBLOCK 时等待。
+// 每次重试都在锁内重新检查句柄，防止关闭后误操作复用的套接字编号。
+template <typename T, typename Call>
+T socketCall(NetHandle *handle, T failure, Interest interest, int64_t *errorCode,
+             int64_t operationError, const Call &call,
+             Clock::time_point deadline = Clock::time_point::max()) noexcept {
+#ifdef _WIN32
+  if (handle->nonblocking) {
+    for (;;) {
+      {
+        std::lock_guard<std::mutex> lock(handle->mutex);
+        if (handle->closed.load(std::memory_order_acquire)) {
+          fail(errorCode, kInvalidHandle);
+          return failure;
+        }
+        const T result = call();
+        if (result != failure) return result;
+        if (::WSAGetLastError() != WSAEWOULDBLOCK) break;
+      }
+      const Result waited =
+          thesis::io::wait(static_cast<uintptr_t>(handle->socket), handle->closed, interest,
+                           deadline);
+      if (waited == Result::Ready) continue;
+      fail(errorCode, waited == Result::Closed ? kInvalidHandle : operationError);
+      return failure;
+    }
+    fail(errorCode, operationError);
+    return failure;
+  }
+#endif
+  const T result = call();
+  if (result == failure) fail(errorCode, operationError);
+  return result;
+}
+
 /// 解析 `host:port` 并连上去（IPv4、SOCK_STREAM），失败时写原因码。
-NativeSocket connectSocket(const std::string &host, int64_t port, int64_t *errorCode) noexcept {
+NativeSocket connectSocket(const std::string &host, int64_t port, bool nonblocking, int64_t *errorCode) noexcept {
   addrinfo hints{};
   hints.ai_family = AF_INET;
   hints.ai_socktype = SOCK_STREAM;
@@ -173,7 +233,26 @@ NativeSocket connectSocket(const std::string &host, int64_t port, int64_t *error
     NativeSocket candidate =
         ::socket(entry->ai_family, entry->ai_socktype, entry->ai_protocol);
     if (candidate == kInvalidSocket) continue;
-    if (::connect(candidate, entry->ai_addr, static_cast<SockLen>(entry->ai_addrlen)) == 0) {
+#ifdef _WIN32
+    if (nonblocking && !setNonblocking(candidate)) {
+      closeSocket(candidate);
+      continue;
+    }
+#endif
+    bool ok = ::connect(candidate, entry->ai_addr, static_cast<SockLen>(entry->ai_addrlen)) == 0;
+#ifdef _WIN32
+    if (!ok && nonblocking && ::WSAGetLastError() == WSAEWOULDBLOCK) {
+      // candidate 未发布，只有本调用拥有它。可写并不代表连接成功，必须读 SO_ERROR。
+      std::atomic<bool> closed{false};
+      if (thesis::io::wait(static_cast<uintptr_t>(candidate), closed, Interest::Write) == Result::Ready) {
+        int error = 0;
+        SockLen length = sizeof(error);
+        ok = ::getsockopt(candidate, SOL_SOCKET, SO_ERROR,
+                          reinterpret_cast<char *>(&error), &length) == 0 && error == 0;
+      }
+    }
+#endif
+    if (ok) {
       connected = candidate;
       break;
     }
@@ -194,8 +273,11 @@ void *thesis_fake_net_new() noexcept {
 }
 
 void *thesis_fake_net_incoming(void *net, const void *request) noexcept {
-  if (net != nullptr)
-    static_cast<FakeNetwork *>(net)->incoming.push_back(borrowedText(request));
+  if (net != nullptr) {
+    auto &network = *static_cast<FakeNetwork *>(net);
+    std::lock_guard<std::mutex> lock(network.mutex);
+    network.incoming.push_back(borrowedText(request));
+  }
   return net;
 }
 
@@ -256,8 +338,16 @@ void *thesis_net_listen_raw(void *net, const void *host, int64_t port,
     closeSocket(socket);
     return failPointer(errorCode, code);
   }
+  const bool nonblocking = thesis::io::enabled();
+#ifdef _WIN32
+  if (nonblocking && !setNonblocking(socket)) {
+    closeSocket(socket);
+    return failPointer(errorCode, kBindFailed);
+  }
+#endif
   NetHandle *handle = newHandle();
   handle->listener = true;
+  handle->nonblocking = nonblocking;
   handle->socket = socket;
   handle->port = portOf(socket);
   return handle;
@@ -267,10 +357,7 @@ int64_t thesis_net_local_port_raw(void *net, void *listener, int64_t *errorCode)
   if (errorCode != nullptr) *errorCode = kSuccess;
   NetHandle *handle = static_cast<NetHandle *>(listener);
   if (!usable(handle, /*listener=*/true)) return fail(errorCode, kInvalidHandle);
-  if (handle->fake || net != nullptr) return handle->port;
-  const int64_t port = portOf(handle->socket);
-  if (port <= 0) return fail(errorCode, kInvalidHandle);
-  return port;
+  return handle->port > 0 ? handle->port : fail(errorCode, kInvalidHandle);
 }
 
 void *thesis_net_accept_raw(void *net, void *listener, int64_t *errorCode) noexcept {
@@ -280,7 +367,9 @@ void *thesis_net_accept_raw(void *net, void *listener, int64_t *errorCode) noexc
   if (handle->fake || net != nullptr) {
     // 假网络：从队头取一条；队列空了就是确定性终止条件。
     if (net == nullptr) return failPointer(errorCode, kClosed);
-    auto &queue = static_cast<FakeNetwork *>(net)->incoming;
+    auto &network = *static_cast<FakeNetwork *>(net);
+    std::lock_guard<std::mutex> lock(network.mutex);
+    auto &queue = network.incoming;
     if (queue.empty()) return failPointer(errorCode, kClosed);
     NetHandle *connection = newHandle();
     connection->fake = true;
@@ -288,10 +377,18 @@ void *thesis_net_accept_raw(void *net, void *listener, int64_t *errorCode) noexc
     queue.pop_front();
     return connection;
   }
-  NativeSocket accepted =
-      ::accept(handle->socket, nullptr, nullptr);
-  if (accepted == kInvalidSocket) return failPointer(errorCode, kAcceptFailed);
+  ensureNetworkStarted();
+  NativeSocket accepted = socketCall(handle, kInvalidSocket, Interest::Read, errorCode,
+                                     kAcceptFailed, [&] { return ::accept(handle->socket, nullptr, nullptr); });
+  if (accepted == kInvalidSocket) return nullptr;
+#ifdef _WIN32
+  if (handle->nonblocking && !setNonblocking(accepted)) {
+    closeSocket(accepted);
+    return failPointer(errorCode, kAcceptFailed);
+  }
+#endif
   NetHandle *connection = newHandle();
+  connection->nonblocking = handle->nonblocking;
   connection->socket = accepted;
   connection->port = handle->port;
   return connection;
@@ -307,9 +404,11 @@ void *thesis_net_connect_raw(void *net, const void *host, int64_t port,
     return connection;
   }
   ensureNetworkStarted();
-  NativeSocket socket = connectSocket(borrowedText(host), port, errorCode);
+  const bool nonblocking = thesis::io::enabled();
+  NativeSocket socket = connectSocket(borrowedText(host), port, nonblocking, errorCode);
   if (socket == kInvalidSocket) return nullptr;
   NetHandle *connection = newHandle();
+  connection->nonblocking = nonblocking;
   connection->socket = socket;
   connection->port = port;
   return connection;
@@ -326,9 +425,12 @@ int64_t thesis_net_send_raw(void *net, void *conn, const void *bytes,
   ensureNetworkStarted();
   int64_t sent = 0;
   while (sent < length) {
-    const int chunk = ::send(handle->socket, data + sent,
-                             static_cast<int>(length - sent), 0);
-    if (chunk <= 0) return fail(errorCode, kSendFailed);
+    const int chunk = socketCall(handle, -1, Interest::Write, errorCode, kSendFailed, [&] {
+      return ::send(handle->socket, data + sent,
+                    static_cast<int>(std::min<int64_t>(INT_MAX, length - sent)), 0);
+    });
+    if (chunk < 0) return -1;
+    if (chunk == 0) return fail(errorCode, kSendFailed);
     sent += chunk;
   }
   return sent;
@@ -344,6 +446,8 @@ void *thesis_net_recv_raw(void *net, void *conn, int64_t maxBytes,
   const size_t limit = static_cast<size_t>(
       maxBytes > 16 * 1024 * 1024 ? 16 * 1024 * 1024 : maxBytes);
   if (handle->fake || net != nullptr) {
+    std::lock_guard<std::mutex> lock(handle->mutex);
+    if (!usable(handle, false)) return failPointer(errorCode, kInvalidHandle);
     const size_t remaining = handle->pending.size() - handle->cursor;
     const size_t take = remaining < limit ? remaining : limit;
     const std::string chunk = handle->pending.substr(handle->cursor, take);
@@ -352,29 +456,38 @@ void *thesis_net_recv_raw(void *net, void *conn, int64_t maxBytes,
     return thesis_bytes_from_raw(chunk.data(), static_cast<int64_t>(chunk.size()));
   }
   ensureNetworkStarted();
-  std::vector<char> buffer(limit);
-  const int received = ::recv(handle->socket, buffer.data(), static_cast<int>(buffer.size()), 0);
-  if (received < 0) return failPointer(errorCode, kRecvFailed);
-  return thesis_bytes_from_raw(buffer.data(), static_cast<int64_t>(received));
+  const auto timeout = handle->recvTimeoutMs.load(std::memory_order_relaxed);
+  const auto deadline = timeout == 0 ? Clock::time_point::max()
+                                    : Clock::now() + std::chrono::milliseconds(timeout);
+  // 首次只分配堆缓冲，不触页；每次重试写入同一块区域。
+  std::unique_ptr<char[]> buffer(new char[limit]);
+  const int received = socketCall(handle, -1, Interest::Read, errorCode, kRecvFailed, [&] {
+    return ::recv(handle->socket, buffer.get(), static_cast<int>(limit), 0);
+  }, deadline);
+  if (received < 0) return nullptr;
+  return thesis_bytes_from_raw(buffer.get(), static_cast<int64_t>(received));
 }
 
 void thesis_net_close_raw(void *net, void *handle) noexcept {
   (void)net;
   NetHandle *value = static_cast<NetHandle *>(handle);
-  // 幂等：关一个已经关掉的句柄（或 null）是空操作。
-  if (value == nullptr || value->closed) return;
-  value->closed = true;
-  if (!value->fake && value->socket != kInvalidSocket) {
-    closeSocket(value->socket);
-    value->socket = kInvalidSocket;
-  }
+  if (value == nullptr) return;
+  std::lock_guard<std::mutex> lock(value->mutex);
+  if (value->closed.load(std::memory_order_acquire)) return;
+  if (value->nonblocking) thesis::io::closeWaits(value->closed);
+  else value->closed.store(true, std::memory_order_release);
+  if (!value->fake && value->socket != kInvalidSocket) closeSocket(value->socket);
 }
 
 void thesis_net_set_recv_timeout_ms(void *handle, int64_t ms) noexcept {
   // 只有测试用（net.h 里写清了理由）：假句柄没有套接字可设，静默忽略。
   NetHandle *value = static_cast<NetHandle *>(handle);
   if (value == nullptr || value->fake || value->socket == kInvalidSocket) return;
-  if (ms < 0) ms = 0;
+  std::lock_guard<std::mutex> lock(value->mutex);
+  if (value->closed.load(std::memory_order_acquire)) return;
+  ms = std::clamp<int64_t>(ms, 0, UINT32_MAX);
+  // 轮询器用同一份值做等待截止时间（park 之后 SO_RCVTIMEO 拦不住我们）。
+  value->recvTimeoutMs = ms;
 #ifdef _WIN32
   DWORD timeout = static_cast<DWORD>(ms);
   ::setsockopt(value->socket, SOL_SOCKET, SO_RCVTIMEO,

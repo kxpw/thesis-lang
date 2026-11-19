@@ -473,10 +473,20 @@ ThesisTaskBlock *stealBatch(Worker *self, const std::vector<Worker *> &all) noex
     std::vector<ThesisTaskBlock *> taken;
     {
       std::lock_guard<std::mutex> guard(victim->mu);
-      // 已经绑过栈（`fiber != nullptr`）的任务不能搬：同一块栈不能同时在
-      // 两个线程上。它们只会在 owner 的本地队列里，被唤醒后也只投回 owner。
-      if (victim->local.empty() || victim->local.front()->fiber != nullptr) continue;
-      const size_t take = std::max<size_t>(1, victim->local.size() / 2);
+      if (victim->local.empty()) continue;
+      // **只偷队头那一段「还没绑定栈」的任务**。
+      //
+      // 已经跑过一次（`fiber != nullptr`）的任务绑在它的 owner 栈上，同一块栈
+      // 不能同时在两个线程上；唤醒也只投回 owner 的本地队列。本地队列是混合的
+      // （新 spawn 的在尾部、唤醒的在尾部、也可能有更早的未绑定任务在头部），
+      // 所以按**前缀**截取：遇到第一个绑定过的就停，不越过它去偷后面的。
+      // 保守，但正确 —— 跳过队头会让「最早的任务」饿死，越过绑定任务则会崩。
+      const size_t want = std::max<size_t>(1, victim->local.size() / 2);
+      size_t take = 0;
+      while (take < want && take < victim->local.size() &&
+             victim->local[take]->fiber == nullptr)
+        ++take;
+      if (take == 0) continue;
       taken.reserve(take);
       for (size_t i = 0; i < take; ++i) {
         taken.push_back(victim->local.front());
@@ -774,7 +784,8 @@ extern "C" void thesis_sched_park(void *token) noexcept {
     auto &queue = thesis::sched_detail::g_tokens[token];
     if (queue.permits > 0) {
       // 唤醒先到：这次 park 立刻过，不阻塞。
-      --queue.permits;
+      if (--queue.permits == 0 && queue.waiters.empty())
+        thesis::sched_detail::g_tokens.erase(token);
     } else {
       current->waitToken = token;
       current->state.store(kTaskParked, std::memory_order_release);
