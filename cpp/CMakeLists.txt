@@ -629,6 +629,11 @@ add_test(NAME scheduler_runtime COMMAND scheduler_tests)
 add_test(NAME scheduler_stress COMMAND scheduler_tests --stress)
 set_tests_properties(scheduler_runtime scheduler_stress PROPERTIES TIMEOUT 300 LABELS "memory;sched")
 
+add_executable(scheduler_scale_tests tests/scheduler_scale.cpp tests/runtime_type_resolver.cpp)
+target_link_libraries(scheduler_scale_tests PRIVATE thesis_collections)
+add_test(NAME scheduler_scale COMMAND scheduler_scale_tests 2)
+set_tests_properties(scheduler_scale PROPERTIES TIMEOUT 30 LABELS "sched")
+
 # 6.3 B 期：I/O 轮询。
 #
 # 一个二进制、五个条目，全部只碰 127.0.0.1：
@@ -643,10 +648,20 @@ if(WIN32)
   add_executable(io_poller_tests tests/io_poller.cpp tests/runtime_type_resolver.cpp)
   target_link_libraries(io_poller_tests PRIVATE thesis_collections)
   add_test(NAME io_poller COMMAND io_poller_tests --suite roundtrip --count 300)
+  add_test(NAME io_poller_wsapoll COMMAND io_poller_tests --suite roundtrip --count 300 --mode poll)
   add_test(NAME io_poller_block COMMAND io_poller_tests --suite roundtrip --count 300 --block)
   add_test(NAME io_poller_park COMMAND io_poller_tests --suite park)
   add_test(NAME io_poller_edge COMMAND io_poller_tests --suite edge)
   add_test(NAME io_poller_idle COMMAND io_poller_tests --suite idle --count 2000)
-  set_tests_properties(io_poller io_poller_block io_poller_park io_poller_edge io_poller_idle
+  add_test(NAME io_poller_parked COMMAND io_poller_tests --suite parked --count 1000)
+  set_tests_properties(io_poller_parked PROPERTIES TIMEOUT 90 LABELS "sched;net")
+  option(THESIS_CONCURRENCY_B_PERF_GATE "Run the 10k loopback receive p99 gate on a dedicated Windows runner" OFF)
+  if(THESIS_CONCURRENCY_B_PERF_GATE)
+    add_test(NAME io_poller_parked_10k COMMAND io_poller_tests --suite parked --count 10000 --max-p99-us 10000)
+    set_tests_properties(io_poller_parked_10k PROPERTIES RUN_SERIAL TRUE TIMEOUT 300 LABELS "sched;net;perf")
+  endif()
+  add_test(NAME memory_jit_thread COMMAND memory_jit_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  set_tests_properties(memory_jit_thread PROPERTIES ENVIRONMENT "THESIS_SCHED=thread" TIMEOUT 120 LABELS "memory;sched")
+  set_tests_properties(io_poller io_poller_wsapoll io_poller_block io_poller_park io_poller_edge io_poller_idle
     PROPERTIES TIMEOUT 300 LABELS "sched;net")
 endif()

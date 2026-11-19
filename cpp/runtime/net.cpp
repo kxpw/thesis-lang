@@ -17,6 +17,7 @@
 #include "net.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <climits>
 #include <cstdint>
@@ -45,6 +46,7 @@
 #endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <mswsock.h>
 #else
 #include <arpa/inet.h>
 #include <netdb.h>
@@ -176,11 +178,85 @@ bool setNonblocking(NativeSocket socket) noexcept {
   u_long enabled = 1;
   return ::ioctlsocket(socket, FIONBIO, &enabled) == 0;
 }
+
+bool usesIocp() noexcept { return thesis::io::backend() == thesis::io::Backend::Iocp; }
+
+bool associateIocp(NativeSocket socket) noexcept {
+  return thesis::io::associate(static_cast<uintptr_t>(socket));
+}
+
+constexpr DWORD kAcceptAddressLength = sizeof(sockaddr_in) + 16;
+struct AcceptRequest {
+  NativeSocket listener;
+  NativeSocket accepted;
+  std::array<char, 2 * kAcceptAddressLength> addresses{};
+  DWORD bytes = 0;
+};
+
+unsigned long issueAccept(void *context, OVERLAPPED *overlapped) noexcept {
+  auto *request = static_cast<AcceptRequest *>(context);
+  LPFN_ACCEPTEX acceptEx = nullptr;
+  GUID id = WSAID_ACCEPTEX;
+  DWORD bytes = 0;
+  if (::WSAIoctl(request->listener, SIO_GET_EXTENSION_FUNCTION_POINTER, &id, sizeof(id),
+                 &acceptEx, sizeof(acceptEx), &bytes, nullptr, nullptr) == SOCKET_ERROR)
+    return static_cast<unsigned long>(::WSAGetLastError());
+  if (acceptEx(request->listener, request->accepted, request->addresses.data(), 0,
+               kAcceptAddressLength, kAcceptAddressLength, &request->bytes, overlapped)) return 0;
+  return static_cast<unsigned long>(::WSAGetLastError());
+}
+
+struct ConnectRequest {
+  NativeSocket socket;
+  const sockaddr *address;
+  int length;
+  DWORD bytes = 0;
+};
+
+unsigned long issueConnect(void *context, OVERLAPPED *overlapped) noexcept {
+  auto *request = static_cast<ConnectRequest *>(context);
+  LPFN_CONNECTEX connectEx = nullptr;
+  GUID id = WSAID_CONNECTEX;
+  DWORD bytes = 0;
+  if (::WSAIoctl(request->socket, SIO_GET_EXTENSION_FUNCTION_POINTER, &id, sizeof(id),
+                 &connectEx, sizeof(connectEx), &bytes, nullptr, nullptr) == SOCKET_ERROR)
+    return static_cast<unsigned long>(::WSAGetLastError());
+  if (connectEx(request->socket, request->address, request->length, nullptr, 0,
+                &request->bytes, overlapped)) return 0;
+  return static_cast<unsigned long>(::WSAGetLastError());
+}
+
+struct TransferRequest {
+  NativeSocket socket;
+  char *buffer;
+  int length;
+  bool receive;
+  DWORD flags = 0;
+};
+
+unsigned long issueTransfer(void *context, OVERLAPPED *overlapped) noexcept {
+  auto *request = static_cast<TransferRequest *>(context);
+  // Winsock 在返回前获取 WSABUF 的内容；缓冲区和 flags 由调用方保持到结算。
+  // 就算同步成功，也统一从完成包取字节数。
+  WSABUF buffer{static_cast<ULONG>(request->length), request->buffer};
+  const int result = request->receive
+      ? ::WSARecv(request->socket, &buffer, 1, nullptr, &request->flags, overlapped, nullptr)
+      : ::WSASend(request->socket, &buffer, 1, nullptr, 0, overlapped, nullptr);
+  return result == 0 ? 0U : static_cast<unsigned long>(::WSAGetLastError());
+}
 #endif
 
 using thesis::io::Clock;
 using thesis::io::Interest;
 using thesis::io::Result;
+
+#ifdef _WIN32
+int64_t iocpError(Result result, int64_t operationError) noexcept {
+  if (result == Result::Closed) return kInvalidHandle;
+  if (result == Result::Cancelled) return kCancelled;
+  return operationError;
+}
+#endif
 
 // 阻塞回退直接调用原系统调用；Windows 轮询模式只在 WSAEWOULDBLOCK 时等待。
 // 每次重试都在锁内重新检查句柄，防止关闭后误操作复用的套接字编号。
@@ -263,6 +339,54 @@ NativeSocket connectSocket(const std::string &host, int64_t port, bool nonblocki
   return connected;
 }
 
+#ifdef _WIN32
+NativeSocket connectIocpSocket(const std::string &host, int64_t port, int64_t *errorCode) noexcept {
+  addrinfo hints{};
+  hints.ai_family = AF_INET;
+  hints.ai_socktype = SOCK_STREAM;
+  hints.ai_protocol = IPPROTO_TCP;
+  const std::string service = std::to_string(port);
+  addrinfo *resolved = nullptr;
+  if (::getaddrinfo(host.empty() ? "127.0.0.1" : host.c_str(), service.c_str(), &hints,
+                    &resolved) != 0)
+    return static_cast<NativeSocket>(fail(errorCode, kResolveFailed));
+
+  NativeSocket connected = kInvalidSocket;
+  int64_t failure = kConnectFailed;
+  for (addrinfo *entry = resolved; entry != nullptr; entry = entry->ai_next) {
+    NativeSocket candidate = ::WSASocket(AF_INET, SOCK_STREAM, IPPROTO_TCP, nullptr, 0,
+                                         WSA_FLAG_OVERLAPPED);
+    if (candidate == kInvalidSocket) continue;
+    sockaddr_in local{};
+    local.sin_family = AF_INET;
+    local.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (::bind(candidate, reinterpret_cast<sockaddr *>(&local), sizeof(local)) == SOCKET_ERROR ||
+        !associateIocp(candidate)) {
+      closeSocket(candidate);
+      continue;
+    }
+    ConnectRequest request{candidate, entry->ai_addr, static_cast<int>(entry->ai_addrlen)};
+    std::atomic<bool> closed{false};
+    std::mutex socketMutex;
+    const auto result = thesis::io::overlapped(static_cast<uintptr_t>(candidate), closed,
+                                                socketMutex, issueConnect, &request);
+    if (result.result == Result::Ready &&
+        ::setsockopt(candidate, SOL_SOCKET, SO_UPDATE_CONNECT_CONTEXT, nullptr, 0) == 0) {
+      connected = candidate;
+      break;
+    }
+    closeSocket(candidate);
+    if (result.result == Result::Cancelled) {
+      failure = kCancelled;
+      break;
+    }
+  }
+  ::freeaddrinfo(resolved);
+  if (connected == kInvalidSocket) return static_cast<NativeSocket>(fail(errorCode, failure));
+  return connected;
+}
+#endif
+
 }  // namespace
 
 extern "C" {
@@ -318,7 +442,13 @@ void *thesis_net_listen_raw(void *net, const void *host, int64_t port,
                     &resolved) != 0)
     return failPointer(errorCode, kResolveFailed);
 
+#ifdef _WIN32
+  NativeSocket socket = usesIocp()
+      ? ::WSASocket(AF_INET, SOCK_STREAM, IPPROTO_TCP, nullptr, 0, WSA_FLAG_OVERLAPPED)
+      : ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+#else
   NativeSocket socket = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+#endif
   if (socket == kInvalidSocket) {
     ::freeaddrinfo(resolved);
     return failPointer(errorCode, kBindFailed);
@@ -338,12 +468,14 @@ void *thesis_net_listen_raw(void *net, const void *host, int64_t port,
     closeSocket(socket);
     return failPointer(errorCode, code);
   }
-  const bool nonblocking = thesis::io::enabled();
 #ifdef _WIN32
-  if (nonblocking && !setNonblocking(socket)) {
+  const bool nonblocking = thesis::io::backend() == thesis::io::Backend::Poll;
+  if (nonblocking ? !setNonblocking(socket) : (usesIocp() && !associateIocp(socket))) {
     closeSocket(socket);
     return failPointer(errorCode, kBindFailed);
   }
+#else
+  const bool nonblocking = false;
 #endif
   NetHandle *handle = newHandle();
   handle->listener = true;
@@ -378,15 +510,51 @@ void *thesis_net_accept_raw(void *net, void *listener, int64_t *errorCode) noexc
     return connection;
   }
   ensureNetworkStarted();
-  NativeSocket accepted = socketCall(handle, kInvalidSocket, Interest::Read, errorCode,
-                                     kAcceptFailed, [&] { return ::accept(handle->socket, nullptr, nullptr); });
-  if (accepted == kInvalidSocket) return nullptr;
+  NativeSocket accepted = kInvalidSocket;
 #ifdef _WIN32
-  if (handle->nonblocking && !setNonblocking(accepted)) {
-    closeSocket(accepted);
-    return failPointer(errorCode, kAcceptFailed);
-  }
+  if (usesIocp()) {
+    // AcceptEx 的完成包在监听 socket 上。子 socket 在发布给调用者前关联完成端口。
+    accepted = ::WSASocket(AF_INET, SOCK_STREAM, IPPROTO_TCP, nullptr, 0, WSA_FLAG_OVERLAPPED);
+    if (accepted == kInvalidSocket) return failPointer(errorCode, kAcceptFailed);
+    AcceptRequest request{handle->socket, accepted};
+    const auto completed = thesis::io::overlapped(
+        static_cast<uintptr_t>(handle->socket), handle->closed, handle->mutex,
+        issueAccept, &request);
+    if (completed.result != Result::Ready) {
+      closeSocket(accepted);
+      return failPointer(errorCode, iocpError(completed.result, kAcceptFailed));
+    }
+    // 完成包与 close 可竞争。更新上下文时监听句柄必须还有效，不能把已复用的
+    // SOCKET 编号交给 Winsock。
+    {
+      std::lock_guard<std::mutex> lock(handle->mutex);
+      if (handle->closed.load(std::memory_order_relaxed)) {
+        closeSocket(accepted);
+        return failPointer(errorCode, kInvalidHandle);
+      }
+      if (::setsockopt(accepted, SOL_SOCKET, SO_UPDATE_ACCEPT_CONTEXT,
+                       reinterpret_cast<const char *>(&handle->socket), sizeof(handle->socket)) == SOCKET_ERROR) {
+        closeSocket(accepted);
+        return failPointer(errorCode, kAcceptFailed);
+      }
+    }
+    if (!associateIocp(accepted)) {
+      closeSocket(accepted);
+      return failPointer(errorCode, kAcceptFailed);
+    }
+  } else
 #endif
+  {
+    accepted = socketCall(handle, kInvalidSocket, Interest::Read, errorCode,
+                          kAcceptFailed, [&] { return ::accept(handle->socket, nullptr, nullptr); });
+    if (accepted == kInvalidSocket) return nullptr;
+#ifdef _WIN32
+    if (handle->nonblocking && !setNonblocking(accepted)) {
+      closeSocket(accepted);
+      return failPointer(errorCode, kAcceptFailed);
+    }
+#endif
+  }
   NetHandle *connection = newHandle();
   connection->nonblocking = handle->nonblocking;
   connection->socket = accepted;
@@ -404,8 +572,16 @@ void *thesis_net_connect_raw(void *net, const void *host, int64_t port,
     return connection;
   }
   ensureNetworkStarted();
-  const bool nonblocking = thesis::io::enabled();
+#ifdef _WIN32
+  const auto mode = thesis::io::backend();
+  const bool nonblocking = mode == thesis::io::Backend::Poll;
+  NativeSocket socket = mode == thesis::io::Backend::Iocp
+      ? connectIocpSocket(borrowedText(host), port, errorCode)
+      : connectSocket(borrowedText(host), port, nonblocking, errorCode);
+#else
+  const bool nonblocking = false;
   NativeSocket socket = connectSocket(borrowedText(host), port, nonblocking, errorCode);
+#endif
   if (socket == kInvalidSocket) return nullptr;
   NetHandle *connection = newHandle();
   connection->nonblocking = nonblocking;
@@ -424,6 +600,25 @@ int64_t thesis_net_send_raw(void *net, void *conn, const void *bytes,
   if (handle->fake || net != nullptr) return length;  // 假的没有对端，写不会失败
   ensureNetworkStarted();
   int64_t sent = 0;
+#ifdef _WIN32
+  if (usesIocp()) {
+    // 同一套接字的 WSA 调用由 handle->mutex 串行投递，但不跨挂起持锁。
+    // 这里保持原有的 TCP stream 语义：并发 send 调用之间没有消息边界。
+    while (sent < length) {
+      TransferRequest request{handle->socket, const_cast<char *>(data + sent),
+                              static_cast<int>(std::min<int64_t>(INT_MAX, length - sent)), false};
+      const auto completed = thesis::io::overlapped(
+          static_cast<uintptr_t>(handle->socket), handle->closed, handle->mutex,
+          issueTransfer, &request);
+      if (completed.result != Result::Ready) {
+        return fail(errorCode, iocpError(completed.result, kSendFailed));
+      }
+      if (completed.bytes == 0) return fail(errorCode, kSendFailed);
+      sent += completed.bytes;
+    }
+    return sent;
+  }
+#endif
   while (sent < length) {
     const int chunk = socketCall(handle, -1, Interest::Write, errorCode, kSendFailed, [&] {
       return ::send(handle->socket, data + sent,
@@ -461,6 +656,18 @@ void *thesis_net_recv_raw(void *net, void *conn, int64_t maxBytes,
                                     : Clock::now() + std::chrono::milliseconds(timeout);
   // 首次只分配堆缓冲，不触页；每次重试写入同一块区域。
   std::unique_ptr<char[]> buffer(new char[limit]);
+#ifdef _WIN32
+  if (usesIocp()) {
+    TransferRequest request{handle->socket, buffer.get(), static_cast<int>(limit), true};
+    const auto completed = thesis::io::overlapped(
+        static_cast<uintptr_t>(handle->socket), handle->closed, handle->mutex,
+        issueTransfer, &request, deadline);
+    if (completed.result != Result::Ready) {
+      return failPointer(errorCode, iocpError(completed.result, kRecvFailed));
+    }
+    return thesis_bytes_from_raw(buffer.get(), static_cast<int64_t>(completed.bytes));
+  }
+#endif
   const int received = socketCall(handle, -1, Interest::Read, errorCode, kRecvFailed, [&] {
     return ::recv(handle->socket, buffer.get(), static_cast<int>(limit), 0);
   }, deadline);
@@ -474,8 +681,13 @@ void thesis_net_close_raw(void *net, void *handle) noexcept {
   if (value == nullptr) return;
   std::lock_guard<std::mutex> lock(value->mutex);
   if (value->closed.load(std::memory_order_acquire)) return;
-  if (value->nonblocking) thesis::io::closeWaits(value->closed);
+#ifdef _WIN32
+  if (usesIocp()) thesis::io::closeOverlapped(value->closed);
+  else if (value->nonblocking) thesis::io::closeWaits(value->closed);
   else value->closed.store(true, std::memory_order_release);
+#else
+  value->closed.store(true, std::memory_order_release);
+#endif
   if (!value->fake && value->socket != kInvalidSocket) closeSocket(value->socket);
 }
 

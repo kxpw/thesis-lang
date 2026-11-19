@@ -227,15 +227,77 @@ void parkSuite() {
   check(thesis_sched_in_task() == 0, "主线程不在任务里");
 }
 
+// A long loop has no idle thief with one worker. External submission and
+// external wake must each request progress from the worker already running it.
+struct FairnessProbe {
+  std::atomic<bool> started{false};
+  std::atomic<bool> peerRan{false};
+  int token = 0;
+};
+
+void fairnessLoop(void *context, void *result) {
+  auto &probe = **static_cast<FairnessProbe **>(context);
+  probe.started.store(true, std::memory_order_release);
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  while (!probe.peerRan.load(std::memory_order_acquire) &&
+         std::chrono::steady_clock::now() < deadline)
+    thesis_safepoint();
+  *static_cast<int64_t *>(result) = probe.peerRan.load(std::memory_order_acquire);
+}
+
+void fairnessPeer(void *context, void *) {
+  (**static_cast<FairnessProbe **>(context)).peerRan.store(true, std::memory_order_release);
+}
+
+void fairnessWaiter(void *context, void *result) {
+  auto &probe = **static_cast<FairnessProbe **>(context);
+  thesis_sched_park(&probe.token);
+  fairnessPeer(context, result);
+}
+
+void *spawnFairnessProbe(ThesisTaskEntry entry, FairnessProbe &probe) {
+  auto **ctx = static_cast<FairnessProbe **>(thesis_task_context_new(sizeof(FairnessProbe *)));
+  *ctx = &probe;
+  return thesis_spawn(entry, ctx, sizeof(int64_t), nullptr);
+}
+
+void singleWorkerFairnessSuite() {
+  for (bool wake : {false, true}) {
+    FairnessProbe probe;
+    // On one worker, the previously injected waiter must park before the
+    // subsequently injected loop signals that it is running.
+    void *peer = wake ? spawnFairnessProbe(fairnessWaiter, probe) : nullptr;
+    void *loop = spawnFairnessProbe(fairnessLoop, probe);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (!probe.started.load(std::memory_order_acquire) &&
+           std::chrono::steady_clock::now() < deadline)
+      std::this_thread::yield();
+    check(probe.started.load(std::memory_order_acquire), "CPU 循环应已在唯一 worker 上运行");
+    if (wake) thesis_sched_wake(&probe.token);
+    else peer = spawnFairnessProbe(fairnessPeer, probe);
+    check(joinValue(loop) == 1, wake ? "外部 wake 应能让唯一 worker 的长循环让出"
+                                    : "外部 spawn 应能让唯一 worker 的长循环让出");
+    thesis_task_destroy(loop);
+    thesis_task_destroy(peer);
+  }
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
   const bool stress = argc > 1 && std::strcmp(argv[1], "--stress") == 0;
   // 必须在第一次 spawn 之前设置：Scheduler 惰性启动，THESIS_WORKERS 只读一次。
+#ifdef _WIN32
   _putenv_s("THESIS_WORKERS", stress ? "4" : "1");
+  _putenv_s("THESIS_SCHED", "");
+#else
+  setenv("THESIS_WORKERS", stress ? "4" : "1", 1);
+  unsetenv("THESIS_SCHED");
+#endif
   exactOnceSuite();
   nestedSuite();
   parkSuite();
+  if (!stress) singleWorkerFairnessSuite();
   if (failures != 0) {
     std::fprintf(stderr, "scheduler: %d 项失败\n", failures);
     return 1;

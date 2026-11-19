@@ -4,6 +4,11 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      concurrency_b_perf:
+        description: Run the 10,000-connection IOCP receive latency gate
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -15,6 +20,7 @@ jobs:
     env:
       LLVM_VERSION: 23.1.5
       LLVM_ARCHIVE_SHA256: 62fdada7f6fa2b73856486dfbbdba3d2c1882991621615bcb55c60207611c6d4
+      THESIS_CONCURRENCY_B_PERF_GATE: ${{ inputs.concurrency_b_perf == true && 'ON' || 'OFF' }}
     steps:
       - uses: actions/checkout@v4
       - name: Cache LLVM
@@ -46,7 +52,7 @@ jobs:
           if errorlevel 1 exit /b 1
           set "LLVM_ROOT=%RUNNER_TEMP%\llvm"
           set "PATH=%LLVM_ROOT%\bin;%PATH%"
-          cmake -S cpp -B cpp/build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake -S cpp -B cpp/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DTHESIS_CONCURRENCY_B_PERF_GATE=%THESIS_CONCURRENCY_B_PERF_GATE%
           if errorlevel 1 exit /b 1
           cmake --build cpp/build --parallel 2
           if errorlevel 1 exit /b 1

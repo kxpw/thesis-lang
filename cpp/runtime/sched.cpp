@@ -1,17 +1,14 @@
 // M:N 调度器（工作包 6.3 B 期）。设计稿：specs/mn-scheduler-design.md。
 //
-// 这一份实现覆盖设计稿 §7 的第 1–4 步：固定工作线程池 + 工作窃取、任务控制块与
-// `spawn`/`join`/`park`、虚拟栈（Windows Fiber 后端）、安全点原语。第 5–7 步
-// （I/O 轮询、分批释放、永久对象冻结）不在这里。
+// 固定 worker 池、工作窃取、虚拟栈、安全点与分批释放。I/O 轮询在 poller.cpp；
+// 永久对象冻结不在这里。
 //
 // 三条必须守住的边界：
 //
-//   1. **任务同一时刻只在一个 worker 上**。迁移只发生在调度点，交接本身带同步，
-//      所以 memory.cpp 里「任务本地」的普通计数在迁移后仍然安全
-//      （concurrency-memory-design §5.1）。
-//   2. **释放队列是每 worker 的、不随任务迁移**（§3.3）。任务在本 worker 上
-//      结束前排空自己的队列；换 worker 时旧 worker 下次调度继续排空。释放时机
-//      不可观察（§5.5），所以这是允许的。
+//   1. **任务同一时刻只在一个 worker 上**。工作窃取只搬未启动的任务，
+//      已有纤程的任务恢复时仍在原 worker 上执行。
+//   2. **待释放队列跟随不可迁移的纤程，记账留在 worker**。切换时同时切换 JIT
+//      类型域；任务公布完成前在原域彻底排空，不能把队列留给别的类型表。
 //   3. **不开任务的程序不建线程**（目标 2）。工作线程在第一次 `spawn` 时惰性
 //      启动，此前 `thesis_sched_stats()` 报 `workers == 0`。
 //
@@ -82,6 +79,7 @@ struct ThesisTaskBlock {
   ThesisTaskEntry entry = nullptr;
   ThesisTaskDrop drop = nullptr;
   void *context = nullptr;
+  thesis::sched::TaskTypeDomain domain{};
   void *result = nullptr;
   int64_t resultBytes = 0;
   void *waitToken = nullptr;
@@ -150,6 +148,7 @@ std::atomic<bool> g_stop{false};
 /// 全局注入队列（MPSC）：非 worker 线程（主线程、将来的 I/O 完成、定时器）投递。
 std::mutex g_injectMu;
 std::deque<ThesisTaskBlock *> g_inject;
+std::atomic<bool> g_injectReady{false};
 
 /// park/wake 的闸门表。**这一把锁同时保护任务状态的「完成」跃迁**，所以
 /// 「join 检查已完成 → 登记等待」与「完成 → 唤醒等待者」是原子的，不会丢唤醒。
@@ -197,7 +196,10 @@ struct Worker {
   std::vector<FiberCtx *> spare;
   ThesisTaskBlock *current = nullptr;
   void *scheduler = nullptr;  // 本线程的主纤程
-  std::atomic<bool> yieldRequested{false};
+  std::atomic<bool> localReady{false};
+  // Defer requeueing a yielding fiber until a different runnable task can be selected.
+  ThesisTaskBlock *yielded = nullptr;
+  bool lastRunWasGlobal = false;
   uint32_t ticks = 0;
 };
 
@@ -214,6 +216,7 @@ struct FiberCtx {
   void *stackMemory = nullptr;
   size_t stackSize = 0;
 #endif
+  thesis::memory::ReleaseQueue releases;
 };
 
 /// 空闲池上限：一个 worker 最多留这么多块栈。超出的直接销毁，避免「曾经有
@@ -381,6 +384,14 @@ FiberCtx *acquireFiber(Worker *worker) noexcept {
 void recycleFiber(Worker *worker, FiberCtx *ctx) noexcept {
   ctx->pending = nullptr;
   ctx->firstRun = false;
+  if (!ctx->releases.entries.empty() || ctx->releases.draining)
+    trapNow("任务完成时释放队列未排空");
+  // A wide graph may have grown this queue; do not retain arbitrary storage
+  // on each idle fiber in the pool.
+  if (ctx->releases.entries.capacity() > 256) {
+    thesis::memory::ReleaseQueue empty;
+    ctx->releases.entries.swap(empty.entries);
+  }
   if (worker->spare.size() < kMaxSpareFibers) {
     worker->spare.push_back(ctx);
     return;
@@ -409,17 +420,16 @@ void switchInto(FiberCtx *ctx) noexcept {
 // 队列：本地双端队列 + 全局注入队列 + 批量窃取
 // ---------------------------------------------------------------------------
 
-void pushLocal(Worker *worker, ThesisTaskBlock *task, bool tail) noexcept {
+void pushLocal(Worker *worker, ThesisTaskBlock *task) noexcept {
   std::lock_guard<std::mutex> guard(worker->mu);
-  if (tail)
-    worker->local.push_back(task);
-  else
-    worker->local.push_front(task);
+  worker->local.push_back(task);
+  worker->localReady.store(true, std::memory_order_relaxed);
 }
 
 void pushGlobal(ThesisTaskBlock *task) noexcept {
   std::lock_guard<std::mutex> guard(g_injectMu);
   g_inject.push_back(task);
+  g_injectReady.store(true, std::memory_order_relaxed);
 }
 
 ThesisTaskBlock *popGlobal() noexcept {
@@ -427,26 +437,18 @@ ThesisTaskBlock *popGlobal() noexcept {
   if (g_inject.empty()) return nullptr;
   ThesisTaskBlock *task = g_inject.front();
   g_inject.pop_front();
+  g_injectReady.store(!g_inject.empty(), std::memory_order_relaxed);
   return task;
 }
 
-ThesisTaskBlock *popLocal(Worker *worker) noexcept {
+ThesisTaskBlock *popLocal(Worker *worker, bool oldest) noexcept {
   std::lock_guard<std::mutex> guard(worker->mu);
   if (worker->local.empty()) return nullptr;
-  // LIFO：取队尾，缓存热（刚 spawn 出来的子任务就在同一片缓存里）。
-  ThesisTaskBlock *task = worker->local.back();
-  worker->local.pop_back();
+  ThesisTaskBlock *task = oldest ? worker->local.front() : worker->local.back();
+  if (oldest) worker->local.pop_front();
+  else worker->local.pop_back();
+  worker->localReady.store(!worker->local.empty(), std::memory_order_relaxed);
   return task;
-}
-
-bool globalEmpty() noexcept {
-  std::lock_guard<std::mutex> guard(g_injectMu);
-  return g_inject.empty();
-}
-
-bool localEmpty(Worker *worker) noexcept {
-  std::lock_guard<std::mutex> guard(worker->mu);
-  return worker->local.empty();
 }
 
 /// 唤醒/完成后把任务放回可运行队列。
@@ -455,7 +457,7 @@ bool localEmpty(Worker *worker) noexcept {
 /// 不能同时被两个线程跑），所以不能随便让别的 worker 抢。
 void enqueueRunnable(ThesisTaskBlock *task) noexcept {
   if (task->owner != nullptr) {
-    pushLocal(task->owner, task, true);
+    pushLocal(task->owner, task);
   } else {
     pushGlobal(task);
   }
@@ -492,6 +494,7 @@ ThesisTaskBlock *stealBatch(Worker *self, const std::vector<Worker *> &all) noex
         taken.push_back(victim->local.front());
         victim->local.pop_front();
       }
+      victim->localReady.store(!victim->local.empty(), std::memory_order_relaxed);
     }
     if (taken.empty()) continue;
     ThesisTaskBlock *first = taken.front();
@@ -499,6 +502,7 @@ ThesisTaskBlock *stealBatch(Worker *self, const std::vector<Worker *> &all) noex
       std::lock_guard<std::mutex> guard(self->mu);
       // 倒着压到头部：保持它们原来的先后（最早的还在最前）。
       for (size_t i = taken.size(); i-- > 1;) self->local.push_front(taken[i]);
+      self->localReady.store(true, std::memory_order_relaxed);
     }
     g_steals.fetch_add(1, std::memory_order_relaxed);
     g_stealsTaken.fetch_add(static_cast<int64_t>(taken.size()), std::memory_order_relaxed);
@@ -520,9 +524,9 @@ void runBody(FiberCtx *ctx, ThesisTaskBlock *task) noexcept {
   // 收养之外的那些，这里释放上下文块本身。
   std::free(task->context);
   task->context = nullptr;
-  // 释放队列是**本 worker** 的（设计 §3.3）：刚才的释放可能把共享对象归零，
-  // 排空之后才允许把「完成」公布出去。
-  thesis_drain();
+  // Stay inside the task/domain until every descriptor callback has completed.
+  // Between batches let ready peers run without publishing kTaskDone yet.
+  while (thesis_drain_pending()) thesis_safepoint();
   finishTask(task);
 }
 
@@ -613,7 +617,14 @@ void runTask(Worker *worker, ThesisTaskBlock *task) noexcept {
   // 派发引用：从切进去到切回来之间，就算父任务同时销毁句柄，控制块也不会被
   // 提前释放。
   task->refs.fetch_add(1, std::memory_order_relaxed);
+  const auto domain = task->domain;
+  const void *previousDomain = domain.exchange != nullptr ? domain.exchange(domain.value) : nullptr;
+  auto *previousQueue = thesis::memory::exchangeReleaseQueue(&ctx->releases);
   switchInto(ctx);
+  // Back on the scheduler stack: restore the scheduler queue/domain, never
+  // process a fiber's pending releases under another task's type table.
+  (void)thesis::memory::exchangeReleaseQueue(previousQueue);
+  if (domain.exchange != nullptr) (void)domain.exchange(previousDomain);
   worker->current = nullptr;
   if (task->state.load(std::memory_order_acquire) == kTaskDone) {
     // 栈已经清空（任务跑完了），回收进空闲池；挂起的任务保留自己的栈。
@@ -632,8 +643,7 @@ void idleWait() noexcept {
 
 namespace thesis::sched_detail {
 
-/// 全部 worker 的只读表：`start()` 填好之后不再变，偷窃目标与「置让出请求」
-/// 都从这里读。
+/// 全部 worker 的只读表：`start()` 填好之后不再变，工作窃取从这里选目标。
 std::vector<Worker *> *g_allWorkers = nullptr;
 
 /// worker 主循环：本地 → 全局 → 窃取；都没有就睡 1 ms 再自查。
@@ -652,18 +662,26 @@ void workerMain(Worker *worker) noexcept {
   for (;;) {
     ThesisTaskBlock *task = nullptr;
     int source = 0;  // 0 = 本地队列，1 = 全局队列，2 = 窃取
-    // 每 16 轮先看一次全局队列：本地队列很长时，外部投递不该饿死。
-    if (((++worker->ticks) & 15u) == 0) {
+    // A yield alternates priority between injection and local work. Normal
+    // dispatch keeps LIFO locality, with periodic probes for old work.
+    auto *yielded = worker->yielded;
+    worker->yielded = nullptr;
+    const auto tick = (++worker->ticks) & 15u;
+    if (yielded != nullptr ? !worker->lastRunWasGlobal : tick == 0) {
       task = popGlobal();
       if (task != nullptr) source = 1;
     }
     if (task == nullptr) {
-      task = popLocal(worker);  // LIFO：缓存热
+      task = popLocal(worker, yielded != nullptr || tick == 8);
       if (task != nullptr) source = 0;
     }
     if (task == nullptr) {
       task = popGlobal();
       if (task != nullptr) source = 1;
+    }
+    if (yielded != nullptr) {
+      if (task == nullptr) task = yielded;
+      else pushLocal(worker, yielded);
     }
     if (task == nullptr) {
       task = stealBatch(worker, all);
@@ -671,20 +689,15 @@ void workerMain(Worker *worker) noexcept {
     }
     if (task == nullptr) {
       if (g_stop.load(std::memory_order_acquire)) break;
-      // 偷不到且全局为空：给别的 worker 置一次让出请求（设计 §4 的置位者），
-      // 防止某个 worker 霸占 CPU 而别人干等。
-      for (Worker *other : all)
-        if (other != worker) other->yieldRequested.store(true, std::memory_order_relaxed);
       idleWait();
       continue;
     }
+    worker->lastRunWasGlobal = source == 1;
     runTask(worker, task);
     if (source == 0)
       g_localRuns.fetch_add(1, std::memory_order_relaxed);
     else
       g_globalRuns.fetch_add(1, std::memory_order_relaxed);
-    // 任务结束时释放队列可能还留着东西（§3.3）：本 worker 自己排空。
-    thesis_drain();
   }
   // 退出前销毁空闲栈（真实申请的虚拟地址要还回去），再排空释放队列。
   for (FiberCtx *ctx : worker->spare) destroyFiber(ctx);
@@ -831,10 +844,11 @@ extern "C" void thesis_sched_yield() noexcept {
   Worker *worker = thesis::sched_detail::t_worker;
   ThesisTaskBlock *current = worker != nullptr ? worker->current : nullptr;
   if (current == nullptr) return;
-  worker->yieldRequested.store(false, std::memory_order_relaxed);
+  // Process at most one batch before letting another task run; remaining
+  // objects stay with this fiber and its type domain until it resumes.
+  if (thesis_drain_pending()) thesis_drain_step(0, 0);
   current->state.store(kTaskRunnable, std::memory_order_release);
-  // 压到**老的一端**：本 worker 取任务是 LIFO（队尾），压头部才能真的让别人先跑。
-  thesis::sched_detail::pushLocal(worker, current, false);
+  worker->yielded = current;
   thesis::sched_detail::g_yields.fetch_add(1, std::memory_order_relaxed);
   thesis::sched_detail::switchAway(worker);
   thesis::sched_detail::rebindStack(current);
@@ -848,8 +862,15 @@ extern "C" int64_t thesis_sched_in_task() noexcept {
 
 extern "C" void thesis_safepoint() noexcept {
   Worker *worker = thesis::sched_detail::t_worker;
-  if (worker == nullptr) return;  // 单线程程序：连读都不用读
-  if (worker->yieldRequested.load(std::memory_order_relaxed)) thesis_sched_yield();
+  if (worker == nullptr || worker->current == nullptr) return;
+  // The mutex protects the actual dequeue. These hints are only for deciding
+  // whether to yield, and producers set them even when there is only one worker.
+  if (worker->localReady.load(std::memory_order_relaxed) ||
+      thesis::sched_detail::g_injectReady.load(std::memory_order_relaxed)) {
+    thesis_sched_yield();
+  } else if (thesis_drain_pending()) {
+    thesis_drain_step(0, 0);
+  }
 }
 
 extern "C" int64_t thesis_sched_workers() noexcept {
@@ -891,7 +912,7 @@ bool threadBackend() noexcept {
 }
 
 ThesisTaskBlock *createTask(ThesisTaskEntry entry, void *context, int64_t result_size,
-                            ThesisTaskDrop drop) noexcept {
+                            ThesisTaskDrop drop, TaskTypeDomain domain) noexcept {
   if (entry == nullptr || result_size <= 0) thesis::sched_detail::trapNow("运行时内部错误");
   auto *task = new (std::nothrow) ThesisTaskBlock;
   if (task == nullptr) {
@@ -910,6 +931,7 @@ ThesisTaskBlock *createTask(ThesisTaskEntry entry, void *context, int64_t result
   task->entry = entry;
   task->context = context;
   task->drop = drop;
+  task->domain = domain;
   task->generation = thesis::sched_detail::g_generation.fetch_add(1) + 1;
   return task;
 }
@@ -919,7 +941,7 @@ void submit(ThesisTaskBlock *task) noexcept {
   // 惰性启动：第一次 spawn 才建工作线程。
   Scheduler::instance().ensureStarted();
   if (thesis::sched_detail::t_worker != nullptr) {
-    thesis::sched_detail::pushLocal(thesis::sched_detail::t_worker, task, true);
+    thesis::sched_detail::pushLocal(thesis::sched_detail::t_worker, task);
     thesis::sched_detail::notifySleepers();
   } else {
     thesis::sched_detail::pushGlobal(task);

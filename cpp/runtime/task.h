@@ -1,4 +1,4 @@
-// 任务运行期（6.1 A 期）：一对一线程的 `spawn` / `join`。
+// 任务运行期：`spawn` / `join`，支持 M:N 和一对一线程。
 //
 // 语言层的规则见 specs/concurrency-syntax-design.md 规则一/二/三/五/十，
 // 内存侧的约定见 concurrency-memory-design.md §7/§8/§12。
@@ -36,6 +36,13 @@ void *thesis_task_context_new(int64_t bytes) noexcept;
 /// 返回不透明句柄（语言里的 `Task<T>`）。
 void *thesis_spawn(ThesisTaskEntry entry, void *context, int64_t result_size,
                    ThesisTaskDrop drop) noexcept;
+
+// 宿主 JIT 的内部入口：只在执行任务时安装类型描述表。
+// 编译产物仍使用 thesis_spawn；exchange 本身不能让出或访问托管对象。
+using ThesisTaskDomainExchange = const void *(*)(const void *) noexcept;
+void *thesis_spawn_in_domain(ThesisTaskEntry entry, void *context, int64_t result_size,
+                             ThesisTaskDrop drop, const void *domain,
+                             ThesisTaskDomainExchange exchange) noexcept;
 
 /// 等任务结束，返回结果槽指针。可以多次调用：线程只 join 一次，结果槽在
 /// `thesis_task_destroy` 之前一直有效。

@@ -106,6 +106,17 @@ class RuntimeTypeDomain {
   uint64_t beforeBytes_ = 0;
 };
 
+const void *exchangeTaskTypes(const void *types) noexcept {
+  return setRuntimeTypes(static_cast<const ThesisModuleTypes *>(types));
+}
+
+void *spawnJitTask(ThesisTaskEntry entry, void *context, int64_t resultSize,
+                   ThesisTaskDrop drop) noexcept {
+  // JIT heap 类型编号只在当前模块中有意义。任务在每次执行或恢复时用这份表。
+  // 结构化任务的句柄在函数退出前销毁，因此表和 JIT 代码仍然存活。
+  return thesis_spawn_in_domain(entry, context, resultSize, drop, getRuntimeTypes(), exchangeTaskTypes);
+}
+
 /// 把宿主进程里的运行时函数按名字注册进 JIT。
 ///
 /// 为什么必须这一步:程序里的 `printf` / `thesis_concat` / `thesis_collection_*`
@@ -246,7 +257,7 @@ llvm::orc::SymbolMap runtimeSymbols(llvm::orc::ExecutionSession &es,
   // 6.1：三态计数与结构化任务。JIT 就是链接器，漏一条就是「AOT 能跑、run 不能」。
   add("thesis_share", reinterpret_cast<void *>(&thesis_share));
   add("thesis_task_context_new", reinterpret_cast<void *>(&thesis_task_context_new));
-  add("thesis_spawn", reinterpret_cast<void *>(&thesis_spawn));
+  add("thesis_spawn", reinterpret_cast<void *>(&spawnJitTask));
   add("thesis_join", reinterpret_cast<void *>(&thesis_join));
   add("thesis_task_destroy", reinterpret_cast<void *>(&thesis_task_destroy));
   // 6.3 B 期：函数入口 + 循环回边的安全点（编译器发射，runtime/sched.cpp 实现）。

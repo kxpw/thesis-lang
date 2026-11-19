@@ -61,7 +61,7 @@
 |---|---|---|---|
 | 6.1 | 并发 A 期 | ⚠️ **部分** | `spawn`/`join` 一对一线程、三态引用计数、`thesis_share` 标记、零原子路径、`T0475`–`T0477` 落地。[验收](verifications/PHASE-6.1.md)。**未做**：M:N、确定性调度器、TSan（MSVC 无）、mimalloc、取消/超时、通道、`join_until` 运行期；五条标准里 ①原语级通过、②③⑤未做、④结构成立但出口断言未接 |
 | 6.2 | 网络能力 | ✅ 完成 | 阻塞 IPv4 TCP 七个内建 + 四个假构造器 + `Listener`/`Connection` + 最小 HTTP/1.1（[examples/net-http.ths](../examples/net-http.ths)）；**HTTP 客户端** `http_get`/`http_post`（[examples/http-client.ths](../examples/http-client.ths)）；**TLS 客户端**由 Windows SChannel 补上，`https://` 走系统根证书校验（[验收](verifications/PHASE-6.2-TLS.md)）。**未实现**：HTTP/2 / 连接池 / TLS 服务端；TLS 与真套接字只有 Windows 实跑 |
-| 6.3 | 高并发 B 期 | ⚠️ **部分实现** | M:N 调度器（Fiber 栈、任务控制块、`spawn`/`join`/`park`/`wake`、`THESIS_SCHED=thread` 逃生）+ **安全点发射**（入口逐次、回边 256 采样，纯循环退化 +2.15%）+ 分批释放（单次停顿 0.04–0.11 ms）+ 活对象基线。[调度器验收](verifications/PHASE-6.3-B.md)、[释放验收](verifications/PHASE-6.3-release.md)。**未做**：IOCP/epoll 轮询、10 万连接、p99、取消/超时/通道——都不是语言运行时实测 |
+| 6.3 | 高并发 B 期 | ⚠️ **Windows 核心已实现** | M:N Fiber、安全点、分批释放与 JIT 类型域隔离、Windows IOCP；保留线程和阻塞回退。已实测 10 万挂起连接、1 万挂起接收 p99、1–16 worker 吞吐。完整内存与服务延迟门尚未通过，epoll/kqueue、语言级任务取消与永久对象显式冻结未做。[验收与口径](verifications/PHASE-6.3-B.md) |
 | 6.4 | 派生 | ✅ 完成 | `derive Eq, Show`；`Eq` 与 `==` 同一 helper、`Show` 与报告同一渲染器；`derive Json` 报 `T0478`。[验收](verifications/PHASE-6.4.md)。**Json 只有语义设计** |
 | 6.5 | 可观测 | ✅ 完成 | 64 帧线程局部帧表、`Err` 链快照、[log.ths](../examples/log.ths) + [error_context.ths](../examples/error_context.ths)；补齐 4.6 的调用栈第三行。[验收](verifications/PHASE-6.5.md)。**未做**：`.ths` 行号进 `!dbg` |
 | 6.6 | 部署 | ⚠️ **部分** | `build --static` 实测（只依赖 `KERNEL32.dll`）+ 依赖审计 + WSL 交叉脚本。[验收](verifications/PHASE-6.6.md)。**容器只有脚本；Linux 产物测试阻塞**（WSL clang 19 ≠ 23） |
@@ -91,7 +91,7 @@
 | 欠账 | 引发它的是什么 | 归谁 |
 |---|---|---|
 | **6.1 的调度器与取消** | 本机没有确定性调度器/TSan；取消与通道只到设计 | 6.1 的剩余部分 |
-| **6.3 的 M:N 运行时** | 依赖 6.1 的运行时；10 万连接与 p99 需要 I/O poller | 6.3 的剩余部分 |
+| **6.3 的完整验收** | Windows IOCP 已实测；仍缺跨平台 I/O、任务取消、完整服务延迟和内存验收 | 6.3 的剩余部分 |
 | **6.2 的 TLS / HTTP/2** | 本机没有 TLS 库，且 4.1 的白名单装不下 SSL 句柄 | 6.2 的剩余部分 |
 | **6.6 的容器与 Linux 测试** | 本机无 Docker；WSL 的 clang 19 与 23 不同 | 远端 CI |
 | **6.4 的 Json 实现** | 按设计留到编解码语义定稿后 | 6.4 的剩余部分 |

@@ -19,11 +19,14 @@
 #endif
 
 #include "runtime_test_types.h"
+#include "../runtime/sched.h"
+#include "../runtime/task.h"
 
 #include <algorithm>
 #include <cassert>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -274,6 +277,71 @@ void testReleaseCyclesRss() {
   assert(rssMax <= rssWarm + allowance);
 }
 
+// Each fiber has a different mock JIT domain. While the first fiber is
+// suspended, the peer must have neither its domain nor its pending releases.
+thread_local const void *activeDomain = nullptr;
+int releaseDomain = 0;
+int peerDomain = 0;
+
+const void *exchangeDomain(const void *domain) noexcept {
+  const void *previous = activeDomain;
+  activeDomain = domain;
+  return previous;
+}
+
+void releaseFiberPeer(void *context, void *) {
+  assert(activeDomain == &peerDomain);
+  assert(!thesis_drain_pending());
+  thesis_release(buildChain(3));
+  assert(!thesis_drain_pending());
+  **static_cast<bool **>(context) = true;
+}
+
+void releaseFiber(void *, void *) {
+  constexpr int64_t length = 4 * kDefaultBatchObjects;
+  assert(activeDomain == &releaseDomain);
+  assert(!thesis_drain_pending());
+  const auto baseline = thesis_thread_live_objects();
+  thesis_release(buildChain(length));
+  assert(thesis_thread_live_objects() == baseline + length - kDefaultBatchObjects);
+  thesis_safepoint();  // 没有竞争任务时也应推进一批。
+  assert(thesis_thread_live_objects() == baseline + length - 2 * kDefaultBatchObjects);
+  bool peerRan = false;
+  auto **peerContext = static_cast<bool **>(thesis_task_context_new(sizeof(bool *)));
+  *peerContext = &peerRan;
+  void *peer = thesis_spawn_in_domain(releaseFiberPeer, peerContext, 1, nullptr,
+                                     &peerDomain, exchangeDomain);
+  thesis_safepoint();  // 有竞争任务时先做一批，然后让出。
+  assert(peerRan);
+  assert(activeDomain == &releaseDomain);
+  assert(thesis_thread_live_objects() == baseline + kDefaultBatchObjects);
+  assert(thesis_drain_pending());
+  thesis_task_destroy(peer);
+  // 特意不手动排空：join 看到任务完成之前，运行时必须在该域排空最后一批。
+}
+
+void releaseFiberVerify(void *, void *) {
+  assert(activeDomain == nullptr);
+  assert(!thesis_drain_pending());
+  assert(thesis_thread_live_objects() == 0);
+  assert(thesis_thread_live_bytes() == 0);
+}
+
+void testFiberReleaseBatches() {
+#ifdef _WIN32
+  _putenv_s("THESIS_WORKERS", "1");
+  _putenv_s("THESIS_SCHED", "");
+#else
+  setenv("THESIS_WORKERS", "1", 1);
+  unsetenv("THESIS_SCHED");
+#endif
+  void *owner = thesis_spawn_in_domain(releaseFiber, nullptr, 1, nullptr,
+                                      &releaseDomain, exchangeDomain);
+  thesis_task_destroy(owner);
+  void *verify = thesis_spawn(releaseFiberVerify, nullptr, 1, nullptr);
+  thesis_task_destroy(verify);
+}
+
 }  // namespace
 
 int main() {
@@ -283,6 +351,7 @@ int main() {
   testBudgetSemantics();
   testOneShotContrast();
   testReleaseCyclesRss();
+  testFiberReleaseBatches();
   thesis_drain();
   assert(!thesis_drain_pending() && thesis_release_queue_length() == 0);
   assert(thesis_live_objects() == baselineObjects && thesis_live_bytes() == baselineBytes);

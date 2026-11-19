@@ -26,7 +26,9 @@ struct ThesisTask {
 ///
 /// 上下文和结果槽都在 `thesis_spawn` 里分配；上下文归工作线程释放，结果槽
 /// 一直留到句柄销毁（父任务可能多次 `join`，结果要缓存）。
-void taskBody(ThesisTask *task, ThesisTaskEntry entry, void *context) noexcept {
+void taskBody(ThesisTask *task, ThesisTaskEntry entry, void *context,
+              thesis::sched::TaskTypeDomain domain) noexcept {
+  const void *previous = domain.exchange ? domain.exchange(domain.value) : nullptr;
   // 必须在第一次分配之前关掉采样：否则工作线程会截断主线程正在写的文件。
   thesis_memory_profile_disable_thread();
   entry(context, task->result);
@@ -34,6 +36,7 @@ void taskBody(ThesisTask *task, ThesisTaskEntry entry, void *context) noexcept {
   // 上下文里的实参是共享对象的引用，刚才的释放可能把对象归零；释放队列
   // 是线程本地的，工作线程必须在退出前自己排空（§5.5 / §12 第 8 步）。
   thesis_drain();
+  if (domain.exchange) domain.exchange(previous);
 }
 
 [[noreturn]] void taskTrap(const char *reason) noexcept {
@@ -41,7 +44,7 @@ void taskBody(ThesisTask *task, ThesisTaskEntry entry, void *context) noexcept {
 }
 
 void *spawnThread(ThesisTaskEntry entry, void *context, int64_t result_size,
-                  ThesisTaskDrop drop) noexcept {
+                  ThesisTaskDrop drop, thesis::sched::TaskTypeDomain domain) noexcept {
   auto *task = new (std::nothrow) ThesisTask;
   if (!task) {
     std::free(context);
@@ -57,7 +60,7 @@ void *spawnThread(ThesisTaskEntry entry, void *context, int64_t result_size,
   }
   task->drop = drop;
   try {
-    task->worker = std::thread(taskBody, task, entry, context);
+    task->worker = std::thread(taskBody, task, entry, context, domain);
   } catch (...) {
     std::free(task->result);
     std::free(context);
@@ -79,15 +82,22 @@ extern "C" void *thesis_task_context_new(int64_t bytes) noexcept {
 
 extern "C" void *thesis_spawn(ThesisTaskEntry entry, void *context, int64_t result_size,
                               ThesisTaskDrop drop) noexcept {
+  return thesis_spawn_in_domain(entry, context, result_size, drop, nullptr, nullptr);
+}
+
+extern "C" void *thesis_spawn_in_domain(ThesisTaskEntry entry, void *context, int64_t result_size,
+                                        ThesisTaskDrop drop, const void *value,
+                                        ThesisTaskDomainExchange exchange) noexcept {
   if (!entry || result_size <= 0) taskTrap("运行时内部错误");
+  const thesis::sched::TaskTypeDomain domain{value, exchange};
   if (thesis::sched::threadBackend()) {
-    void *handle = spawnThread(entry, context, result_size, drop);
+    void *handle = spawnThread(entry, context, result_size, drop, domain);
     liveTasks.fetch_add(1, std::memory_order_relaxed);
     return handle;
   }
   // B 期：分配任务控制块 + 结果槽，交给 M:N 调度器。第一次 spawn 才会惰性
   // 启动工作线程；没有任务的程序仍然一个线程都不建。
-  ThesisTaskBlock *task = thesis::sched::createTask(entry, context, result_size, drop);
+  ThesisTaskBlock *task = thesis::sched::createTask(entry, context, result_size, drop, domain);
   liveTasks.fetch_add(1, std::memory_order_relaxed);
   thesis::sched::submit(task);
   return task;

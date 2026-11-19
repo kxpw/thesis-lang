@@ -33,6 +33,13 @@
 /// 任务控制块（设计 §2.1）。定义在 sched.cpp；task.cpp 只拿不透明指针。
 struct ThesisTaskBlock;
 
+namespace thesis::sched {
+struct TaskTypeDomain {
+  const void *value = nullptr;
+  ThesisTaskDomainExchange exchange = nullptr;
+};
+}  // namespace thesis::sched
+
 /// 调度器统计快照（`thesis_sched_stats` 填充）。全部是**累计值**，除了
 /// `live_tasks` / `stack_*` 是当前值。测试用它把「窃取发生了」「线程数对」
 /// 「栈预算没漏」这几件事钉死。
@@ -55,8 +62,7 @@ extern "C" {
 
 // ---- §2.2 四个原语里的挂起/唤醒 + §4 安全点 ----
 //
-// 这四个是**运行期**原语，编译器暂时不发射（安全点的发射是后续工作），
-// 但 `join` / 将来的 I/O 轮询与 C++ 测试已经直接用它们。
+// park/wake/yield 由运行期及 C++ 测试直接调用；安全点由编译器发射。
 
 /// 挂起当前任务，直到 `token` 被 `thesis_sched_wake` 唤醒。
 ///
@@ -74,7 +80,7 @@ void thesis_sched_park(void *token) noexcept;
 /// 自己加锁判断先后。
 void thesis_sched_wake(void *token) noexcept;
 
-/// 把当前任务放回可运行队列尾部（老的一端），让别的任务先跑。
+/// 让另一个可运行任务优先执行；若没有，则恢复当前任务。
 /// 不在任务里时是 no-op。
 void thesis_sched_yield() noexcept;
 
@@ -84,11 +90,9 @@ int64_t thesis_sched_in_task() noexcept;
 /// 填充统计快照。**不会**启动工作线程（没 spawn 过就是全 0）。
 void thesis_sched_stats(ThesisSchedStats *out) noexcept;
 
-/// 安全点（设计 §4）：只做「本 worker 被要求让出了吗」这一次读。
-///
-/// 编译器的函数入口 + 循环回边将来会发射这个调用；今天先给 C++ 测试与
-/// 运行期自己用。置位者是工作窃取失败、取消、定时器到期。开销是一条
-/// load + 可预测分支；没有 worker（单线程程序）时是一条空返回。
+/// 安全点（设计 §4）：发现本地/全局有其它可运行任务时协作让出；否则有待
+/// 释放对象时处理一批。不在任务里直接返回。编译器在可能使用任务的程序中
+/// 从函数入口和循环回边调用此原语。
 void thesis_safepoint() noexcept;
 
 /// 工作线程数（惰性启动前 0）。基准与测试用。
@@ -103,7 +107,7 @@ bool threadBackend() noexcept;
 /// 任务控制块的生命周期。`createTask` 在 OOM 时直接 trap（和 A 期一致：
 /// 线程创建失败不许静默降级）。结果槽 `result_size` 字节，已清零。
 ThesisTaskBlock *createTask(ThesisTaskEntry entry, void *context, int64_t result_size,
-                            ThesisTaskDrop drop) noexcept;
+                            ThesisTaskDrop drop, TaskTypeDomain domain = {}) noexcept;
 
 /// 交给调度器：本线程是 worker 就压本地队列尾部，否则进全局队列。
 /// 第一次调用会惰性启动工作线程。
@@ -116,8 +120,7 @@ void *join(ThesisTaskBlock *task) noexcept;
 /// 等结束、调 `drop` 释放结果、释放控制块。空指针是 no-op。
 void destroy(ThesisTaskBlock *task) noexcept;
 
-/// 释放 `count` 个结果槽 + 控制块之后再做一次释放队列排空（§3.3）。
-/// 任务结束时调用；`thesis_drain` 本身在释放路径上已经会触发，这里是兜底。
+/// 排空调用者的释放队列（§3.3）。
 void drain() noexcept;
 
 }  // namespace thesis::sched
