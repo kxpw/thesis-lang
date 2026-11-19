@@ -717,3 +717,19 @@ if(WIN32)
   set_tests_properties(io_poller io_poller_wsapoll io_poller_block io_poller_park io_poller_edge io_poller_idle
     PROPERTIES TIMEOUT 300 LABELS "sched;net")
 endif()
+# ---- 并发 B 期切片：有界通道 + join_until ----
+#
+# 运行期 `runtime/channel.cpp` 是有界环形缓冲 + 两个条件变量，关闭/取消都
+# 用轮询（一个任务一个线程，没有调度器能叫醒阻塞者，见 channel.cpp）。
+# `join_until` / `thesis_task_cancel` 落在 `runtime/task.cpp` 里，不新增文件。
+#
+# `concurrency` 目标分两层：
+#   * 原生原语层：send/recv 阻塞、关闭、取消、`join_until` 的两种结局；
+#   * 端到端层：编译并运行 `examples/channels.ths`，检查 stdout 与活对象基线。
+target_sources(thesis_collections PRIVATE runtime/channel.cpp)
+
+add_executable(concurrency_tests tests/concurrency.cpp)
+target_link_libraries(concurrency_tests PRIVATE thesis_lib)
+add_dependencies(concurrency_tests thesis)
+add_test(NAME concurrency COMMAND concurrency_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(concurrency PROPERTIES TIMEOUT 300 LABELS "concurrency")

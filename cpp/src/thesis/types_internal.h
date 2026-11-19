@@ -92,11 +92,17 @@ struct Impl {
   /// 为什么不是传一个 bool：`implInfer` 的递归调用层数很多，一个布尔量会漏进
   /// 实参、分支值、条件里；「就是这一节点」写成一个身份比较，漏不出去。
   const Expr *spawnInitializer = nullptr;
+  const Expr *channelInitializer = nullptr;
   /// 当前函数里由 `spawn` 绑出来的名字 → 行号（规则五：绑了就得用）。
   std::map<std::string, size_t> taskHandles;
   /// `taskHandles` 里已经「用过」的名字：`join` / `join_until` 的第一实参，
   /// 或者作为实参传给了别的函数。
   std::set<std::string> consumedTasks;
+  /// 并发 B 期切片：当前函数里由 `channel(...)` 创建出来的通道名 → 行号。
+  /// 只有这些名字能调用 `close`（规则九：唯一一个关的人）。
+  std::map<std::string, size_t> channelHandles;
+  /// 当前函数的**形参**里有哪些是通道。在这些名字上 `close` 报 T0490。
+  std::set<std::string> channelParams;
   /// 当前函数里**用 `const` 声明过**的名字。它和 `assignable` 不互补:
   /// 既不在 `assignable` 也不在这里的,是形参和捕获值。
   ///

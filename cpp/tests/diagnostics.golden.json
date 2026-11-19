@@ -75,6 +75,46 @@
     {
       "code": 1,
       "command": "check",
+      "diag_code": "T0489",
+      "name": "err-channel-capacity-not-literal.ths",
+      "stderr": "fixtures/err-channel-capacity-not-literal.ths:3:1: 通道容量必须是整数字面量\n  hint: 写成 `channel(16)` 这样的正整数字面量；没有 0 缓冲的会合通道\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0489",
+      "name": "err-channel-capacity.ths",
+      "stderr": "fixtures/err-channel-capacity.ths:3:1: 通道容量必须 ≥ 1，这里是 0\n  hint: 写成 `channel(16)` 这样的正整数字面量；没有 0 缓冲的会合通道\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0490",
+      "name": "err-channel-close-param.ths",
+      "stderr": "fixtures/err-channel-close-param.ths:3:1: 通道 jobs 是形参，不能在这里关闭\n  hint: 把 close 交回创建通道的那个函数：它也是唯一知道「所有生产者都已经 join 完」的函数\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0491",
+      "name": "err-channel-element-type.ths",
+      "stderr": "fixtures/err-channel-element-type.ths:3:1: 推不出通道的元素类型\n  hint: 写成 `let jobs: Channel<Text> = channel(16)`，或者 `let jobs = channel::<Text>(16)`\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0492",
+      "name": "err-channel-requires-channel.ths",
+      "stderr": "fixtures/err-channel-requires-channel.ths:3:1: send 的第一个参数是 Int，不是通道\n  hint: 通道只能来自同一个函数里的 `let ... = channel(...)`，或者一个 Channel<T> 形参\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
       "diag_code": "T0422",
       "name": "err-closure-param-default.ths",
       "stderr": "fixtures/err-closure-param-default.ths:5:19: 闭包的参数不能有默认值：a 后面直接写了「=」\n    let g = |a: Int = 1| → a\n                    ^\n  hint: 默认值写在函数参数上；闭包的参数调用时全部都要给\n",

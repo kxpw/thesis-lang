@@ -117,6 +117,9 @@ struct Ty {
   /// C 侧不透明句柄（specs/foreign-handle-design.md）。和资源句柄的区别：
   /// 它**可以**作为返回值（C 侧分配的对象能活过创建它的函数），但只能裸露出现。
   bool isForeignHandle() const { return kind == ForeignHandle; }
+  /// `Channel<T>`（并发 B 期切片）：有界通道，也是资源句柄。运行期是一个
+  /// 不透明指针，由创建它的函数在出口关闭并销毁。
+  bool isChannel() const { return kind == Resource && enumName == "Channel"; }
   /// Collection reuses enumName for its name and fields for type arguments.
   static Ty collection(std::string name, std::vector<Ty> args);
   static bool isCollectionName(const std::string &name);
@@ -150,6 +153,8 @@ struct Ty {
   static Ty list(Ty elem);
   /// `Task<T>`：`spawn` 的结果类型（6.1）。
   static Ty task(Ty result);
+  /// `Channel<T>`：有界通道（并发 B 期切片）。`element` 是 `T`。
+  static Ty channel(Ty element);
   /// `[]` —— 还没有元素类型的空列表。
   static Ty emptyList();
 

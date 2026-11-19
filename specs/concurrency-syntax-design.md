@@ -1,8 +1,10 @@
 # 结构化并发：设计稿（ROADMAP 4.4）
 
-状态：**设计稿，未实现**（4.4）。形状（结构化任务、有界通道、取消是一个值、资源是二等值）已经在
+状态：**规则一到十二已落地，规则十三/十四部分落地**（4.4；6.1 A 期 + 并发 B 期切片 2026-11-19）。
+形状（结构化任务、有界通道、取消是一个值、资源是二等值）已经在
 [concurrency-memory-design.md](../concurrency-memory-design.md) §8/§9 定下，这份文件定的是**写法和类型规则**：
-`spawn` / `join` / `Channel` 的确切签名、句柄能出现在哪些位置、取消与超时怎么写出来、以及四条新诊断。
+`spawn` / `join` / `Channel` 的确切签名、句柄能出现在哪些位置、取消与超时怎么写出来、以及新诊断。
+逐条落地情况、实测命令和没做的部分见 [verifications/CONCURRENCY-B.md](verifications/CONCURRENCY-B.md)。
 
 它**不改**内存模型（三态计数、`share` 标记、写时复制一条都不动），不设计调度器（A 期线程池的细节归 6.1），
 也不解冻 `Net` / `Process`（6.2 / 7.6）。硬约束写在 ROADMAP §10 第 11 条：**函数不分两种颜色。**
@@ -77,7 +79,7 @@ close(jobs)
 `spawn` 的结果类型从来不用注解——它由被调函数的返回类型决定。
 
 **规则二：`spawn` 只能出现在 `let` 的初值位置。**
-写成实参（`join(spawn f())`）、分支值、条件、`example` 里都不行，报 `T0465`；
+写成实参（`join(spawn f())`）、分支值、条件、`example` 里都不行，报 `T0476`；
 写成裸语句（`spawn log(...)`）已经被现有的 `T0428`（这一行算出来的值没人用）拦住，不另立码。
 理由和 `T0459`（集合更新只能作赋值右侧）是同一条：一个只在某条分支上被求值的 `spawn`，
 会让「这个任务存不存在」取决于执行了哪一行，而函数体是一张逐行可读的表。
@@ -97,25 +99,27 @@ close(jobs)
 `join` / `join_until` 的形参是借来的（和普通形参一样，不移动所有权），同一个句柄 `join` 两次
 得到同一个值（结果缓存在任务里，直到创建函数返回），所以不需要线性类型、也不需要「用了几次」的追踪。
 唯一的检查是词法级的：每个 `spawn` 必须绑给 `let`（规则二），那个名字在函数体里至少被 `join` /
-`join_until` 一次，或作为实参往下传（由被调方接住），否则报 `T0465`。
+`join_until` 一次，或作为实参往下传（由被调方接住），否则报 `T0476`。
 这一条不是安全规则而是防静默错误：漏了 `join` 不会出错，只会把结果默默丢掉。
 
 **规则六：`join` 不失败。**
 它返回 `T`，不是 `Result<Option<T>, …>`。失败在 `T` 里——被调函数返回什么，`join` 就给什么。
 所以并发的失败没有第二条通道，`match` 的样子和串行完全一样（§1.1 就是证据）。
 
-**规则七：`channel(容量)` 有界，元素类型来自注解，容量必须是 ≥ 1 的编译期常量。**
+**规则七：`channel(容量)` 有界，元素类型来自注解，容量必须是 ≥ 1 的整数字面量。**
 `let jobs: Channel<Text> = channel(16)`：`Channel<Text>` 和 `map_new()` 的 `Map<Text, Int>` 是同一个问题
-（空集合推不出元素类型），答案也一样。注解可以换成 `channel::<Text>(16)`。
-容量写编译期常量是为了「你打算缓冲多少」这件事必须写在源码里，读的人不用追配置。
-`< 1` 报 `T0467`；**没有 0 缓冲的会合通道**，因为它唯一的用处是代替 `join`。
+（空集合推不出元素类型），答案也一样。注解可以换成 `channel::<Text>(16)`；两处都不给，推不出元素类型，报 `T0491`。
+容量写字面量是为了「你打算缓冲多少」这件事必须写在源码里，读的人不用追配置——
+所以 `channel(2 * 8)` 和 `let n = 4` 之后的 `channel(n)` 一样被拒：**只认字面量**，不认一般的常量表达式。
+`< 1` 或不是字面量报 `T0489`；**没有 0 缓冲的会合通道**，因为它唯一的用处是代替 `join`。
 
 **规则八：通道四个操作的语义。**
 `send` 满则等，返回 `Bool`：`true` 送达，`false` 通道已关。`recv` 空则等，返回 `Option<T>`：
 通道已关但还有值时继续取出来，取空之后是 `None`。`close` 让之后的所有 `send` 返回 `false`、
 所有阻塞中的 `recv` 立刻拿到 `None`（或剩余值）。`close` **幂等**，因为创建它的函数返回时还会再关一次。
 
-**规则九：`close` 只能由创建通道的那个函数调用。** 在形参里的通道上调用 `close` 报 `T0466`。
+**规则九：`close` 只能由创建通道的那个函数调用。** 在形参里的通道上调用 `close` 报 `T0490`；把一个不是本函数创建的名字交给 `close` 是同一个码
+（通道句柄不能重新赋值，所以「本函数创建的名字」和「创建它的那个名字」是同一件事）。
 多生产者时必须只有一个关的人，而那个人只能是创建者——它也是唯一知道「所有生产者都已经 join 完」的函数。
 一个配套的行为（不是规则）：创建通道的函数返回时，通道自动关闭（不管写没写 `close`），
 因为通道的寿命就是那个函数（concurrency-memory-design §9）；`close` 只是让提前关闭变得可写。
@@ -123,7 +127,7 @@ close(jobs)
 **规则十：任务句柄和通道是资源，只能出现在三个位置：`let` / 形参的最外层类型，`spawn` / `channel(...)` 的结果，以及作为实参往下传。**（ROADMAP §9 第 14 条）
 其余全部不许：作为返回值、放进 `List` / `Map` / `Set`、作为枚举或记录的字段、被闭包捕获、出现在顶层 `const`、
 出现在 `Task` / `Channel` 自己的类型实参里（`Task<Task<Int>>`、`Task<Channel<Text>>`），一律报
-`T0464`。这一条就是「资源是二等值」的可检查形态，和能力的 `T0461` 是同一种挂点、同一条理由：
+`T0475`。这一条就是「资源是二等值」的可检查形态，和能力的 `T0461` 是同一种挂点、同一条理由：
 句柄要是能逃出去，它的寿命就不再等于创建它的函数，规则三和 `close` 的确定性一起失效。
 
 顺带两条从 concurrency-memory-design §8.4 的 I7 例外里来：句柄**不能 `==` 比、不能打印、
@@ -181,12 +185,12 @@ close(jobs)
 
 ```thesis-sketch
 enum Worker
-  Worker(jobs: Channel<Text>, done: Task<Int>)   # T0464：句柄不能当字段
+  Worker(jobs: Channel<Text>, done: Task<Int>)   # T0475：句柄不能当字段
 
-fn make_pool(n: Int) -> List<Task<Text>>         # T0464：句柄不能进集合、不能返回
+fn make_pool(n: Int) -> List<Task<Text>>         # T0475：句柄不能进集合、不能返回
 
 fn remember(ch: Channel<Text>) -> Unit
-  let kept: List<Channel<Text>> = [ch]           # T0464：句柄不能进集合
+  let kept: List<Channel<Text>> = [ch]           # T0475：句柄不能进集合
 ```
 
 | 想做的事 | 因此的写法 |
@@ -203,15 +207,20 @@ fn remember(ch: Channel<Text>) -> Unit
 
 ### 1.5 四条新诊断
 
+本稿最初给这四条占的是 `T0464`–`T0467`。6.1 落地时那几个号已经被别的诊断用掉了，
+现在的编号如下（以 `cpp/src/thesis/codes.h` 为准）：
+
 | 码 | 名字 | 什么时候 |
 |---|---|---|
-| `T0464` | `ResourceEscapes` | 句柄出现在规则十禁止的位置 |
-| `T0465` | `TaskNotConsumed` | `spawn` 没绑给 `let`，或绑了之后既没 `join`、也没往下传 |
-| `T0466` | `ChannelCloseNotOwner` | 在形参里的通道上调用 `close` |
-| `T0467` | `ChannelCapacity` | 容量不是 ≥ 1 的编译期常量 |
+| `T0475` | `ResourceEscapes` | 句柄出现在规则十禁止的位置 |
+| `T0476` | `TaskNotConsumed` | `spawn` 没绑给 `let`，或绑了之后既没 `join`、也没往下传 |
+| `T0489` | `ChannelCapacity` | 容量不是 ≥ 1 的整数字面量（规则七） |
+| `T0490` | `ChannelCloseNotOwner` | 在形参上、或在一个不是本函数创建的通道上调用 `close`（规则九） |
+| `T0491` | `ChannelElementType` | 推不出通道的元素类型：注解和类型实参都没给 |
+| `T0492` | `ChannelRequiresChannel` | `send` / `recv` / `close` 的第一个实参不是 `Channel<T>` |
 
-四条都是「照着改就能过」的：`T0464` 给「改成在创建它的那个函数里用完」；`T0465` 给「绑给
-`let`，然后用 `join` 取结果」；`T0466` 给「把关闭交回创建通道的那个函数」；`T0467` 给具体数字。
+后两条是实现时补的：规则七说「元素类型来自注解」，但「注解没写」和「第一个实参根本不是通道」
+需要一个能让读者照着改的说法，所以各给一个码，而不是借用泛泛的类型不符。六条都是「照着改就能过」的。
 
 ## 2. 为什么没有第二种函数
 
@@ -377,13 +386,13 @@ fn fetch_with_timeout(net: Net, clock: Clock, url: Text, ms: Int) -> Result<Text
 | 1 | 1.4 统一对象头、三态计数、按类型释放 | **已做**。没有它，取消时「正常返回即释放」这句话不成立 |
 | 2 | 1.8 集合值语义 | **已做**。规则十一「没有共享可变状态」全靠它 |
 | 3 | 2.1 / 2.2 能力参数与入口交付 | **已做**。规则十二的「能力写在实参表里」全靠它 |
-| 4 | `Ty::Kind::Channel`（一个机器字）与 `Ty::Kind::Task`（一个机器字） | 未做。照 `Ty::Kind::Capability` 的先例（capability-design §4）：真假、身份都在指针里，不是零尺寸 |
-| 5 | 类型模型上的「资源」标记，供 `T0464` 的五个挂点用 | 未做。挂点与 `T0461` 完全同形（返回值、容器 / 枚举 / 记录字段、闭包捕获），再加两处：`Task` / `Channel` 自己的类型实参、顶层 `const` |
-| 6 | 内建名表加六个名字；`spawn` 走关键字；内建类型名表加 `Task` / `Channel` | 未做。照 `isIoBuiltinName` 的分派方式（`types.h`）；类型名表就是 ROADMAP-DETAIL §9 那张，和关键字一起改 |
-| 7 | 两条线性检查：句柄至少被 `join` / 往下传一次（`T0465`）、`close` 只由创建者调用（`T0466`） | 未做。都在 `types` 层，只需要一张「这个函数里哪些名字是句柄、哪些是形参传进来的」的表 |
-| 8 | `IoError` 加 `Cancelled` 变体 | 未做，**破坏面很小但要一起改**：只影响「直接 `match` 错误枚举、逐变体列全、没写 `otherwise`」的代码。要同时扫 `examples/` 与 `cpp/fixtures/` |
-| 9 | 运行期：`share`（concurrency-memory-design §7）、A 期调度器、任务帧、有界通道（原子计数从出生起） | 6.1 的活 |
-| 10 | 确定性调度器 + 假时钟（6.1 标准③要它，`fake_clock` 现在只是占位名） | 6.1 的活 |
+| 4 | `Ty::Kind::Channel`（一个机器字）与 `Ty::Kind::Task`（一个机器字） | **已做**（6.1 / B 期切片）。没有另立 `Kind`：`Channel<T>` 是 `Ty::Kind::Resource` + 一个元素类型（`Ty::channel`），运行期就是一个不透明指针；`Task<T>` 是 `Ty::Kind::Task` |
+| 5 | 类型模型上的「资源」标记，供 `T0475` 的五个挂点用 | **已做**（6.1）。挂点与 `T0461` 完全同形（返回值、容器 / 枚举 / 记录字段、闭包捕获），再加两处：`Task` / `Channel` 自己的类型实参、顶层 `const` |
+| 6 | 内建名表加六个名字；`spawn` 走关键字；内建类型名表加 `Task` / `Channel` | **已做**（6.1 / B 期切片）。`join` / `join_until` / `channel` / `send` / `recv` / `close` 在 `imports.cpp` 的内建名表里，`spawn` 是关键字，`Task` / `Channel` 在 `builtinTypeNames()` |
+| 7 | 两条线性检查：句柄至少被 `join` / 往下传一次（`T0476`）、`close` 只由创建者调用（`T0490`） | **已做**。两条都在 `types` 层，各是一张「这个函数里哪些名字是句柄、哪些是形参传进来的」的表（`Impl::taskHandles` / `Impl::channelHandles`、`Impl::channelParams`） |
+| 8 | `IoError` 加 `Cancelled` 变体 | **未做**（B 期切片只交付了通道，见 [verifications/CONCURRENCY-B.md](verifications/CONCURRENCY-B.md) §4）。**破坏面很小但要一起改**：只影响「直接 `match` 错误枚举、逐变体列全、没写 `otherwise`」的代码。要同时扫 `examples/` 与 `cpp/fixtures/` |
+| 9 | 运行期：`share`（concurrency-memory-design §7）、A 期调度器、任务帧、有界通道（原子计数从出生起） | **已做**（6.1 + B 期切片）。A 期仍是一任务一线程；有界通道在 `runtime/channel.cpp`，取消靠 2ms 轮询取消位 |
+| 10 | 确定性调度器 + 假时钟（6.1 标准③要它，`fake_clock` 现在只是占位名） | **部分**。假时钟可用了（`thesis_fake_clock_new`，`join_until` 的到点路径靠它）；确定性调度器仍未做 |
 
 落地的顺序建议按「例子能验收」排：先 `spawn` / `join`（纯并发、确定性，不需要假时钟，
 现有 `example` 机制直接验收），再 `channel`（单生产者单消费者的例子仍然是确定的），
@@ -474,15 +483,15 @@ fn fetch_with_timeout(net: Net, clock: Clock, url: Text, ms: Int) -> Result<Text
 
 | 规则 | 怎么测 | 层 |
 |---|---|---|
-| 一、二 | `err-spawn-arg.ths`（`join(spawn f())`）→ `T0465`；`err-spawn-bare.ths`（裸语句）→ `T0428`；`ok-spawn.ths` 正例 | L5、L3 |
+| 一、二 | `err-spawn-arg.ths`（`join(spawn f())`）→ `T0476`；`err-spawn-bare.ths`（裸语句）→ `T0428`；`ok-spawn.ths` 正例 | L5、L3 |
 | 三 | 父函数提前返回后，子任务一定已经结束：`tests/concurrency.cpp` 断言出口时刻的活任务数为 0；再断言子任务里那次 I/O 拿到的是 `Cancelled` | L1、L9 |
 | 四 | 在一个只在测试构建里打开的开关下让编译器跳过出口等待 → 断言触发、消息带调用链、退出码 70。**这条断言本身也是 6.1 标准④** | L2 |
-| 五 | `err-task-not-joined.ths`（绑了不 `join` 也不往下传）→ `T0465`；正例：同一个句柄 `join` 两次，两次得到同一个值 | L5、L6 |
+| 五 | `err-task-not-joined.ths`（绑了不 `join` 也不往下传）→ `T0476`；正例：同一个句柄 `join` 两次，两次得到同一个值 | L5、L6 |
 | 六 | `example` 里 `join` 出来的值直接 `match`；`join` 的返回类型就是被调函数的返回类型（单测钉住类型，不靠跑） | L1、L6 |
-| 七 | `err-channel-capacity.ths`（`channel(0)`、`channel(-1)`）→ `T0467`；`channel(n)` 里 `n` 是 `let` → 同码 | L5 |
-| 八 | 四个边界：满了 `send` 等、关了之后 `send` 得 `false`、关了但还有值 `recv` 逐个取出、取空后 `None` | L6 |
-| 九 | `err-channel-close-param.ths` → `T0466`；生产者自己关通道的反例 | L5 |
-| 十 | 五个逃逸反例：返回句柄、放进 `List`、放进记录 / 枚举字段、闭包捕获、`Task<Task<Int>>` → 全部 `T0464` | L5 |
+| 七 | `err-channel-capacity.ths`（`channel(0)`）与 `err-channel-capacity-not-literal.ths`（`channel(n)`，`n` 是形参）→ `T0489`；`err-channel-element-type.ths`（注解、类型实参都没给）→ `T0491` | L5 |
+| 八 | 四个边界：满了 `send` 等、关了之后 `send` 得 `false`、关了但还有值 `recv` 逐个取出、取空后 `None`。落地在 `cpp/tests/concurrency.cpp`（原语层直接调运行期）+ `examples/channels.ths`（端到端） | L6、L1 |
+| 九 | `err-channel-close-param.ths`（形参上 `close`）→ `T0490`；`err-channel-requires-channel.ths`（`send` 的第一个实参不是通道）→ `T0492`；正例：创建者在 `spawn` 出来的生产者 `join` 之后 `close` | L5 |
+| 十 | 五个逃逸反例：返回句柄、放进 `List`、放进记录 / 枚举字段、闭包捕获、`Task<Task<Int>>` / `Channel<Channel<Int>>` → 全部 `T0475` | L5 |
 | 十一 | 不开任务的程序：`thesis emit` 里没有调度器符号，运行期原子指令计数为 0——**6.1 标准①**。全部并发测试在 TSan 下无报告——**6.1 标准②** | L10 |
 | 十二 | 闭包捕获能力（2.1 已有夹具）之外，加一个「把闭包交给 `spawn`」的夹具：闭包本身合法（它是纯的），捕获能力的那个闭包是 `T0461` | L5 |
 | 十三 | 取消之后活对象数回到基线——**6.1 标准⑤**；`Cancelled` 变体的存在由一条单测钉住（`IoError` 的变体表），免得日后有人顺手删掉 | L9、L1 |
@@ -490,5 +499,5 @@ fn fetch_with_timeout(net: Net, clock: Clock, url: Text, ms: Int) -> Result<Text
 | 十五 | `example` 里 `spawn` + `join` 的纯函数，结果每次一样（6.1 标准③ 的最简形式）；纯函数里调 `join_until` → `T0462` | L6、L5 |
 | 十六 | 任务里除零：退出码 70、stderr 带调用链，和 2.2 的三个数（0 / 1 / 70）钉在同一处 | L2 |
 
-另外两条按 ROADMAP-DETAIL §1.2 的完成定义办：四条新诊断各有 `thesis explain` 的正文（第 5 条），
+另外两条按 ROADMAP-DETAIL §1.2 的完成定义办：六条新诊断各有 `thesis explain` 的正文（第 5 条），
 改了 `IoError` 就重刷快照并逐条看 diff（第 4 条）。

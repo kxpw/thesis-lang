@@ -6,7 +6,7 @@ thesis 内建函数的唯一事实来源。由 tools/gen_stdlib_docs.py 生成 b
 
 每条给出签名、能力、一句话说明，以及至少一条 `调用 => 期望`。例子里的 `=>` 右边是**跑出来的值**：`cpp/tests/stdlib_docs.cpp` 会把每条例子放进合成的 `.ths` 里过 `thesis check` 与 `thesis test`。能力函数用 `fake_*` 代替真实环境（`fake_console()` / `fake_fs()` / `fake_env()` / `fake_clock(0)` / `fake_process()` / `fake_net()`）。返回资源句柄（`Listener` / `Connection`）或 `Bytes` 的条目写成 `Ok(<Listener>)` / `Ok(<Bytes>)` 这种形状：它们没有可打印的字面量（`T0475`；`Bytes` 没有字面量语法），那一格只是它在类型上的样子，具体断言由条目的 `probe` 把 `Result` 折成可打印的值完成。
 
-共 114 条正文、25 个显式排除的名字。
+共 114 条正文、29 个显式排除的名字。
 
 ## println
 
@@ -1728,4 +1728,8 @@ regex_replace("(", "x", "y") => Err(RegexError.InvalidPattern("(", 0))
 | `fake_net_connection` | 假能力构造器：只用于 example 的输入，造一条带待读字节的假连接。 |
 | `fake_net_response` | 假能力构造器：只用于 example 的输入，给假网络预置「这个 URL 回这个响应」（客户端方向；`http_get` / `http_post` 的命中路径就是它）。 |
 | `join` | 语言级并发原语（6.1），不是标准库函数；`join(t)` 借任务句柄、返回被 spawn 调用的结果，规则见 specs/concurrency-syntax-design.md §1.3。 |
-| `join_until` | 语言级并发原语（6.1 设计、尚未落地），语法保留但运行期没有实现；规则见 specs/concurrency-syntax-design.md §1.2。 |
+| `join_until` | 语言级并发原语（6.1 设计、并发 B 期切片落地），不是标准库函数；`join_until(t, clock, 绝对毫秒时刻)` 返回 `Option<T>`，规则与已知边界见 specs/concurrency-syntax-design.md §1.2 与 specs/verifications/CONCURRENCY-B.md。 |
+| `channel` | 语言级并发原语（并发 B 期切片）：`channel::<T>(容量)` 创建一个有界通道；返回资源句柄，`example` 的单表达式探针合成不了「创建 + 发送 + 接收」这种语句序列，规则见 specs/concurrency-syntax-design.md 规则七。 |
+| `send` | 语言级并发原语（并发 B 期切片）：`send(通道, 值) -> Bool` 在通道满时阻塞；探针合成不了一个阻塞式调用的上下文，规则见 specs/concurrency-syntax-design.md 规则八。 |
+| `recv` | 语言级并发原语（并发 B 期切片）：`recv(通道) -> Option<T>` 在通道空时阻塞；探针合成不了一个阻塞式调用的上下文，规则见 specs/concurrency-syntax-design.md 规则八。 |
+| `close` | 语言级并发原语（并发 B 期切片）：`close(通道) -> Unit` 返回 Unit，不是可以放进 example 尾表达式的值；规则见 specs/concurrency-syntax-design.md 规则九。 |

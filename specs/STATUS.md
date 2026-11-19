@@ -59,7 +59,7 @@
 
 | # | 工作包 | 状态 | 证据 / 缺口 |
 |---|---|---|---|
-| 6.1 | 并发 A 期 | ⚠️ **部分** | `spawn`/`join` 一对一线程、三态引用计数、`thesis_share` 标记、零原子路径、`T0475`–`T0477` 落地。[验收](verifications/PHASE-6.1.md)。**未做**：M:N、确定性调度器、TSan（MSVC 无）、mimalloc、取消/超时、通道、`join_until` 运行期；五条标准里 ①原语级通过、②③⑤未做、④结构成立但出口断言未接 |
+| 6.1 | 并发 A 期 | ⚠️ **部分** | `spawn`/`join` 一对一线程、三态引用计数、`thesis_share` 标记、零原子路径、`T0475`–`T0477` 落地。[验收](verifications/PHASE-6.1.md)。**后续已合入**：M:N、有界通道及 `join_until`（可取消通道等待，不能保证取消其他阻塞操作）。**未做**：确定性调度器、TSan（MSVC 无）、mimalloc；五条标准里 ①原语级通过、②③⑤未做、④结构成立但出口断言未接 |
 | 6.2 | 网络能力 | ✅ 完成 | 阻塞 IPv4 TCP 七个内建 + 四个假构造器 + `Listener`/`Connection` + 最小 HTTP/1.1（[examples/net-http.ths](../examples/net-http.ths)）；**HTTP 客户端** `http_get`/`http_post`（[examples/http-client.ths](../examples/http-client.ths)）；**TLS 客户端**由 Windows SChannel 补上，`https://` 走系统根证书校验（[验收](verifications/PHASE-6.2-TLS.md)）。**未实现**：HTTP/2 / 连接池 / TLS 服务端；TLS 与真套接字只有 Windows 实跑 |
 | 6.3 | 高并发 B 期 | ⚠️ **Windows 核心实现，验收部分通过** | M:N Fiber、安全点、分批释放/JIT 域隔离、Windows IOCP 与 `thesis-http` 有界 HTTP/1.1 服务端。TCP 10 万挂起接收成功；HTTP 10k 连接压测 p99 449 ms，未过 10 ms 门。TCP+任务 commit 约 23.5 KiB/连接，未过 16 KiB 门。完整记录见 [B 期](verifications/PHASE-6.3-B.md) 与 [HTTP](verifications/PHASE-6.3-http.md)。**未做**：epoll/kqueue、语言级取消、显式永久冻结、HTTP/2/TLS 服务端 |
 | 6.4 | 派生 | ✅ 完成 | `derive Eq, Show`；`Eq` 与 `==` 同一 helper、`Show` 与报告同一渲染器；`derive Json` 报 `T0478`。[验收](verifications/PHASE-6.4.md)。**Json 只有语义设计** |

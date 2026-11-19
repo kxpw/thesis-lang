@@ -1693,7 +1693,23 @@
     },
     {
       "name": "join_until",
-      "reason": "语言级并发原语（6.1 设计、尚未落地），语法保留但运行期没有实现；规则见 specs/concurrency-syntax-design.md §1.2。"
+      "reason": "语言级并发原语（6.1 设计、并发 B 期切片落地），不是标准库函数；`join_until(t, clock, 绝对毫秒时刻)` 返回 `Option<T>`，规则与已知边界见 specs/concurrency-syntax-design.md §1.2 与 specs/verifications/CONCURRENCY-B.md。"
+    },
+    {
+      "name": "channel",
+      "reason": "语言级并发原语（并发 B 期切片）：`channel::<T>(容量)` 创建一个有界通道；返回资源句柄，`example` 的单表达式探针合成不了「创建 + 发送 + 接收」这种语句序列，规则见 specs/concurrency-syntax-design.md 规则七。"
+    },
+    {
+      "name": "send",
+      "reason": "语言级并发原语（并发 B 期切片）：`send(通道, 值) -> Bool` 在通道满时阻塞；探针合成不了一个阻塞式调用的上下文，规则见 specs/concurrency-syntax-design.md 规则八。"
+    },
+    {
+      "name": "recv",
+      "reason": "语言级并发原语（并发 B 期切片）：`recv(通道) -> Option<T>` 在通道空时阻塞；探针合成不了一个阻塞式调用的上下文，规则见 specs/concurrency-syntax-design.md 规则八。"
+    },
+    {
+      "name": "close",
+      "reason": "语言级并发原语（并发 B 期切片）：`close(通道) -> Unit` 返回 Unit，不是可以放进 example 尾表达式的值；规则见 specs/concurrency-syntax-design.md 规则九。"
     }
   ]
 }

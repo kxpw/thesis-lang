@@ -94,9 +94,11 @@ llvm::Function *Emitter::taskBodyFor(const Expr &spawn) {
   auto savedBreakOwned = std::move(breakOwned_); const Ty savedReturn = returnType_;
   auto savedMovable = std::move(movableReads_); auto savedParamRoots = std::move(paramRoots_);
   auto savedHandles = std::move(taskHandleSlots_);
+  auto savedChannels = std::move(channelSlots_);
   scope_.clear(); slots_.clear(); slotTy_.clear(); writable_.clear(); scopeStack_.clear();
   lifetimeFrames_.clear(); evalFrames_.clear(); breakStack_.clear(); continueStack_.clear();
   loopOwned_.clear(); breakOwned_.clear(); paramRoots_.clear(); taskHandleSlots_.clear();
+  channelSlots_.clear();
   movableReads_.clear(); returnType_ = Ty(Ty::Unit);
 
   builder_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", function));
@@ -128,6 +130,7 @@ llvm::Function *Emitter::taskBodyFor(const Expr &spawn) {
   loopOwned_ = std::move(savedLoop); breakOwned_ = std::move(savedBreakOwned); returnType_ = savedReturn;
   movableReads_ = std::move(savedMovable); paramRoots_ = std::move(savedParamRoots);
   taskHandleSlots_ = std::move(savedHandles);
+  channelSlots_ = std::move(savedChannels);
   return function;
 }
 
@@ -200,6 +203,173 @@ llvm::Value *Emitter::emitJoin(const Expr &e) {
   // 句柄缓存着结果的那一份引用，销毁时才释放；`join` 交出的这一份要自己 retain。
   if (needsRc(e.ty)) value = copyValue(value, e.ty);
   return value;
+}
+
+llvm::Value *Emitter::emitJoinUntil(const Expr &e) {
+  llvm::Value *handle = emitArgument(e.argAt(0)).ir;
+  llvm::Value *clock = emitArgument(e.argAt(1)).ir;
+  llvm::Value *deadline = emitArgument(e.argAt(2)).ir;
+  // 运行期返回 1 = 任务已结束（结果槽有效）、0 = 到点了（任务已被取消并收尾）。
+  // 两种结局任务都已收尾，所以这里不需要等第二轮。
+  llvm::Value *status = builder_.CreateCall(
+      runtimeFn("thesis_join_until", llvm::FunctionType::get(i64_, {ptr_, ptr_, i64_}, false)),
+      {handle, clock, deadline}, "join.until");
+  const Ty &result = *e.ty.element;
+  llvm::StructType *optionTy = llvm::cast<llvm::StructType>(llvmType(e.ty));
+  llvm::Function *fn = builder_.GetInsertBlock()->getParent();
+  auto *someBlock = llvm::BasicBlock::Create(ctx_, "join.some", fn);
+  auto *noneBlock = llvm::BasicBlock::Create(ctx_, "join.none", fn);
+  auto *done = llvm::BasicBlock::Create(ctx_, "join.done", fn);
+  builder_.CreateCondBr(builder_.CreateICmpNE(status, llvm::ConstantInt::get(i64_, 0)), someBlock,
+                        noneBlock);
+  builder_.SetInsertPoint(someBlock);
+  llvm::Value *some = llvm::Constant::getNullValue(optionTy);
+  some = builder_.CreateInsertValue(some, llvm::ConstantInt::get(i8_, 1), 0, "some.tag");
+  if (!result.isUnit()) {
+    // `join_until` 内部已经 join 过（必要时置取消位并等收尾），这里再取一次
+    // 缓存的结果槽：`thesis_join` 是幂等的，第二次只返回指针。
+    llvm::Value *address = builder_.CreateCall(
+        runtimeFn("thesis_join", llvm::FunctionType::get(ptr_, {ptr_}, false)), {handle},
+        "join.until.result");
+    llvm::Value *value = builder_.CreateLoad(llvmType(result), address, "join.until.value");
+    if (needsRc(result)) value = copyValue(value, result);
+    some = builder_.CreateInsertValue(some, value, 1, "some.value");
+  }
+  builder_.CreateBr(done);
+  llvm::BasicBlock *someEnd = builder_.GetInsertBlock();
+  builder_.SetInsertPoint(noneBlock);
+  llvm::Value *none = llvm::Constant::getNullValue(optionTy);
+  none = builder_.CreateInsertValue(none, llvm::ConstantInt::get(i8_, 0), 0, "none.tag");
+  builder_.CreateBr(done);
+  llvm::BasicBlock *noneEnd = builder_.GetInsertBlock();
+  builder_.SetInsertPoint(done);
+  auto *phi = builder_.CreatePHI(optionTy, 2, "join.until.option");
+  phi->addIncoming(some, someEnd);
+  phi->addIncoming(none, noneEnd);
+  return ownedResult(phi, e.ty);
+}
+
+llvm::Function *Emitter::channelDropFor(const Ty &element) {
+  if (!needsRc(element)) return nullptr;
+  const std::string key = valueTypeKey(element);
+  auto found = channelDrops_.find(key);
+  if (found != channelDrops_.end()) return found->second;
+  auto *function = llvm::Function::Create(llvm::FunctionType::get(voidTy_, {ptr_}, false),
+      llvm::GlobalValue::InternalLinkage,
+      "__thesis_channel_drop_" + std::to_string(channelDrops_.size()), mod_);
+  channelDrops_[key] = function;
+  llvm::IRBuilderBase::InsertPointGuard insertion(builder_);
+  builder_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", function));
+  // `slot` 指向缓冲里的一项；那一项的引用归通道，销毁时释放。
+  llvm::Value *value = builder_.CreateLoad(llvmType(element), &*function->arg_begin(), "channel.slot");
+  dropValue(value, element);
+  builder_.CreateRetVoid();
+  return function;
+}
+
+llvm::Value *Emitter::emitChannelNew(const Expr &e) {
+  const Ty &channel = e.ty;
+  if (!channel.isChannel() || !channel.element) bug("channel 调用没有通道类型");
+  const Ty &element = *channel.element;
+  llvm::Value *capacity = emitArgument(e.argAt(0)).ir;
+  llvm::Type *slotTy = element.isUnit() ? i8_ : llvmType(element);
+  llvm::Function *drop = channelDropFor(element);
+  return builder_.CreateCall(
+      runtimeFn("thesis_channel_new", llvm::FunctionType::get(ptr_, {i64_, i64_, ptr_}, false)),
+      {capacity, llvm::ConstantExpr::getSizeOf(slotTy),
+       drop != nullptr ? static_cast<llvm::Value *>(drop) : llvm::Constant::getNullValue(ptr_)},
+      "channel");
+}
+
+llvm::Value *Emitter::emitChannelSend(const Expr &e) {
+  llvm::Value *channel = emitArgument(e.argAt(0)).ir;
+  const Ty &channelTy = e.argAt(0).ty;
+  if (!channelTy.isChannel() || !channelTy.element) bug("send 的第一个实参不是通道");
+  const Ty &element = *channelTy.element;
+  llvm::Type *slotTy = element.isUnit() ? i8_ : llvmType(element);
+  EmitValue argument = emitArgument(e.argAt(1));
+  llvm::Value *value = nullptr;
+  if (element.isUnit()) {
+    value = llvm::ConstantInt::get(i8_, 0);
+  } else if (!needsRc(element)) {
+    value = argument.ir;
+  } else if (argument.ownership == Ownership::OwnedTemp) {
+    // 这一份引用直接交给通道；失败路径再还回来（下面）。
+    value = take(argument);
+  } else {
+    // 借来的值要自己持有一份：通道（和它的接收者）可能活得比这个表达式长。
+    value = copyValue(argument.ir, element);
+  }
+  auto *slot = createEntryAlloca(slotTy, "send.value");
+  builder_.CreateStore(value, slot);
+  // 值要跨线程交给接收者：先标共享（§7），之后两边的加减都走原子路径。
+  // 同线程的自送自收也走这条，语义上只是多一次「已共享」标记。
+  markShared(slot, element);
+  llvm::Value *sent = builder_.CreateCall(
+      runtimeFn("thesis_channel_send", llvm::FunctionType::get(i64_, {ptr_, ptr_}, false)),
+      {channel, slot}, "channel.sent");
+  llvm::Value *accepted = builder_.CreateICmpNE(sent, llvm::ConstantInt::get(i64_, 0), "channel.accepted");
+  if (needsRc(element) && !element.isUnit()) {
+    // 通道已关 / 任务被取消：值没被收下，那一份引用还在我们手上，得释放。
+    llvm::Function *fn = builder_.GetInsertBlock()->getParent();
+    auto *rejected = llvm::BasicBlock::Create(ctx_, "send.rejected", fn);
+    auto *done = llvm::BasicBlock::Create(ctx_, "send.done", fn);
+    builder_.CreateCondBr(accepted, done, rejected);
+    builder_.SetInsertPoint(rejected);
+    dropValue(builder_.CreateLoad(slotTy, slot, "send.rejected.value"), element);
+    builder_.CreateBr(done);
+    builder_.SetInsertPoint(done);
+  }
+  return accepted;
+}
+
+llvm::Value *Emitter::emitChannelRecv(const Expr &e) {
+  llvm::Value *channel = emitArgument(e.argAt(0)).ir;
+  const Ty &channelTy = e.argAt(0).ty;
+  if (!channelTy.isChannel() || !channelTy.element) bug("recv 的实参不是通道");
+  const Ty &element = *channelTy.element;
+  llvm::Type *slotTy = element.isUnit() ? i8_ : llvmType(element);
+  auto *slot = createEntryAlloca(slotTy, "recv.value");
+  llvm::Value *received = builder_.CreateCall(
+      runtimeFn("thesis_channel_recv", llvm::FunctionType::get(i64_, {ptr_, ptr_}, false)),
+      {channel, slot}, "channel.received");
+  llvm::StructType *optionTy = llvm::cast<llvm::StructType>(llvmType(e.ty));
+  llvm::Function *fn = builder_.GetInsertBlock()->getParent();
+  auto *someBlock = llvm::BasicBlock::Create(ctx_, "recv.some", fn);
+  auto *noneBlock = llvm::BasicBlock::Create(ctx_, "recv.none", fn);
+  auto *done = llvm::BasicBlock::Create(ctx_, "recv.done", fn);
+  builder_.CreateCondBr(builder_.CreateICmpNE(received, llvm::ConstantInt::get(i64_, 0)), someBlock,
+                        noneBlock);
+  builder_.SetInsertPoint(someBlock);
+  llvm::Value *some = llvm::Constant::getNullValue(optionTy);
+  some = builder_.CreateInsertValue(some, llvm::ConstantInt::get(i8_, 1), 0, "some.tag");
+  if (!element.isUnit()) {
+    // 缓冲里的那一项把引用**搬**给了我们：通道已经把它从计数里去掉，
+    // 不会在 destroy 时再释放一次。
+    llvm::Value *value = builder_.CreateLoad(slotTy, slot, "recv.value.load");
+    some = builder_.CreateInsertValue(some, value, 1, "some.value");
+  }
+  builder_.CreateBr(done);
+  llvm::BasicBlock *someEnd = builder_.GetInsertBlock();
+  builder_.SetInsertPoint(noneBlock);
+  // `None` 的负载填 null：ptr 槽里留垃圾会让一个写得松的 `match` 拿到野指针。
+  llvm::Value *none = llvm::Constant::getNullValue(optionTy);
+  none = builder_.CreateInsertValue(none, llvm::ConstantInt::get(i8_, 0), 0, "none.tag");
+  builder_.CreateBr(done);
+  llvm::BasicBlock *noneEnd = builder_.GetInsertBlock();
+  builder_.SetInsertPoint(done);
+  auto *phi = builder_.CreatePHI(optionTy, 2, "recv.option");
+  phi->addIncoming(some, someEnd);
+  phi->addIncoming(none, noneEnd);
+  return ownedResult(phi, e.ty);
+}
+
+llvm::Value *Emitter::emitChannelClose(const Expr &e) {
+  llvm::Value *channel = emitArgument(e.argAt(0)).ir;
+  builder_.CreateCall(runtimeFn("thesis_channel_close",
+                                llvm::FunctionType::get(voidTy_, {ptr_}, false)),
+                      {channel});
+  return nullptr;
 }
 
 }  // namespace thesis::emit_detail

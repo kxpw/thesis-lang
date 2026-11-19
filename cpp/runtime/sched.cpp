@@ -28,6 +28,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <list>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -45,13 +46,14 @@
 #include <ucontext.h>
 #endif
 
+#include "clock.h"
 #include "memory.h"
 #include "trap.h"
 
 namespace thesis::sched_detail {
 struct Worker;
 struct FiberCtx;
-struct ExtWaiter;
+struct JoinWaiter;
 }  // namespace thesis::sched_detail
 
 // ---------------------------------------------------------------------------
@@ -85,7 +87,12 @@ struct ThesisTaskBlock {
   void *waitToken = nullptr;
   thesis::sched_detail::FiberCtx *fiber = nullptr;
   thesis::sched_detail::Worker *owner = nullptr;
-  std::atomic<thesis::sched_detail::ExtWaiter *> external{nullptr};
+  // g_waitMu protects these lists and links. Each join has its own stack node.
+  std::list<thesis::sched_detail::JoinWaiter *> joiners;
+  thesis::sched::WaitNode *activeWait = nullptr;
+  std::atomic<bool> cancelled{false};
+  std::thread thread;
+  std::once_flag threadJoined;
   uint32_t generation = 0;
   bool started = false;
   // 设计 §2.1 的 stack_lo/stack_hi。栈由 Fiber 管，这两个值在任务第一次跑起来
@@ -162,12 +169,21 @@ struct WaitQueue {
 };
 std::unordered_map<void *, WaitQueue> g_tokens;
 
-/// 非 worker 线程的等待对象（**栈上**分配，登记在 TCB 的 `external` 里）。
-struct ExtWaiter {
-  std::mutex m;
-  std::condition_variable cv;
-  bool done = false;
+// Join completion and deadline expiry share g_waitMu, but use separate
+// registrations from IOCP tokens. Both lists hold stack nodes only until settlement.
+struct JoinWaiter {
+  thesis::sched::WaitNode node;
+  ThesisTaskBlock *target = nullptr;
+  void *clock = nullptr;
+  int64_t deadline = 0;
+  bool timedOut = false;
+  std::list<JoinWaiter *>::iterator joinLink;
+  std::list<JoinWaiter *>::iterator timerLink;
 };
+std::list<JoinWaiter *> g_timers;
+std::condition_variable g_timerCv;
+
+thread_local ThesisTaskBlock *t_threadTask = nullptr;
 
 std::atomic<int64_t> g_steals{0};
 std::atomic<int64_t> g_stealsTaken{0};
@@ -232,7 +248,7 @@ void notifySleepers() noexcept;
 void enqueueRunnable(ThesisTaskBlock *task) noexcept;
 void switchAway(Worker *worker) noexcept;
 void switchInto(FiberCtx *ctx) noexcept;
-void runBody(FiberCtx *ctx, ThesisTaskBlock *task) noexcept;
+void runBody(ThesisTaskBlock *task) noexcept;
 void finishTask(ThesisTaskBlock *task) noexcept;
 void *joinTask(ThesisTaskBlock *task) noexcept;
 FiberCtx *acquireFiber(Worker *worker) noexcept;
@@ -289,7 +305,7 @@ VOID CALLBACK fiberMain(LPVOID parameter) {
     ctx->pending = nullptr;
     bindStackBudget(ctx, task);
     ctx->firstRun = false;
-    runBody(ctx, task);
+    runBody(task);
     // 到这里任务已经跑完（`runBody` 里唤醒过等待者），**不再碰 task**：
     // 父任务可能已经销毁句柄。
     SwitchToFiber(ctx->scheduler);
@@ -304,7 +320,7 @@ void fiberMainPosix(FiberCtx *ctx) {
     ctx->pending = nullptr;
     bindStackBudget(ctx, task);
     ctx->firstRun = false;
-    runBody(ctx, task);
+    runBody(task);
     swapcontext(&ctx->ctx, static_cast<ucontext_t *>(ctx->scheduler));
   }
 }
@@ -516,8 +532,7 @@ ThesisTaskBlock *stealBatch(Worker *self, const std::vector<Worker *> &all) noex
 // ---------------------------------------------------------------------------
 
 /// 在任务栈上跑用户代码。返回前唤醒等待它的任务/线程，然后由纤程入口切回。
-void runBody(FiberCtx *ctx, ThesisTaskBlock *task) noexcept {
-  (void)ctx;
+void runBody(ThesisTaskBlock *task) noexcept {
   task->state.store(kTaskRunning, std::memory_order_relaxed);
   task->entry(task->context, task->result);
   // 上下文里的实参归任务（A 期语义）：编译器生成的 thunk 已经释放了被调方
@@ -530,32 +545,76 @@ void runBody(FiberCtx *ctx, ThesisTaskBlock *task) noexcept {
   finishTask(task);
 }
 
-/// 把「完成」公布出去：唤醒 `join` 的父任务、唤醒外部 `join` 的线程。
-///
-/// 与 `joinTask` 共用 `g_waitMu`，所以「检查已完成」和「登记等待」之间没有窗口。
+ThesisTaskBlock *currentFiberTask() noexcept {
+  return t_worker != nullptr ? t_worker->current : nullptr;
+}
+
+ThesisTaskBlock *currentTask() noexcept {
+  return t_worker != nullptr ? t_worker->current : t_threadTask;
+}
+
+// Settle a wait under g_waitMu. Clear the active link before publishing the
+// wakeup so a concurrent notifier or canceller cannot enqueue the same fiber.
+void settleWait(sched::WaitNode &node, bool notified) noexcept {
+  if (node.notified || (node.cancellable && node.task == nullptr)) return;
+  node.notified = notified;
+  auto *task = node.task;
+  node.task = nullptr;
+  if (task != nullptr) task->activeWait = nullptr;
+  if (task != nullptr && task->fiber != nullptr) {
+    task->state.store(kTaskRunnable, std::memory_order_release);
+    g_wakes.fetch_add(1, std::memory_order_relaxed);
+    enqueueRunnable(task);
+  } else {
+    // Notify while holding the mutex that protects the predicate and node lifetime.
+    node.cv.notify_one();
+  }
+}
+
+bool waitLocked(sched::WaitNode &node, bool cancellable,
+                std::unique_lock<std::mutex> &lock) noexcept {
+  auto *current = currentTask();
+  if (node.notified) return true;
+  if (current != nullptr && cancellable && current->cancelled.load(std::memory_order_relaxed)) {
+    node.cancellable = true;  // Mark settled before a late notification can arrive.
+    return false;
+  }
+  if (current != nullptr) {
+    node.cancellable = cancellable;
+    node.task = current;
+    current->activeWait = &node;
+  }
+  if (currentFiberTask() == nullptr) {
+    node.cv.wait(lock, [&] { return node.notified || (current != nullptr && node.task == nullptr); });
+  } else {
+    current->state.store(kTaskParked, std::memory_order_release);
+    g_parks.fetch_add(1, std::memory_order_relaxed);
+    lock.unlock();
+    switchAway(t_worker);
+    rebindStack(current);
+    lock.lock();
+  }
+  return node.notified;
+}
+
+void cancelLocked(ThesisTaskBlock *task) noexcept {
+  if (task->state.load(std::memory_order_relaxed) == kTaskDone) return;
+  task->cancelled.store(true, std::memory_order_release);
+  auto *node = task->activeWait;
+  if (node != nullptr && node->cancellable) settleWait(*node, false);
+}
+
 void finishTask(ThesisTaskBlock *task) noexcept {
-  ExtWaiter *external = nullptr;
-  std::vector<ThesisTaskBlock *> waiters;
-  {
-    std::lock_guard<std::mutex> guard(g_waitMu);
-    task->state.store(kTaskDone, std::memory_order_release);
-    auto found = g_tokens.find(task);
-    if (found != g_tokens.end()) {
-      waiters.swap(found->second.waiters);
-      if (found->second.permits == 0) g_tokens.erase(found);
+  std::lock_guard<std::mutex> guard(g_waitMu);
+  task->state.store(kTaskDone, std::memory_order_release);
+  while (!task->joiners.empty()) {
+    auto &waiter = *task->joiners.front();
+    task->joiners.pop_front();
+    if (waiter.target != nullptr) {
+      g_timers.erase(waiter.timerLink);
+      g_timerCv.notify_one();
     }
-    external = task->external.exchange(nullptr, std::memory_order_seq_cst);
-  }
-  if (external != nullptr) {
-    // 通知必须在**持锁**时发出：否则对方被伪唤醒、看到 done、把栈上的
-    // ExtWaiter 销毁之后，我们还在 notify 一个已经不存在的东西上。
-    std::lock_guard<std::mutex> guard(external->m);
-    external->done = true;
-    external->cv.notify_all();
-  }
-  for (ThesisTaskBlock *waiter : waiters) {
-    waiter->state.store(kTaskRunnable, std::memory_order_release);
-    enqueueRunnable(waiter);
+    settleWait(waiter.node, true);
   }
 }
 
@@ -563,39 +622,124 @@ void freeBlock(ThesisTaskBlock *task) noexcept {
   delete task;
 }
 
-/// 等任务结束并返回结果槽。任务里调用会挂起当前任务（worker 去跑别的），
-/// 工作线程之外调用则用条件变量阻塞。
+void threadMain(ThesisTaskBlock *task) noexcept {
+  thesis_memory_profile_disable_thread();
+  t_threadTask = task;
+  const auto domain = task->domain;
+  const void *previous = domain.exchange != nullptr ? domain.exchange(domain.value) : nullptr;
+  task->state.store(kTaskRunning, std::memory_order_relaxed);
+  task->entry(task->context, task->result);
+  std::free(task->context);
+  task->context = nullptr;
+  thesis_drain();
+  if (domain.exchange != nullptr) (void)domain.exchange(previous);
+  t_threadTask = nullptr;
+  finishTask(task);
+}
+
+void joinThread(ThesisTaskBlock *task) noexcept {
+  if (sched::threadBackend())
+    std::call_once(task->threadJoined, [task] { task->thread.join(); });
+}
+
 void *joinTask(ThesisTaskBlock *task) noexcept {
-  if (task->state.load(std::memory_order_acquire) == kTaskDone) return task->result;
-  Worker *worker = t_worker;
-  ThesisTaskBlock *current = worker != nullptr ? worker->current : nullptr;
-  if (current == nullptr) {
-    // 外部线程（主线程 / embedder）：栈上放一个等待对象，登记进 TCB。
-    ExtWaiter waiter;
-    {
-      std::lock_guard<std::mutex> guard(g_waitMu);
-      if (task->state.load(std::memory_order_acquire) == kTaskDone) return task->result;
-      task->external.store(&waiter, std::memory_order_seq_cst);
-    }
-    std::unique_lock<std::mutex> lock(waiter.m);
-    waiter.cv.wait(lock, [&waiter] { return waiter.done; });
-    return task->result;
-  }
-  // 任务里 join：把自己挂起来，worker 立刻去跑别的（父任务不再占着线程）。
+  if (task == currentTask()) trapNow("任务不能等待自己");
   {
-    std::lock_guard<std::mutex> guard(g_waitMu);
-    if (task->state.load(std::memory_order_acquire) == kTaskDone) return task->result;
-    current->waitToken = task;
-    current->state.store(kTaskParked, std::memory_order_release);
-    g_tokens[task].waiters.push_back(current);
-    g_parks.fetch_add(1, std::memory_order_relaxed);
+    std::unique_lock<std::mutex> lock(g_waitMu);
+    if (task->state.load(std::memory_order_relaxed) != kTaskDone) {
+      JoinWaiter waiter;
+      task->joiners.push_back(&waiter);
+      (void)waitLocked(waiter.node, false, lock);
+    }
   }
-  switchAway(worker);
-  // 被唤醒：worker 已经把我们切回来，`current` 也已经指回自己。
-  rebindStack(current);
-  current->waitToken = nullptr;
-  current->state.store(kTaskRunning, std::memory_order_relaxed);
+  joinThread(task);
   return task->result;
+}
+
+// Clock decides expiry; a relative CV wait only schedules the next check.
+// The bounded intervals follow wall-clock adjustments and fake-clock advances.
+class Timer {
+ public:
+  static void ensureStarted() { static Timer timer; }
+
+ private:
+  Timer() : thread_([this] { run(); }) {}
+
+  ~Timer() {
+    {
+      std::lock_guard<std::mutex> lock(g_waitMu);
+      stop_ = true;
+      g_timerCv.notify_one();
+    }
+    thread_.join();
+  }
+
+  void run() noexcept {
+    std::unique_lock<std::mutex> lock(g_waitMu);
+    while (!stop_) {
+      if (g_timers.empty()) {
+        g_timerCv.wait(lock, [this] { return stop_ || !g_timers.empty(); });
+        continue;
+      }
+      uint64_t delay = 1000;
+      for (auto it = g_timers.begin(); it != g_timers.end();) {
+        auto &waiter = **it;
+        const int64_t now = thesis_clock_now_millis(waiter.clock);
+        if (now < waiter.deadline) {
+          // With deadline > now the unsigned difference is exact even across zero.
+          const auto remaining = static_cast<uint64_t>(waiter.deadline) - static_cast<uint64_t>(now);
+          delay = std::min(delay, remaining);
+          if (waiter.clock != nullptr) delay = std::min<uint64_t>(delay, 2);
+          ++it;
+          continue;
+        }
+        auto *target = waiter.target;
+        it = g_timers.erase(it);
+        target->joiners.erase(waiter.joinLink);
+        waiter.timedOut = true;
+        cancelLocked(target);
+        settleWait(waiter.node, true);
+      }
+      if (!g_timers.empty()) g_timerCv.wait_for(lock, std::chrono::milliseconds(delay));
+    }
+  }
+
+  bool stop_ = false;
+  std::thread thread_;
+};
+
+bool joinTaskUntil(ThesisTaskBlock *task, void *clock, int64_t deadline) noexcept {
+  if (task == currentTask()) trapNow("任务不能等待自己");
+  bool timedOut = false;
+  {
+    std::unique_lock<std::mutex> lock(g_waitMu);
+    // Already completed takes precedence over an expired deadline.
+    if (task->state.load(std::memory_order_relaxed) != kTaskDone) {
+      if (thesis_clock_now_millis(clock) >= deadline) {
+        cancelLocked(task);
+        timedOut = true;
+      } else {
+        try {
+          Timer::ensureStarted();
+        } catch (...) {
+          lock.unlock();
+          trapNow("无法创建定时器线程");
+        }
+        JoinWaiter waiter;
+        waiter.target = task;
+        waiter.clock = clock;
+        waiter.deadline = deadline;
+        waiter.joinLink = task->joiners.insert(task->joiners.end(), &waiter);
+        waiter.timerLink = g_timers.insert(g_timers.end(), &waiter);
+        g_timerCv.notify_one();
+        (void)waitLocked(waiter.node, false, lock);
+        timedOut = waiter.timedOut;
+      }
+    }
+  }
+  if (timedOut) (void)joinTask(task);  // Return only after the cancelled task finishes cleanup.
+  else joinThread(task);
+  return !timedOut;
 }
 
 /// 把任务派发到它自己的栈上跑，直到它结束或挂起。
@@ -657,6 +801,9 @@ void workerMain(Worker *worker) noexcept {
   if (worker->scheduler == nullptr && GetLastError() == ERROR_ALREADY_FIBER)
     worker->scheduler = GetCurrentFiber();
   if (worker->scheduler == nullptr) trapNow("无法把工作线程转成纤程");
+#else
+  ucontext_t schedulerContext{};
+  worker->scheduler = &schedulerContext;
 #endif
   const std::vector<Worker *> all = *g_allWorkers;  // 只读快照
   for (;;) {
@@ -782,7 +929,6 @@ Scheduler::~Scheduler() {
 // 对外 API
 // ---------------------------------------------------------------------------
 
-using thesis::sched_detail::ExtWaiter;
 using thesis::sched_detail::Scheduler;
 using thesis::sched_detail::Worker;
 
@@ -938,6 +1084,17 @@ ThesisTaskBlock *createTask(ThesisTaskEntry entry, void *context, int64_t result
 
 void submit(ThesisTaskBlock *task) noexcept {
   if (task == nullptr) return;
+  if (threadBackend()) {
+    try {
+      task->thread = std::thread(thesis::sched_detail::threadMain, task);
+    } catch (...) {
+      std::free(task->context);
+      std::free(task->result);
+      delete task;
+      thesis::sched_detail::trapNow("无法创建任务线程");
+    }
+    return;
+  }
   // 惰性启动：第一次 spawn 才建工作线程。
   Scheduler::instance().ensureStarted();
   if (thesis::sched_detail::t_worker != nullptr) {
@@ -949,11 +1106,36 @@ void submit(ThesisTaskBlock *task) noexcept {
   }
 }
 
-void *join(ThesisTaskBlock *task) noexcept { return thesis::sched_detail::joinTask(task); }
+bool wait(WaitNode &node, bool cancellable) noexcept {
+  std::unique_lock<std::mutex> lock(sched_detail::g_waitMu);
+  return sched_detail::waitLocked(node, cancellable, lock);
+}
+
+void notify(WaitNode &node) noexcept {
+  std::lock_guard<std::mutex> lock(sched_detail::g_waitMu);
+  sched_detail::settleWait(node, true);
+}
+
+void *join(ThesisTaskBlock *task) noexcept { return sched_detail::joinTask(task); }
+
+bool joinUntil(ThesisTaskBlock *task, void *clock, int64_t deadline) noexcept {
+  return sched_detail::joinTaskUntil(task, clock, deadline);
+}
+
+void cancel(ThesisTaskBlock *task) noexcept {
+  std::lock_guard<std::mutex> lock(sched_detail::g_waitMu);
+  sched_detail::cancelLocked(task);
+}
+
+bool cancelled() noexcept {
+  const auto *task = sched_detail::currentTask();
+  return task != nullptr && task->cancelled.load(std::memory_order_acquire);
+}
 
 void destroy(ThesisTaskBlock *task) noexcept {
   if (task == nullptr) return;
-  (void)thesis::sched_detail::joinTask(task);
+  cancel(task);
+  (void)sched_detail::joinTask(task);
   if (task->drop != nullptr) task->drop(task->result);
   std::free(task->result);
   task->result = nullptr;

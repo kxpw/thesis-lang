@@ -13,9 +13,8 @@
 //           ▼              ▼              ▼
 //        当前任务        当前任务        当前任务            （每线程同时只跑一个）
 //
-// 它**不认识语言语义**：任务体是一个函数指针，结果槽与上下文所有权归
-// task.cpp，引用计数全在 memory.cpp。换调度器（A 期一对一 → B 期 M:N）
-// 只换这一层，task.h 的 ABI 一个字节不动。
+// 任务体是一个函数指针，控制块持有结果槽和上下文。两个后端共用
+// task.h 的 ABI 以及这里的任务完成、等待与取消协议。
 //
 // 两个环境变量，只做基准与逃生开关，不进语言语义：
 //   THESIS_SCHED=thread     退回 A 期的一对一线程实现（task.cpp 里的老路）
@@ -26,6 +25,7 @@
 // 线程在第一次 `spawn` 时惰性启动，此前 `thesis_sched_stats()` 报 0。
 #pragma once
 
+#include <condition_variable>
 #include <cstdint>
 
 #include "task.h"
@@ -101,7 +101,18 @@ int64_t thesis_sched_workers() noexcept;
 
 namespace thesis::sched {
 
-/// `THESIS_SCHED=thread`：退回 A 期一对一实现。只读一次，进程内不变。
+/// 单次等待的栈节点。调用者登记后才能通知，返回后须先从登记处摘除再销毁。
+/// 字段由调度器保护。通知可早于 wait；返回 false 表示取消先完成结算。
+struct WaitNode {
+  bool notified = false;
+  bool cancellable = false;
+  ThesisTaskBlock *task = nullptr;
+  std::condition_variable cv;
+};
+bool wait(WaitNode &node, bool cancellable) noexcept;
+void notify(WaitNode &node) noexcept;
+
+/// `THESIS_SCHED=thread`：退回一对一实现。只读一次，进程内不变。
 bool threadBackend() noexcept;
 
 /// 任务控制块的生命周期。`createTask` 在 OOM 时直接 trap（和 A 期一致：
@@ -116,8 +127,11 @@ void submit(ThesisTaskBlock *task) noexcept;
 /// 等任务结束并返回结果槽。任务里调用会**挂起当前任务**（不占住 worker），
 /// 主线程/外部线程调用用条件变量等。
 void *join(ThesisTaskBlock *task) noexcept;
+bool joinUntil(ThesisTaskBlock *task, void *clock, int64_t deadline) noexcept;
+void cancel(ThesisTaskBlock *task) noexcept;
+bool cancelled() noexcept;
 
-/// 等结束、调 `drop` 释放结果、释放控制块。空指针是 no-op。
+/// 请求取消并等结束，调 `drop` 释放结果、释放控制块。空指针是 no-op。
 void destroy(ThesisTaskBlock *task) noexcept;
 
 /// 排空调用者的释放队列（§3.3）。

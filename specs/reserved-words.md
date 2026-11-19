@@ -213,7 +213,7 @@ ROADMAP-DETAIL §9 还有两处同类陈旧，一并记在这里：它把 `Map` 
 
 ### 5.1 当前清单
 
-**内建类型名（22 个）**
+**内建类型名（23 个）**
 
 | # | 名字 | 引入 | 说明 |
 |---:|---|---|---|
@@ -239,6 +239,7 @@ ROADMAP-DETAIL §9 还有两处同类陈旧，一并记在这里：它把 `Map` 
 | 20 | `ForeignHandle` | 4.1（ForeignHandle 切片） | C 侧不透明句柄（不可解引用/比较/打印，C 侧释放） |
 | 21 | `FileReader` | 阶段 6 附加包 | 流式读句柄（`fs_open_read` 的结果；资源，不参与引用计数） |
 | 22 | `FileWriter` | 阶段 6 附加包 | 流式写句柄（`fs_open_write` / `fs_open_append` 的结果；资源） |
+| 23 | `Channel` | 6.1 B 期切片 | `Channel<T>`，有界通道（资源，不参与引用计数） |
 
 **能力名（7 个）**
 
@@ -266,6 +267,7 @@ ROADMAP-DETAIL §9 还有两处同类陈旧，一并记在这里：它把 `Map` 
   4.1 加了 `Foreign`；`Net` 在 2.1 只是类型名，6.2 起有实现（阻塞 IPv4 TCP）。
 - `Task` 是 6.1、`Listener` / `Connection` 是 6.2 加的类型名；`FileReader` /
   `FileWriter` 是阶段 6 附加包（流式文件 I/O）加的两个文件句柄类型名。
+- `Channel<T>` 由并发通道切片引入。
 
 ### 5.3 G8 方向性
 

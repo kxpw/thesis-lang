@@ -296,6 +296,18 @@ class Emitter {
   llvm::Value *emitSpawn(const Expr &e);
   /// `join(句柄)`：等待任务结束，取回结果的一份引用。
   llvm::Value *emitJoin(const Expr &e);
+  /// `join_until(句柄, clock, 截止毫秒)`：等到结束（`Some`）或到点（`None`）。
+  /// 到点之前运行期会置取消位并等任务真的收尾，边界见运行期 `task.h`。
+  llvm::Value *emitJoinUntil(const Expr &e);
+  /// `channel::<T>(容量)` / `send` / `recv` / `close`（并发 B 期切片）。
+  llvm::Value *emitChannelNew(const Expr &e);
+  llvm::Value *emitChannelSend(const Expr &e);
+  llvm::Value *emitChannelRecv(const Expr &e);
+  llvm::Value *emitChannelClose(const Expr &e);
+  /// 通道里元素类型的一份「原地释放」函数（`void(ptr)`）：`thesis_channel_destroy`
+  /// 对缓冲里残留的值逐个调用它。元素不需要 RC 时返回 null。
+  llvm::Function *channelDropFor(const Ty &element);
+  std::map<std::string, llvm::Function *> channelDrops_;
   /// 每条托管边调一次 `thesis_share` 的 visitor（`__thesis_edge_share`）。
   llvm::Function *shareVisitor();
   /// 把一个值（地址）的对象图标成共享。
@@ -311,6 +323,10 @@ class Emitter {
   /// 当前函数里由 `spawn` 绑出来的任务句柄槽 → 句柄销毁时的结果析构函数。
   /// 句柄的寿命就是函数体：出口逐条 `thesis_task_destroy`（规则三/五）。
   std::vector<std::pair<llvm::AllocaInst *, llvm::Function *>> taskHandleSlots_;
+  /// 当前函数里由 `channel(...)` 绑出来的通道槽（类型是 `Channel<T>`）。
+  /// 寿命同样等于函数体：出口先 `close` 再 `thesis_channel_destroy`
+  /// （规则九：只有创建它的函数能关）。
+  std::vector<std::pair<llvm::AllocaInst *, Ty>> channelSlots_;
 
   /* ---------- 语句与循环 ---------- */
 
