@@ -44,8 +44,9 @@ constexpr int64_t kRecvChunkBytes = 64 * 1024;
 /// 解析出来的 URL。只保留发请求真正需要的四样：主机、端口、请求目标。
 struct Url {
   std::string host;    ///< 主机名或 IPv4 字面量（不带端口）。
-  int64_t port = 80;   ///< 默认 80。
+  int64_t port = 80;   ///< 默认 80（`https` 时 443）。
   std::string target;  ///< 请求行里的目标：路径 + 可选 `?查询串`，不含 `#片段`。
+  bool tls = false;    ///< `https://`：连接后先走 SChannel 握手（`runtime/tls.h`）。
 };
 
 enum class UrlOutcome {

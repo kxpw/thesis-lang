@@ -27,6 +27,7 @@
 #include "bytes.h"
 #include "memory.h"
 #include "net.h"
+#include "tls.h"
 
 namespace {
 
@@ -112,11 +113,30 @@ void *ownedTextList(const std::vector<std::string> &items, uint32_t heapType) no
   return list;
 }
 
-/// 连接句柄的 RAII 守卫：`net_close` 是幂等的，所以每条出口路径都能关。
-struct ConnectionGuard {
-  void *handle = nullptr;
-  ~ConnectionGuard() {
-    if (handle != nullptr) thesis_net_close_raw(nullptr, handle);
+/// TLS 原因码 → 一句中文（与 `runtime/tls.h` 的 0..6 同序）。
+const char *tlsErrorText(int64_t code) noexcept {
+  switch (code) {
+    case 0: return "TLS 握手失败";
+    case 1: return "证书校验失败（链或主机名不通过）";
+    case 2: return "TLS 发送失败";
+    case 3: return "TLS 接收失败";
+    case 4: return "TLS 连接已关闭";
+    case 5: return "本平台没有 TLS 实现";
+    case 6: return "TLS 内存不足";
+    default: return "未知的 TLS 错误";
+  }
+}
+
+/// 连接句柄的 RAII 守卫：`net_close` / `tls_close` 都是幂等的，所以每条出口
+/// 路径都能关。`tls` 非空时由它拥有底层 TCP（`thesis_tls_close` 会一并关掉）。
+struct TransportGuard {
+  void *net = nullptr;
+  void *tls = nullptr;
+  ~TransportGuard() {
+    if (tls != nullptr)
+      thesis_tls_close(tls);
+    else if (net != nullptr)
+      thesis_net_close_raw(nullptr, net);
   }
 };
 
@@ -185,14 +205,9 @@ UrlResult parseUrl(const std::string &url) {
     return result;
   }
   const std::string scheme = asciiLower(url.substr(0, schemeEnd));
-  if (scheme == "https") {
-    // 认识但不支持：调用方回报 `HttpError.Tls`，不假装成功（net-design §8）。
-    result.outcome = UrlOutcome::Tls;
-    result.cause = "TLS 未接入";
-    return result;
-  }
-  if (scheme != "http") {
-    result.cause = "只支持 http://，不认识 " + scheme + "://";
+  const bool tls = scheme == "https";
+  if (!tls && scheme != "http") {
+    result.cause = "只支持 http:// 或 https://，不认识 " + scheme + "://";
     return result;
   }
 
@@ -211,7 +226,7 @@ UrlResult parseUrl(const std::string &url) {
   }
 
   std::string host = authority;
-  int64_t port = 80;
+  int64_t port = tls ? 443 : 80;
   const size_t colon = authority.rfind(':');
   if (colon != kNpos) {
     host = authority.substr(0, colon);
@@ -255,6 +270,7 @@ UrlResult parseUrl(const std::string &url) {
   result.url.host = host;
   result.url.port = port;
   result.url.target = target;
+  result.url.tls = tls;
   return result;
 }
 
@@ -265,7 +281,7 @@ std::string buildRequest(const Url &url, bool post, const std::string &body,
   request += url.target;
   request += " HTTP/1.1\r\nHost: ";
   request += url.host;
-  if (url.port != 80) {
+  if (url.port != (url.tls ? 443 : 80)) {
     request += ":";
     request += std::to_string(url.port);
   }
@@ -556,11 +572,6 @@ int64_t thesis_http_request_raw(void *net, const void *urlText, const void *body
 
   // ---- 真网络 ----
   const thesis_http::UrlResult parsed = thesis_http::parseUrl(url);
-  if (parsed.outcome == thesis_http::UrlOutcome::Tls) {
-    if (outText1 != nullptr) *outText1 = ownedText(url);
-    if (outText2 != nullptr) *outText2 = ownedText("TLS 未接入");
-    return kHttpTls;
-  }
   if (parsed.outcome == thesis_http::UrlOutcome::Bad) {
     if (outText1 != nullptr) *outText1 = ownedText(url);
     return kHttpBadUrl;
@@ -569,43 +580,72 @@ int64_t thesis_http_request_raw(void *net, const void *urlText, const void *body
   const thesis_http::Url &target = parsed.url;
   int64_t code = kHttpOk;
   void *hostText = ownedText(target.host);
-  void *connection = thesis_net_connect_raw(nullptr, hostText, target.port, &code);
-  thesis_release(hostText);
-  if (connection == nullptr) {
-    if (outText1 != nullptr) *outText1 = ownedText(target.host);
-    if (outText2 != nullptr)
-      *outText2 = ownedText(std::string("连接失败：") + netErrorText(code));
-    return kHttpConnect;
+  void *connection = nullptr;
+  void *tlsConnection = nullptr;
+  if (target.tls) {
+    // `https`：先 TLS 握手，再把记录层当作字节管道。证书校验默认打开；
+    // 语言层没有「关掉校验」的开关（TLS 的设计稿 §2.3）。
+    tlsConnection = thesis_tls_connect(hostText, target.port, 1, &code);
+    thesis_release(hostText);
+    if (tlsConnection == nullptr) {
+      if (outText1 != nullptr) *outText1 = ownedText(target.host);
+      if (outText2 != nullptr) *outText2 = ownedText(tlsErrorText(code));
+      return kHttpTls;
+    }
+  } else {
+    connection = thesis_net_connect_raw(nullptr, hostText, target.port, &code);
+    thesis_release(hostText);
+    if (connection == nullptr) {
+      if (outText1 != nullptr) *outText1 = ownedText(target.host);
+      if (outText2 != nullptr)
+        *outText2 = ownedText(std::string("连接失败：") + netErrorText(code));
+      return kHttpConnect;
+    }
   }
-  // 从这里开始每条出口路径都要关连接（`net_close` 幂等，所以守卫最省心）。
-  ConnectionGuard guard{connection};
+  // 从这里开始每条出口路径都要关连接（两种 close 都是幂等的）。
+  TransportGuard guard{connection, tlsConnection};
 
   const std::string body = post ? borrowedText(bodyText) : std::string();
   const std::string contentType =
       contentTypeText == nullptr ? std::string() : borrowedText(contentTypeText);
   const std::string request = thesis_http::buildRequest(target, post, body, contentType);
 
-  void *requestBytes =
-      thesis_bytes_from_raw(request.data(), static_cast<int64_t>(request.size()));
   code = kHttpOk;
-  const int64_t sent = thesis_net_send_raw(nullptr, connection, requestBytes, &code);
-  thesis_release(requestBytes);
-  if (sent < 0) {
-    if (outText1 != nullptr) *outText1 = ownedText(url);
-    if (outText2 != nullptr)
-      *outText2 = ownedText(std::string("发送请求失败：") + netErrorText(code));
-    return kHttpBadResponse;
+  int64_t sent = 0;
+  if (tlsConnection != nullptr) {
+    sent = thesis_tls_send(tlsConnection, request.data(), static_cast<int64_t>(request.size()),
+                           &code);
+    if (sent < 0) {
+      if (outText1 != nullptr) *outText1 = ownedText(url);
+      if (outText2 != nullptr)
+        *outText2 = ownedText(std::string("发送请求失败：") + tlsErrorText(code));
+      return kHttpBadResponse;
+    }
+  } else {
+    void *requestBytes =
+        thesis_bytes_from_raw(request.data(), static_cast<int64_t>(request.size()));
+    sent = thesis_net_send_raw(nullptr, connection, requestBytes, &code);
+    thesis_release(requestBytes);
+    if (sent < 0) {
+      if (outText1 != nullptr) *outText1 = ownedText(url);
+      if (outText2 != nullptr)
+        *outText2 = ownedText(std::string("发送请求失败：") + netErrorText(code));
+      return kHttpBadResponse;
+    }
   }
 
   thesis_http::ResponseParser parser(thesis_http::kMaxResponseBytes);
   for (;;) {
     code = kHttpOk;
-    void *chunk =
-        thesis_net_recv_raw(nullptr, connection, thesis_http::kRecvChunkBytes, &code);
+    void *chunk = tlsConnection != nullptr
+                      ? thesis_tls_recv(tlsConnection, thesis_http::kRecvChunkBytes, &code)
+                      : thesis_net_recv_raw(nullptr, connection,
+                                            thesis_http::kRecvChunkBytes, &code);
     if (chunk == nullptr) {
       if (outText1 != nullptr) *outText1 = ownedText(url);
       if (outText2 != nullptr)
-        *outText2 = ownedText(std::string("接收响应失败：") + netErrorText(code));
+        *outText2 = ownedText(std::string("接收响应失败：") +
+                              (tlsConnection != nullptr ? tlsErrorText(code) : netErrorText(code)));
       return kHttpBadResponse;
     }
     const char *data = thesis_bytes_data(chunk);

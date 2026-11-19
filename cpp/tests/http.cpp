@@ -178,8 +178,10 @@ void url_parsing() {
   }
 
   const auto tls = thesis_http::parseUrl("https://example.com/");
-  check(tls.outcome == thesis_http::UrlOutcome::Tls, "https:// 报 Tls（认识但不支持）");
-  checkText(tls.cause, "TLS 未接入", "Tls 的原因说清是 TLS 没接");
+  check(tls.outcome == thesis_http::UrlOutcome::Ok, "https:// 是合法 URL");
+  check(tls.url.tls, "https:// 标成 TLS");
+  check(tls.url.port == 443, "https 的默认端口是 443");
+  checkText(tls.url.target, "/", "https 的默认目标是 /");
 }
 
 // ============================================================ ② 请求构造
@@ -417,19 +419,47 @@ void fake_network_path() {
 // ============================================================ ⑤ 真网络（回环）
 
 void real_network_errors() {
-  // 这两条在连套接字之前就分好类了，所以不碰真网络。
-  {
-    const Outcome tls =
-        request(nullptr, "https://example.com/");
-    checkCode(tls.code, kTls, "https:// 报 Tls，不假装成功");
-    checkText(tls.text1, "https://example.com/", "Tls 的第一个字段是 URL");
-    checkText(tls.text2, "TLS 未接入", "Tls 的原因");
-  }
+  // 连套接字之前就分好类，所以不碰真网络。
   {
     const Outcome bad = request(nullptr, "example.com/");
     checkCode(bad.code, kBadUrl, "没有 scheme 的 URL 报 BadUrl");
     checkText(bad.text1, "example.com/", "BadUrl 带上是哪条 URL");
   }
+}
+
+/// `https://` 对着一个**明文**端口握手：必须报 `Tls`（分类正确），而不是
+/// 「连上了但把 HTTP 响应当成 TLS 记录」或挂到 ctest 超时。
+void https_against_plain_port() {
+  int64_t code = kOk;
+  void *host = textBytes("127.0.0.1");
+  void *listener = thesis_net_listen_raw(nullptr, host, 0, &code);
+  thesis_release(host);
+  if (listener == nullptr) {
+    check(false, "TLS 反例的明文监听起得来");
+    return;
+  }
+  const int64_t port = thesis_net_local_port_raw(nullptr, listener, &code);
+  if (port <= 0) {
+    thesis_net_close_raw(nullptr, listener);
+    check(false, "TLS 反例的端口读得出来");
+    return;
+  }
+  std::thread worker([&] {
+    int64_t acceptCode = kOk;
+    void *conn = thesis_net_accept_raw(nullptr, listener, &acceptCode);
+    if (conn != nullptr) {
+      // 收一点 ClientHello 再关：握手必然失败，但错误必须来自 TLS 层。
+      void *chunk = thesis_net_recv_raw(nullptr, conn, 4096, &acceptCode);
+      if (chunk != nullptr) thesis_release(chunk);
+      thesis_net_close_raw(nullptr, conn);
+    }
+  });
+  const Outcome tls = request(nullptr, "https://127.0.0.1:" + std::to_string(port) + "/");
+  checkCode(tls.code, kTls, "https 对着明文端口报 Tls");
+  checkText(tls.text1, "127.0.0.1", "Tls 的第一个字段是主机");
+  check(!tls.text2.empty(), "Tls 的第二个字段是原因");
+  worker.join();
+  thesis_net_close_raw(nullptr, listener);
 }
 
 /// `127.0.0.1` 上的回环服务器：按脚本逐条 accept → 收请求 → 回一段字节 → 关连接。
@@ -576,6 +606,7 @@ void loopback_requests() {
 
 void client_suite() {
   real_network_errors();
+  https_against_plain_port();
   loopback_requests();
 }
 
