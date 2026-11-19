@@ -249,6 +249,7 @@ const char *Ty::llvmName() const {
     case BigInt: return "ptr";
     case FloatArray: return "ptr";
     case Task: return "ptr";
+    case ForeignHandle: return "ptr";
   }
   return "void";
 }
@@ -305,6 +306,7 @@ std::string Ty::displayName() const {
     case FloatArray: return "FloatArray";
     case Task:
       return "Task<" + (element ? element->displayName() : std::string("?")) + ">";
+    case ForeignHandle: return "ForeignHandle";
   }
   return "Unit";
 }

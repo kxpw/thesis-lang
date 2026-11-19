@@ -24,7 +24,9 @@ const std::vector<std::string> &builtinTypeNames() {
       "BigInt", "FloatArray",     "Task",     "Console",  "Fs",    "Env",     "Clock",
       "Net",    "Process",        "Foreign",
       // ROADMAP 6.2：两个资源句柄类型（specs/net-design.md §1）。
-      "Listener", "Connection"};
+      "Listener", "Connection",
+      // specs/foreign-handle-design.md：C 侧不透明句柄。
+      "ForeignHandle"};
   return names;
 }
 

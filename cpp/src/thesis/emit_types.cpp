@@ -169,6 +169,10 @@ llvm::Type *Emitter::llvmType(const Ty &t) {
     case Ty::Task:
       // 任务句柄是一个不透明指针：它不是受管对象，不参与引用计数。
       return ptr_;
+    case Ty::ForeignHandle:
+      // C 侧不透明指针（specs/foreign-handle-design.md §2）：原样传 `void*`。
+      // thesis 侧不能解引用、比较或打印，所以发射器只需要这一个机器字。
+      return ptr_;
   }
   return voidTy_;
 }

@@ -203,6 +203,30 @@
     {
       "code": 1,
       "command": "check",
+      "diag_code": "T0479",
+      "name": "err-foreign-handle-cap.ths",
+      "stderr": "fixtures/err-foreign-handle-cap.ths:5:1: 函数 wrap 的签名里有 C 句柄 ForeignHandle，但没有 `Foreign` 形参\n  hint: 加一个 `Foreign` 形参（惯例叫 `ffi`）并往下传：`fn wrap(ffi: Foreign, …)`；句柄只能从拿到 `Foreign` 的地方来\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0480",
+      "name": "err-foreign-handle-field.ths",
+      "stderr": "fixtures/err-foreign-handle-field.ths:2:1: C 句柄 ForeignHandle 不能作为枚举 Holder 的字段\n  hint: 句柄只能裸露地出现在 let、形参、返回类型和 extern 实参里；需要记录「操作过哪个对象」时，存 C 侧给的编号或名字\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0481",
+      "name": "err-foreign-handle-print.ths",
+      "stderr": "fixtures/err-foreign-handle-print.ths:8:1: C 句柄 ForeignHandle 不能打印\n  hint: 句柄是不透明指针；打印它背后的数据（例如 C 侧返回的长度或名字），或者只打印一句固定文本\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
       "diag_code": "T0205",
       "name": "err-foreign-if.ths",
       "stderr": "fixtures/err-foreign-if.ths:3:15: thesis 没有 if：从几个结果里挑一个，写 `when 条件 → 结果`，最后一行 `otherwise → …`\n    otherwise → if n > 0 → 1 otherwise → 2\n                ^\n  hint: 把 if / else 改写成 when / otherwise 分支表\n",

@@ -108,6 +108,9 @@ llvm::Function *Emitter::valuePrinterFor(const Ty &type) {
       // 资源句柄也不能打印：句柄只是个编号，打出来对读者没有意义。
       // 源码里能走到这里说明类型检查漏了（T0475）。
       bug("资源句柄进入打印器（type checker 必须先报 T0475）");
+    case Ty::ForeignHandle:
+      // C 句柄更不能打印：指针值暴露的是对象身份（T0481）。
+      bug("C 句柄进入打印器（type checker 必须先报 T0481）");
     case Ty::Option: case Ty::Result: {
       auto *valueTy = llvm::cast<llvm::StructType>(llvmType(type));
       auto *tag = out.CreateLoad(i8_, out.CreateStructGEP(valueTy, address, 0));

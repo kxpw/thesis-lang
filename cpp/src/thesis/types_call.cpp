@@ -34,6 +34,16 @@ std::string builtinEnumName(Impl &impl, const char *base) {
   return impl.currentFn != nullptr ? impl.currentFn->modulePrefix + base : std::string(base);
 }
 
+/// `println(out, h)` 打印一个 C 句柄：指针值对读者没有意义，而且暴露的是
+/// 对象的身份而不是内容（specs/foreign-handle-design.md 规则四）。
+void rejectPrintedHandle(Impl &impl, const Ty &type, size_t line) {
+  if (!type.isForeignHandle()) return;
+  throw impl.err(DiagCode::ForeignHandleNotPrintable,
+                 "C 句柄 ForeignHandle 不能打印", line)
+      .withHint("句柄是不透明指针；打印它背后的数据（例如 C 侧返回的长度或名字），"
+                "或者只打印一句固定文本");
+}
+
 }  // namespace
 
 Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
@@ -914,6 +924,7 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
       for (size_t i = 0; i < argc; ++i) {
         const Ty arg = implInfer(impl, e.argAt(i), scope);
         rejectPrintedResource(impl, arg, e.line);
+        rejectPrintedHandle(impl, arg, e.line);
       }
       result = Ty(Ty::Unit);
       return result;
@@ -921,6 +932,7 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
     for (size_t i = 0; i < argc; ++i) {
       const Ty arg = implInfer(impl, e.argAt(i), scope);
       rejectPrintedResource(impl, arg, e.line);
+      rejectPrintedHandle(impl, arg, e.line);
       // 6.1 规则十：句柄不能打印 —— 打印它会暴露对象身份（I7）。
       if (containsTaskResource(arg)) {
         throw impl.err(DiagCode::ResourceEscapes,

@@ -1,0 +1,26 @@
+# ForeignHandle：C 侧分配的不透明句柄，thesis 侧只能原样传回去。
+#
+# 三个 extern fn 走标准 C 运行时：`_strdup` 分配，`strlen` 使用，`free` 释放。
+# 句柄在 thesis 里不可解引用、不可比较、不可打印；释放点就是显式的那一行
+# `fh_free(ffi, h)` —— 忘了写就是泄漏（见 specs/foreign-handle-design.md §4）。
+
+extern fn fh_dup(ffi: Foreign, s: Text) -> ForeignHandle
+  library "msvcrt"
+  symbol "_strdup"
+
+extern fn fh_strlen(ffi: Foreign, h: ForeignHandle) -> Int
+  library "msvcrt"
+  symbol "strlen"
+
+extern fn fh_free(ffi: Foreign, h: ForeignHandle) -> Unit
+  library "msvcrt"
+  symbol "free"
+
+fn handle_round_trip(ffi: Foreign, s: Text) -> Int
+  intent "把 C 侧分配的字符串句柄传回去量长度，再释放；返回字节长度。"
+  example handle_round_trip(fake_foreign(), "hello") => 5
+  example handle_round_trip(fake_foreign(), "") => 0
+  let h = fh_dup(ffi, s)
+  let n = fh_strlen(ffi, h)
+  fh_free(ffi, h)
+  otherwise → n
