@@ -61,7 +61,7 @@
 |---|---|---|---|
 | 6.1 | 并发 A 期 | ⚠️ **部分** | `spawn`/`join` 一对一线程、三态引用计数、`thesis_share` 标记、零原子路径、`T0475`–`T0477` 落地。[验收](verifications/PHASE-6.1.md)。**未做**：M:N、确定性调度器、TSan（MSVC 无）、mimalloc、取消/超时、通道、`join_until` 运行期；五条标准里 ①原语级通过、②③⑤未做、④结构成立但出口断言未接 |
 | 6.2 | 网络能力 | ✅ 完成 | 阻塞 IPv4 TCP 七个内建 + 四个假构造器 + `Listener`/`Connection` + 最小 HTTP/1.1（[examples/net-http.ths](../examples/net-http.ths)）；**HTTP 客户端** `http_get`/`http_post`（[examples/http-client.ths](../examples/http-client.ths)）；**TLS 客户端**由 Windows SChannel 补上，`https://` 走系统根证书校验（[验收](verifications/PHASE-6.2-TLS.md)）。**未实现**：HTTP/2 / 连接池 / TLS 服务端；TLS 与真套接字只有 Windows 实跑 |
-| 6.3 | 高并发 B 期 | ⚠️ **部分实现** | M:N 调度器（Fiber 栈、任务控制块、`spawn`/`join`/`park`/`wake`、`THESIS_SCHED=thread` 逃生）+ 分批释放（单次停顿 0.04–0.11 ms）+ 活对象基线。[调度器验收](verifications/PHASE-6.3-B.md)、[释放验收](verifications/PHASE-6.3-release.md)。**未做**：编译器安全点发射、IOCP/epoll 轮询、10 万连接、p99、取消/超时/通道——都不是语言运行时实测 |
+| 6.3 | 高并发 B 期 | ⚠️ **部分实现** | M:N 调度器（Fiber 栈、任务控制块、`spawn`/`join`/`park`/`wake`、`THESIS_SCHED=thread` 逃生）+ **安全点发射**（入口逐次、回边 256 采样，纯循环退化 +2.15%）+ 分批释放（单次停顿 0.04–0.11 ms）+ 活对象基线。[调度器验收](verifications/PHASE-6.3-B.md)、[释放验收](verifications/PHASE-6.3-release.md)。**未做**：IOCP/epoll 轮询、10 万连接、p99、取消/超时/通道——都不是语言运行时实测 |
 | 6.4 | 派生 | ✅ 完成 | `derive Eq, Show`；`Eq` 与 `==` 同一 helper、`Show` 与报告同一渲染器；`derive Json` 报 `T0478`。[验收](verifications/PHASE-6.4.md)。**Json 只有语义设计** |
 | 6.5 | 可观测 | ✅ 完成 | 64 帧线程局部帧表、`Err` 链快照、[log.ths](../examples/log.ths) + [error_context.ths](../examples/error_context.ths)；补齐 4.6 的调用栈第三行。[验收](verifications/PHASE-6.5.md)。**未做**：`.ths` 行号进 `!dbg` |
 | 6.6 | 部署 | ⚠️ **部分** | `build --static` 实测（只依赖 `KERNEL32.dll`）+ 依赖审计 + WSL 交叉脚本。[验收](verifications/PHASE-6.6.md)。**容器只有脚本；Linux 产物测试阻塞**（WSL clang 19 ≠ 23） |
