@@ -31,3 +31,23 @@ sessions retain the original identity until their normal cleanup.
 
 POSIX compilation/behavior must still be run in CI. Session resumption, mTLS,
 HTTP/2 ALPN and 0-RTT have no public API in this initial engine.
+
+## Existing client ABI
+
+POSIX `thesis_tls_connect/send/recv/close` now delegate to the same mature engine.
+Trust comes from a system PEM bundle (macOS can export system anchors) or explicit
+`THESIS_TLS_CA_FILE` / `SSL_CERT_FILE`. Missing explicit roots fail closed. Windows
+keeps SChannel and uses an exclusive memory certificate-chain engine for explicit
+PEM roots; nothing is added to the OS certificate store. Hostname/validity/server
+usage checks stay on. The portable adapter never disables verification.
+
+`thesis_tls_connect_timeout` and `thesis_tls_set_deadline_ms` reuse the shared net
+monotonic budget for TCP, handshake, and transfers. Handshakes are bounded by
+elapsed time and cumulative input (1 MiB), not by the number of partial reads.
+Real peers delivering a flight one byte at a time are therefore supported.
+Synchronous DNS/configuration operations are not forcibly interrupted.
+
+Both clients use never-reused tokens and shared operation leases. Close removes
+registry ownership, cancels transport waits, and releases native state after the
+last operation. Mutable operations on one session must be serialized; concurrent
+misuse fails fast. Bare EOF/incomplete records are errors on both adapters.

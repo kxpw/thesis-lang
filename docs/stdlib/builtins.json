@@ -1730,9 +1730,41 @@
       "capability": "Net",
       "examples": [
         {
-          "call": "http_serve_with_fs(net, fake_fs(), \"127.0.0.1\", 0, 1, |store: Fs, request: HttpRequest| → HttpReply.HttpReply(200, [], text_bytes(\"ok\")))",
+          "call": "http_serve_with_fs(net, fs, \"127.0.0.1\", 0, 1, |store: Fs, request: HttpRequest| → HttpReply.HttpReply(200, [], text_bytes(\"ok\")))",
           "expected": "Ok(1)",
           "fake": "fake_net_incoming(fake_net(), \"GET / HTTP/1.1\\r\\nHost: localhost\\r\\n\\r\\n\")"
+        }
+      ],
+      "capabilities": [
+        "Net",
+        "Fs"
+      ]
+    },
+    {
+      "name": "http_serve_tls",
+      "signature": "http_serve_tls(net: Net, certificate: Bytes, key: Bytes, host: Text, port: Int, max_requests: Int, handler: Fn<HttpRequest> -> HttpReply) -> Result<Int, TlsServeError>",
+      "intent": "使用显式PEM证书和私钥提供TLS HTTP/1.1服务；凭据上限各1MiB，非法配置在监听前返回Configuration。复用普通HTTP的任务、限额、取消和回调生命周期；正常连接收尾在1秒内尝试发送close_notify。TlsServeError包括ListenFailed、Configuration、AcceptFailed和Cancelled。",
+      "capability": "Net",
+      "examples": [
+        {
+          "call": "http_serve_tls(net, text_bytes(\"invalid\"), text_bytes(\"invalid\"), \"127.0.0.1\", 0, 1, |request: HttpRequest| → HttpReply.HttpReply(200, [], text_bytes(\"ok\")))",
+          "expected": "Err(TlsServeError.Configuration)"
+        }
+      ]
+    },
+    {
+      "name": "http_serve_tls_with_fs",
+      "signature": "http_serve_tls_with_fs(net: Net, fs: Fs, certificate: Bytes, key: Bytes, host: Text, port: Int, max_requests: Int, handler: Fn<Fs, HttpRequest> -> HttpReply) -> Result<Int, TlsServeError>",
+      "intent": "TLS服务显式把Fs传给handler，保持能力边界；证书和私钥仍由调用方传入Bytes，若从文件读取则由调用方使用Fs。假Fs采用单连接任务串行访问。",
+      "capability": "Net",
+      "capabilities": [
+        "Net",
+        "Fs"
+      ],
+      "examples": [
+        {
+          "call": "http_serve_tls_with_fs(net, fs, text_bytes(\"invalid\"), text_bytes(\"invalid\"), \"127.0.0.1\", 0, 1, |store: Fs, request: HttpRequest| → HttpReply.HttpReply(200, [], text_bytes(\"ok\")))",
+          "expected": "Err(TlsServeError.Configuration)"
         }
       ]
     }

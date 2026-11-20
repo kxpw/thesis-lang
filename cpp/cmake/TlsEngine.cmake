@@ -26,7 +26,8 @@ target_include_directories(thesis_tls_provider PRIVATE
 target_compile_definitions(thesis_tls_provider PRIVATE
   MBEDTLS_USER_CONFIG_FILE="thesis_mbedtls_config.h")
 set_target_properties(thesis_tls_provider PROPERTIES POSITION_INDEPENDENT_CODE ON)
-target_sources(thesis_collections PRIVATE $<TARGET_OBJECTS:thesis_tls_provider> runtime/tls_engine.cpp)
+target_sources(thesis_collections PRIVATE $<TARGET_OBJECTS:thesis_tls_provider>
+  runtime/tls_engine.cpp runtime/tls_client_portable.cpp)
 target_include_directories(thesis_collections PRIVATE
   ${thesis_mbed_source_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/runtime/tls_provider
   ${CMAKE_CURRENT_SOURCE_DIR}/runtime/tls_provider/mbedtls)
@@ -34,6 +35,11 @@ target_compile_definitions(thesis_collections PRIVATE
   MBEDTLS_USER_CONFIG_FILE="thesis_mbedtls_config.h")
 if(WIN32)
   target_link_libraries(thesis_collections PUBLIC bcrypt)
+endif()
+if(APPLE)
+  find_library(THESIS_TLS_SECURITY Security REQUIRED)
+  find_library(THESIS_TLS_COREFOUNDATION CoreFoundation REQUIRED)
+  target_link_libraries(thesis_collections PUBLIC ${THESIS_TLS_SECURITY} ${THESIS_TLS_COREFOUNDATION})
 endif()
 file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/service-codecs/licenses)
 configure_file(${thesis_mbed_source_SOURCE_DIR}/LICENSE

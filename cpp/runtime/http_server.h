@@ -9,6 +9,8 @@
 #include <memory>
 #include <string>
 
+namespace thesis::tls { class Context; }
+
 namespace thesis::http_server {
 struct ServerOptions {
   std::string host = "127.0.0.1";
@@ -21,6 +23,8 @@ struct ServerOptions {
   /// JIT descriptor domain propagated to every service task and thread.
   const void *type_domain = nullptr;
   ThesisTaskDomainExchange exchange_domain = nullptr;
+  /// Optional authenticated TLS provider, shared by all connection sessions.
+  std::shared_ptr<tls::Context> tls_context;
   size_t max_response_bytes = 256 * 1024;
   Limits request_limits{32 * 1024, 256 * 1024};
   std::chrono::milliseconds idle_timeout{15000};

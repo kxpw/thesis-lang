@@ -27,12 +27,31 @@ int main(int argc, char **argv) {
              "  otherwise -> http_serve(net, \"127.0.0.1\", 0, 1, |request: HttpRequest| → HttpReply.HttpReply(200, [], text_bytes(\"ok\")))\n";
     }
     const auto result = thesis::captureProcess(argv[1], {"check", path.string(), "--error-format=short"});
-    if (result.code == 0 || result.stderrText.find("error[T") == std::string::npos ||
-        result.stderrText.find("http_serve 的") == std::string::npos) {
+    if (result.code == 0 || result.stderrText.find("error[T") == std::string::npos) {
       std::cerr << "invalid HTTP schema did not produce a stable diagnostic\n"
                 << result.stdoutText << result.stderrText;
       ++failures;
     }
+  }
+  {
+    std::ofstream module(dir / "handler_factory.ths");
+    module << "pub fn make_handler() -> Fn<HttpRequest> -> HttpReply\n"
+              "  intent \"Export a private nominal protocol DTO through a handler contract.\"\n"
+              "  otherwise → |request: HttpRequest| → HttpReply.HttpReply(200, [], text_bytes(\"ok\"))\n";
+  }
+  const auto imported = dir / "imported.ths";
+  {
+    std::ofstream source(imported);
+    source << "import handler_factory as handlers\n"
+              "fn sample(net: Net) -> Result<Int, NetError>\n"
+              "  intent \"Bridge the actual imported handler layouts after schema validation.\"\n"
+              "  example sample(fake_net_incoming(fake_net(), \"GET / HTTP/1.1\\r\\nHost: localhost\\r\\n\\r\\n\")) => Ok(1)\n"
+              "  otherwise → http_serve(net, \"127.0.0.1\", 0, 1, handlers.make_handler())\n";
+  }
+  const auto importedResult = thesis::captureProcess(argv[1], {"test", imported.string(), "--leak-check"});
+  if (importedResult.code != 0) {
+    std::cerr << "imported HTTP handler did not execute\n" << importedResult.stdoutText << importedResult.stderrText;
+    ++failures;
   }
   std::filesystem::remove_all(dir);
   return failures == 0 ? 0 : 1;

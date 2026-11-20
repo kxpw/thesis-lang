@@ -1,0 +1,7 @@
+fn identity(x: Int) -> Int
+  intent "Identity."
+  otherwise → x
+
+fn bad() -> Int
+  intent "Reject undefined nested call."
+  otherwise → identity(identity(identity(identity(identity(identity(missing()))))))

@@ -1,4 +1,5 @@
 #include "../runtime/http_server_protocol.h"
+#include "../runtime/http_server.h"
 #include <cstdio>
 #include <cstdlib>
 #include <stdexcept>
@@ -72,4 +73,18 @@ int main() {
     catch (const std::invalid_argument &) { rejected = true; }
     check(rejected, "response injection/framing refused");
   }
+  const ServerOptions defaults;
+  Response bounded{200, {}, std::string(defaults.max_response_bytes, 'x')};
+  validate_response_limits(bounded, defaults.max_response_bytes);
+  bounded.body.push_back('x');
+  bool bodyRejected = false;
+  try { validate_response_limits(bounded, defaults.max_response_bytes); }
+  catch (const std::length_error &) { bodyRejected = true; }
+  check(bodyRejected, "shared response body limit rejects first excess byte");
+  Response headers{200, {{"X", "abc"}, {"Y", "def"}}, {}};
+  validate_response_limits(headers, defaults.max_response_bytes, 16);
+  bool headersRejected = false;
+  try { validate_response_limits(headers, defaults.max_response_bytes, 15); }
+  catch (const std::length_error &) { headersRejected = true; }
+  check(headersRejected, "shared header aggregate includes field delimiters");
 }

@@ -6,8 +6,10 @@
 namespace thesis::emit_detail {
 
 llvm::Value *Emitter::emitHttpServe(const Expr &e) {
-  const bool withFs = e.argCount() == 6;
-  const size_t offset = withFs ? 1 : 0;
+  const std::string name = e.callee().text;
+  const bool withFs = name == "http_serve_with_fs" || name == "http_serve_tls_with_fs";
+  const bool tls = name == "http_serve_tls" || name == "http_serve_tls_with_fs";
+  const size_t offset = (withFs ? 1 : 0) + (tls ? 2 : 0);
   const Ty &handlerType = e.argAt(4 + offset).ty;
   const Ty &requestType = handlerType.params.back();
   const Ty &replyType = *handlerType.ret;
@@ -59,9 +61,11 @@ llvm::Value *Emitter::emitHttpServe(const Expr &e) {
   builder_.restoreIP(savedPoint);
 
   std::vector<llvm::Value *> callArgs;
-  callArgs.push_back(emitArgument(e.argAt(0)).ir);
-  if (withFs) callArgs.push_back(emitArgument(e.argAt(1)).ir);
-  for (size_t i = 1; i < 4; ++i) callArgs.push_back(emitArgument(e.argAt(i + offset)).ir);
+  std::vector<llvm::Type *> runtimeParams;
+  for (size_t i = 0; i < 4 + offset; ++i) {
+    callArgs.push_back(emitArgument(e.argAt(i)).ir);
+    runtimeParams.push_back(llvmType(e.argAt(i).ty));
+  }
   const auto closureValue = emitArgument(e.argAt(4 + offset));
   auto *contextSlot = createEntryAlloca(contextType, "http.handler.context");
   auto *closureSlot = builder_.CreateStructGEP(contextType, contextSlot, 0);
@@ -77,22 +81,23 @@ llvm::Value *Emitter::emitHttpServe(const Expr &e) {
   callArgs.push_back(contextSlot);
   callArgs.push_back(llvm::ConstantInt::get(i32_, listHeapType(Ty(Ty::Text))));
   callArgs.push_back(errorSlot);
-  std::vector<llvm::Type *> runtimeParams{ptr_};
-  if (withFs) runtimeParams.push_back(ptr_);
-  runtimeParams.insert(runtimeParams.end(), {ptr_, i64_, i64_, ptr_, ptr_, i32_, ptr_});
-  auto *count = builder_.CreateCall(runtimeFn(withFs ? "thesis_http_serve_with_fs_raw" : "thesis_http_serve_raw",
+  runtimeParams.insert(runtimeParams.end(), {ptr_, ptr_, i32_, ptr_});
+  const char *runtime = tls ? (withFs ? "thesis_http_serve_tls_with_fs_raw" : "thesis_http_serve_tls_raw")
+                            : (withFs ? "thesis_http_serve_with_fs_raw" : "thesis_http_serve_raw");
+  auto *count = builder_.CreateCall(runtimeFn(runtime,
       llvm::FunctionType::get(i64_, runtimeParams, false)), callArgs);
   auto *resultType = resultStruct(e.ty);
   llvm::Value *ok = llvm::Constant::getNullValue(resultType);
   ok = builder_.CreateInsertValue(ok, llvm::ConstantInt::get(i8_, 1), 0);
   ok = builder_.CreateInsertValue(ok, count, 1);
   const auto &errors = layoutOf(e.ty.err->enumName);
-  const char *names[] = {"BindFailed", "ConnectFailed", "ResolveFailed", "AcceptFailed",
+  const std::vector<std::string> names = tls ? std::vector<std::string>{"ListenFailed", "Configuration", "AcceptFailed", "Cancelled"}
+      : std::vector<std::string>{"BindFailed", "ConnectFailed", "ResolveFailed", "AcceptFailed",
                         "SendFailed", "RecvFailed", "Closed", "InvalidHandle",
                         "PermissionDenied", "Cancelled"};
   auto *error = builder_.CreateLoad(i64_, errorSlot);
   llvm::Value *errorTag = llvm::ConstantInt::get(i64_, errors.tags.at(names[0]));
-  for (size_t i = 1; i < 10; ++i)
+  for (size_t i = 1; i < names.size(); ++i)
     errorTag = builder_.CreateSelect(builder_.CreateICmpEQ(error, llvm::ConstantInt::get(i64_, i)),
                                     llvm::ConstantInt::get(i64_, errors.tags.at(names[i])), errorTag);
   llvm::Value *errorPayload = llvm::Constant::getNullValue(slotType(e.ty.err->enumName));

@@ -966,11 +966,13 @@ bool configureNonblocking(NativeSocket socket) noexcept {
 // On the native fallback a worker blocks in poll, with its socket always in
 // nonblocking mode. Retrying the syscall after readiness cannot hang on a race.
 Status nativeWait(NativeSocket socket, Interest interest, Deadline deadline,
-                  const Listener *listener = nullptr) noexcept {
+                  const Listener *listener = nullptr, const std::atomic<bool> *closed = nullptr) noexcept {
   for (;;) {
     if (listener && listener->closed.load(std::memory_order_acquire)) return Status::closed;
+    if (closed && closed->load(std::memory_order_acquire)) return Status::closed;
     int milliseconds = waitMilliseconds(deadline);
     if (milliseconds == 0) return Status::timeout;
+    if (closed && (milliseconds < 0 || milliseconds > 25)) milliseconds = 25;
 #ifdef _WIN32
     // Block backend: bounded probes let shutdown observe the stop flag.
     if (listener) milliseconds = 25;
@@ -1101,10 +1103,14 @@ IoResult transfer(Connection *connection, void *buffer, std::size_t length,
   auto *data = static_cast<char *>(buffer);
   for (;;) {
     if (expired(deadline)) return {Status::timeout, 0};
-    const auto result = receive ? ::recv(socket, data, size, 0)
-                                : ::send(socket, data, size, sendFlags);
+    int result, error;
+    {
+      std::lock_guard<std::mutex> lock(connection->mutex);
+      if (connection->closed.load(std::memory_order_acquire)) return {Status::closed, 0};
+      result = receive ? ::recv(socket, data, size, 0) : ::send(socket, data, size, sendFlags);
+      error = result < 0 ? nativeError() : 0;
+    }
     if (result >= 0) return transferResult(static_cast<std::size_t>(result), receive);
-    const int error = nativeError();
     if (interrupted(error)) continue;
     if (!wouldBlock(error)) return {Status::error, 0};
     Status waited;
@@ -1112,7 +1118,7 @@ IoResult transfer(Connection *connection, void *buffer, std::size_t length,
       waited = waitStatus(io::wait(static_cast<uintptr_t>(socket), connection->closed,
                                    interest, deadline));
     else
-      waited = nativeWait(socket, interest, deadline);
+      waited = nativeWait(socket, interest, deadline, nullptr, &connection->closed);
     if (waited != Status::ok) return {waited, 0};
   }
 }
@@ -1225,8 +1231,21 @@ IoResult send(Connection *connection, const void *buffer, std::size_t length,
 void destroy(Connection *connection) noexcept {
   if (!connection) return;
   // All IOCP completions were drained before their owning call returned.
-  closeSocket(connection->socket);
+  close(connection);
   delete connection;
+}
+
+void close(Connection *connection) noexcept {
+  if (!connection) return;
+  std::lock_guard<std::mutex> lock(connection->mutex);
+  if (connection->closed.load(std::memory_order_acquire)) return;
+#ifdef _WIN32
+  if (usesIocp()) io::closeOverlapped(connection->closed);
+  else io::closeWaits(connection->closed);
+#else
+  io::closeWaits(connection->closed);
+#endif
+  closeSocket(connection->socket);
 }
 
 }  // namespace thesis::http_transport

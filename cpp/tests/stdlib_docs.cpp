@@ -101,17 +101,31 @@ std::string returnTypeOf(const std::string &signature, const std::string &where)
   return signature.substr(arrow + 4);
 }
 
+std::vector<std::string> capabilitiesOf(const Json &entry) {
+  std::vector<std::string> result;
+  if (entry["capabilities"].isArray()) {
+    for (const auto &capability : entry["capabilities"].items)
+      if (capability.isString()) result.push_back(capability.text);
+  } else if (entry["capability"].isString() && !entry["capability"].text.empty()) {
+    result.push_back(entry["capability"].text);
+  }
+  return result;
+}
+
 /// 生成一份合成程序：每个 example 一个 probe 函数。
 std::string synthesize(const std::vector<std::pair<std::string, const Json *>> &entries) {
   std::ostringstream out;
   out << "enum BigIntError\n  DivideByZero\n\n";
   size_t probe = 0;
   for (const auto &[name, entry] : entries) {
-    const std::string capability = (*entry)["capability"].isString() ? (*entry)["capability"].text : "";
-    const auto parameter = capabilityParameters().find(capability);
-    const std::string params = parameter == capabilityParameters().end()
-                                   ? ""
-                                   : parameter->second + ": " + capability;
+    const auto capabilities = capabilitiesOf(*entry);
+    std::string params;
+    for (const auto &capability : capabilities) {
+      const auto parameter = capabilityParameters().find(capability);
+      if (parameter == capabilityParameters().end()) continue;
+      if (!params.empty()) params += ", ";
+      params += parameter->second + ": " + capability;
+    }
     const std::string signature = (*entry)["signature"].text;
     const std::string declared = (*entry)["example_type"].isString() ? (*entry)["example_type"].text : "";
     for (const Json &example : (*entry)["examples"].items) {
@@ -120,11 +134,15 @@ std::string synthesize(const std::vector<std::pair<std::string, const Json *>> &
                                    ? probeOverrides["type"].text
                                    : (declared.empty() ? returnTypeOf(signature, name) : declared);
       std::string fake;
-      if (!capability.empty()) {
-        fake = example["fake"].isString() ? example["fake"].text : defaultFake(capability);
+      for (size_t i = 0; i < capabilities.size(); ++i) {
+        if (!fake.empty()) fake += ", ";
+        if (example["fake_args"].isArray() && i < example["fake_args"].items.size())
+          fake += example["fake_args"].items[i].text;
+        else if (i == 0 && example["fake"].isString()) fake += example["fake"].text;
+        else fake += defaultFake(capabilities[i]);
       }
       const std::string call =
-          "probe_" + pad3(probe) + "(" + (capability.empty() ? "" : fake) + ")";
+          "probe_" + pad3(probe) + "(" + fake + ")";
       const std::string expected = probeOverrides["expected"].isString()
                                        ? probeOverrides["expected"].text
                                        : example["expected"].text;
@@ -203,9 +221,9 @@ int main(int argc, char **argv) {
         asString(probe["body"], "probe.body", name);
       }
     }
-    const std::string capability = entry["capability"].isString() ? entry["capability"].text : "";
-    if (!capability.empty() && !capabilityParameters().count(capability))
-      fail(name + " 的 capability 不是六种能力之一：" + capability);
+    for (const auto &capability : capabilitiesOf(entry))
+      if (!capabilityParameters().count(capability))
+        fail(name + " 的 capability 不在能力表中：" + capability);
   }
 
   for (const Json &entry : root["excluded"].items) {

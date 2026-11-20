@@ -129,6 +129,9 @@ IoResult recv(Connection *connection, void *buffer, std::size_t capacity,
               Deadline deadline) noexcept;
 IoResult send(Connection *connection, const void *buffer, std::size_t length,
               Deadline deadline) noexcept;
+/// Stop I/O without freeing the control block; the owner destroys it only
+/// after all borrowers have returned. May be called during a pending wait.
+void close(Connection *connection) noexcept;
 void destroy(Connection *connection) noexcept;
 
 }  // namespace thesis::http_transport

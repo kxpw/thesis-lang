@@ -413,6 +413,18 @@ Decl makeHttpServiceRecord(bool request) {
   return d;
 }
 
+Decl makeTlsServeErrorDecl() {
+  Decl d;
+  d.kind = Decl::Enum;
+  d.en.name = "TlsServeError";
+  for (const char *name : {"ListenFailed", "Configuration", "AcceptFailed", "Cancelled"}) {
+    VariantDecl variant;
+    variant.name = name;
+    d.en.variants.push_back(std::move(variant));
+  }
+  return d;
+}
+
 /// `FileStat`：`fs_stat` 的结果（流式文件 I/O 包）。单变体枚举就是「记录」：
 /// 大小（字节）+ 是不是目录。用户自己声明了同名枚举就不注入。
 Decl makeFileStatDecl() {
@@ -674,7 +686,9 @@ Program Parser::parseProgram() {
   bool needsService = false;
   bool hasRequest = false, hasReply = false;
   for (const Token &t : toks_)
-    if (t.text() == "http_serve" || t.text() == "http_serve_with_fs" || t.text() == "HttpRequest" || t.text() == "HttpReply") needsService = true;
+    if (t.text() == "http_serve" || t.text() == "http_serve_with_fs" ||
+        t.text() == "http_serve_tls" || t.text() == "http_serve_tls_with_fs" ||
+        t.text() == "HttpRequest" || t.text() == "HttpReply") needsService = true;
   for (const Decl &d : program.decls) {
     if (d.kind != Decl::Enum) continue;
     hasRequest |= d.en.name == "HttpRequest";
@@ -682,6 +696,12 @@ Program Parser::parseProgram() {
   }
   if (needsService && !hasRequest) program.decls.push_back(makeHttpServiceRecord(true));
   if (needsService && !hasReply) program.decls.push_back(makeHttpServiceRecord(false));
+  bool needsTlsService = false, hasTlsError = false;
+  for (const Token &t : toks_)
+    if (t.text() == "http_serve_tls" || t.text() == "http_serve_tls_with_fs" || t.text() == "TlsServeError") needsTlsService = true;
+  for (const Decl &d : program.decls)
+    if (d.kind == Decl::Enum && d.en.name == "TlsServeError") hasTlsError = true;
+  if (needsTlsService && !hasTlsError) program.decls.push_back(makeTlsServeErrorDecl());
 
   // 正则三内建：`RegexError` 与 `RegexMatch`。判据同上：出现任何一个内建名或
   // 类型名就注入；用户自己写了同名枚举就不覆盖他的类型。

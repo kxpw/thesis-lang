@@ -18,9 +18,9 @@
 // 原因码（返回值）：-1 = 成功；0..5 与 `HttpError` 的变体顺序一致：
 //   0 Connect / 1 Tls / 2 Timeout / 3 TooLarge / 4 BadUrl / 5 BadResponse。
 //
-// `Timeout` 现在**不可能被返回**：6.2 的阻塞 IO 不可设超时、不可取消
-// （specs/net-design.md §8）。变体留着，是因为错误枚举必须有「不做了」的位置，
-// 而它什么时候真的能返回取决于 6.1 的取消 API 或 `Clock` 的 join_until。
+// TCP/TLS connect, handshake, send and receive share a 30-second monotonic
+// request budget. Reuse applies the remaining new-request budget, and stale GET
+// retries do not reset it. Synchronous DNS is checked as soon as it returns.
 
 #include <cstdint>
 #include <string>
@@ -74,9 +74,8 @@ UrlResult parseUrl(const std::string &url);
 ///
 /// 头的顺序固定，`cpp/tests/http.cpp` 会逐字节钉住它：
 ///   `GET|POST <target> HTTP/1.1` / `Host` / `Accept` /（POST 的 `Content-Type`
-///   与 `Content-Length`）/ `Connection: close`。`Connection: close` 是故意的：
-///   6.2 不做 keep-alive，也不做连接池（specs/net-design.md §8），一次请求
-///   一个连接，读完就关。
+///   与 `Content-Length`）。Standalone callers default to Connection: close;
+/// runtime requests opt into bounded, exclusively leased keep-alive transport.
 std::string buildRequest(const Url &url, bool post, const std::string &body,
                          const std::string &contentType, bool keep_alive = false);
 
@@ -107,10 +106,8 @@ enum class ResponseOutcome {
 ///   * 正文按 UTF-8 字节原样收集，不做编码转换；非 UTF-8 的正文到此为止
 ///     还是字节（`HttpResponse.body` 是 `Text`，这一层不校验）；
 ///   * chunked 的 trailer 头**丢弃**：`headers` 只装状态行之后、空行之前的那些；
-///   * 分块数据后面的 CRLF 不校验内容（只按两字节跳过），因为校验它并不改变
-///     「这一段是不是完整的块」这个判断；
-///   * `Content-Length` 之后多出来的字节忽略（`Connection: close` 之后不会有
-///     第二个响应，多出来只可能是对端的垃圾）。
+///   * Chunk delimiters, message boundaries and trailers are validated.
+///     TE/CL ambiguity and bytes following a complete response prevent reuse.
 class ResponseParser {
  public:
   explicit ResponseParser(int64_t limit = kMaxResponseBytes);

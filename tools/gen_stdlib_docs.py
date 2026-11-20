@@ -158,12 +158,19 @@ def render_builtins(data: dict) -> str:
         out.append("")
         out.append(f"**签名**：`{entry['signature']}`")
         out.append("")
-        capability = entry.get("capability")
-        if capability:
+        capabilities = entry.get("capabilities") or ([entry["capability"]] if entry.get("capability") else [])
+        if len(capabilities) == 1:
+            capability = capabilities[0]
             parameter = CAPABILITY_PARAMETERS[capability]
             out.append(
                 f"**能力**：`{capability}`。以参数 `{parameter}: {capability}` 传入，"
                 f"调用方决定用真实环境还是 `fake_{capability.lower()}()`。"
+            )
+        elif capabilities:
+            parameters = ", ".join(f"{CAPABILITY_PARAMETERS[capability]}: {capability}" for capability in capabilities)
+            out.append(
+                f"**能力**：`{', '.join(capabilities)}`。以参数 `{parameters}` 传入，"
+                "调用方决定用真实环境还是对应的假能力。"
             )
         else:
             out.append("**能力**：无（纯函数）。")

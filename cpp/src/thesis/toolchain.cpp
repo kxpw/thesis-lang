@@ -203,6 +203,15 @@ void Toolchain::linkObjects(const std::vector<std::string> &objPaths, const std:
   args.push_back("-lcrypt32");
   // libsodium's OS entropy/guarded-memory provider is linked into the AOT archive.
   args.push_back("-ladvapi32");
+  // The TLS provider's Windows entropy source uses the system CNG API.
+  args.push_back("-lbcrypt");
+#endif
+#ifdef __APPLE__
+  // Portable TLS may export macOS system trust anchors through these OS APIs.
+  args.push_back("-framework");
+  args.push_back("Security");
+  args.push_back("-framework");
+  args.push_back("CoreFoundation");
 #endif
   if (mode == LinkMode::Static) {
 #if defined(_WIN32)

@@ -138,6 +138,21 @@ int64_t serveHttpWithFsJit(void *net, void *fs, const void *host, int64_t port,
                                      fs ? 1 : 32);
 }
 
+int64_t serveHttpTlsJit(void *net, const void *cert, const void *key, const void *host,
+                       int64_t port, int64_t maximum, ThesisHttpHandler handler,
+                       void *context, uint32_t heap, int64_t *error) noexcept {
+  return thesis_http_serve_tls_in_domain(net, cert, key, host, port, maximum, handler,
+                                        context, heap, error, getRuntimeTypes(), exchangeTaskTypes);
+}
+int64_t serveHttpTlsWithFsJit(void *net, void *fs, const void *cert, const void *key,
+                             const void *host, int64_t port, int64_t maximum,
+                             ThesisHttpHandler handler, void *context, uint32_t heap,
+                             int64_t *error) noexcept {
+  return thesis_http_serve_tls_in_domain(net, cert, key, host, port, maximum, handler,
+                                        context, heap, error, getRuntimeTypes(), exchangeTaskTypes,
+                                        fs ? 1 : 32);
+}
+
 /// 把宿主进程里的运行时函数按名字注册进 JIT。
 ///
 /// 为什么必须这一步:程序里的 `printf` / `thesis_concat` / `thesis_collection_*`
@@ -281,6 +296,8 @@ llvm::orc::SymbolMap runtimeSymbols(llvm::orc::ExecutionSession &es,
   add("thesis_spawn", reinterpret_cast<void *>(&spawnJitTask));
   add("thesis_http_serve_raw", reinterpret_cast<void *>(&serveHttpJit));
   add("thesis_http_serve_with_fs_raw", reinterpret_cast<void *>(&serveHttpWithFsJit));
+  add("thesis_http_serve_tls_raw", reinterpret_cast<void *>(&serveHttpTlsJit));
+  add("thesis_http_serve_tls_with_fs_raw", reinterpret_cast<void *>(&serveHttpTlsWithFsJit));
   add("thesis_join", reinterpret_cast<void *>(&thesis_join));
   add("thesis_task_destroy", reinterpret_cast<void *>(&thesis_task_destroy));
   // 6.3 B 期：函数入口 + 循环回边的安全点（编译器发射，runtime/sched.cpp 实现）。

@@ -20,6 +20,7 @@
 #include "http_pool.h"
 
 #include <cstdint>
+#include <chrono>
 #include <map>
 #include <string>
 #include <utility>
@@ -600,7 +601,8 @@ static int64_t requestImpl(void *net, const void *urlText, const void *bodyText,
                                 const void *contentTypeText, uint32_t headersHeapType,
                                 int64_t *outStatus, void **outHeaders, void **outBody,
                                 void **outText1, void **outText2,
-                                int64_t *outNumber, bool allowRetry) {
+                                int64_t *outNumber, bool allowRetry,
+                                std::chrono::steady_clock::time_point deadline) {
   // 出口参数先全部归零：失败支不该让发射器读到上一次的残值。
   if (outStatus != nullptr) *outStatus = 0;
   if (outHeaders != nullptr) *outHeaders = nullptr;
@@ -641,18 +643,36 @@ static int64_t requestImpl(void *net, const void *urlText, const void *bodyText,
   }
 
   const thesis_http::Url &target = parsed.url;
+  auto timeout = [&]() {
+    if (outText1) *outText1 = ownedText(url);
+    if (outNumber) *outNumber = 30000;
+    return kHttpTimeout;
+  };
+  auto remainingMillis = [&]() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
+  };
+  if (remainingMillis() <= 0) return timeout();
   int64_t code = kHttpOk;
-  thesis_http::ConnectionLease guard(target, code);
+  thesis_http::ConnectionLease guard(target, code, remainingMillis());
   void *connection = guard.net();
   void *tlsConnection = guard.tls();
   if (!guard.valid()) {
+    if (remainingMillis() <= 0) return timeout();
     if (outText1) *outText1 = ownedText(target.host);
     if (outText2) *outText2 = ownedText(code == -2 ? "连接池达到上限" :
                                       target.tls ? tlsErrorText(code) : netErrorText(code));
     if (code == -2) return kHttpConnect;
     return target.tls ? kHttpTls : kHttpConnect;
   }
+  if (remainingMillis() <= 0) return timeout();
+  if (connection) thesis_net_set_deadline_ms(connection, remainingMillis());
+  if (tlsConnection) thesis_tls_set_deadline_ms(tlsConnection, remainingMillis());
 
+  if (bodyText && thesis_text_byte_length(bodyText) > thesis_http::kMaxResponseBytes) {
+    if (outText1) *outText1 = ownedText(url);
+    if (outNumber) *outNumber = thesis_http::kMaxResponseBytes;
+    return kHttpTooLarge;
+  }
   const std::string body = post ? borrowedText(bodyText) : std::string();
   const std::string contentType =
       contentTypeText == nullptr ? std::string() : borrowedText(contentTypeText);
@@ -665,7 +685,7 @@ static int64_t requestImpl(void *net, const void *urlText, const void *bodyText,
   auto retry = [&]() {
     guard.discard();
     return requestImpl(net, urlText, bodyText, contentTypeText, headersHeapType,
-                        outStatus, outHeaders, outBody, outText1, outText2, outNumber, false);
+                        outStatus, outHeaders, outBody, outText1, outText2, outNumber, false, deadline);
   };
   const bool retryPermitted = allowRetry && !post && guard.reused();
 
@@ -675,6 +695,7 @@ static int64_t requestImpl(void *net, const void *urlText, const void *bodyText,
     sent = thesis_tls_send(tlsConnection, request.data(), static_cast<int64_t>(request.size()),
                            &code);
     if (sent < 0) {
+      if (remainingMillis() <= 0) return timeout();
       if (retryPermitted) return retry();
       if (outText1 != nullptr) *outText1 = ownedText(url);
       if (outText2 != nullptr)
@@ -687,6 +708,7 @@ static int64_t requestImpl(void *net, const void *urlText, const void *bodyText,
     sent = thesis_net_send_raw(nullptr, connection, requestBytes, &code);
     thesis_release(requestBytes);
     if (sent < 0) {
+      if (remainingMillis() <= 0) return timeout();
       if (retryPermitted) return retry();
       if (outText1 != nullptr) *outText1 = ownedText(url);
       if (outText2 != nullptr)
@@ -704,6 +726,7 @@ static int64_t requestImpl(void *net, const void *urlText, const void *bodyText,
                       : thesis_net_recv_raw(nullptr, connection,
                                             thesis_http::kRecvChunkBytes, &code);
     if (chunk == nullptr) {
+      if (remainingMillis() <= 0) return timeout();
       if (retryPermitted && !responseStarted) return retry();
       if (outText1 != nullptr) *outText1 = ownedText(url);
       if (outText2 != nullptr)
@@ -713,6 +736,7 @@ static int64_t requestImpl(void *net, const void *urlText, const void *bodyText,
     }
     const char *data = thesis_bytes_data(chunk);
     const int64_t size = thesis_bytes_length(chunk);
+    if (remainingMillis() <= 0) { thesis_release(chunk); return timeout(); }
     responseStarted |= size > 0;
     thesis_http::ResponseOutcome outcome = parser.feed(data, size);
     thesis_release(chunk);
@@ -746,7 +770,8 @@ int64_t thesis_http_request_raw(void *net, const void *url, const void *body,
                                 void **text1, void **text2, int64_t *number) noexcept {
   try {
     return requestImpl(net, url, body, contentType, heap, status, headers,
-                        responseBody, text1, text2, number, true);
+                        responseBody, text1, text2, number, true,
+                        std::chrono::steady_clock::now() + std::chrono::seconds(30));
   } catch (...) {
     if (headers && *headers) { thesis_release(*headers); *headers = nullptr; }
     if (responseBody && *responseBody) { thesis_release(*responseBody); *responseBody = nullptr; }

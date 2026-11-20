@@ -34,6 +34,7 @@ def main() -> int:
         cases.append((enum + '-reordered-valid', declaration + '\nfn good() -> Int\n  intent "Valid custom shape."\n  let result = ' + call + '\n  otherwise → 0\n', None))
     cases.append(('unused-generic-entropy', 'fn bad<T>(ignored: T) -> Int\n  intent "Entropy requires authorization."\n  let result = crypto_random_bytes(fake_foreign(), 1)\n  otherwise → 0\n', 'T0462'))
     cases.append(('user-function-shadowing', 'fn crypto_sha256(x: Int) -> Int\n  intent "User function keeps its own signature."\n  otherwise → x\n\nfn good() -> Int\n  intent "Call the user-defined function."\n  otherwise → crypto_sha256(1)\n', None))
+    cases.append(('closure-shadowing', 'fn good() -> Int\n  intent "Local callable shadows a builtin."\n  let crypto_sha256 = |x: Int| → x\n  otherwise → crypto_sha256(1)\n', None))
     module = scratch / 'modules'
     module.mkdir(exist_ok=True)
     source = 'pub enum CompressionError\n' + ''.join('  ' + name + '\n' for name in reversed(compression))

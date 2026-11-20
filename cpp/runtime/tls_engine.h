@@ -68,6 +68,8 @@ class Session {
   /// Negotiated protocol/suite, empty before handshake completion.
   std::string version() const;
   std::string cipher() const;
+  /// Diagnostic X.509 subject, empty before a peer certificate is available.
+  std::string peerSubject() const;
  private:
   struct Impl;
   std::unique_ptr<Impl> impl_;

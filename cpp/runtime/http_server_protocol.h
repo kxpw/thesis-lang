@@ -77,6 +77,10 @@ struct Response {
   std::string body;
 };
 
+/// Shared bounded response policy for native and fake service drivers.
+void validate_response_limits(const Response &response, size_t body_limit,
+                              size_t header_limit = 32 * 1024);
+
 // Serializes a final response. The serializer owns wire framing and connection
 // headers. Invalid status or header fields throw std::invalid_argument.
 std::string serialize_response(const Response &response, bool keep_alive,

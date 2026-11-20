@@ -17,6 +17,20 @@ bool resourceIs(const Ty &t, const char *name) {
   return t.isResource() && t.displayName() == name;
 }
 
+/// A callable's explicit capability parameters require authority in its caller.
+/// A pure factory may create the callable; only execution crosses this boundary.
+void requireCallerCapabilities(Impl &impl, const std::vector<Ty> &parameters,
+                               const std::string &callee, size_t line) {
+  if (!impl.currentFn) return; // Internal example/driver inference has no caller.
+  for (const auto &parameter : parameters) {
+    if (!parameter.isCapability() || fnHasCapability(*impl.currentFn, parameter.enumName)) continue;
+    throw impl.err(DiagCode::ImpureCall,
+        "调用 " + callee + " 需要 " + parameter.displayName() + " 能力；当前函数签名没有该能力", line)
+        .withHint("把 " + parameter.displayName() + " 写进当前函数的形参，再显式往下传；"
+                  "构造假能力不能替代调用者签名上的授权");
+  }
+}
+
 /// `println(out, conn)` 打印一个资源句柄：句柄只是个编号，打出来对读者没有意义，
 /// 而且它会让「谁在什么时候关它」失去唯一的答案（specs/net-design.md §1）。
 /// 能力的打印早已被 T0461 挡在门外，资源同理，这里报 T0475。
@@ -168,6 +182,7 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
                          e.line);
         }
       }
+      requireCallerCapabilities(impl, sig.params, callee.text, e.line);
       result = sig.ret ? *sig.ret : Ty(Ty::Unit);
       // 发射器要拿被调用者节点上的类型当签名(params / ret),
       // 所以这里得**回到节点上**推断一次,而不是只摆弄局部变量 sig。
@@ -194,6 +209,7 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
                        e.line);
       }
     }
+    requireCallerCapabilities(impl, sig.params, "闭包", e.line);
     result = sig.ret ? *sig.ret : Ty(Ty::Unit);
     return result;
   }
@@ -765,9 +781,10 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
       result = Ty::capability(name == "replay_fs" ? "Fs" : "Console");
       return result;
     }
-    if (name == "http_serve" || name == "http_serve_with_fs") {
-      const bool withFs = name == "http_serve_with_fs";
-      const size_t offset = withFs ? 1 : 0;
+    if (name == "http_serve" || name == "http_serve_with_fs" || name == "http_serve_tls" || name == "http_serve_tls_with_fs") {
+      const bool withFs = name == "http_serve_with_fs" || name == "http_serve_tls_with_fs";
+      const bool tls = name == "http_serve_tls" || name == "http_serve_tls_with_fs";
+      const size_t offset = (withFs ? 1 : 0) + (tls ? 2 : 0);
       if (argc != 5 + offset) throw impl.err(DiagCode::WrongArgCount, name + " 的参数个数不正确", e.line);
       const Ty netType = implInfer(impl, e.argAt(0), scope);
       if (!capabilityIs(netType, "Net"))
@@ -775,15 +792,31 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
       const Ty textType(Ty::Text), intType(Ty::Int);
       if (withFs && !capabilityIs(implInfer(impl, e.argAt(1), scope), "Fs"))
         throw impl.err(DiagCode::ArgTypeMismatch, "http_serve_with_fs 的第二个参数需要 Fs", e.line);
+      if (withFs) requireCallerCapabilities(impl, {Ty::capability("Fs")}, name, e.line);
+      if (tls) {
+        const Ty bytes(Ty::Bytes);
+        for (size_t i : {size_t{1} + (withFs ? 1 : 0), size_t{2} + (withFs ? 1 : 0)})
+          if (implInfer(impl, e.argAt(i), scope, &bytes).kind != Ty::Bytes)
+            throw impl.err(DiagCode::ArgTypeMismatch, name + " 的证书和密钥需要 Bytes", e.line);
+      }
       if (implInfer(impl, e.argAt(1 + offset), scope, &textType).kind != Ty::Text)
         throw impl.err(DiagCode::ArgTypeMismatch, "http_serve 的 host 需要 Text", e.line);
       for (size_t i : {size_t{2} + offset, size_t{3} + offset})
         if (implInfer(impl, e.argAt(i), scope, &intType).kind != Ty::Int)
           throw impl.err(DiagCode::ArgTypeMismatch, "http_serve 的 port 和 max_requests 需要 Int", e.line);
-      const Ty request = Ty::variant(builtinEnumName(impl, "HttpRequest"), "");
-      const Ty reply = Ty::variant(builtinEnumName(impl, "HttpReply"), "");
+      const Ty actual = implInfer(impl, e.argAt(4 + offset), scope);
+      if (actual.kind != Ty::Closure || actual.params.size() != 1 + (withFs ? 1 : 0) || !actual.ret ||
+          (withFs && !capabilityIs(actual.params.front(), "Fs")))
+        throw impl.err(DiagCode::ArgTypeMismatch, name + " 的 handler 签名不正确", e.line);
+      const Ty &request = actual.params.back();
+      const Ty &reply = *actual.ret;
       auto requireRecord = [&](const Ty &type, const char *variant, const std::vector<Ty> &fields,
                                const std::vector<std::string> &names) {
+        const auto declaration = impl.enumNames.find(type.enumName);
+        if ((type.kind != Ty::Variant && type.kind != Ty::Payload) || declaration == impl.enumNames.end() ||
+            !impl.program.decls[declaration->second].en.typeParams.empty() ||
+            !impl.program.decls[declaration->second].en.genericOrigin.empty())
+          throw impl.err(DiagCode::ArgTypeMismatch, std::string("http_serve 的 ") + variant + " 必须是具体记录", e.line);
         const auto found = impl.variantInfo.find({type.enumName, variant});
         if (impl.enumVariants(type.enumName).size() != 1 || found == impl.variantInfo.end() ||
             found->second.fields.size() != fields.size() || found->second.fieldNames != names)
@@ -796,23 +829,21 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
                     {"method", "target", "headers", "body"});
       requireRecord(reply, "HttpReply", {intType, Ty::list(textType), Ty(Ty::Bytes)},
                     {"status", "headers", "body"});
-      const std::string errorName = builtinEnumName(impl, "NetError");
-      const char *errorVariants[] = {"BindFailed", "ConnectFailed", "ResolveFailed", "AcceptFailed",
+      const std::string errorName = builtinEnumName(impl, tls ? "TlsServeError" : "NetError");
+      const std::vector<std::string> errorVariants = tls ? std::vector<std::string>{"ListenFailed", "Configuration", "AcceptFailed", "Cancelled"}
+          : std::vector<std::string>{"BindFailed", "ConnectFailed", "ResolveFailed", "AcceptFailed",
                                     "SendFailed", "RecvFailed", "Closed", "InvalidHandle",
                                     "PermissionDenied", "Cancelled"};
-      if (impl.enumVariants(errorName).size() != 10)
+      if (impl.enumVariants(errorName).size() != errorVariants.size())
         throw impl.err(DiagCode::ArgTypeMismatch, name + " 的 NetError 声明形状不正确", e.line);
-      for (const char *variant : errorVariants) {
+      for (const auto &variant : errorVariants) {
         const auto found = impl.variantInfo.find({errorName, variant});
         if (found == impl.variantInfo.end() || !found->second.fields.empty())
           throw impl.err(DiagCode::ArgTypeMismatch, name + " 的 NetError 变体不正确", e.line);
       }
-      const Ty wanted = Ty::closure(withFs ? std::vector<Ty>{Ty::capability("Fs"), request}
-                                           : std::vector<Ty>{request}, reply);
-      const Ty actual = implInfer(impl, e.argAt(4 + offset), scope, &wanted);
-      if (!resultCompatible(actual, wanted))
-        throw impl.err(DiagCode::ArgTypeMismatch, name + " 的 handler 需要 " + wanted.displayName(), e.line);
-      result = Ty::result(intType, Ty::variant(builtinEnumName(impl, "NetError"), ""));
+      // The bridge emits the actual module's layouts after schema validation;
+      // protocol DTOs need not share a caller-local nominal enum identity.
+      result = Ty::result(intType, Ty::variant(errorName, ""));
       return result;
     }
     if (isHttpBuiltinName(name)) {
@@ -1382,6 +1413,7 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
                      e.line);
     }
   }
+  requireCallerCapabilities(impl, params, callee.sourceText.empty() ? name : callee.sourceText, e.line);
   result = fn->second.ret;
   return result;
 }

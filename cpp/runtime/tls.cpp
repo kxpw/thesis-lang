@@ -20,17 +20,25 @@
 //    （设计稿 §2.3：语言层不暴露）。
 
 #include "tls.h"
+#include "tls_client_registry.h"
+#include "tls_client_portable.h"
 
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <array>
+#include <cstdlib>
+#include <fstream>
+#include <chrono>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "bytes.h"
 #include "memory.h"
 #include "net.h"
+#include "sched.h"
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -88,8 +96,6 @@ constexpr int64_t kReadChunk = 16 * 1024;
 /// 握手消息也在几十 KiB 内），这条护栏挡的是「对端一直发字节却拼不出完整记录」
 /// 导致的无限增长 —— 那是内存放大型的拒绝服务。
 constexpr size_t kMaxPendingBytes = 1024 * 1024;
-/// 握手轮数守卫：正常握手 4–8 轮；超过就是对方在灌数据，认失败而不是死循环。
-constexpr int kHandshakeRounds = 64;
 /// 握手阶段的 `SO_RCVTIMEO` 兜底。数据阶段恢复成无限等（与 `net` 一致）。
 constexpr int64_t kHandshakeTimeoutMs = 30000;
 
@@ -105,11 +111,19 @@ constexpr ULONG kContextFlags =
     ISC_REQ_EXTENDED_ERROR | ISC_REQ_ALLOCATE_MEMORY | ISC_REQ_STREAM |
     ISC_REQ_MANUAL_CRED_VALIDATION;
 
+struct ExplicitChainEngine;
+std::atomic<int64_t> g_tlsStorage{0};
 struct TlsConnection {
-  void *net = nullptr;            // `thesis_net_connect_raw` 给的 TCP 句柄
-  bool closed = false;
+  TlsConnection();
+  void *net = nullptr;            // Assigned before publication, then immutable.
+  std::atomic<bool> closed{false};
+  std::atomic_flag busy = ATOMIC_FLAG_INIT;
+  std::unique_ptr<ExplicitChainEngine> roots;
+  ~TlsConnection();
   bool handshakeDone = false;
-  bool peerClosed = false;        // 收到 close_notify（或 TCP FIN）
+  bool peerClosed = false;        // Authenticated close_notify only.
+  uint64_t handshakeBytes = 0;
+  std::chrono::steady_clock::time_point handshakeDeadline;
   int64_t handshakeError = kHandshakeFailed;  // 握手失败时的原因码（见 classifyHandshakeError）
   CredHandle credential{};
   bool haveCredential = false;
@@ -123,17 +137,13 @@ struct TlsConnection {
   std::string subject;            // 对端证书 subject（UTF-8）
 };
 
-/// 进程级 arena：和 `net.cpp` 一样，句柄的宿主结构不单独回收（设计稿 §5）。
-/// 里面的 SChannel 上下文由 `thesis_tls_close` 释放，所以这里不泄漏句柄本身。
-std::vector<std::unique_ptr<TlsConnection>> g_connections;
-
-TlsConnection *newConnection() noexcept {
-  g_connections.emplace_back(new TlsConnection());
-  return g_connections.back().get();
-}
+// The fixed registry metadata outlives scheduler/poller shutdown. Closed entries
+// are reclaimed immediately; process-exit cleanup must not start new I/O.
+auto &g_connections = *new thesis::tls_client::Registry<TlsConnection>;
+using TlsOperation = thesis::tls_client::Operation<TlsConnection>;
 
 bool usable(const TlsConnection *conn) noexcept {
-  return conn != nullptr && !conn->closed;
+  return conn != nullptr && !conn->closed.load(std::memory_order_acquire);
 }
 
 // ---- 借来的 TCP 原语 ----
@@ -159,6 +169,10 @@ int readInto(TlsConnection *conn, std::vector<char> *target) noexcept {
   if (chunk == nullptr) return -1;
   const int64_t length = thesis_bytes_length(chunk);
   if (length > 0) {
+    if (!conn->handshakeDone) {
+      conn->handshakeBytes += static_cast<uint64_t>(length);
+      if (conn->handshakeBytes > kMaxPendingBytes) { thesis_release(chunk); return -1; }
+    }
     // 护栏（见 kMaxPendingBytes）：拼不出完整记录就一直攒 = 内存放大。
     if (target->size() + static_cast<size_t>(length) > kMaxPendingBytes) {
       thesis_release(chunk);
@@ -207,7 +221,54 @@ std::string certSubject(PCCERT_CONTEXT certificate) {
 /// （`szOID_PKIX_KP_SERVER_AUTH`）、有效期、链式信任和 `pwszServerName` 的
 /// 主机名匹配，一次调用把四件事说完，比自己拼 `CertFindExtension` 少一处
 /// 会写错的地方。
-bool certificateTrusted(PCCERT_CONTEXT certificate, const std::wstring &host) {
+struct ExplicitChainEngine {
+  HCERTSTORE roots = nullptr;
+  HCERTCHAINENGINE engine = nullptr;
+  ~ExplicitChainEngine() {
+    if (engine) ::CertFreeCertificateChainEngine(engine);
+    if (roots) ::CertCloseStore(roots, 0);
+  }
+  bool configure(const char *path) {
+    std::ifstream file(path, std::ios::binary);
+    if (!file) return false;
+    std::string pem;
+    std::array<char, 8192> input{};
+    while (file.read(input.data(), input.size()) || file.gcount()) {
+      if (pem.size() + static_cast<size_t>(file.gcount()) > 16 * 1024 * 1024) return false;
+      pem.append(input.data(), static_cast<size_t>(file.gcount()));
+    }
+    if (!file.eof()) return false;
+    roots = ::CertOpenStore(CERT_STORE_PROV_MEMORY, X509_ASN_ENCODING, 0, CERT_STORE_CREATE_NEW_FLAG, nullptr);
+    if (!roots) return false;
+    constexpr std::string_view begin = "-----BEGIN CERTIFICATE-----";
+    constexpr std::string_view end = "-----END CERTIFICATE-----";
+    size_t position = 0, count = 0;
+    while ((position = pem.find(begin, position)) != std::string::npos) {
+      const auto finish = pem.find(end, position + begin.size());
+      if (finish == std::string::npos) return false;
+      const auto length = finish + end.size() - position;
+      DWORD decoded = 0;
+      if (!::CryptStringToBinaryA(pem.data() + position, static_cast<DWORD>(length),
+                                  CRYPT_STRING_BASE64HEADER, nullptr, &decoded, nullptr, nullptr)) return false;
+      std::vector<BYTE> certificate(decoded);
+      if (!::CryptStringToBinaryA(pem.data() + position, static_cast<DWORD>(length),
+                                  CRYPT_STRING_BASE64HEADER, certificate.data(), &decoded, nullptr, nullptr) ||
+          !::CertAddEncodedCertificateToStore(roots, X509_ASN_ENCODING | PKCS_7_ASN_ENCODING,
+                                              certificate.data(), decoded, CERT_STORE_ADD_ALWAYS, nullptr)) return false;
+      ++count;
+      position = finish + end.size();
+    }
+    if (!count) return false;
+    CERT_CHAIN_ENGINE_CONFIG configuration{};
+    configuration.cbSize = sizeof(configuration);
+    configuration.hExclusiveRoot = roots; // Memory-only, never mutates the OS trust store.
+    configuration.dwUrlRetrievalTimeout = 500;
+    return ::CertCreateCertificateChainEngine(&configuration, &engine) == TRUE;
+  }
+};
+
+bool certificateTrusted(PCCERT_CONTEXT certificate, const std::wstring &host,
+                         HCERTCHAINENGINE engine) {
   if (certificate == nullptr || host.empty()) return false;
 
   CERT_CHAIN_PARA parameters{};
@@ -218,7 +279,7 @@ bool certificateTrusted(PCCERT_CONTEXT certificate, const std::wstring &host) {
   parameters.RequestedUsage.Usage.rgpszUsageIdentifier = &usage;
 
   PCCERT_CHAIN_CONTEXT chain = nullptr;
-  if (!::CertGetCertificateChain(nullptr, certificate, nullptr, nullptr, &parameters, 0,
+  if (!::CertGetCertificateChain(engine, certificate, nullptr, nullptr, &parameters, 0,
                                  nullptr, &chain))
     return false;
 
@@ -293,8 +354,8 @@ bool performHandshake(TlsConnection *conn, const std::string &host, bool verify)
   conn->target = std::wstring(host.begin(), host.end());
 
   std::vector<char> incoming;  // 握手期间收到、还没被 SChannel 消费的字节
-  bool first = true;
-  for (int round = 0; round < kHandshakeRounds; ++round) {
+  bool first = true, completed = false;
+  while (std::chrono::steady_clock::now() < conn->handshakeDeadline) {
     SecBuffer outBuffer{0, SECBUFFER_TOKEN, nullptr};
     SecBufferDesc outDesc{SECBUFFER_VERSION, 1, &outBuffer};
     SecBuffer inBuffers[2] = {{0, SECBUFFER_EMPTY, nullptr}, {0, SECBUFFER_EMPTY, nullptr}};
@@ -344,6 +405,7 @@ bool performHandshake(TlsConnection *conn, const std::string &host, bool verify)
     if (status == SEC_E_OK) {
       // 握手完成：剩下的字节是第一条应用记录，交给数据阶段。
       conn->cipher.insert(conn->cipher.end(), incoming.begin(), incoming.end());
+      completed = true;
       break;
     }
     if (status == SEC_I_INCOMPLETE_CREDENTIALS) return false;  // 要求客户端证书
@@ -357,9 +419,9 @@ bool performHandshake(TlsConnection *conn, const std::string &host, bool verify)
     if (status == SEC_E_INCOMPLETE_MESSAGE || incoming.empty()) {
       if (readInto(conn, &incoming) <= 0) return false;  // 对端关了或读失败
     }
-    if (round + 1 == kHandshakeRounds) return false;
+    thesis_safepoint();
   }
-  if (!conn->haveContext) return false;
+  if (!completed || !conn->haveContext) return false;
 
   // 握手后的记录层参数（头/尾长度、单条记录明文上限）。
   if (::QueryContextAttributesW(&conn->context, SECPKG_ATTR_STREAM_SIZES, &conn->sizes) != SEC_E_OK)
@@ -369,9 +431,11 @@ bool performHandshake(TlsConnection *conn, const std::string &host, bool verify)
   PCCERT_CONTEXT certificate = nullptr;
   if (::QueryContextAttributesW(&conn->context, SECPKG_ATTR_REMOTE_CERT_CONTEXT, &certificate) ==
       SEC_E_OK) {
+    std::unique_ptr<const CERT_CONTEXT, decltype(&::CertFreeCertificateContext)> ownedCertificate(
+        certificate, &::CertFreeCertificateContext);
     conn->subject = certSubject(certificate);
-    const bool trusted = verify ? certificateTrusted(certificate, conn->target) : true;
-    ::CertFreeCertificateContext(certificate);
+    const bool trusted = verify ? certificateTrusted(certificate, conn->target,
+                                                      conn->roots ? conn->roots->engine : nullptr) : true;
     if (!trusted) {
       // 证书拿到了但链/主机名不合策略：这是**确定**的分类，不是猜的。
       conn->handshakeError = kCertificateInvalid;
@@ -382,12 +446,13 @@ bool performHandshake(TlsConnection *conn, const std::string &host, bool verify)
     conn->handshakeError = kCertificateInvalid;
     return false;
   }
-  return true;
+  return std::chrono::steady_clock::now() < conn->handshakeDeadline;
 }
 
 /// 释放 SChannel 侧与 TCP 侧的全部资源。尽力发一个 close_notify（对端能立刻
 /// 知道是「正常关闭」而不是「截断」）。
 void shutdownConnection(TlsConnection *conn) noexcept {
+  if (conn->net) thesis_net_set_deadline_ms(conn->net, 500);
   if (conn->haveContext) {
     DWORD shutdown = SCHANNEL_SHUTDOWN;
     SecBuffer alert{sizeof(shutdown), SECBUFFER_TOKEN, &shutdown};
@@ -416,21 +481,46 @@ void shutdownConnection(TlsConnection *conn) noexcept {
   }
   if (conn->net != nullptr) {
     thesis_net_close_raw(nullptr, conn->net);
-    conn->net = nullptr;
+    // Keep the never-reused token immutable for concurrent deadline setters.
+    // Repeated close/deadline operations on a removed net token are no-ops.
   }
   conn->cipher.clear();
   conn->plain.clear();
   conn->plainOffset = 0;
 }
 
-void *tlsConnect(const std::string &host, int64_t port, bool verify, int64_t *errorCode) noexcept {
-  if (host.empty()) return failPointer(errorCode, kHandshakeFailed);
+TlsConnection::TlsConnection() { g_tlsStorage.fetch_add(1, std::memory_order_relaxed); }
+TlsConnection::~TlsConnection() {
+  shutdownConnection(this);
+  g_tlsStorage.fetch_sub(1, std::memory_order_relaxed);
+}
+
+void *tlsConnect(const std::string &host, int64_t port, bool verify, int64_t *errorCode,
+                 int64_t timeoutMs = 0) {
+  if (host.empty() || host.size() > 253 || host.find('\0') != std::string::npos)
+    return failPointer(errorCode, kHandshakeFailed);
   if (port <= 0 || port > 65535) return failPointer(errorCode, kHandshakeFailed);
 
   // 底层 TCP：复用 `net.cpp` 的真路径，句柄只透传。
+  auto owned = std::make_shared<TlsConnection>();
+  owned->handshakeDeadline = std::chrono::steady_clock::now() +
+      std::chrono::milliseconds(timeoutMs > 0 ? timeoutMs : kHandshakeTimeoutMs);
+  if (verify) {
+    const char *configured = std::getenv("THESIS_TLS_CA_FILE");
+    if (!configured) configured = std::getenv("SSL_CERT_FILE");
+    if (configured) {
+      owned->roots = std::make_unique<ExplicitChainEngine>();
+      if (!*configured || !owned->roots->configure(configured))
+        return failPointer(errorCode, kCertificateInvalid);
+    }
+  }
   void *hostText = thesis_text_from_utf8(host.data(), static_cast<int64_t>(host.size()));
   int64_t netCode = kSuccess;
-  void *tcp = thesis_net_connect_raw(nullptr, hostText, port, &netCode);
+  const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(
+      owned->handshakeDeadline - std::chrono::steady_clock::now()).count();
+  if (remaining <= 0) { thesis_release(hostText); return failPointer(errorCode, kHandshakeFailed); }
+  void *tcp = thesis_net_connect_timeout_raw(nullptr, hostText, port,
+      remaining, &netCode);
   thesis_release(hostText);
   if (tcp == nullptr) {
     // DNS 失败 / 连不上 / 端口没人听：都是「握不上手」，这个枚举里没有
@@ -438,7 +528,7 @@ void *tlsConnect(const std::string &host, int64_t port, bool verify, int64_t *er
     return failPointer(errorCode, kHandshakeFailed);
   }
 
-  TlsConnection *conn = newConnection();
+  TlsConnection *conn = owned.get();
   conn->net = tcp;
   // 握手阶段给一个兜底超时；握手完恢复成无限等（与 `net` 的阻塞语义一致）。
   thesis_net_set_recv_timeout_ms(tcp, kHandshakeTimeoutMs);
@@ -451,12 +541,13 @@ void *tlsConnect(const std::string &host, int64_t port, bool verify, int64_t *er
   }
 
   thesis_net_set_recv_timeout_ms(tcp, 0);  // 0 = 不超时
+  if (timeoutMs <= 0) thesis_net_set_deadline_ms(tcp, 0);
   conn->handshakeDone = true;
-  return conn;
+  return g_connections.publish(std::move(owned));
 }
 
 int64_t tlsSend(TlsConnection *conn, const char *data, int64_t length,
-                int64_t *errorCode) noexcept {
+                int64_t *errorCode) {
   if (!usable(conn) || !conn->handshakeDone) return fail(errorCode, kClosed);
   if (length < 0 || (data == nullptr && length > 0)) return fail(errorCode, kSendFailed);
   if (length > kMaxSendBytes) return fail(errorCode, kSendFailed);
@@ -500,7 +591,7 @@ void *takePlain(TlsConnection *conn, size_t limit) noexcept {
   return out;
 }
 
-void *tlsRecv(TlsConnection *conn, int64_t maxBytes, int64_t *errorCode) noexcept {
+void *tlsRecv(TlsConnection *conn, int64_t maxBytes, int64_t *errorCode) {
   if (!usable(conn) || !conn->handshakeDone) return failPointer(errorCode, kClosed);
   if (maxBytes <= 0) return failPointer(errorCode, kRecvFailed);
   const size_t limit = static_cast<size_t>(
@@ -526,10 +617,7 @@ void *tlsRecv(TlsConnection *conn, int64_t maxBytes, int64_t *errorCode) noexcep
         // 记录没读全：接着读，密文留着。
         const int read = readRaw(conn);
         if (read < 0) return failPointer(errorCode, kRecvFailed);
-        if (read == 0) {
-          conn->peerClosed = true;
-          conn->cipher.clear();
-        }
+        if (read == 0) return failPointer(errorCode, kRecvFailed); // Truncated TLS record.
         continue;
       }
       if (status == SEC_I_CONTEXT_EXPIRED) {  // 对端 close_notify
@@ -561,10 +649,8 @@ void *tlsRecv(TlsConnection *conn, int64_t maxBytes, int64_t *errorCode) noexcep
     const int read = readRaw(conn);
     if (read < 0) return failPointer(errorCode, kRecvFailed);
     if (read == 0) {
-      // 对方既没发 close_notify 也没数据就断了。按 EOF 报，而不是错误：
-      // 「读不到更多」在语言层的语义就是 `Ok(b"")`（设计稿 §3）。
-      conn->peerClosed = true;
-      return thesis_bytes_from_raw(nullptr, 0);
+      // Only SEC_I_CONTEXT_EXPIRED authenticates TLS close_notify.
+      return failPointer(errorCode, kRecvFailed);
     }
   }
 }
@@ -580,107 +666,116 @@ void *tlsRecv(TlsConnection *conn, int64_t maxBytes, int64_t *errorCode) noexcep
 
 }  // namespace
 
-// ---- C ABI（tls.h）----
-
+// ---- C ABI (tls.h): validated tokens and leased controls ----
 extern "C" void *thesis_tls_connect(const void *host, int64_t port, int64_t verify,
                                     int64_t *errorCode) noexcept {
-  if (errorCode != nullptr) *errorCode = kSuccess;
+  if (errorCode) *errorCode = kSuccess;
 #ifndef _WIN32
-  (void)host;
-  (void)port;
-  (void)verify;
-  return failPointer(errorCode, kUnsupported);
+  return thesis_portable_tls_connect(host, port, verify, 0, errorCode);
 #else
-  try {
-    return tlsConnect(borrowedText(host), port, verify != 0, errorCode);
-  } catch (const std::bad_alloc &) {
-    return failPointer(errorCode, kOutOfMemory);
-  } catch (...) {
+  if (!host || thesis_text_byte_length(host) <= 0 || thesis_text_byte_length(host) > 253)
     return failPointer(errorCode, kHandshakeFailed);
-  }
+  try { return tlsConnect(borrowedText(host), port, verify != 0, errorCode); }
+  catch (const std::bad_alloc &) { return failPointer(errorCode, kOutOfMemory); }
+  catch (...) { return failPointer(errorCode, kHandshakeFailed); }
 #endif
 }
-
-extern "C" int64_t thesis_tls_send(void *conn, const void *bytes, int64_t len,
+extern "C" void *thesis_tls_connect_timeout(const void *host, int64_t port, int64_t verify,
+                                            int64_t timeoutMs, int64_t *errorCode) noexcept {
+  if (errorCode) *errorCode = kSuccess;
+  if (!host || timeoutMs <= 0 || thesis_text_byte_length(host) <= 0 || thesis_text_byte_length(host) > 253)
+    return failPointer(errorCode, kHandshakeFailed);
+#ifndef _WIN32
+  return thesis_portable_tls_connect(host, port, verify, timeoutMs, errorCode);
+#else
+  try { return tlsConnect(borrowedText(host), port, verify != 0, errorCode, timeoutMs); }
+  catch (const std::bad_alloc &) { return failPointer(errorCode, kOutOfMemory); }
+  catch (...) { return failPointer(errorCode, kHandshakeFailed); }
+#endif
+}
+extern "C" int64_t thesis_tls_send(void *conn, const void *bytes, int64_t length,
                                    int64_t *errorCode) noexcept {
-  if (errorCode != nullptr) *errorCode = kSuccess;
+  if (errorCode) *errorCode = kSuccess;
 #ifndef _WIN32
-  (void)conn;
-  (void)bytes;
-  (void)len;
-  return fail(errorCode, kUnsupported);
+  return thesis_portable_tls_send(conn, bytes, length, errorCode);
 #else
-  // `bytes` 是裸指针：和 `thesis_bytes_from_raw(data, length)` 一个口径，
-  // 发射器用 `thesis_bytes_data` / `thesis_bytes_length` 拆开传进来。
-  if (conn == nullptr) return fail(errorCode, kClosed);
   try {
-    return tlsSend(static_cast<TlsConnection *>(conn), static_cast<const char *>(bytes), len,
-                   errorCode);
-  } catch (const std::bad_alloc &) {
-    return fail(errorCode, kOutOfMemory);
-  } catch (...) {
-    return fail(errorCode, kSendFailed);
-  }
+    TlsOperation operation(g_connections.get(conn));
+    if (!operation) return fail(errorCode, kClosed);
+    return tlsSend(operation.get(), static_cast<const char *>(bytes), length, errorCode);
+  } catch (const std::bad_alloc &) { return fail(errorCode, kOutOfMemory); }
+  catch (...) { return fail(errorCode, kSendFailed); }
 #endif
 }
-
-extern "C" void *thesis_tls_recv(void *conn, int64_t maxBytes, int64_t *errorCode) noexcept {
-  if (errorCode != nullptr) *errorCode = kSuccess;
+extern "C" void *thesis_tls_recv(void *conn, int64_t maximum, int64_t *errorCode) noexcept {
+  if (errorCode) *errorCode = kSuccess;
 #ifndef _WIN32
-  (void)conn;
-  (void)maxBytes;
-  return failPointer(errorCode, kUnsupported);
+  return thesis_portable_tls_recv(conn, maximum, errorCode);
 #else
-  if (conn == nullptr) return failPointer(errorCode, kClosed);
   try {
-    return tlsRecv(static_cast<TlsConnection *>(conn), maxBytes, errorCode);
-  } catch (const std::bad_alloc &) {
-    return failPointer(errorCode, kOutOfMemory);
-  } catch (...) {
-    return failPointer(errorCode, kRecvFailed);
-  }
+    TlsOperation operation(g_connections.get(conn));
+    if (!operation) return failPointer(errorCode, kClosed);
+    return tlsRecv(operation.get(), maximum, errorCode);
+  } catch (const std::bad_alloc &) { return failPointer(errorCode, kOutOfMemory); }
+  catch (...) { return failPointer(errorCode, kRecvFailed); }
 #endif
 }
-
 extern "C" void thesis_tls_close(void *conn) noexcept {
 #ifndef _WIN32
-  (void)conn;
+  thesis_portable_tls_close(conn);
 #else
-  TlsConnection *value = static_cast<TlsConnection *>(conn);
-  // 幂等：关一个已经关掉的句柄（或 null）是空操作。
-  if (value == nullptr || value->closed) return;
-  value->closed = true;
   try {
-    shutdownConnection(value);
-  } catch (...) {
-    // 关闭路径不再抛：句柄已经标记成 closed，资源尽力放掉。
-  }
+    auto owned = g_connections.remove(conn);
+    if (!owned || owned->closed.exchange(true, std::memory_order_acq_rel)) return;
+    TlsOperation operation(owned, true);
+    if (operation) shutdownConnection(operation.get());
+    else if (owned->net) thesis_net_close_raw(nullptr, owned->net);
+  } catch (...) {}
 #endif
 }
-
 extern "C" const void *thesis_tls_peer_subject(void *conn) noexcept {
 #ifndef _WIN32
-  (void)conn;
-  return nullptr;
+  return thesis_portable_tls_peer_subject(conn);
 #else
-  TlsConnection *value = static_cast<TlsConnection *>(conn);
-  if (!usable(value) || value->subject.empty()) return nullptr;
   try {
-    return thesis_text_from_utf8(value->subject.data(),
-                                 static_cast<int64_t>(value->subject.size()));
-  } catch (...) {
-    return nullptr;
-  }
+    TlsOperation operation(g_connections.get(conn));
+    auto *value = operation.get();
+    if (!value || value->subject.empty()) return nullptr;
+    return thesis_text_from_utf8(value->subject.data(), static_cast<int64_t>(value->subject.size()));
+  } catch (...) { return nullptr; }
 #endif
 }
-
 extern "C" void thesis_tls_set_recv_timeout_ms(void *conn, int64_t ms) noexcept {
 #ifndef _WIN32
-  (void)conn;
-  (void)ms;
+  thesis_portable_tls_set_recv_timeout_ms(conn, ms);
 #else
-  TlsConnection *value = static_cast<TlsConnection *>(conn);
-  if (!usable(value) || value->net == nullptr) return;
-  thesis_net_set_recv_timeout_ms(value->net, ms);
+  try {
+    auto value = g_connections.get(conn);
+    if (value && !value->closed && value->net) thesis_net_set_recv_timeout_ms(value->net, ms);
+  } catch (...) {}
+#endif
+}
+extern "C" void thesis_tls_set_deadline_ms(void *conn, int64_t ms) noexcept {
+#ifndef _WIN32
+  thesis_portable_tls_set_deadline_ms(conn, ms);
+#else
+  try {
+    auto value = g_connections.get(conn);
+    if (value && !value->closed && value->net) thesis_net_set_deadline_ms(value->net, ms);
+  } catch (...) {}
+#endif
+}
+extern "C" int64_t thesis_tls_live_connections() noexcept {
+#ifndef _WIN32
+  return thesis_portable_tls_live_connections();
+#else
+  try { return g_connections.size(); } catch (...) { return -1; }
+#endif
+}
+extern "C" int64_t thesis_tls_live_storage() noexcept {
+#ifndef _WIN32
+  return thesis_portable_tls_live_storage();
+#else
+  return g_tlsStorage.load(std::memory_order_relaxed);
 #endif
 }

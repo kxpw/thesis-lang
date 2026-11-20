@@ -8,7 +8,7 @@ import tempfile
 import time
 
 
-def run_service(executable, status, body, expected_status, expected_body, with_fs=False):
+def run_service(executable, status, body, expected_status, expected_body, with_fs=False, with_module=False):
     with socket.socket() as reserved:
         reserved.bind(("127.0.0.1", 0))
         port = reserved.getsockname()[1]
@@ -21,6 +21,20 @@ def run_service(executable, status, body, expected_status, expected_body, with_f
     Result.Err(_) -> println(out, "error")
 '''
     with tempfile.TemporaryDirectory(prefix="thesis-http-process-") as directory:
+        if with_module:
+            module = Path(directory) / "handler_factory.ths"
+            module.write_text('''pub fn make_handler(greeting: Text) -> Fn<HttpRequest> -> HttpReply
+  intent "The library owns its protocol DTO identities and captured value."
+  otherwise → |request: HttpRequest| → HttpReply.HttpReply(200, ["X-Test: a", "X-Test: b", "X-Capture: {greeting}"], bytes_slice(text_bytes("你"), 0, 1))
+''', encoding="utf-8")
+            source = f'''import handler_factory as handlers
+fn main(net: Net, out: Console) -> Unit
+  intent "Run an imported handler on real sockets without caller DTO identity coercion."
+  let result = http_serve(net, "127.0.0.1", {port}, 1, handlers.make_handler("captured value"))
+  otherwise → match result
+    Result.Ok(n) → println(out, text_from_int(n))
+    Result.Err(_) → println(out, "error")
+'''
         if with_fs:
             value = Path(directory) / "value.txt"
             value.write_text("from explicit Fs", encoding="utf-8")
@@ -87,4 +101,5 @@ if __name__ == "__main__":
     run_service(exe, 200, 'bytes_slice(text_bytes("你"), 0, 1)', 200, bytes([228]))
     run_service(exe, 4294967496, 'text_bytes("bad")', 500, b"500\n")
     run_service(exe, 200, '', 200, b"from explicit Fs", with_fs=True)
+    run_service(exe, 200, '', 200, bytes([228]), with_module=True)
     print("compiled HTTP service: binary body, captures, duplicate headers and status checks passed")

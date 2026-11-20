@@ -554,7 +554,7 @@ endif()
 #     的发射（分派在 emit_calls.cpp）。
 target_sources(thesis_lib PRIVATE src/thesis/emit_http.cpp)
 target_sources(thesis_lib PRIVATE src/thesis/emit_http_service.cpp)
-target_sources(thesis_collections PRIVATE runtime/http.cpp runtime/http_pool.cpp runtime/http_server.cpp runtime/http_server_protocol.cpp runtime/http_service.cpp)
+target_sources(thesis_collections PRIVATE runtime/http.cpp runtime/http_pool.cpp runtime/http_server.cpp runtime/http_server_protocol.cpp runtime/http_service.cpp runtime/http_stream.cpp)
 
 add_executable(thesis-http src/http_server_main.cpp)
 target_link_libraries(thesis-http PRIVATE thesis_lib)
@@ -575,12 +575,25 @@ target_link_libraries(closure_effect_tests PRIVATE thesis_lib)
 add_test(NAME closure_effects COMMAND closure_effect_tests $<TARGET_FILE:thesis>
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 set_tests_properties(closure_effects PROPERTIES TIMEOUT 30)
+add_executable(call_capability_tests tests/call_capabilities.cpp)
+target_link_libraries(call_capability_tests PRIVATE thesis_lib)
+add_test(NAME call_capabilities COMMAND call_capability_tests $<TARGET_FILE:thesis>
+  WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(call_capabilities PROPERTIES TIMEOUT 60)
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
   add_test(NAME http_service_process COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/http_service_process.py $<TARGET_FILE:thesis>
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
   set_tests_properties(http_service_process PROPERTIES TIMEOUT 60 LABELS "net")
+  add_test(NAME http_service_cancel COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/http_service_cancel.py $<TARGET_FILE:thesis>
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  set_tests_properties(http_service_cancel PROPERTIES TIMEOUT 45 LABELS "net")
+  add_test(NAME http_service_tls COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/http_service_tls.py $<TARGET_FILE:thesis>
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  set_tests_properties(http_service_tls PROPERTIES TIMEOUT 60 LABELS "net")
 endif()
 if(WIN32)
   add_executable(http_server_integration_tests tests/http_server_integration.cpp)
@@ -773,7 +786,7 @@ target_sources(thesis_collections PRIVATE runtime/channel.cpp)
 
 # Cross-platform TLS 1.2/1.3 feed/drain provider, independent of socket ownership.
 include(cmake/TlsEngine.cmake)
-add_executable(tls_engine_tests tests/tls_engine.cpp)
+add_executable(tls_engine_tests tests/tls_engine.cpp tests/runtime_type_resolver.cpp)
 target_link_libraries(tls_engine_tests PRIVATE thesis_collections)
 add_test(NAME tls_engine COMMAND tls_engine_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 set_tests_properties(tls_engine PROPERTIES TIMEOUT 90)

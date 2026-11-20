@@ -154,7 +154,7 @@ void fake_process_denies_every_command() {
       "    Result.Ok(_) → \"ran\"\n"
       "    Result.Err(_) → \"denied\"\n"
       "\n"
-      "fn main(out: Console) -> Unit\n"
+      "fn main(proc: Process, out: Console) -> Unit\n"
       "  intent \"只为成程序。\"\n"
       "  otherwise → println(out, try_it(fake_process()))\n";
   const std::string path = tempSource("fake_process.ths", source);
@@ -178,7 +178,7 @@ void fake_clock_is_deterministic() {
       "  example tick(fake_clock(5)) => 6\n"
       "  otherwise → sleep_seconds(clock, 1)\n"
       "\n"
-      "fn main(out: Console) -> Unit\n"
+      "fn main(clock: Clock, out: Console) -> Unit\n"
       "  intent \"只为成程序。\"\n"
       "  otherwise → println(out, text_from_int(at(fake_clock(1234))))\n";
   const std::string path = tempSource("fake_clock.ths", source);

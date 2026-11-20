@@ -1,4 +1,5 @@
 #include "http_server.h"
+#include "http_stream.h"
 
 #include "net.h"
 #include "memory.h"
@@ -21,10 +22,10 @@ namespace net = thesis::http_transport;
 using Clock = std::chrono::steady_clock;
 using Connection = std::unique_ptr<net::Connection, decltype(static_cast<void (*)(net::Connection *)>(net::destroy))>;
 
-bool sendAll(net::Connection *connection, std::string_view bytes, net::Deadline deadline) {
+bool sendAll(Stream &connection, std::string_view bytes, net::Deadline deadline) {
   while (!bytes.empty()) {
     if (Clock::now() >= deadline) return false;
-    const auto sent = net::send(connection, bytes.data(), bytes.size(), deadline);
+    const auto sent = connection.send(bytes.data(), bytes.size(), deadline);
     if (sent.status != net::Status::ok || sent.bytes == 0 || sent.bytes > bytes.size()) return false;
     bytes.remove_prefix(sent.bytes);
   }
@@ -44,6 +45,8 @@ struct Server::State {
   ServerOptions options;
   Handler handler;
   mutable std::mutex lifecycle;
+  std::mutex connectionsMutex;
+  std::vector<net::Connection *> connections;
   net::Listener *listener = nullptr;
   std::atomic<bool> stopping{false};
   bool started = false;
@@ -62,7 +65,9 @@ struct Server::State {
   std::atomic<uint64_t> latencySamples{0};
   std::atomic<uint64_t> latencyTotal{0};
 
-  State(ServerOptions opts, Handler callback) : options(std::move(opts)), handler(std::move(callback)) {}
+  State(ServerOptions opts, Handler callback) : options(std::move(opts)), handler(std::move(callback)) {
+    connections.reserve(std::min<unsigned>(options.max_connections, 16384));
+  }
 
   static unsigned bucketFor(int64_t micros) noexcept {
     if (micros < 0) micros = 0;
@@ -101,7 +106,15 @@ struct Server::State {
     if (listener) net::close(listener);
   }
 
-  void sendError(net::Connection *connection, int status) {
+  void cancelConnections() noexcept {
+    stop();
+    // Registration, removal and close share this mutex. No borrower can be
+    // destroyed while close runs, and close itself never waits for completion.
+    std::lock_guard<std::mutex> lock(connectionsMutex);
+    for (auto *connection : connections) net::close(connection);
+  }
+
+  void sendError(Stream &connection, int status) {
     errors.fetch_add(1, std::memory_order_relaxed);
     sendAll(connection, serialize_response(errorResponse(status), false), Clock::now() + options.write_timeout);
   }
@@ -119,7 +132,12 @@ struct Server::State {
     return false;
   }
 
-  void connectionLoop(net::Connection *connection) {
+  void connectionLoop(net::Connection *transport) {
+    Stream connection(transport, options.tls_context);
+    if (!connection.handshake(Clock::now() + options.request_timeout)) {
+      errors.fetch_add(1, std::memory_order_relaxed);
+      return;
+    }
     Parser parser(options.request_limits);
     std::array<char, 4096> buffer;
     std::string_view remaining;
@@ -130,7 +148,7 @@ struct Server::State {
       Clock::time_point requestStart{};
       for (;;) {
         if (remaining.empty()) {
-          const auto read = net::recv(connection, buffer.data(), buffer.size(), deadline);
+          const auto read = connection.recv(buffer.data(), buffer.size(), deadline);
           if (read.status == net::Status::timeout) {
             if (received && !stopping.load(std::memory_order_acquire)) sendError(connection, 408);
             return;
@@ -169,17 +187,7 @@ struct Server::State {
           if (!reserveRequest()) { sendError(connection, 503); return; }
           requests.fetch_add(1, std::memory_order_relaxed);
           auto response = handler(request);
-          if (response.body.size() > options.max_response_bytes)
-            throw std::length_error("HTTP handler response body limit");
-          size_t headerSize = 0;
-          for (const auto &header : response.headers) {
-            if (header.first.size() > 32768 - headerSize) throw std::length_error("HTTP response header limit");
-            headerSize += header.first.size();
-            if (header.second.size() > 32768 - headerSize) throw std::length_error("HTTP response header limit");
-            headerSize += header.second.size();
-            if (headerSize > 32764) throw std::length_error("HTTP response header limit");
-            headerSize += 4;
-          }
+          validate_response_limits(response, options.max_response_bytes);
           keep = request.keep_alive && handled + 1 < options.max_requests_per_connection &&
                  !stopping.load(std::memory_order_acquire);
           wire = serialize_response(response, keep, request.method == "HEAD");
@@ -212,11 +220,20 @@ struct Server::State {
       }
       if (stopping.load(std::memory_order_acquire)) return;
       accepted.fetch_add(1, std::memory_order_relaxed);
+      {
+        std::lock_guard<std::mutex> lock(connectionsMutex);
+        if (stopping.load(std::memory_order_acquire)) return;
+        connections.push_back(connection.get());
+      }
       const auto current = active.fetch_add(1, std::memory_order_relaxed) + 1;
       auto old = peak.load(std::memory_order_relaxed);
       while (old < current && !peak.compare_exchange_weak(old, current, std::memory_order_relaxed)) {}
       try { connectionLoop(connection.get()); }
       catch (...) { errors.fetch_add(1, std::memory_order_relaxed); }
+      {
+        std::lock_guard<std::mutex> lock(connectionsMutex);
+        connections.erase(std::remove(connections.begin(), connections.end(), connection.get()), connections.end());
+      }
       connection.reset();
       active.fetch_sub(1, std::memory_order_relaxed);
     }
@@ -258,6 +275,7 @@ int Server::port() const noexcept {
 }
 
 bool Server::serve() {
+  const auto *callerCancellation = thesis_task_cancel_token();
   // The bounded blocking backend does not use Fibers; an idle connection
   // consumes one OS thread. Keep it separate from the asynchronous M:N path.
   const bool threads = thesis::io::backend() == thesis::io::Backend::Block || thesis::sched::threadBackend();
@@ -292,11 +310,34 @@ bool Server::serve() {
     }
   } catch (...) {
     state_->failed.store(true, std::memory_order_release);
-    stop();
+    state_->cancelConnections();
+  }
+  std::atomic<bool> observerDone{false};
+  std::thread observer;
+  if (callerCancellation) {
+    try {
+      observer = std::thread([&] {
+        while (!observerDone.load(std::memory_order_acquire)) {
+          if (callerCancellation->load(std::memory_order_acquire)) {
+            state_->cancelConnections();
+            // Keep every task handle alive until the observer has joined.
+            // Transport waits register cancellation nodes in these tasks.
+            for (void *task : slots) thesis_task_cancel(task);
+            return;
+          }
+          std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+      });
+    } catch (...) {
+      state_->failed.store(true, std::memory_order_release);
+      state_->cancelConnections();
+      for (void *task : slots) thesis_task_cancel(task);
+    }
   }
   for (auto &thread : blockingSlots) thread.join();
-  // Destroy requests cancellation; first wait for normal service completion.
   for (void *task : slots) (void)thesis_join(task);
+  observerDone.store(true, std::memory_order_release);
+  if (observer.joinable()) observer.join();
   for (void *task : slots) thesis_task_destroy(task);
   return !state_->failed.load(std::memory_order_acquire);
 }

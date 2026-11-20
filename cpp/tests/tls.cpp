@@ -314,16 +314,6 @@ void bad_certificates_are_rejected() {
 }  // namespace
 
 int main() {
-#ifndef _WIN32
-  // 非 Windows：TLS 的每个入口都返回 `Unsupported`（设计稿 §1）。
-  int64_t code = kSuccess;
-  void *host = textOf("example.com");
-  check(thesis_tls_connect(host, 443, 1, &code) == nullptr, "非 Windows 连不上");
-  checkCode(code, kUnsupported, "非 Windows 报 Unsupported");
-  thesis_release(host);
-  std::printf("非 Windows：TLS 只有 Unsupported 边界（%d 处失败）\n", failures);
-  return failures == 0 ? 0 : 1;
-#else
   // 内存基线：TLS 句柄的宿主结构在进程级 arena 里（和 `net` 同一条边界），
   // 但每次 `connect // send // recv // close` 造出来的 `Text` / `Bytes` 都必须
   // 归零。这条断言钉的是「句柄之外没有泄漏」。
@@ -336,6 +326,7 @@ int main() {
   example_com_handshake();
   thesis_drain();
   const int64_t after = thesis_live_objects();
+  check(thesis_tls_live_connections() == 0, "TLS client controls reclaimed");
   check(after == baseline, "TLS 用例没有留下未释放的堆对象");
   if (after != baseline)
     std::printf("  活对象 基线 %lld，收尾 %lld\n", static_cast<long long>(baseline),
@@ -346,5 +337,4 @@ int main() {
   }
   std::printf("%d 处失败（跳过 %d 组）\n", failures, skips);
   return 1;
-#endif
 }

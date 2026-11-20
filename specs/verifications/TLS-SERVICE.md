@@ -27,3 +27,41 @@ are bounded; the transport remains responsible for deadlines and cancellation.
 This certifies the standalone engine on Windows. The HTTP agent must also test
 the integrated language TLS service. POSIX integration, TLS performance under
 load, resumption, mTLS, HTTP/2 and early data are not marked complete here.
+
+## Legacy-client adapter follow-up
+
+The portable client is exercised on Windows through its own C ABI and is selected
+by the existing public C ABI on POSIX. Explicit-root real TCP request/reply,
+subject, authenticated EOF, stale token, live-control and RC checks pass. The
+native public Windows ABI passes the same checks with verify=1 and a memory-only
+exclusive certificate-chain engine. Nothing is added to the OS trust store.
+
+Both adapters pass a real TCP peer writing a handshake flight one byte at a time
+with TCP_NODELAY and a controlled small delay. Handshake limits use elapsed time
+plus cumulative input (1 MiB), not 64/256 reads. Independent OpenSSL validation
+uses suppress_ragged_eofs=False: close_notify succeeds and deliberate bare TCP
+EOF raises SSLEOFError. Probe startup has a ten-second bound; Windows helpers
+are launched without a console window.
+
+Registry/operation lifetime and immutable net-token setters have direct C++
+review evidence. Native Windows stress is separate from sanitizer coverage;
+TSan/ASan are not claimed here. POSIX OS-store extraction/integration and
+platform sanitizers still require CI.
+
+## Concurrent client lifecycle follow-up
+
+`tls_engine_tests` passes twelve concurrent valid connections and twelve
+concurrent expired-certificate rejections for each of the portable adapter and
+native Windows SChannel ABI. Every successful constructor uses verify=1 with
+explicit in-memory trust roots. All four groups report 12/12 expected outcomes,
+registered controls zero, physical control count zero, and restored RC baseline.
+
+The busy-close regression starts a pending authenticated read, runs four threads
+repeatedly updating timeout/deadline metadata, and closes the connection. The read
+exits with failure within one second while the peer is deliberately still open;
+only afterwards is the peer released. Reader/setter joins leave live/storage
+counts at zero. The immutable published net token prevents setter/close races,
+and operation leases defer native SSL cleanup while mutable operations execute.
+
+These results are native Windows stress and direct C++ review evidence. They are
+not a TSan/ASan report, and they do not substitute for POSIX runtime/sanitizer CI.

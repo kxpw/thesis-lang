@@ -7,6 +7,18 @@
 #include <stdexcept>
 
 namespace thesis::http_server {
+void validate_response_limits(const Response &response, size_t bodyLimit, size_t headerLimit) {
+  if (response.body.size() > bodyLimit) throw std::length_error("HTTP handler response body limit");
+  size_t used = 0;
+  for (const auto &field : response.headers) {
+    if (field.first.size() > headerLimit - used) throw std::length_error("HTTP response header limit");
+    used += field.first.size();
+    if (field.second.size() > headerLimit - used) throw std::length_error("HTTP response header limit");
+    used += field.second.size();
+    if (headerLimit - used < 4) throw std::length_error("HTTP response header limit");
+    used += 4;
+  }
+}
 namespace {
 
 bool alpha(char c) {

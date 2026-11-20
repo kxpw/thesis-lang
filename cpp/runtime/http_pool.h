@@ -11,7 +11,7 @@ namespace thesis_http {
 /// concurrently. Pool bounds include connections being established.
 class ConnectionLease {
 public:
-  ConnectionLease(const Url &url, int64_t &error);
+  ConnectionLease(const Url &url, int64_t &error, int64_t timeout_ms = 30000);
   ~ConnectionLease();
   ConnectionLease(const ConnectionLease &) = delete;
   ConnectionLease &operator=(const ConnectionLease &) = delete;

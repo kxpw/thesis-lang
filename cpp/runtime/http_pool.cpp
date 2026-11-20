@@ -6,6 +6,7 @@
 #include "tls.h"
 
 #include <chrono>
+#include <array>
 #include <cstdlib>
 #include <map>
 #include <mutex>
@@ -38,10 +39,14 @@ struct Pool {
     if (--origins.at(origin) == 0) origins.erase(origin);
     --total;
   }
-  void expire() {
+  void expire(std::array<std::unique_ptr<Transport>, 32> &retired) {
     const auto limit = Clock::now() - std::chrono::seconds(30);
+    size_t removed = 0;
     for (size_t i = 0; i < idle.size();) {
       if (idle[i].returned > limit) { ++i; continue; }
+      // Move ownership out before erasing. TLS shutdown may suspend, so the
+      // retired transports must be destroyed after releasing the pool mutex.
+      retired[removed++] = std::move(idle[i].transport);
       remove(idle[i].origin);
       idle.erase(idle.begin() + static_cast<std::ptrdiff_t>(i));
     }
@@ -61,13 +66,14 @@ struct ConnectionLease::State {
   bool reserved = false, reused = false, reusable = false;
 };
 
-ConnectionLease::ConnectionLease(const Url &url, int64_t &error) : state_(std::make_unique<State>()) {
+ConnectionLease::ConnectionLease(const Url &url, int64_t &error, int64_t timeoutMs) : state_(std::make_unique<State>()) {
   state_->transport = std::make_unique<Transport>();
   state_->origin = (url.tls ? "https://" : "http://") + asciiLower(url.host) + ":" + std::to_string(url.port);
   auto &p = pool();
+  std::array<std::unique_ptr<Transport>, 32> retired;
   {
     std::lock_guard<std::mutex> lock(p.mutex);
-    p.expire();
+    p.expire(retired);
     state_->epoch = p.epoch;
     for (size_t i = 0; i < p.idle.size(); ++i) {
       if (p.idle[i].origin != state_->origin) continue;
@@ -86,8 +92,8 @@ ConnectionLease::ConnectionLease(const Url &url, int64_t &error) : state_(std::m
     state_->reserved = true;
   }
   void *host = thesis_text_from_utf8(url.host.data(), static_cast<int64_t>(url.host.size()));
-  if (url.tls) state_->transport->tls = thesis_tls_connect(host, url.port, 1, &error);
-  else state_->transport->net = thesis_net_connect_raw(nullptr, host, url.port, &error);
+  if (url.tls) state_->transport->tls = thesis_tls_connect_timeout(host, url.port, 1, timeoutMs, &error);
+  else state_->transport->net = thesis_net_connect_timeout_raw(nullptr, host, url.port, timeoutMs, &error);
   thesis_release(host);
   static const bool registered = std::atexit(thesis_http_pool_clear) == 0;
   (void)registered;
@@ -122,10 +128,17 @@ void ConnectionLease::discard() noexcept {
 
 extern "C" void thesis_http_pool_clear() noexcept {
   auto &p = pool();
-  std::lock_guard<std::mutex> lock(p.mutex);
-  ++p.epoch;
-  for (const auto &idle : p.idle) p.remove(idle.origin);
-  p.idle.clear();
+  std::array<std::unique_ptr<Transport>, 32> retired;
+  {
+    std::lock_guard<std::mutex> lock(p.mutex);
+    ++p.epoch;
+    size_t i = 0;
+    for (auto &idle : p.idle) {
+      p.remove(idle.origin);
+      retired[i++] = std::move(idle.transport);
+    }
+    p.idle.clear(); // Empty ownership shells; retain the bounded vector capacity.
+  }
 }
 extern "C" int64_t thesis_http_pool_live() noexcept {
   auto &p = pool();

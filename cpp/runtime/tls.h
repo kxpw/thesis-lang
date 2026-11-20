@@ -8,16 +8,16 @@
 //    监听/连接」；TLS 只改变一条已存在连接上字节的意思。6.2 的语言层还没有
 //    加密变体（`specs/net-design.md` §8 的三个阻塞点原样留着），所以这里先交
 //    付**运行期的 C ABI**，语言层的 `https` 由下一步的 HTTP 客户端打开。
-// 2. **实现只有 Windows**。底层用系统自带的 SChannel（`secur32` + `crypt32`），
-//    零第三方依赖；非 Windows 上每个入口都返回 `Unsupported`，和 `net.cpp`
-//    真路径的边界一致 —— 保证跨平台**能编**，而不是「编不过所以没证据」。
+// 2. Windows retains SChannel; POSIX uses the mature TLS byte engine. Both
+//    validate roots and hostname. Explicit THESIS_TLS_CA_FILE/SSL_CERT_FILE
+//    roots are memory-only configuration and never modify the OS trust store.
 // 3. **TCP 复用现成原语**。连接一律走 `thesis_net_connect_raw(nullptr, …)`
 //    （真网络），读走 `thesis_net_recv_raw`，写走 `thesis_net_send_raw`。
 //    `net.cpp` 一行不改：句柄是它的不透明指针，这里只透传。
 //
 // 句柄（`void *`）是**资源**：`thesis_tls_connect` 返回它，`thesis_tls_close`
-// 释放它（幂等）。和 `net_close` 一样，句柄的宿主结构留在进程级 arena 里到进程
-// 退出（`specs/net-design.md` §1.2 的已知边界）。
+// 释放它（幂等）。Tokens are never dereferenced/reused; close removes the owner,
+// while in-flight operation leases keep native state alive until completion.
 //
 // 错误码（`*errorCode`）：-1 = 成功；0..6 与 `TlsError` 的变体顺序一致：
 //   0 HandshakeFailed / 1 CertificateInvalid / 2 SendFailed / 3 RecvFailed /
@@ -40,6 +40,16 @@ extern "C" {
 /// 见设计稿 §3 的错误映射表）。
 void *thesis_tls_connect(const void *host, int64_t port, int64_t verify,
                          int64_t *errorCode) noexcept;
+/// Internal client seam: one positive monotonic budget covers TCP, handshake,
+/// and subsequent transfers. Synchronous DNS remains noninterruptible.
+void *thesis_tls_connect_timeout(const void *host, int64_t port, int64_t verify,
+                                 int64_t timeoutMs, int64_t *errorCode) noexcept;
+/// Set the remaining request budget on a reused connection; <=0 clears it.
+void thesis_tls_set_deadline_ms(void *conn, int64_t ms) noexcept;
+/// Registered live TLS controls, excluding removed in-flight operation leases.
+int64_t thesis_tls_live_connections() noexcept;
+/// Live native controls, including removed owners retained by operation leases.
+int64_t thesis_tls_live_storage() noexcept;
 
 /// 把 `len` 字节写成 TLS 记录。`bytes` 是**裸指针**（不是 `Bytes` 对象），
 /// 长度显式给 `len` —— 和 `thesis_bytes_from_raw(data, length)` 同一个口径，

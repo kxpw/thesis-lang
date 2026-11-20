@@ -320,6 +320,28 @@ void Impl::validateTraitCalls(FnDecl &function) {
   // the existing specialization path. Never resolve a dependent TypeRef here.
   using SymbolicScope = std::map<std::string, TypeRef>;
   using MaybeType = std::optional<TypeRef>;
+  std::set<std::string> authorized;
+  for (const auto &parameter : function.params)
+    if (Ty::isCapabilityName(parameter.ty.name)) authorized.insert(parameter.ty.name);
+  std::function<void(const TypeRef &, size_t)> requireAuthority;
+  requireAuthority = [&](const TypeRef &parameter, size_t line) {
+    if (parameter.name == "$alternatives") {
+      for (const auto &alternative : parameter.args) requireAuthority(alternative, line);
+      return;
+    }
+    if (Ty::isCapabilityName(parameter.name) && !authorized.count(parameter.name))
+      throw err(DiagCode::ImpureCall,
+          "调用需要 " + parameter.name + " 能力；当前函数或闭包签名没有该能力", line)
+          .withHint("把 " + parameter.name + " 作为显式能力形参往下传；假能力构造器不是授权来源");
+  };
+  std::function<void(const TypeRef &, size_t)> requireCallableAuthority;
+  requireCallableAuthority = [&](const TypeRef &callable, size_t line) {
+    if (callable.name == "$alternatives") {
+      for (const auto &alternative : callable.args) requireCallableAuthority(alternative, line);
+    } else if (callable.name == "Fn") {
+      for (const auto &parameter : callable.args) requireAuthority(parameter, line);
+    }
+  };
   // Internal alternatives retain obligations until concrete specialization checks compatibility.
   std::function<TypeRef(const TypeRef &, const TypeRef &)> mergeTypes;
   mergeTypes = [&](const TypeRef &a, const TypeRef &b) -> TypeRef {
@@ -401,9 +423,14 @@ void Impl::validateTraitCalls(FnDecl &function) {
         inner[p.name] = p.ty;
         signature.args.push_back(p.ty);
       }
+      const auto previous = authorized;
+      authorized.clear();
+      for (const auto &p : e.closureParams)
+        if (Ty::isCapabilityName(p.ty.name)) authorized.insert(p.ty.name);
       const auto result = visit(e.childAt(0), inner);
-      if (!result) return std::nullopt;
-      signature.ret.push_back(*result);
+      authorized = previous;
+      // Even an opaque builtin return must not erase the callable's effects.
+      if (result) signature.ret.push_back(*result);
       return signature;
     }
     if (e.kind == ExprKind::Block) {
@@ -531,6 +558,8 @@ void Impl::validateTraitCalls(FnDecl &function) {
           throw genericErr(DiagCode::WrongArgCount, "trait 方法 " + callee.text + " 的参数个数不对", e.line,
                            "按 trait 声明传参：接收者在前，其余参数按声明顺序");
         if (!children[1]) return std::nullopt;
+        requireAuthority(*children[1], e.line);
+        for (const auto &parameter : signature->params) requireAuthority(parameter.ty, e.line);
         requireBound(*children[1], found->first, e.line);
         return substituteType(signature->ret, TypeBindings{{"Self", *children[1]}}, program.file, e.line);
       }
@@ -539,20 +568,29 @@ void Impl::validateTraitCalls(FnDecl &function) {
       if (!scope.count(base.text) && (genericEnums.count(base.text) || enumNames.count(base.text)))
         return children[0];
     }
-    if (callee.kind == ExprKind::Closure && children[0] && children[0]->ret.size() == 1)
-      return children[0]->ret[0];
+    if (callee.kind == ExprKind::Closure && children[0]) {
+      requireCallableAuthority(*children[0], e.line);
+      return children[0]->ret.size() == 1 ? MaybeType{children[0]->ret[0]} : MaybeType{};
+    }
     if (callee.kind != ExprKind::Ident) return std::nullopt;
     const auto local = scope.find(callee.text);
-    if (local != scope.end())
+    if (local != scope.end()) {
+      requireCallableAuthority(local->second, e.line);
       return local->second.name == "Fn" && local->second.ret.size() == 1 ? MaybeType{local->second.ret[0]} : MaybeType{};
+    }
     const FnDecl *signature = nullptr;
-    for (const auto &d : program.decls) if (d.kind == Decl::Fn && d.fn.name == callee.text) { signature = &d.fn; break; }
+    for (const auto &d : program.decls) {
+      if (d.kind == Decl::Fn && d.fn.name == callee.text) { signature = &d.fn; break; }
+      if (d.kind == Decl::External && d.ext.fn.name == callee.text) { signature = &d.ext.fn; break; }
+    }
     if (signature) {
       TypeBindings bindings;
       for (size_t i = 0; i < callee.typeArgs.size() && i < signature->typeParams.size(); ++i)
         bindings[signature->typeParams[i].name] = callee.typeArgs[i];
       for (size_t i = 0; i < e.argCount() && i < signature->params.size(); ++i)
         if (children[i + 1]) bindSymbolic(signature->params[i].ty, *children[i + 1], bindings, signature->typeParams);
+      for (const auto &parameter : signature->params)
+        requireAuthority(substituteType(parameter.ty, bindings, program.file, e.line), e.line);
       for (const auto &p : signature->typeParams) if (bindings.count(p.name))
         for (const auto &c : p.constraints) requireBound(bindings.at(p.name), c.name, e.line);
       if (!signature->hasRet) return TypeRef{"Unit"};
@@ -560,6 +598,16 @@ void Impl::validateTraitCalls(FnDecl &function) {
       validateType(result, e.line);
       return result;
     }
+    if (isIoBuiltinName(callee.text)) {
+      requireAuthority(TypeRef{capabilityOfIoBuiltin(callee.text)}, e.line);
+      if (callee.text == "http_serve_with_fs" || callee.text == "http_serve_tls_with_fs")
+        requireAuthority(TypeRef{"Fs"}, e.line);
+    }
+    const std::map<std::string, std::string> fakeCapabilities = {
+        {"fake_foreign", "Foreign"}, {"fake_fs", "Fs"}, {"fake_console", "Console"},
+        {"fake_net", "Net"}, {"fake_env", "Env"}, {"fake_clock", "Clock"}, {"fake_process", "Process"}};
+    const auto fake = fakeCapabilities.find(callee.text);
+    if (fake != fakeCapabilities.end()) return TypeRef{fake->second};
     if (e.argCount() && children[1]) {
       if (callee.text == "Some") return TypeRef{"Option", {*children[1]}};
     }

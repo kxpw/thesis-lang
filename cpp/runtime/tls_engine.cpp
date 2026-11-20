@@ -285,5 +285,13 @@ Step Session::closeNotify() noexcept {
 }
 std::string Session::version() const { return impl_ && impl_->ready ? mbedtls_ssl_get_version(&impl_->ssl) : ""; }
 std::string Session::cipher() const { return impl_ && impl_->ready ? mbedtls_ssl_get_ciphersuite(&impl_->ssl) : ""; }
+std::string Session::peerSubject() const {
+  if (!impl_ || !impl_->ready) return {};
+  const auto *certificate = mbedtls_ssl_get_peer_cert(&impl_->ssl);
+  if (!certificate) return {};
+  char buffer[1024];
+  const int count = mbedtls_x509_dn_gets(buffer, sizeof(buffer), &certificate->subject);
+  return count > 0 ? std::string(buffer, static_cast<size_t>(count)) : std::string();
+}
 int64_t liveSessions() noexcept { return sessions.load(std::memory_order_relaxed); }
 } // namespace thesis::tls
