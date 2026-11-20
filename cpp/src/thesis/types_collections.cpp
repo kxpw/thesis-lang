@@ -82,8 +82,8 @@ void validateCollectionType(Impl &impl, const Ty &type, size_t line, bool allowU
   //
   // 要递归找：入口拿到的是**外层**类型（`List<Console>`），
   // 只查顶层 `isCapability()` 会放过元素位置上的能力。
-  // 枚举字段、`Fn` 参数/返回、`Result` 两支也走这一份表，
-  // 所以 `List<Console>` / `Map<Text, Fs>` / `Fn(c: Console) -> Unit` 一个不少。
+  // 枚举字段和 Result 两支也走这一份表。Fn 的显式能力形参只是调用契约，
+  // 不持有能力值；能力返回值及捕获仍然是逃逸。
   //
   // 但**顶层是能力本身**不算逃逸：`fake_console()` 的返回类型就是 `Console`，
   // 这是合法的表达式类型（它会作为实参传给要它的函数）。只有能力出现在
@@ -95,7 +95,9 @@ void validateCollectionType(Impl &impl, const Ty &type, size_t line, bool allowU
       if (t.ok) if (const Ty *hit = findCapability(*t.ok)) return hit;
       if (t.err) if (const Ty *hit = findCapability(*t.err)) return hit;
       for (const Ty &field : t.fields) if (const Ty *hit = findCapability(field)) return hit;
-      for (const Ty &parameter : t.params) if (const Ty *hit = findCapability(parameter)) return hit;
+      for (const Ty &parameter : t.params)
+        if (!parameter.isCapability())
+          if (const Ty *hit = findCapability(parameter)) return hit;
       if (t.ret) if (const Ty *hit = findCapability(*t.ret)) return hit;
       return nullptr;
     };

@@ -554,6 +554,11 @@ target_link_libraries(http_service_type_tests PRIVATE thesis_lib)
 add_test(NAME http_service_types COMMAND http_service_type_tests $<TARGET_FILE:thesis>
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 set_tests_properties(http_service_types PROPERTIES TIMEOUT 30 LABELS "net")
+add_executable(closure_effect_tests tests/closure_effects.cpp)
+target_link_libraries(closure_effect_tests PRIVATE thesis_lib)
+add_test(NAME closure_effects COMMAND closure_effect_tests $<TARGET_FILE:thesis>
+  WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(closure_effects PROPERTIES TIMEOUT 30)
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
   add_test(NAME http_service_process COMMAND ${Python3_EXECUTABLE}

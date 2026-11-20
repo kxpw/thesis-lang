@@ -248,7 +248,46 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
         inner[p.name] = std::move(pt);
       }
       const Ty *bodyExpected = expected && expected->kind == Ty::Closure ? expected->ret.get() : nullptr;
-      Ty body = implInfer(impl, e.childAt(0), inner, bodyExpected);
+      // Preserve the capability-escape diagnostic before checking the closure's
+      // own effects. An outer capability is never an implicit closure parameter.
+      std::set<std::string> explicitParameters;
+      for (const auto &parameter : e.closureParams) explicitParameters.insert(parameter.name);
+      std::function<void(const Expr &)> rejectCapabilityCapture = [&](const Expr &node) {
+        const auto found = scope.find(node.text);
+        if (node.kind == ExprKind::Ident && found != scope.end() &&
+            found->second.isCapability() && !explicitParameters.count(node.text))
+          throw impl.err(DiagCode::CapabilityEscapes,
+                         "闭包不能捕获能力 " + found->second.displayName(), e.line)
+              .withHint("能力只能往下传：把 " + found->second.displayName() +
+                        " 作为形参直接传给需要的函数，不要拿进闭包；这样闭包保持纯");
+        for (const auto &child : node.children) rejectCapabilityCapture(child);
+      };
+      rejectCapabilityCapture(e.childAt(0));
+      FnDecl closureDeclaration;
+      closureDeclaration.name = impl.currentFn ? impl.currentFn->name + " 的闭包" : "闭包";
+      if (impl.currentFn) {
+        closureDeclaration.hasIntent = impl.currentFn->hasIntent;
+        closureDeclaration.intent = impl.currentFn->intent;
+        closureDeclaration.modulePrefix = impl.currentFn->modulePrefix;
+        closureDeclaration.typeParams = impl.currentFn->typeParams;
+        closureDeclaration.line = impl.currentFn->line;
+      }
+      for (const auto &parameter : e.closureParams) {
+        Param p;
+        p.name = parameter.name;
+        p.ty = parameter.ty;
+        closureDeclaration.params.push_back(std::move(p));
+      }
+      Ty body;
+      {
+        struct CurrentFunction {
+          Impl &impl;
+          const FnDecl *previous;
+          ~CurrentFunction() { impl.currentFn = previous; }
+        } guard{impl, impl.currentFn};
+        impl.currentFn = &closureDeclaration;
+        body = implInfer(impl, e.childAt(0), inner, bodyExpected);
+      }
       // 捕获 = 体里用到的、外层有而参数里没有的名字(以及不是函数名)。
       // 发射时要按这份清单建环境结构体,所以现在就得算出来。
       std::set<std::string> used;

@@ -86,6 +86,7 @@ Ty Emitter::resolveTypeRef(const TypeRef &t) {
   if (t.name == "Bool") return Ty(Ty::Bool);
   if (t.name == "Text") return Ty(Ty::Text);
   if (t.name == "Bytes") return Ty(Ty::Bytes);
+  if (Ty::isCapabilityName(t.name)) return Ty::capability(t.name);
   if (t.name == "Path") return Ty(Ty::Path);
   // ROADMAP 7.4 的三个数值类型（缺这三行的话，签名的形参/返回值会退化成
   // `Ty::Unit`，`verifyModule` 报「参数个数不对」而不是一条能看的诊断）。
