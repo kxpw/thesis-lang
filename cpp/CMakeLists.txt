@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
-project(thesis LANGUAGES CXX)
+# LLVM's exported POSIX dependencies use C compiler checks (e.g. FindLibEdit).
+project(thesis LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

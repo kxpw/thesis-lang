@@ -154,9 +154,9 @@ WordClass wordClassOf(const std::string &word) {
   return WordClass::None;
 }
 
-bool thesis::isKeyword(const std::string &word) { return wordClassOf(word) != WordClass::None; }
+bool isKeyword(const std::string &word) { return wordClassOf(word) != WordClass::None; }
 
-bool thesis::foreignKeywordAdvice(const std::string &word, KeywordAdvice &out) {
+bool foreignKeywordAdvice(const std::string &word, KeywordAdvice &out) {
   for (const auto &row : kForeignAdvice) {
     if (word == row.word) {
       out.message = row.message;
@@ -167,11 +167,11 @@ bool thesis::foreignKeywordAdvice(const std::string &word, KeywordAdvice &out) {
   return false;
 }
 
-bool thesis::isReservedWord(const std::string &word) {
+bool isReservedWord(const std::string &word) {
   return wordClassOf(word) == WordClass::ReservedForFuture;
 }
 
-std::string thesis::dedent(const std::string &text) {
+std::string dedent(const std::string &text) {
   // 去掉开头的一个 "\n" 和结尾的 "\n + 若干空格"
   std::string body = text;
   if (!body.empty() && body[0] == '\n') body.erase(body.begin());
