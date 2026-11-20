@@ -83,7 +83,7 @@ jobs:
           set -euo pipefail
           archive="$RUNNER_TEMP/$LLVM_ARCHIVE"
           url="https://github.com/llvm/llvm-project/releases/download/llvmorg-$LLVM_VERSION/$LLVM_ARCHIVE"
-          curl --fail --location --retry 3 --output "$archive" "$url"
+          curl --fail --location --retry 3 --retry-all-errors --silent --show-error --output "$archive" "$url"
           printf '%s  %s\n' "$LLVM_SHA256" "$archive" | shasum -a 256 -c -
           mkdir -p "$RUNNER_TEMP/llvm"
           # LLVM release archives use a 1 GiB Zstandard window.
@@ -131,16 +131,33 @@ jobs:
           set -eu
           cpp/build/bin/thesis run tools/build.ths --dry-run
 
-      - name: tools/build.ths configures and builds a clean tree
+      - name: tools/build.ths configures and builds a clean tree (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        env:
+          LLVM_ROOT: ${{ runner.temp }}\llvm
+          THESIS_BUILD_DIR: cpp/build-automation
+          # Keep the local TLS contracts; external servers are covered outside CI.
+          THESIS_TLS_ONLINE: '0'
+        run: |
+          set "PATH=%LLVM_ROOT%\bin;%PATH%"
+          set "THESIS_LLVM_BIN=%LLVM_ROOT%\bin"
+          cpp\build\bin\thesis.exe run tools\build.ths
+          if errorlevel 1 exit /b 1
+          ctest --test-dir cpp/build-automation --output-on-failure
+
+      - name: tools/build.ths configures and builds a clean tree (POSIX)
+        if: runner.os != 'Windows'
         shell: bash
         env:
           LLVM_ROOT: ${{ runner.temp }}/llvm
           THESIS_BUILD_DIR: cpp/build-automation
+          THESIS_TLS_ONLINE: '0'
         run: |
           set -eu
-          exe=cpp/build/bin/thesis
-          [ -x "$exe" ] || exe=cpp/build/bin/thesis.exe
-          "$exe" run tools/build.ths
+          export PATH="$LLVM_ROOT/bin:$PATH"
+          export THESIS_LLVM_BIN="$LLVM_ROOT/bin"
+          cpp/build/bin/thesis run tools/build.ths
           ctest --test-dir cpp/build-automation --output-on-failure
 
       - name: Check source file size limits

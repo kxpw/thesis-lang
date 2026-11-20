@@ -20,6 +20,8 @@ jobs:
     env:
       LLVM_VERSION: 23.1.5
       LLVM_ARCHIVE_SHA256: 62fdada7f6fa2b73856486dfbbdba3d2c1882991621615bcb55c60207611c6d4
+      # Keep TLS contract tests independent of public endpoints in CI.
+      THESIS_TLS_ONLINE: '0'
       THESIS_CONCURRENCY_B_PERF_GATE: ${{ inputs.concurrency_b_perf == true && 'ON' || 'OFF' }}
     steps:
       - uses: actions/checkout@v4
