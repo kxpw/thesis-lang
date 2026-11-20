@@ -10,7 +10,7 @@
 #include <cerrno>
 #include <cfenv>
 #include <cstdlib>
-#include <locale.h>
+#include <xlocale.h>
 #endif
 
 namespace thesis_runtime {
