@@ -1,0 +1,516 @@
+# ROADMAP 阶段 2「三个真实程序」的第三个工具：CSV 查看与分组汇总。
+#
+# 用法（在仓库里跑）：
+#   thesis run examples/csv_tool.ths head sales.csv
+#   thesis run examples/csv_tool.ths head -n 3 sales.csv
+#   thesis run examples/csv_tool.ths stats sales.csv other.csv
+#   thesis run examples/csv_tool.ths group --key region --value amount --agg sum sales.csv
+#   thesis run examples/csv_tool.ths group --key region sales.csv
+#   thesis run examples/csv_tool.ths help
+#
+# 三条约定的落点：
+#   1. **复用 `examples/tabular.ths`**：解析、转义、类型提升、分组都在库里
+#      （`import tabular (…)`）；这个文件只决定「命令行怎么问、结果怎么打印」。
+#      工具和库放在同一个目录，因为导入路径不许 `..`。
+#   2. **能纯的部分全纯**：切片、渲染、统计行、分组行、参数解析都带 example；
+#      文件读写都走 `Fs`，example 里用 `fake_fs_file`。
+#   3. **失败是值**：main 返回 Result，Err 里分得清「命令行写错」「文件读不了」
+#      「文件不是合法的表」。
+#
+# 有意的收窄：
+#   - 只读文件，不读 stdin；
+#   - `group` 的数值聚合先试 `Int`，失败再试 `Decimal`，两者都不行就报错，
+#     不静默跳过坏行；
+#   - 输出是 CSV（逗号分隔、按需加引号），键按字典序排序，便于 diff；
+#   - 只在 Windows 实跑。
+
+import tabular (Column, DataFrame, TabularError, col_len, csv_line, csv_parse, csv_quote, csv_row_line, frame_cols, frame_columns, frame_group_count, frame_group_decimal, frame_group_int, frame_header, frame_promote_decimal, frame_promote_int, frame_rows, text_at)
+
+enum CsvError
+  Usage(why: Text)
+  Io(path: Text, cause: IoError)
+  Table(path: Text, cause: TabularError)
+
+enum Command
+  Head(path: Text, rows: Int)
+  Stats(files: List<Text>)
+  Group(path: Text, key: Text, value: Option<Text>, agg: Text)
+  Help
+  Bad(why: Text)
+
+fn print_help(out: Console) -> Unit
+  intent "打印用法；没有参数或写 help 时调用。"
+  example print_help(fake_console()) => ()
+  println(out, "usage: csv <command> [options] [file]")
+  println(out, "  head [-n N] FILE                       前 N 行（默认 10，含表头）")
+  println(out, "  stats FILE...                          行数 / 列数 / 表头")
+  println(out, "  group --key COL [--value COL] [--agg sum|max|min] FILE")
+  println(out, "                                         按列分组；默认只计数")
+  otherwise → println(out, "  help                                   这一段")
+
+fn text_of(items: List<Text>, at: Int) -> Text
+  intent "第 at 个文本；越界给空串。只在内部用，公开的 Result 里没有哨兵。"
+  example text_of(["a"], 0) => "a"
+  example text_of([], 2) => ""
+  otherwise → match list_get(items, at)
+    Option.Some(value) → value
+    Option.None → ""
+
+fn without_newline(text: Text) -> Text
+  intent "去掉末尾的一个 LF。库的 csv_line / csv_row_line 带行尾，而 println 自己补一个。"
+  example without_newline("") => ""
+  example without_newline("a") => "a"
+  example without_newline("a,b\n") => "a,b"
+  example without_newline("\n") => ""
+  let chars = text_chars(text)
+  let n = len(chars)
+  when n == 0                     → text
+  when text_ends_with(text, "\n") → text_join(list_slice(chars, 0, n - 1), "")
+  otherwise                       → text
+
+fn prefix_texts(col: Column, want: Int) -> Column
+  intent "一列的前 want 个格子，统一写成 Texts（CSV 解析出来的列本来就是 Texts）。"
+  example prefix_texts(Column.Texts(["a", "b"]), 1) => Column.Texts(["a"])
+  example prefix_texts(Column.Texts(["a"]), 5) => Column.Texts(["a"])
+  example prefix_texts(Column.Ints([1, 2]), 1) => Column.Texts(["1"])
+  let out: List<Text> = []
+  let i = 0
+  while i < want and i < col_len(col)
+    out = list_append(out, text_at(col, i))
+    i = i + 1
+  otherwise → Column.Texts(out)
+
+fn prefix_columns(cols: List<Column>, want: Int) -> List<Column>
+  intent "每一列都取前 want 个格子。"
+  example prefix_columns([], 2) => []
+  example prefix_columns([Column.Texts(["1", "2"]), Column.Texts(["3"])], 1) => [Column.Texts(["1"]), Column.Texts(["3"])]
+  let out: List<Column> = []
+  let i = 0
+  while i < len(cols)
+    let col = match list_get(cols, i)
+      Option.Some(found) → found
+      Option.None → Column.Texts([])
+    out = list_append(out, prefix_texts(col, want))
+    i = i + 1
+  otherwise → out
+
+fn frame_take(frame: DataFrame, want: Int) -> DataFrame
+  intent "表的前 want 行；表头不动，want 比行数大就取全部。"
+  example frame_take(DataFrame.Frame(["a"], [Column.Texts(["1", "2"])]), 1) => DataFrame.Frame(["a"], [Column.Texts(["1"])])
+  example frame_take(DataFrame.Frame(["a"], [Column.Texts(["1"])]), 0) => DataFrame.Frame(["a"], [Column.Texts([])])
+  example frame_take(DataFrame.Frame([], []), 3) => DataFrame.Frame([], [])
+  otherwise → DataFrame.Frame(frame_header(frame), prefix_columns(frame_columns(frame), want))
+
+fn frame_lines(frame: DataFrame) -> List<Text>
+  intent "把整张表渲染成不带行尾的 CSV 行；0 列的表什么都不输出。"
+  example frame_lines(DataFrame.Frame([], [])) => []
+  example frame_lines(DataFrame.Frame(["a", "b"], [Column.Texts(["1"]), Column.Texts(["2"])])) => ["a,b", "1,2"]
+  example frame_lines(DataFrame.Frame(["a"], [Column.Texts(["x,y"])])) => ["a", "\"x,y\""]
+  let out: List<Text> = []
+  when frame_cols(frame) == 0 → []
+  otherwise                   → append_frame_lines(out, frame)
+
+fn append_frame_lines(out: List<Text>, frame: DataFrame) -> List<Text>
+  intent "表非空时：先表头，再每行一条。"
+  example append_frame_lines([], DataFrame.Frame(["a"], [Column.Texts(["1"])])) => ["a", "1"]
+  let lines = list_append(out, without_newline(csv_line(frame_header(frame))))
+  let cols = frame_columns(frame)
+  let rows = frame_rows(frame)
+  let i = 0
+  while i < rows
+    lines = list_append(lines, without_newline(csv_row_line(cols, i)))
+    i = i + 1
+  otherwise → lines
+
+fn stats_line(path: Text, frame: DataFrame) -> Text
+  intent "一行三列加表头：路径、行数、列数、表头（CSV 写法）。"
+  example stats_line("a.csv", DataFrame.Frame(["r", "v"], [Column.Texts(["east"]), Column.Texts(["1"])])) => "a.csv\t1\t2\tr,v"
+  example stats_line("e.csv", DataFrame.Frame([], [])) => "e.csv\t0\t0\t"
+  let head = without_newline(csv_line(frame_header(frame)))
+  otherwise → path + "\t" + text_from_int(frame_rows(frame)) + "\t" + text_from_int(frame_cols(frame)) + "\t" + head
+
+fn valid_agg(name: Text) -> Bool
+  intent "四个聚合名字是全部；写错了在解析命令行时就报。"
+  example valid_agg("count") => true
+  example valid_agg("sum") => true
+  example valid_agg("max") => true
+  example valid_agg("min") => true
+  example valid_agg("median") => false
+  otherwise → name == "count" or name == "sum" or name == "max" or name == "min"
+
+fn mode_of(agg: Text) -> Int
+  intent "库的聚合码：0 求和、1 最大、2 最小；count 不走这里，给 0 只是占位。"
+  example mode_of("sum") => 0
+  example mode_of("max") => 1
+  example mode_of("min") => 2
+  example mode_of("count") => 0
+  when agg == "max" → 1
+  when agg == "min" → 2
+  otherwise         → 0
+
+fn int_group_lines(agg: Text, groups: Map<Text, Int>) -> List<Text>
+  intent "表头 key,<agg>，每桶一行；键按字典序排序、按需加引号。"
+  example int_group_lines("count", map_new()) => ["key,count"]
+  let out = ["key," + agg]
+  let keys = list_sort(map_keys(groups))
+  let i = 0
+  while i < len(keys)
+    let key = text_of(keys, i)
+    let next = match map_get(groups, key)
+      Option.Some(value) → list_append(out, csv_quote(key) + "," + text_from_int(value))
+      Option.None → out
+    out = next
+    i = i + 1
+  otherwise → out
+
+fn decimal_group_lines(agg: Text, groups: Map<Text, Decimal>) -> List<Text>
+  intent "Decimal 版；数值格式由 `text_from_decimal` 决定（四位小数）。"
+  example decimal_group_lines("sum", map_new()) => ["key,sum"]
+  let out = ["key," + agg]
+  let keys = list_sort(map_keys(groups))
+  let i = 0
+  while i < len(keys)
+    let key = text_of(keys, i)
+    let next = match map_get(groups, key)
+      Option.Some(value) → list_append(out, csv_quote(key) + "," + text_from_decimal(value))
+      Option.None → out
+    out = next
+    i = i + 1
+  otherwise → out
+
+fn int_demo_lines() -> List<Text>
+  intent "非空 Map 写不成字面量，所以在这里拼两桶，钉住排序与渲染。"
+  example int_demo_lines() => ["key,count", "east,2", "west,1"]
+  let groups: Map<Text, Int> = map_new()
+  groups = map_put(groups, "west", 1)
+  groups = map_put(groups, "east", 2)
+  otherwise → int_group_lines("count", groups)
+
+fn decimal_demo_lines() -> List<Text>
+  intent "Decimal 聚合的渲染；库里的 Decimal 固定四位小数。"
+  example decimal_demo_lines() => ["key,sum", "east,30.0000", "west,5.0000"]
+  let groups: Map<Text, Decimal> = map_new()
+  groups = map_put(groups, "west", decimal_unwrap(decimal_from_text("5")))
+  groups = map_put(groups, "east", decimal_unwrap(decimal_from_text("30")))
+  otherwise → decimal_group_lines("sum", groups)
+
+fn print_lines(out: Console, lines: List<Text>, i: Int) -> Unit
+  intent "从第 i 行起逐行打印；空列表什么都不做。"
+  example print_lines(fake_console(), [], 0) => ()
+  example print_lines(fake_console(), ["a", "b"], 0) => ()
+  let j = i
+  while j < len(lines)
+    println(out, text_of(lines, j))
+    j = j + 1
+  otherwise → ()
+
+fn load_csv(fs: Fs, path: Text) -> Result<DataFrame, CsvError>
+  intent "读文件再解析；读不了带 IoError，不是表带 TabularError，两层都带着路径。"
+  example load_csv(fake_fs_file(fake_fs(), "a.csv", "r,v\neast,1\n"), "a.csv") => Ok(DataFrame.Frame(["r", "v"], [Column.Texts(["east"]), Column.Texts(["1"])]))
+  example load_csv(fake_fs(), "a.csv") => Err(CsvError.Io("a.csv", IoError.NotFound("a.csv")))
+  example load_csv(fake_fs_file(fake_fs(), "a.csv", "r,v\n1\n"), "a.csv") => Err(CsvError.Table("a.csv", TabularError.RaggedRow(1, 2, 1)))
+  otherwise → match fs_read(fs, path)
+    Result.Err(cause) → Err(CsvError.Io(path, cause))
+    Result.Ok(text) → match csv_parse(text_bytes(text))
+      Result.Err(cause) → Err(CsvError.Table(path, cause))
+      Result.Ok(frame) → Ok(frame)
+
+fn run_head(out: Console, fs: Fs, path: Text, rows: Int) -> Result<Unit, CsvError>
+  intent "head 的全部动作：读、切片、打印。"
+  example run_head(fake_console(), fake_fs_file(fake_fs(), "a.csv", "r,v\neast,1\n"), "a.csv", 5) => Ok(())
+  example run_head(fake_console(), fake_fs_file(fake_fs(), "a.csv", "r,v\n"), "a.csv", 0) => Ok(())
+  example run_head(fake_console(), fake_fs(), "a.csv", 5) => Err(CsvError.Io("a.csv", IoError.NotFound("a.csv")))
+  otherwise → match load_csv(fs, path)
+    Result.Err(e) → Err(e)
+    Result.Ok(frame) → Ok(print_lines(out, frame_lines(frame_take(frame, rows)), 0))
+
+fn run_stats_file(out: Console, fs: Fs, path: Text) -> Result<Unit, CsvError>
+  intent "一个文件的统计行。"
+  example run_stats_file(fake_console(), fake_fs_file(fake_fs(), "a.csv", "r,v\n1,2\n"), "a.csv") => Ok(())
+  example run_stats_file(fake_console(), fake_fs(), "a.csv") => Err(CsvError.Io("a.csv", IoError.NotFound("a.csv")))
+  otherwise → match load_csv(fs, path)
+    Result.Err(e) → Err(e)
+    Result.Ok(frame) → Ok(println(out, stats_line(path, frame)))
+
+fn run_stats_files(out: Console, fs: Fs, files: List<Text>, i: Int) -> Result<Unit, CsvError>
+  intent "逐文件报统计；有一个读不了就停在那一个，不吞掉它。"
+  example run_stats_files(fake_console(), fake_fs(), [], 0) => Ok(())
+  example run_stats_files(fake_console(), fake_fs_file(fake_fs(), "a.csv", "a\n"), ["a.csv"], 0) => Ok(())
+  when i >= len(files) → Ok(())
+  otherwise            → match list_get(files, i)
+    Option.None → Ok(())
+    Option.Some(path) → match run_stats_file(out, fs, path)
+      Result.Err(e) → Err(e)
+      Result.Ok(_) → run_stats_files(out, fs, files, i + 1)
+
+fn run_stats(out: Console, fs: Fs, files: List<Text>) -> Result<Unit, CsvError>
+  intent "stats 的最少一条规则：没有文件就报用法。"
+  example run_stats(fake_console(), fake_fs(), []) => Err(CsvError.Usage("stats 至少需要一个文件"))
+  example run_stats(fake_console(), fake_fs_file(fake_fs(), "a.csv", "a\n"), ["a.csv"]) => Ok(())
+  when len(files) == 0 → Err(CsvError.Usage("stats 至少需要一个文件"))
+  otherwise            → run_stats_files(out, fs, files, 0)
+
+fn count_frame(out: Console, frame: DataFrame, key: Text) -> Result<Unit, TabularError>
+  intent "只计数：不碰值列，也不做类型提升。"
+  example count_frame(fake_console(), DataFrame.Frame(["k"], [Column.Texts(["a"])]), "k") => Ok(())
+  example count_frame(fake_console(), DataFrame.Frame([], []), "k") => Err(TabularError.NoSuchColumn("k"))
+  otherwise → match frame_group_count(frame, key)
+    Result.Err(cause) → Err(cause)
+    Result.Ok(groups) → Ok(print_lines(out, int_group_lines("count", groups), 0))
+
+fn decimal_path(out: Console, frame: DataFrame, key: Text, value: Text, mode: Int,
+  agg: Text) -> Result<Unit, TabularError>
+  intent "Int 提升失败后的 Decimal 路；两处都失败时报 Decimal 的错误，它离数据类型更近。"
+  example decimal_path(fake_console(), DataFrame.Frame(["k", "v"], [Column.Texts(["a"]), Column.Texts(["1.5"])]), "k", "v", 0, "sum") => Ok(())
+  example decimal_path(fake_console(), DataFrame.Frame(["k", "v"], [Column.Texts(["a"]), Column.Texts(["x"])]), "k", "v", 0, "sum") => Err(TabularError.BadDecimalCell("v", 0))
+  otherwise → match frame_promote_decimal(frame, value)
+    Result.Ok(promoted) → match frame_group_decimal(promoted, key, value, mode)
+      Result.Err(cause) → Err(cause)
+      Result.Ok(groups) → Ok(print_lines(out, decimal_group_lines(agg, groups), 0))
+    Result.Err(cause) → Err(cause)
+
+fn aggregate(out: Console, frame: DataFrame, key: Text, value: Text, mode: Int,
+  agg: Text) -> Result<Unit, TabularError>
+  intent "数值聚合：先试 Int（常见情形输出不带小数尾巴），失败再走 Decimal。"
+  example aggregate(fake_console(), DataFrame.Frame(["k", "v"], [Column.Texts(["a", "b"]), Column.Texts(["1", "2"])]), "k", "v", 0, "sum") => Ok(())
+  example aggregate(fake_console(), DataFrame.Frame(["k", "v"], [Column.Texts(["a"]), Column.Texts(["1.5"])]), "k", "v", 0, "sum") => Ok(())
+  example aggregate(fake_console(), DataFrame.Frame(["k", "v"], [Column.Texts(["a"]), Column.Texts(["x"])]), "k", "v", 0, "sum") => Err(TabularError.BadDecimalCell("v", 0))
+  otherwise → match frame_promote_int(frame, value)
+    Result.Ok(promoted) → match frame_group_int(promoted, key, value, mode)
+      Result.Err(cause) → Err(cause)
+      Result.Ok(groups) → Ok(print_lines(out, int_group_lines(agg, groups), 0))
+    Result.Err(notInt) → decimal_path(out, frame, key, value, mode, agg)
+
+fn group_frame(out: Console, frame: DataFrame, key: Text, value: Option<Text>,
+  mode: Int, agg: Text) -> Result<Unit, TabularError>
+  intent "有没有 --value 决定走计数还是数值聚合。"
+  example group_frame(fake_console(), DataFrame.Frame(["k"], [Column.Texts(["a", "a"])]), "k", None, 0, "count") => Ok(())
+  example group_frame(fake_console(), DataFrame.Frame(["k"], [Column.Texts(["a"])]), "z", None, 0, "count") => Err(TabularError.NoSuchColumn("z"))
+  example group_frame(fake_console(), DataFrame.Frame(["k", "v"], [Column.Texts(["a"]), Column.Texts(["2"])]), "k", Some("v"), 0, "sum") => Ok(())
+  otherwise → match value
+    Option.None → count_frame(out, frame, key)
+    Option.Some(name) → aggregate(out, frame, key, name, mode, agg)
+
+fn run_group(out: Console, fs: Fs, path: Text, key: Text, value: Option<Text>,
+  agg: Text) -> Result<Unit, CsvError>
+  intent "group 的全部动作：读表、分组、打印；表上的错误带着路径。"
+  example run_group(fake_console(), fake_fs_file(fake_fs(), "a.csv", "r,v\neast,1\nwest,2\n"), "a.csv", "r", None, "count") => Ok(())
+  example run_group(fake_console(), fake_fs_file(fake_fs(), "a.csv", "r,v\neast,1\nwest,2\n"), "a.csv", "r", Some("v"), "sum") => Ok(())
+  example run_group(fake_console(), fake_fs(), "a.csv", "r", None, "count") => Err(CsvError.Io("a.csv", IoError.NotFound("a.csv")))
+  example run_group(fake_console(), fake_fs_file(fake_fs(), "a.csv", "r,v\n1\n"), "a.csv", "r", None, "count") => Err(CsvError.Table("a.csv", TabularError.RaggedRow(1, 2, 1)))
+  otherwise → match load_csv(fs, path)
+    Result.Err(e) → Err(e)
+    Result.Ok(frame) → match group_frame(out, frame, key, value, mode_of(agg), agg)
+      Result.Err(cause) → Err(CsvError.Table(path, cause))
+      Result.Ok(_) → Ok(())
+
+fn add_file(files: List<Text>, path: Text) -> List<Text>
+  intent "把位置参数收进文件列表；集合更新放在分支值的位置。"
+  example add_file([], "a.csv") => ["a.csv"]
+  example add_file(["a.csv"], "b.csv") => ["a.csv", "b.csv"]
+  otherwise → list_append(files, path)
+
+fn finish_head(rows: Int, file: Text) -> Command
+  intent "参数吃完了：文件必须正好有一个。"
+  example finish_head(10, "a.csv") => Command.Head("a.csv", 10)
+  example finish_head(10, "") => Command.Bad("head 需要一个文件")
+  when file == "" → Command.Bad("head 需要一个文件")
+  otherwise       → Command.Head(file, rows)
+
+fn parse_head(args: List<Text>, i: Int, rows: Int, file: Text) -> Command
+  intent "head 的参数：可选的 -n N，然后正好一个文件。"
+  example parse_head(["head", "a.csv"], 1, 10, "") => Command.Head("a.csv", 10)
+  example parse_head(["head", "-n", "2", "a.csv"], 1, 10, "") => Command.Head("a.csv", 2)
+  example parse_head(["head"], 1, 10, "") => Command.Bad("head 需要一个文件")
+  example parse_head(["head", "a.csv", "b.csv"], 1, 10, "") => Command.Bad("head 只接受一个文件")
+  when i >= len(args) → finish_head(rows, file)
+  otherwise           → match list_get(args, i)
+    Option.None → finish_head(rows, file)
+    Option.Some(arg) → parse_head_arg(args, i, arg, rows, file)
+
+fn check_head_number(args: List<Text>, i: Int, value: Int, file: Text) -> Command
+  intent "-n 的值必须非负；解析成功后回到参数循环。"
+  example check_head_number(["head", "-n", "2"], 3, 2, "") => Command.Bad("head 需要一个文件")
+  example check_head_number(["head", "-n", "-3"], 3, -3, "") => Command.Bad("-n 需要一个非负整数：-3")
+  when value < 0 → Command.Bad("-n 需要一个非负整数：" + text_from_int(value))
+  otherwise      → parse_head(args, i + 1, value, file)
+
+fn parse_head_number(args: List<Text>, i: Int, number: Text, file: Text) -> Command
+  intent "-n 后面必须是一个十进制整数。"
+  example parse_head_number(["head", "-n", "2", "a.csv"], 2, "2", "") => Command.Head("a.csv", 2)
+  example parse_head_number(["head", "-n", "x", "a.csv"], 2, "x", "") => Command.Bad("-n 需要一个非负整数：x")
+  otherwise → match text_to_int(number)
+    Option.None → Command.Bad("-n 需要一个非负整数：" + number)
+    Option.Some(value) → check_head_number(args, i, value, file)
+
+fn parse_head_count(args: List<Text>, i: Int, rows: Int, file: Text) -> Command
+  intent "-n 后面必须还有一个参数。"
+  example parse_head_count(["head", "-n"], 2, 10, "") => Command.Bad("-n 后面需要一个数字")
+  example parse_head_count(["head", "-n", "2", "a.csv"], 2, 10, "") => Command.Head("a.csv", 2)
+  when i >= len(args) → Command.Bad("-n 后面需要一个数字")
+  otherwise           → match list_get(args, i)
+    Option.None → Command.Bad("-n 后面需要一个数字")
+    Option.Some(number) → parse_head_number(args, i, number, file)
+
+fn parse_head_arg(args: List<Text>, i: Int, arg: Text, rows: Int, file: Text) -> Command
+  intent "一个参数：-n 交给数字解析，未知选项报错，其余当作唯一文件。"
+  example parse_head_arg(["head", "-n", "2", "a.csv"], 1, "-n", 10, "") => Command.Head("a.csv", 2)
+  example parse_head_arg(["head", "-x"], 1, "-x", 10, "") => Command.Bad("head 不认识的选项：-x")
+  example parse_head_arg(["head", "a.csv"], 1, "a.csv", 10, "") => Command.Head("a.csv", 10)
+  when arg == "-n"                → parse_head_count(args, i + 1, rows, file)
+  when text_starts_with(arg, "-") → Command.Bad("head 不认识的选项：" + arg)
+  when file != ""                 → Command.Bad("head 只接受一个文件")
+  otherwise                       → parse_head(args, i + 1, rows, arg)
+
+fn parse_stats_files(args: List<Text>, i: Int, files: List<Text>) -> Command
+  intent "stats 后面全是文件；出现选项就说明用户把用法记混了。"
+  example parse_stats_files(["stats"], 1, []) => Command.Stats([])
+  example parse_stats_files(["stats", "a.csv", "b.csv"], 1, []) => Command.Stats(["a.csv", "b.csv"])
+  example parse_stats_files(["stats", "-i"], 1, []) => Command.Bad("stats 不接受选项：-i")
+  when i >= len(args) → Command.Stats(files)
+  otherwise           → match list_get(args, i)
+    Option.None → Command.Stats(files)
+    Option.Some(arg) → when text_starts_with(arg, "-") → Command.Bad("stats 不接受选项：" + arg) otherwise → parse_stats_files(args, i + 1, add_file(files, arg))
+
+fn parse_stats(args: List<Text>) -> Command
+  intent "stats 的参数：从第 1 个开始全是文件。"
+  example parse_stats(["stats"]) => Command.Stats([])
+  example parse_stats(["stats", "a.csv"]) => Command.Stats(["a.csv"])
+  otherwise → parse_stats_files(args, 1, [])
+
+fn check_group_value(key: Text, value: Option<Text>, agg: Text, file: Text) -> Command
+  intent "--value 与 --agg 必须成对：只计数不要值列，要聚合必须给值列。"
+  example check_group_value("r", None, "count", "a.csv") => Command.Group("a.csv", "r", None, "count")
+  example check_group_value("r", Some("v"), "sum", "a.csv") => Command.Group("a.csv", "r", Some("v"), "sum")
+  example check_group_value("r", Some("v"), "count", "a.csv") => Command.Bad("count 不接受 --value，要聚合请写 --agg sum|max|min")
+  example check_group_value("r", None, "sum", "a.csv") => Command.Bad("sum 需要 --value")
+  otherwise → match value
+    Option.None → when agg == "count" → Command.Group(file, key, None, "count") otherwise → Command.Bad(agg + " 需要 --value")
+    Option.Some(name) → when agg == "count" → Command.Bad("count 不接受 --value，要聚合请写 --agg sum|max|min") otherwise → Command.Group(file, key, Some(name), agg)
+
+fn finish_group(key: Text, value: Option<Text>, agg: Text, file: Text) -> Command
+  intent "参数吃完了：--key 与文件必填，--agg 默认 count。"
+  example finish_group("r", None, "", "a.csv") => Command.Group("a.csv", "r", None, "count")
+  example finish_group("r", Some("v"), "sum", "a.csv") => Command.Group("a.csv", "r", Some("v"), "sum")
+  example finish_group("", None, "", "a.csv") => Command.Bad("group 需要 --key")
+  example finish_group("r", None, "", "") => Command.Bad("group 需要一个文件")
+  let aggName = when agg == "" → "count" otherwise → agg
+  when key == ""  → Command.Bad("group 需要 --key")
+  when file == "" → Command.Bad("group 需要一个文件")
+  otherwise       → check_group_value(key, value, aggName, file)
+
+fn set_group_key(args: List<Text>, i: Int, name: Text, key: Text, value: Option<Text>,
+  agg: Text, file: Text) -> Command
+  intent "记下键列；空名字与重复都给明确的一句话。"
+  example set_group_key(["group", "--key", "", "a.csv"], 2, "", "", None, "", "") => Command.Bad("--key 后面需要一个列名")
+  example set_group_key(["group", "--key", "r", "--key", "s", "a.csv"], 2, "s", "r", None, "", "") => Command.Bad("--key 只能给一次")
+  example set_group_key(["group", "--key", "r", "a.csv"], 2, "r", "", None, "", "") => Command.Group("a.csv", "r", None, "count")
+  when name == "" → Command.Bad("--key 后面需要一个列名")
+  when key != ""  → Command.Bad("--key 只能给一次")
+  otherwise       → parse_group(args, i + 1, name, value, agg, file)
+
+fn parse_group_key(args: List<Text>, i: Int, key: Text, value: Option<Text>,
+  agg: Text, file: Text) -> Command
+  intent "--key 后面必须有一个列名。"
+  example parse_group_key(["group", "--key"], 2, "", None, "", "") => Command.Bad("--key 后面需要一个列名")
+  otherwise → match list_get(args, i)
+    Option.None → Command.Bad("--key 后面需要一个列名")
+    Option.Some(name) → set_group_key(args, i, name, key, value, agg, file)
+
+fn set_group_value(args: List<Text>, i: Int, name: Text, key: Text, value: Option<Text>,
+  agg: Text, file: Text) -> Command
+  intent "记下值列；空名字与重复都给明确的一句话。"
+  example set_group_value(["group", "--value", "", "a.csv"], 2, "", "", None, "", "") => Command.Bad("--value 后面需要一个列名")
+  example set_group_value(["group", "--value", "v", "--value", "w", "a.csv"], 2, "w", "", Some("v"), "", "") => Command.Bad("--value 只能给一次")
+  example set_group_value(["group", "--value", "v", "a.csv"], 2, "v", "", None, "", "") => Command.Bad("group 需要 --key")
+  when name == "" → Command.Bad("--value 后面需要一个列名")
+  otherwise       → match value
+    Option.Some(old) → Command.Bad("--value 只能给一次")
+    Option.None → parse_group(args, i + 1, key, Some(name), agg, file)
+
+fn parse_group_value(args: List<Text>, i: Int, key: Text, value: Option<Text>,
+  agg: Text, file: Text) -> Command
+  intent "--value 后面必须有一个列名。"
+  example parse_group_value(["group", "--value"], 2, "", None, "", "") => Command.Bad("--value 后面需要一个列名")
+  otherwise → match list_get(args, i)
+    Option.None → Command.Bad("--value 后面需要一个列名")
+    Option.Some(name) → set_group_value(args, i, name, key, value, agg, file)
+
+fn set_group_agg(args: List<Text>, i: Int, name: Text, key: Text, value: Option<Text>,
+  agg: Text, file: Text) -> Command
+  intent "记下聚合；名字不对、或者给了两次，都在这里报。"
+  example set_group_agg(["group", "--agg", "median", "a.csv"], 2, "median", "", None, "", "") => Command.Bad("不认识的聚合：median")
+  example set_group_agg(["group", "--agg", "sum", "--agg", "max", "a.csv"], 2, "max", "", None, "sum", "") => Command.Bad("--agg 只能给一次")
+  example set_group_agg(["group", "--agg", "sum", "a.csv"], 2, "sum", "", None, "", "") => Command.Bad("group 需要 --key")
+  when not valid_agg(name) → Command.Bad("不认识的聚合：" + name)
+  when agg != ""           → Command.Bad("--agg 只能给一次")
+  otherwise                → parse_group(args, i + 1, key, value, name, file)
+
+fn parse_group_agg(args: List<Text>, i: Int, key: Text, value: Option<Text>,
+  agg: Text, file: Text) -> Command
+  intent "--agg 后面必须有 count / sum / max / min 之一。"
+  example parse_group_agg(["group", "--agg"], 2, "", None, "", "") => Command.Bad("--agg 后面需要一个名字")
+  otherwise → match list_get(args, i)
+    Option.None → Command.Bad("--agg 后面需要一个名字")
+    Option.Some(name) → set_group_agg(args, i, name, key, value, agg, file)
+
+fn parse_group_arg(args: List<Text>, i: Int, arg: Text, key: Text, value: Option<Text>,
+  agg: Text, file: Text) -> Command
+  intent "一个参数：三个已知选项各自记账，未知选项报错，其余当作唯一文件。"
+  example parse_group_arg(["group", "--key", "r", "a.csv"], 1, "--key", "", None, "", "") => Command.Group("a.csv", "r", None, "count")
+  example parse_group_arg(["group", "-x"], 1, "-x", "", None, "", "") => Command.Bad("group 不认识的选项：-x")
+  example parse_group_arg(["group", "a.csv"], 1, "a.csv", "", None, "", "") => Command.Bad("group 需要 --key")
+  when arg == "--key"             → parse_group_key(args, i + 1, key, value, agg, file)
+  when arg == "--value"           → parse_group_value(args, i + 1, key, value, agg, file)
+  when arg == "--agg"             → parse_group_agg(args, i + 1, key, value, agg, file)
+  when text_starts_with(arg, "-") → Command.Bad("group 不认识的选项：" + arg)
+  when file != ""                 → Command.Bad("group 只接受一个文件")
+  otherwise                       → parse_group(args, i + 1, key, value, agg, arg)
+
+fn parse_group(args: List<Text>, i: Int, key: Text, value: Option<Text>,
+  agg: Text, file: Text) -> Command
+  intent "group 的参数：三个选项任意顺序，最后正好一个文件。"
+  example parse_group(["group"], 1, "", None, "", "") => Command.Bad("group 需要 --key")
+  example parse_group(["group", "--key", "r", "a.csv"], 1, "", None, "", "") => Command.Group("a.csv", "r", None, "count")
+  example parse_group(["group", "--key", "r", "--value", "v", "--agg", "sum", "a.csv"], 1, "", None, "", "") => Command.Group("a.csv", "r", Some("v"), "sum")
+  example parse_group(["group", "--key", "r", "--agg", "sum", "a.csv"], 1, "", None, "", "") => Command.Bad("sum 需要 --value")
+  example parse_group(["group", "--key", "r", "a.csv", "b.csv"], 1, "", None, "", "") => Command.Bad("group 只接受一个文件")
+  when i >= len(args) → finish_group(key, value, agg, file)
+  otherwise           → match list_get(args, i)
+    Option.None → finish_group(key, value, agg, file)
+    Option.Some(arg) → parse_group_arg(args, i, arg, key, value, agg, file)
+
+fn dispatch_command(args: List<Text>, name: Text) -> Command
+  intent "按子命令分派；拼错的子命令给出能照着改的一句话。"
+  example dispatch_command(["help"], "help") => Command.Help
+  example dispatch_command(["head", "a.csv"], "head") => Command.Head("a.csv", 10)
+  example dispatch_command(["stats", "a.csv"], "stats") => Command.Stats(["a.csv"])
+  example dispatch_command(["group", "--key", "r", "a.csv"], "group") => Command.Group("a.csv", "r", None, "count")
+  example dispatch_command(["pivot"], "pivot") => Command.Bad("不认识的子命令：pivot")
+  when name == "help" or name == "--help" or name == "-h" → Command.Help
+  when name == "head"                                     → parse_head(args, 1, 10, "")
+  when name == "stats"                                    → parse_stats(args)
+  when name == "group"                                    → parse_group(args, 1, "", None, "", "")
+  otherwise                                               → Command.Bad("不认识的子命令：" + name)
+
+fn parse_command(args: List<Text>) -> Command
+  intent "没有参数就是帮助；否则看第一个位置参数。"
+  example parse_command([]) => Command.Help
+  example parse_command(["-h"]) => Command.Help
+  example parse_command(["head", "-n", "2", "a.csv"]) => Command.Head("a.csv", 2)
+  example parse_command(["stats", "a.csv", "b.csv"]) => Command.Stats(["a.csv", "b.csv"])
+  example parse_command(["group", "--key", "r", "--value", "v", "--agg", "max", "a.csv"]) => Command.Group("a.csv", "r", Some("v"), "max")
+  when len(args) == 0 → Command.Help
+  otherwise           → match list_get(args, 0)
+    Option.None → Command.Help
+    Option.Some(name) → dispatch_command(args, name)
+
+fn main(out: Console, fs: Fs, args: List<Text>) -> Result<Unit, CsvError>
+  intent "第三个真实程序：CSV 查看与分组汇总。"
+  example main(fake_console(), fake_fs(), ["help"]) => Ok(())
+  otherwise → match parse_command(args)
+    Command.Help → Ok(print_help(out))
+    Command.Bad(why) → Err(CsvError.Usage(why))
+    Command.Head(path, rows) → run_head(out, fs, path, rows)
+    Command.Stats(files) → run_stats(out, fs, files)
+    Command.Group(path, key, value, agg) → run_group(out, fs, path, key, value, agg)

@@ -17,11 +17,17 @@
 #include "../../runtime/path_match.h"
 #include "../../runtime/env.h"
 #include "../../runtime/net.h"
+#include "../../runtime/http.h"
+#include "../../runtime/tls.h"
+
+#include "../../runtime/regex.h"
 #include "../../runtime/float.h"
 #include "../../runtime/collections.h"
 #include "../../runtime/capability.h"
 #include "../../runtime/test_report.h"
 #include "../../runtime/task.h"
+#include "../../runtime/sched.h"
+#include "../../runtime/channel.h"
 #include "../../runtime/trap.h"
 #include "thesis/runtime_types_host.h"
 
@@ -102,6 +108,17 @@ class RuntimeTypeDomain {
   int64_t beforeObjects_ = 0;
   uint64_t beforeBytes_ = 0;
 };
+
+const void *exchangeTaskTypes(const void *types) noexcept {
+  return setRuntimeTypes(static_cast<const ThesisModuleTypes *>(types));
+}
+
+void *spawnJitTask(ThesisTaskEntry entry, void *context, int64_t resultSize,
+                   ThesisTaskDrop drop) noexcept {
+  // JIT heap 类型编号只在当前模块中有意义。任务在每次执行或恢复时用这份表。
+  // 结构化任务的句柄在函数退出前销毁，因此表和 JIT 代码仍然存活。
+  return thesis_spawn_in_domain(entry, context, resultSize, drop, getRuntimeTypes(), exchangeTaskTypes);
+}
 
 /// 把宿主进程里的运行时函数按名字注册进 JIT。
 ///
@@ -243,9 +260,22 @@ llvm::orc::SymbolMap runtimeSymbols(llvm::orc::ExecutionSession &es,
   // 6.1：三态计数与结构化任务。JIT 就是链接器，漏一条就是「AOT 能跑、run 不能」。
   add("thesis_share", reinterpret_cast<void *>(&thesis_share));
   add("thesis_task_context_new", reinterpret_cast<void *>(&thesis_task_context_new));
-  add("thesis_spawn", reinterpret_cast<void *>(&thesis_spawn));
+  add("thesis_spawn", reinterpret_cast<void *>(&spawnJitTask));
   add("thesis_join", reinterpret_cast<void *>(&thesis_join));
   add("thesis_task_destroy", reinterpret_cast<void *>(&thesis_task_destroy));
+  // 6.3 B 期：函数入口 + 循环回边的安全点（编译器发射，runtime/sched.cpp 实现）。
+  add("thesis_safepoint", reinterpret_cast<void *>(&thesis_safepoint));
+  // 并发 B 期切片：有界通道与带截止时刻的等待。AOT 侧这些符号跟着
+  // `thesis_collections` 里的 runtime/channel.cpp 一起静态链接进来，JIT 侧
+  // 必须在这里逐条登记，否则 `thesis run` 会在物化时找不到符号。
+  add("thesis_join_until", reinterpret_cast<void *>(&thesis_join_until));
+  add("thesis_task_cancel", reinterpret_cast<void *>(&thesis_task_cancel));
+  add("thesis_task_cancelled", reinterpret_cast<void *>(&thesis_task_cancelled));
+  add("thesis_channel_new", reinterpret_cast<void *>(&thesis_channel_new));
+  add("thesis_channel_send", reinterpret_cast<void *>(&thesis_channel_send));
+  add("thesis_channel_recv", reinterpret_cast<void *>(&thesis_channel_recv));
+  add("thesis_channel_close", reinterpret_cast<void *>(&thesis_channel_close));
+  add("thesis_channel_destroy", reinterpret_cast<void *>(&thesis_channel_destroy));
   add("thesis_drain", reinterpret_cast<void *>(&thesis_drain));
   add("thesis_live_objects", reinterpret_cast<void *>(&thesis_live_objects));
   add("thesis_live_bytes", reinterpret_cast<void *>(&thesis_live_bytes));
@@ -278,6 +308,25 @@ llvm::orc::SymbolMap runtimeSymbols(llvm::orc::ExecutionSession &es,
   add("thesis_net_send_raw", reinterpret_cast<void *>(&thesis_net_send_raw));
   add("thesis_net_recv_raw", reinterpret_cast<void *>(&thesis_net_recv_raw));
   add("thesis_net_close_raw", reinterpret_cast<void *>(&thesis_net_close_raw));
+  // 6.2 的 HTTP 客户端（runtime/http.h）：和上面同一张表的同一套理由。
+  add("thesis_fake_net_response_put", reinterpret_cast<void *>(&thesis_fake_net_response_put));
+  add("thesis_http_request_raw", reinterpret_cast<void *>(&thesis_http_request_raw));
+  // ROADMAP 6.2 的 TLS 客户端（`runtime/tls.h`，设计见 `specs/tls-design.md`）。
+  // 语言层的 `https` 还没接（设计稿 §4 写清了接入点），但 JIT 就是链接器：
+  // 先把名字注册上去，下一步接发射时不用再改 `jit.cpp`，也不会出现
+  // 「AOT 能跑、`thesis run` 不能」这类只在运行期才炸的缺口。
+  // `thesis_tls_set_recv_timeout_ms` 是测试接缝，和
+  // `thesis_net_set_recv_timeout_ms` 一样**不注册**：语言层拿不到它。
+  add("thesis_tls_connect", reinterpret_cast<void *>(&thesis_tls_connect));
+  add("thesis_tls_send", reinterpret_cast<void *>(&thesis_tls_send));
+  add("thesis_tls_recv", reinterpret_cast<void *>(&thesis_tls_recv));
+  add("thesis_tls_close", reinterpret_cast<void *>(&thesis_tls_close));
+  add("thesis_tls_peer_subject", reinterpret_cast<void *>(&thesis_tls_peer_subject));
+
+  // 独立工作包：线性时间正则（解析 + Thompson 构造 + Pike VM）。
+  add("thesis_regex_match_raw", reinterpret_cast<void *>(&thesis_regex_match_raw));
+  add("thesis_regex_find_raw", reinterpret_cast<void *>(&thesis_regex_find_raw));
+  add("thesis_regex_replace_raw", reinterpret_cast<void *>(&thesis_regex_replace_raw));
   // thesis_type_info is defined by IR for AOT. Native runtime calls in this host
   // resolve through runtime_types_host.cpp; never absolute-register its name.
   add("thesis_collection_new_typed", reinterpret_cast<void *>(&thesis_collection_new_typed));
@@ -304,6 +353,19 @@ llvm::orc::SymbolMap runtimeSymbols(llvm::orc::ExecutionSession &es,
   add("thesis_fs_append_raw", reinterpret_cast<void *>(&thesis_fs_append_raw));
   add("thesis_fs_list_raw", reinterpret_cast<void *>(&thesis_fs_list_raw));
   add("thesis_fs_exists_raw", reinterpret_cast<void *>(&thesis_fs_exists_raw));
+  // 流式文件 I/O：文件句柄的打开/读块/读行/写块/关闭与三个变更 + stat。
+  // 和上面同一条规矩 —— 名单要和 `runtime/capability.h` 逐条对齐。
+  add("thesis_fake_fs_put_bytes", reinterpret_cast<void *>(&thesis_fake_fs_put_bytes));
+  add("thesis_fs_open_raw", reinterpret_cast<void *>(&thesis_fs_open_raw));
+  add("thesis_fs_read_chunk_raw", reinterpret_cast<void *>(&thesis_fs_read_chunk_raw));
+  add("thesis_fs_read_line_raw", reinterpret_cast<void *>(&thesis_fs_read_line_raw));
+  add("thesis_fs_write_bytes_raw", reinterpret_cast<void *>(&thesis_fs_write_bytes_raw));
+  add("thesis_fs_close_raw", reinterpret_cast<void *>(&thesis_fs_close_raw));
+  add("thesis_fs_handle_path", reinterpret_cast<void *>(&thesis_fs_handle_path));
+  add("thesis_fs_remove_raw", reinterpret_cast<void *>(&thesis_fs_remove_raw));
+  add("thesis_fs_rename_raw", reinterpret_cast<void *>(&thesis_fs_rename_raw));
+  add("thesis_fs_mkdir_raw", reinterpret_cast<void *>(&thesis_fs_mkdir_raw));
+  add("thesis_fs_stat_raw", reinterpret_cast<void *>(&thesis_fs_stat_raw));
   add("thesis_read_line_raw", reinterpret_cast<void *>(&thesis_read_line_raw));
   add("thesis_fake_console_new", reinterpret_cast<void *>(&thesis_fake_console_new));
   add("thesis_fake_console_input", reinterpret_cast<void *>(&thesis_fake_console_input));

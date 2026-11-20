@@ -154,6 +154,26 @@ pub fn measured<T: Measure>(x: T) -> Int
       "pub fn main(out: Console) -> Unit\n  intent \"module fixture\"\n"
       "  otherwise → println(out, text_from_int(helper()))\n");
   package(false, "没有定义的函数 helper");
+  put("integrated_builtins.ths", R"ths(pub fn byte_count(fs: Fs) -> Int
+  intent "Use the imported module's private FileStat and IoError."
+  otherwise → match fs_stat(fs, "sample.txt")
+    Result.Ok(info) → info.size
+    Result.Err(_) → 0
+pub fn matches() -> Bool
+  intent "Use the imported module's private regex result types."
+  otherwise → match regex_find("[a-z]+", "abc")
+    Result.Ok(hit) → match hit
+      Option.Some(item) → item.end == 3
+      Option.None → false
+    Result.Err(_) → false
+)ths");
+  check("stream and regex builtins inside imported module", R"ths(import integrated_builtins as m
+fn result(fs: Fs) -> Int
+  intent "Check module-private builtin result types lower correctly."
+  example result(fake_fs_file(fake_fs(), "sample.txt", "four")) => 4
+  when m.matches() → m.byte_count(fs)
+  otherwise → 0
+)ths", "", "test", "=> 4");
   put("optional.ths", R"(pub fn keep(value: Int) -> Option<Int>
   intent "Export an optional result."
   when value > 0 → Option.Some(value)

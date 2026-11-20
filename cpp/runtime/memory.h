@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 // Canonical managed pointers address the payload, exactly eight bytes after this
 // header. There is no other size/header prefix. Current payload alignment is <= 8.
@@ -11,6 +12,25 @@ struct alignas(8) ThesisHeader {
 };
 static_assert(sizeof(ThesisHeader) == 8, "managed header must be eight bytes");
 static_assert(offsetof(ThesisHeader, type_index) == 4, "type index must follow refs");
+
+namespace thesis::memory {
+
+// Internal to the runtime. Queues may be suspended with a fiber, but all RC
+// accounting stays on its owner thread; this does not permit fiber migration.
+struct ReleaseEntry {
+  void *payload;
+  bool shared;
+};
+struct ReleaseQueue {
+  bool draining = false;
+  std::vector<ReleaseEntry> entries;
+};
+
+// nullptr selects the caller thread's standalone queue. The scheduler changes
+// this only around a fiber switch, without moving/processing either queue.
+ReleaseQueue *exchangeReleaseQueue(ReleaseQueue *queue) noexcept;
+
+}  // namespace thesis::memory
 
 using ThesisVisitFn = void (*)(void *child_payload, void *context);
 
@@ -61,6 +81,26 @@ void *thesis_retain(void *payload) noexcept;
 void thesis_release(void *payload) noexcept;
 int64_t thesis_is_unique(const void *payload) noexcept;
 void thesis_drain() noexcept;
+
+// ---- 6.3：分批释放（specs/mn-scheduler-design.md §3.3）----
+//
+// 释放时机不是程序可观察的行为（concurrency-memory-design.md §5.5），所以
+// 一次丢弃一条十万节点的大链时，运行时不必一口气做完：处理一批、把剩下的留在
+// 当前释放队列里，下一轮再继续。独立线程用线程本地队列；M:N 任务用自己的队列，
+// 避免切换到别的 JIT 类型域后还处理上一任务的待释放对象。
+//
+// `thesis_drain_step(max_objects, max_bytes)` 按预算处理队列，返回「是否还有
+// 剩余」。预算 <= 0 表示用默认值（256 个对象 / 64 KiB 释放字节，§3.3），先到
+// 先停；单个对象就超过字节预算时也会前进一个，否则大对象会让队列永远排不空。
+//
+// `thesis_drain()` 仍是「排空」语义（循环调用分批直到空）：作用域出口、
+// `--leak-check` 与泄漏基线依赖它，观测量不变。
+bool thesis_drain_step(int64_t max_objects, int64_t max_bytes) noexcept;
+/// 队列里还有没有待释放的对象（调度器/测试用）。嵌套 release 期间也是真值。
+bool thesis_drain_pending() noexcept;
+/// 队列里待释放对象的确切个数（诊断/测试用）。
+int64_t thesis_release_queue_length() noexcept;
+
 int64_t thesis_live_objects() noexcept;
 uint64_t thesis_live_bytes() noexcept;
 

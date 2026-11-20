@@ -212,6 +212,19 @@ B 期成立的前提是「运行时拥有每一个可能阻塞的点」。thesis
 实现后由基准输出 `virtual / commit / RSS per idle connection` 三个数并写进
 PHASE-6.3 的后续版本。
 
+**实测修正（2026-11）**：上表的「保护页 0 RSS」低估了它。Windows 每建一个
+Fiber 栈，除了请求的提交量之外，**固定再提交 12 KiB `PAGE_GUARD` 页**
+（`VirtualQuery` 逐区域实测：新建 1 个 `CreateFiberEx(4 KiB, 256 KiB)` 后多出
+一个 12,288 B 的 `PAGE_GUARD` 区和一个 4,096 B 的读写区）。所以：
+
+- 每个 Fiber 栈的 commit 下限 = 12 KiB 保护页 + 4 KiB 提交 = **16 KiB**，
+  即本节的 16 KiB 预算在「一个任务一个栈」的结构下**不可能更低**；
+- 加上 Fiber 内部结构的堆开销（1 万任务摊到 ~2 KiB）和任务/连接对象
+  （~1.8 KiB），挂起接收任务的实测值是 **~20.2 KiB/任务**，不是 13.6 KiB；
+- 只建连接、不挂任务时是 **~1.09 KiB/连接**，远在 16 KiB 之内。
+
+数字与复现命令见 [PHASE-6.3-B.md](verifications/PHASE-6.3-B.md)。
+
 ### 5.2 延迟目标
 
 | 指标 | 目标 | 怎么测 |

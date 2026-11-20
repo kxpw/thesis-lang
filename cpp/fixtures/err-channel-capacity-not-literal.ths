@@ -1,0 +1,4 @@
+fn make(n: Int) -> Int
+  intent "容量要写在源码里：let 之后再用名字不算编译期常量。"
+  let jobs: Channel<Int> = channel(n)
+  otherwise → 0

@@ -123,6 +123,12 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
             .withHint("句柄只能出现在 let、形参、实参和 match 绑定位置；"
                       "列表会活得比句柄的作用域长，`net_close` 就找不到唯一的调用点");
       }
+      if (elem.isForeignHandle()) {
+        throw impl.err(DiagCode::ForeignHandleMisplaced,
+                       "C 句柄 ForeignHandle 不能放进列表", e.line)
+            .withHint("句柄是不透明指针，不能装进集合；要保存一组 C 对象，"
+                      "让 C 侧管理数组，thesis 侧只留普通数据");
+      }
       for (size_t i = 1; i < e.children.size(); ++i) {
         const Ty at = implInfer(impl, e.childAt(i), scope, itemExpected);
         // 先出现的那一个说了算 —— 但只在不矛盾的时候。空列表元素
@@ -315,17 +321,29 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
         // 6.2：资源句柄同理。闭包可以活过函数返回，捕获句柄等于让
         // 「谁在什么时候关它」失去唯一的答案（specs/net-design.md §1）。
         if (captured.isResource()) {
+          // 关句柄的函数名随资源种类不同（网络句柄 `net_close`、文件句柄
+          // `fs_close`）；提示里写错名字会把人引到不存在的函数上。
+          const std::string shown = captured.displayName();
+          const char *close = shown.rfind("File", 0) == 0 ? "fs_close" : "net_close";
           throw impl.err(DiagCode::ResourceEscapes,
                          "闭包不能捕获资源句柄 " + captured.displayName(), e.line)
               .withHint("句柄只能出现在 let、形参、实参和 match 绑定位置："
                         "把 " + captured.displayName() +
-                        " 作为形参直接传给需要的函数，用完 net_close");
+                        " 作为形参直接传给需要的函数，用完 " + close);
         }
         // 6.1：句柄的寿命就是创建它的函数，闭包可以活得更久（T0475）。
         if (containsTaskResource(captured)) {
           throw impl.err(DiagCode::ResourceEscapes,
                          "闭包不能捕获任务句柄 " + captured.displayName(), e.line)
               .withHint("在创建任务的函数里 join 掉它；闭包只捕获普通值");
+        }
+        // specs/foreign-handle-design.md：闭包可以活过函数返回，捕获 C 句柄
+        // 等于让「谁把它传回释放函数」没有答案。句柄只能顺着形参往下传。
+        if (captured.isForeignHandle()) {
+          throw impl.err(DiagCode::ForeignHandleMisplaced,
+                         "闭包不能捕获 C 句柄 ForeignHandle", e.line)
+              .withHint("把句柄作为形参直接传给需要的函数，用完传回释放函数；"
+                        "闭包只捕获普通值");
         }
       }
       e.captures = std::move(caps);
@@ -366,6 +384,13 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
         throw impl.err(DiagCode::AssignImmutable,
                        "不能给 " + e.text + " 赋值：它是形参或者闭包捕获的值", e.line)
             .withHint("先用 let 拷一份到本地名字，再改那个名字");
+      }
+      // 并发 B 期切片：通道句柄不能重新赋值。旧句柄没有析构函数，重新赋值
+      // 会让它逃出「创建它的那个名字」——出口只能释放最后一个，前一个泄漏。
+      if (it->second.isChannel()) {
+        throw impl.err(DiagCode::ResourceEscapes,
+                       "通道 " + e.text + " 不能重新赋值", e.line)
+            .withHint("一个通道配一个名字；要换缓冲大小就再起一个 let");
       }
       const Ty vt = implInfer(impl, e.childAt(0), scope, &it->second);
       if (!resultCompatible(vt, it->second)) {

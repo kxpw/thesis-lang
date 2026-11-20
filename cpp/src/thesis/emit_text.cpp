@@ -123,9 +123,12 @@ llvm::Value *Emitter::emitTextErrorResult(const Expr &e, llvm::Value *payload,
   llvm::BasicBlock *okEnd = builder_.GetInsertBlock();
 
   builder_.SetInsertPoint(errBlock);
-  const EnumLayout &layout = layoutOf("TextError");
+  // 错误枚举的名字从结果类型来：导入模块里的它是 `$m0$TextError`，
+  // 写死 `TextError` 会找不到布局（imports.cpp 的前缀）。
+  const std::string errName = e.ty.err != nullptr ? e.ty.err->enumName : std::string("TextError");
+  const EnumLayout &layout = layoutOf(errName);
   const unsigned atLane = layout.indices.at("InvalidUtf8").front();
-  llvm::Value *slot = llvm::Constant::getNullValue(slotType("TextError"));
+  llvm::Value *slot = llvm::Constant::getNullValue(slotType(errName));
   slot = builder_.CreateInsertValue(
       slot, llvm::ConstantInt::get(i64_, layout.tags.at("InvalidUtf8")), 0, "err.text.tag");
   slot = builder_.CreateInsertValue(slot, builder_.CreateLoad(i64_, atSlot), atLane, "err.text.at");

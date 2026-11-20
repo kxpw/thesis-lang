@@ -35,6 +35,16 @@ extern "C" {
 /// 程序入口调用一次，记下当前栈附近的位置，供 thesis_stack_check 比较。
 void thesis_stack_init(void *base);
 
+/// B 期（6.3）：任务跑在**另一块栈**上（Windows Fiber / ucontext）时，把
+/// 「本栈的顶」和「本栈的预算」重新绑一遍。`thesis_stack_init` 记的是主线程
+/// 栈上的地址；不重绑的话，递归函数的入口检查会拿两块互不相干的栈相减，
+/// 要么永远不报、要么立刻误报。
+///
+/// 基准与预算都是**线程局部**的：工作线程/任务栈各有一份，互不影响；没绑过
+/// 的线程（A 期的一对一线程）不做检查——比拿主线程的基准误判安全。
+/// `budget <= 0` 时退回默认预算。
+void thesis_stack_bind(void *base, int64_t budget);
+
 /// 每个用户函数的前言调用：已用栈超过预算就报「栈溢出」。
 /// 传进来的 file/line/fn 是**这个函数**的位置——溢出就发生在这一层。
 void thesis_stack_check(const char *file, int64_t line, const char *fn);

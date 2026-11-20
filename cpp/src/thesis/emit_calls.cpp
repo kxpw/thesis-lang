@@ -98,14 +98,13 @@ llvm::Value *Emitter::emitCallRaw(const Expr &e) {
     if (name == "Ok" || name == "Err") return emitCtor(e, name == "Ok");
     // 6.1 规则一：`join` 是内建（不是关键字），用户同名函数优先。
     if (!fns_.count(name) && name == "join") return emitJoin(e);
-    if (!fns_.count(name) && name == "join_until") {
-      throw ThesisError("join_until 在 6.1 A 期还没有实现")
-          .withCode(DiagCode::UnknownFunction)
-          .withFile(program_.file)
-          .at(e.line, 1)
-          .withHint("6.1 先用 join（不设超时）；join_until 需要带截止时刻的等待与取消，"
-                    "留给通道/取消那一期，见 specs/verifications/PHASE-6.1.md");
-    }
+    if (!fns_.count(name) && name == "join_until") return emitJoinUntil(e);
+    // 并发 B 期切片：有界通道的四个内建（规则七到九）。名字同样可以被
+    // 用户函数遮蔽，遮蔽时走普通调用。
+    if (!fns_.count(name) && name == "channel") return emitChannelNew(e);
+    if (!fns_.count(name) && name == "send") return emitChannelSend(e);
+    if (!fns_.count(name) && name == "recv") return emitChannelRecv(e);
+    if (!fns_.count(name) && name == "close") return emitChannelClose(e);
     if (name == "float_from_int" || name == "int_from_float" ||
         name == "text_from_float" || name == "text_to_float") return emitFloatBuiltin(e, name);
     // ROADMAP 7.4：三个数值类型的全部内建（`emit_numeric.cpp`）。
@@ -221,8 +220,22 @@ llvm::Value *Emitter::emitCallRaw(const Expr &e) {
                     llvm::FunctionType::get(ptr_, {ptr_, ptr_, ptr_}, false)),
           {fs, path, content}, "fake.fs.file");
     }
+    if (!fns_.count(name) && name == "fake_fs_bytes") {
+      // `fake_fs_bytes(fs, path, content: Bytes)`：和 `fake_fs_file` 同一条通道，
+      // 但内容是任意字节（用来构造非法 UTF-8 这类 `Text` 装不下的内容）。
+      llvm::Value *fs = emitArgument(e.argAt(0)).ir;
+      llvm::Value *path = emitArgument(e.argAt(1)).ir;
+      llvm::Value *content = emitArgument(e.argAt(2)).ir;
+      return builder_.CreateCall(
+          runtimeFn("thesis_fake_fs_put_bytes",
+                    llvm::FunctionType::get(ptr_, {ptr_, ptr_, ptr_}, false)),
+          {fs, path, content}, "fake.fs.bytes");
+    }
     if (!fns_.count(name) && (name == "bytes_at" || name == "bytes_slice" || name == "text_from_codepoint"))
       return emitTextOp(e, name);
+    if (!fns_.count(name) &&
+        (name == "regex_match" || name == "regex_find" || name == "regex_replace"))
+      return emitRegex(e, name);
     if (!fns_.count(name) && name == "text_lines") {
       // 纯函数：按行拆成 `List<Text>`。堆类型参数是发射器为 `List<Text>` 生成的，
       // 运行期靠它把每个元素的引用计数接上。
@@ -249,6 +262,13 @@ llvm::Value *Emitter::emitCallRaw(const Expr &e) {
         (name == "fs_read" || name == "fs_read_bytes" || name == "fs_write" ||
          name == "fs_append" || name == "fs_list")) {
       return emitFsResult(e, name);
+    }
+    if (!fns_.count(name) &&
+        (name == "fs_open_read" || name == "fs_open_write" || name == "fs_open_append" ||
+         name == "fs_read_chunk" || name == "fs_read_line" || name == "fs_write_bytes" ||
+         name == "fs_close" || name == "fs_remove" || name == "fs_rename" ||
+         name == "fs_mkdir" || name == "fs_stat")) {
+      return emitFsStream(e, name);
     }
     if (!fns_.count(name) && name == "fs_exists") {
       // `fs_exists(fs, path) -> Bool`：唯一一个不返回 `Result` 的文件函数。
@@ -315,6 +335,8 @@ llvm::Value *Emitter::emitCallRaw(const Expr &e) {
     }
     if (!fns_.count(name) && isNetBuiltinName(name)) return emitNetBuiltin(e, name);
     if (!fns_.count(name) && isFakeNetBuiltin(name)) return emitFakeNet(e, name);
+    // 6.2 的 HTTP 客户端（emit_http.cpp）：两个请求内建 + 假网络的第二个构造器。
+    if (!fns_.count(name) && isHttpBuiltinName(name)) return emitHttpBuiltin(e, name);
     if (!fns_.count(name) && name == "run_process") return emitProcessResult(e);
     if (!fns_.count(name) && (name == "fake_process" || name == "fake_process_result"))
       return emitFakeProcess(e, name);
@@ -664,7 +686,8 @@ llvm::Value *Emitter::emitFsResult(const Expr &e, const std::string &name) {
 
   const Ty &resultTy = e.ty;
   llvm::StructType *st = resultStruct(resultTy);
-  const EnumLayout &layout = layoutOf("IoError");
+  const std::string errName = resultTy.err != nullptr ? resultTy.err->enumName : std::string("IoError");
+  const EnumLayout &layout = layoutOf(errName);
   const unsigned pathLane = layout.indices.at("NotFound").front();
 
   auto *okBlock = llvm::BasicBlock::Create(ctx_, "fs.ok", fn);
@@ -695,13 +718,16 @@ llvm::Value *Emitter::emitFsResult(const Expr &e, const std::string &name) {
   builder_.SetInsertPoint(errBlock);
   llvm::Value *code = builder_.CreateLoad(i64_, errSlot, "fs.err.code");
   llvm::Value *tag = llvm::ConstantInt::get(i64_, layout.tags.at("Other"));
+  tag = builder_.CreateSelect(builder_.CreateICmpEQ(code, llvm::ConstantInt::get(i64_, 2)),
+                              llvm::ConstantInt::get(i64_, layout.tags.at("Invalid")), tag,
+                              "err.invalid");
   tag = builder_.CreateSelect(builder_.CreateICmpEQ(code, llvm::ConstantInt::get(i64_, 1)),
                               llvm::ConstantInt::get(i64_, layout.tags.at("Denied")), tag,
                               "err.denied");
   tag = builder_.CreateSelect(builder_.CreateICmpEQ(code, llvm::ConstantInt::get(i64_, 0)),
                               llvm::ConstantInt::get(i64_, layout.tags.at("NotFound")), tag,
                               "err.tag");
-  llvm::Value *slot = llvm::Constant::getNullValue(slotType("IoError"));
+  llvm::Value *slot = llvm::Constant::getNullValue(slotType(errName));
   slot = builder_.CreateInsertValue(slot, tag, 0, "err.slot.tag");
   slot = builder_.CreateInsertValue(slot, path, pathLane, "err.slot.path");
   llvm::Value *io = llvm::Constant::getNullValue(layout.type);

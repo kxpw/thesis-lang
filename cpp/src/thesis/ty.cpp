@@ -175,6 +175,13 @@ Ty Ty::task(Ty result) {
   return t;
 }
 
+Ty Ty::channel(Ty element) {
+  Ty t(Resource);
+  t.enumName = "Channel";
+  t.element = std::make_shared<Ty>(std::move(element));
+  return t;
+}
+
 bool Ty::isCollectionName(const std::string &name) {
   return name == "Map" || name == "Set";
 }
@@ -199,7 +206,10 @@ Ty Ty::capability(std::string name) {
 }
 
 const std::vector<std::string> &Ty::resourceNames() {
-  static const std::vector<std::string> names = {"Listener", "Connection"};
+  // 前两个是 6.2 的网络句柄；`FileReader` / `FileWriter` 是流式文件 I/O 的
+  // 两个文件句柄（`fs_open_read` / `fs_open_write|append` 的结果）。
+  static const std::vector<std::string> names = {"Listener", "Connection", "FileReader",
+                                                 "FileWriter"};
   return names;
 }
 
@@ -249,6 +259,7 @@ const char *Ty::llvmName() const {
     case BigInt: return "ptr";
     case FloatArray: return "ptr";
     case Task: return "ptr";
+    case ForeignHandle: return "ptr";
   }
   return "void";
 }
@@ -299,12 +310,16 @@ std::string Ty::displayName() const {
                                                    : element->displayName()) +
              ">";
     case Capability: return enumName;
-    case Resource: return enumName;
+    case Resource:
+      if (isChannel())
+        return "Channel<" + (element ? element->displayName() : std::string("?")) + ">";
+      return enumName;
     case Decimal: return "Decimal";
     case BigInt: return "BigInt";
     case FloatArray: return "FloatArray";
     case Task:
       return "Task<" + (element ? element->displayName() : std::string("?")) + ">";
+    case ForeignHandle: return "ForeignHandle";
   }
   return "Unit";
 }
@@ -342,7 +357,12 @@ bool Ty::operator==(const Ty &o) const {
     return *element == *o.element;
   }
   if (kind == Capability) return enumName == o.enumName;
-  if (kind == Resource) return enumName == o.enumName;
+  if (kind == Resource) {
+    if (enumName != o.enumName) return false;
+    if (enumName != "Channel") return true;
+    if (!element || !o.element) return element == o.element;
+    return *element == *o.element;
+  }
   return enumName == o.enumName && variantName == o.variantName;
 }
 

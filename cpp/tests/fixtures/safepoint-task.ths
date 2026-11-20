@@ -1,0 +1,21 @@
+# 6.3 B 期安全点的 IR 夹具：程序里**有** `spawn`，所以函数入口与循环回边
+# 都要发 `thesis_safepoint`（回边是采样：每 256 次查一次）。
+# 对照 `ir_scalar.ths`（没有 `spawn`，一条都不发）。
+
+fn inc(n: Int) -> Int
+  intent "被 spawn 的纯函数。"
+  otherwise → n + 1
+
+fn spin(n: Int) -> Int
+  intent "长循环：安全点的回边就在这个 while 上。"
+  let acc = 0
+  let i = 0
+  while i < n
+    acc = acc + i
+    i = i + 1
+  otherwise → acc
+
+fn main(out: Console) -> Unit
+  intent "启动一个任务，再跑一段循环，最后把两者相加。"
+  let t = spawn inc(1)
+  otherwise → println(out, spin(8) + join(t))

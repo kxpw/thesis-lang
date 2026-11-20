@@ -98,7 +98,8 @@ llvm::Value *Emitter::emitNetBuiltin(const Expr &e, const std::string &name) {
 
   const Ty &resultTy = e.ty;
   llvm::StructType *st = resultStruct(resultTy);
-  const EnumLayout &errLayout = layoutOf("NetError");
+  const std::string errName = resultTy.err != nullptr ? resultTy.err->enumName : std::string("NetError");
+  const EnumLayout &errLayout = layoutOf(errName);
 
   llvm::Function *fn = builder_.GetInsertBlock()->getParent();
   auto *okBlock = llvm::BasicBlock::Create(ctx_, "net.ok", fn);
@@ -131,7 +132,7 @@ llvm::Value *Emitter::emitNetBuiltin(const Expr &e, const std::string &name) {
         llvm::ConstantInt::get(i64_, errLayout.tags.at(kNetErrorNames[i])), tag,
         "net.err.tag");
   }
-  llvm::Value *slot = llvm::Constant::getNullValue(slotType("NetError"));
+  llvm::Value *slot = llvm::Constant::getNullValue(slotType(errName));
   slot = builder_.CreateInsertValue(slot, tag, 0, "err.slot.tag");
   llvm::Value *variant = llvm::Constant::getNullValue(errLayout.type);
   variant = builder_.CreateInsertValue(variant, tag, 0, "err.variant.tag");

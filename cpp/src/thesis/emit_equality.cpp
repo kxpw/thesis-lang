@@ -53,6 +53,10 @@ bool Emitter::valueComparable(const Ty &type) {
       // 语言层面直接拒绝（T0475），不等到这里。
       case Ty::Resource:
         return false;
+      // specs/foreign-handle-design.md：句柄没有结构相等，只有身份相等，而身份
+      // 不是这门语言的值（类型层报 T0415，这里只让 switch 完整）。
+      case Ty::ForeignHandle:
+        return false;
       case Ty::Option: case Ty::List:
         return t.element && !t.elementUnknown && check(*t.element);
       case Ty::Result:
@@ -236,6 +240,8 @@ llvm::Function *Emitter::equalityFor(const Ty &type) {
       bug("闭包进入相等helper");
     case Ty::Resource:
       bug("资源句柄进入相等helper（type checker 必须先报 T0475）");
+    case Ty::ForeignHandle:
+      bug("C 句柄进入相等helper（type checker 必须先报 T0415）");
   }
   return function;
 }

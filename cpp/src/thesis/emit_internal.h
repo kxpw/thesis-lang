@@ -179,6 +179,13 @@ class Emitter {
   llvm::Value *emitTextOp(const Expr &e, const std::string &name);
   /// ROADMAP 2.5 的列表与映射算法（`emit_list_ops.cpp`）。
   llvm::Value *emitListOp(const Expr &e, const std::string &name);
+  /// 线性时间正则的三个内建（`emit_regex.cpp`）。
+  llvm::Value *emitRegex(const Expr &e, const std::string &name);
+  llvm::Value *emitRegexResult(const Expr &e, llvm::Value *invalid, llvm::Value *atSlot,
+                               llvm::Value *pattern, const std::string &label, llvm::Value *ok);
+  llvm::Value *emitRegexMatchResult(const Expr &e);
+  llvm::Value *emitRegexFindResult(const Expr &e);
+  llvm::Value *emitRegexReplaceResult(const Expr &e);
   /// `Result<Text, TextError>` 的组装（`emit_text.cpp`）。
   llvm::Value *emitTextErrorResult(const Expr &e, llvm::Value *payload, llvm::Value *atSlot,
                                    const std::string &label);
@@ -241,6 +248,9 @@ class Emitter {
   /// `fs_*` 的 `Result<…, IoError>` 发射：五个函数只用参数表和目标类型区分，
   /// 所以归一到一个地方 —— 否则就是五份不可能一致的 PHI 拼装。
   llvm::Value *emitFsResult(const Expr &e, const std::string &name);
+  /// 流式文件 I/O（`emit_fs_stream.cpp`）：文件句柄的打开/读块/读行/写块/关闭，
+  /// 以及 `fs_remove` / `fs_rename` / `fs_mkdir` / `fs_stat`。
+  llvm::Value *emitFsStream(const Expr &e, const std::string &name);
   /// ROADMAP 4.5（`emit_stdlib2.cpp`）：`run_process` 的
   /// `Result<ProcessOutput, ProcessError>` 组装，以及假 `Process` 的两个构造器。
   llvm::Value *emitProcessResult(const Expr &e);
@@ -253,6 +263,10 @@ class Emitter {
   /// （`net_close` 没有 Result），以及四个假 `Net` 构造器。
   llvm::Value *emitNetBuiltin(const Expr &e, const std::string &name);
   llvm::Value *emitFakeNet(const Expr &e, const std::string &name);
+  /// 6.2 之后的 HTTP 客户端（`emit_http.cpp`）：`http_get` / `http_post` 的
+  /// `Result<HttpResponse, HttpError>` 组装，以及假网络的第三个构造器
+  /// `fake_net_response`（接口形状见 specs/stdlib2-design.md §4）。
+  llvm::Value *emitHttpBuiltin(const Expr &e, const std::string &name);
   /// ROADMAP 7.6（`emit_automation.cpp`）：路径匹配是**纯**内建（两个 Text 进、
   /// Bool 出，不碰外部世界）；`env_get(env, name)` 与假 `Env` 的两个构造器
   /// 走能力那一侧。设计见 specs/automation-design.md §2 / §3。
@@ -282,6 +296,18 @@ class Emitter {
   llvm::Value *emitSpawn(const Expr &e);
   /// `join(句柄)`：等待任务结束，取回结果的一份引用。
   llvm::Value *emitJoin(const Expr &e);
+  /// `join_until(句柄, clock, 截止毫秒)`：等到结束（`Some`）或到点（`None`）。
+  /// 到点之前运行期会置取消位并等任务真的收尾，边界见运行期 `task.h`。
+  llvm::Value *emitJoinUntil(const Expr &e);
+  /// `channel::<T>(容量)` / `send` / `recv` / `close`（并发 B 期切片）。
+  llvm::Value *emitChannelNew(const Expr &e);
+  llvm::Value *emitChannelSend(const Expr &e);
+  llvm::Value *emitChannelRecv(const Expr &e);
+  llvm::Value *emitChannelClose(const Expr &e);
+  /// 通道里元素类型的一份「原地释放」函数（`void(ptr)`）：`thesis_channel_destroy`
+  /// 对缓冲里残留的值逐个调用它。元素不需要 RC 时返回 null。
+  llvm::Function *channelDropFor(const Ty &element);
+  std::map<std::string, llvm::Function *> channelDrops_;
   /// 每条托管边调一次 `thesis_share` 的 visitor（`__thesis_edge_share`）。
   llvm::Function *shareVisitor();
   /// 把一个值（地址）的对象图标成共享。
@@ -297,6 +323,10 @@ class Emitter {
   /// 当前函数里由 `spawn` 绑出来的任务句柄槽 → 句柄销毁时的结果析构函数。
   /// 句柄的寿命就是函数体：出口逐条 `thesis_task_destroy`（规则三/五）。
   std::vector<std::pair<llvm::AllocaInst *, llvm::Function *>> taskHandleSlots_;
+  /// 当前函数里由 `channel(...)` 绑出来的通道槽（类型是 `Channel<T>`）。
+  /// 寿命同样等于函数体：出口先 `close` 再 `thesis_channel_destroy`
+  /// （规则九：只有创建它的函数能关）。
+  std::vector<std::pair<llvm::AllocaInst *, Ty>> channelSlots_;
 
   /* ---------- 语句与循环 ---------- */
 
@@ -387,6 +417,18 @@ class Emitter {
   std::map<llvm::AllocaInst *, TempId> ownedSlots_;
   TempId nextRoot_ = 1;
   bool leakCheck_ = false;
+  /// 程序里出现过 `spawn`：函数入口 + 循环回边要发 `thesis_safepoint`（6.3）。
+  bool tasksUsed_ = false;
+  /// 每个函数的回边采样计数器（入口块里的 i32 槽，惰性创建并初始化为 0）。
+  /// 按 `llvm::Function*` 存：闭包 thunk / 任务入口是**另外的函数**，发射期
+  /// 来回切换，用一个成员变量会拿到别的函数里的 alloca。
+  std::map<llvm::Function *, llvm::AllocaInst *> safepointCounters_;
+
+  /// 函数入口的安全点：每次调用都查一次（递归不让出也靠它）。
+  void emitFunctionSafepoint();
+  /// 循环回边的安全点：**采样**，每 kSafepointStride 次回边查一次。
+  /// 逐次调用实测把纯循环拖慢 26%（超过 §4 的 2% 门），采样把它压回噪声级。
+  void emitBackedgeSafepoint();
   AssignmentTransfer assignmentTransfer_;
   /// 当前函数的可转移读（`last_use.h` 的 `movableReads`）。
   std::set<const Expr *> movableReads_;

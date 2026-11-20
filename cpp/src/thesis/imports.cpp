@@ -21,10 +21,14 @@ const std::vector<std::string> &builtinTypeNames() {
   static const std::vector<std::string> names = {
       "Unit",   "Int",   "Float", "Bool",     "Text",  "Path",    "Bytes",
       "Result", "Option", "List", "Map",      "Set",   "Fn",      "Decimal",
-      "BigInt", "FloatArray",     "Task",     "Console",  "Fs",    "Env",     "Clock",
+      "BigInt", "FloatArray",     "Task",     "Channel", "Console",  "Fs",    "Env",     "Clock",
       "Net",    "Process",        "Foreign",
       // ROADMAP 6.2：两个资源句柄类型（specs/net-design.md §1）。
-      "Listener", "Connection"};
+      "Listener", "Connection",
+      // specs/foreign-handle-design.md：C 侧不透明句柄。
+      "ForeignHandle",
+      // 流式文件 I/O 的两个文件句柄（和 `Listener` / `Connection` 同属资源）。
+      "FileReader", "FileWriter"};
   return names;
 }
 
@@ -74,6 +78,9 @@ void bindImported(Names &names, const std::string &name, const Symbol &symbol, s
 const std::set<std::string> &builtinNameSet() {
   static const std::set<std::string> names = {"println", "fs_read", "fs_read_bytes", "fs_write", "fs_append",
       "fs_list", "fs_exists", "read_line", "eprintln",
+      // 流式文件 I/O（文件句柄）：打开/读块/读行/写块/关闭 + 三个文件系统变更。
+      "fs_open_read", "fs_open_write", "fs_open_append", "fs_read_chunk", "fs_read_line",
+      "fs_write_bytes", "fs_close", "fs_remove", "fs_rename", "fs_mkdir", "fs_stat",
       "Ok", "Err", "Some", "None", "none", "len",
       "list_get", "list_append", "list_set", "path_join", "path_name", "env_get",
       // ROADMAP 2.5：列表与映射的读侧算法。
@@ -86,6 +93,9 @@ const std::set<std::string> &builtinNameSet() {
       "text_bytes", "text_from_bytes",
       // ROADMAP 2.6：Bytes 上的按字节访问。
       "bytes_at", "bytes_slice", "text_from_codepoint",
+      // 正则三内建（**纯**内建，不进 `isIoBuiltinName`：它们只读两个 Text）。
+      // 引擎是自写的 Thompson + Pike VM，保证线性时间（见 runtime/regex.h）。
+      "regex_match", "regex_find", "regex_replace",
       "float_from_int", "int_from_float", "text_from_float", "text_to_float",
       // ROADMAP 7.4：三个数值类型的全部内建。名单的唯一来源是
       // `numeric_builtins.h` —— 这里用 `isNumericBuiltinName` 查，不再抄一遍，
@@ -93,7 +103,8 @@ const std::set<std::string> &builtinNameSet() {
       // 假能力构造器：它们是内建，不是用户函数（specs/capability-design.md §1）。
       // `fake_foreign` 是 4.1 加的：外部函数的例子要传一个 `Foreign`，它是唯一来源。
       // `fake_process` / `fake_process_result` 是 4.5 加的（子进程的假能力）。
-      "fake_console", "fake_console_input", "fake_fs", "fake_fs_file", "fake_env", "fake_clock",
+      "fake_console", "fake_console_input", "fake_fs", "fake_fs_file", "fake_fs_bytes",
+      "fake_env", "fake_clock",
       "fake_foreign", "fake_process", "fake_process_result",
       // ROADMAP 4.5：子进程（要 `Process` 能力，名字由 `isIoBuiltinName` 那张表管）。
       "run_process",
@@ -110,8 +121,15 @@ const std::set<std::string> &builtinNameSet() {
       "net_listen", "net_local_port", "net_accept", "net_connect", "net_send",
       "net_recv", "net_close",
       "fake_net", "fake_net_incoming", "fake_net_listener", "fake_net_connection",
+      // 6.2 的 HTTP 客户端（specs/stdlib2-design.md §4）：两个请求内建要 `Net`
+      // 能力（也在 `isIoBuiltinName` 那张表里），外加假网络的第三个构造器
+      // `fake_net_response`。
+      "http_get", "http_post", "fake_net_response",
       // 6.1：结构化并发的两个内建（`spawn` 是关键字，不在这张表里）。
-      "join", "join_until"};
+      "join", "join_until",
+      // 并发 B 期切片：有界通道的四个内建（specs/concurrency-syntax-design.md
+      // §1.2 / §1.3 规则七到九）。它们不是关键字，用户同名函数优先。
+      "channel", "send", "recv", "close"};
   return names;
 }
 
@@ -173,9 +191,17 @@ struct Resolver {
     if (t.name == "Task" && t.args.size() != 1)
       throw error(DiagCode::ArgTypeMismatch, "Task 需要一个类型参数：Task<Int>", t.line, file)
           .withHint("Task<T> 的 T 就是被 spawn 的那次调用的返回类型，join 之后拿到的就是它");
+    // 并发 B 期切片：`Channel<T>` 恰好一个元素类型。容量不在这里（它是
+    // `channel(...)` 的实参），类型上只有元素。
+    if (t.name == "Channel" && t.args.size() != 1)
+      throw error(DiagCode::ArgTypeMismatch,
+                  "Channel 需要一个元素类型：Channel<Text>", t.line, file)
+          .withHint("写成 `let jobs: Channel<Text> = channel(16)`，或者 "
+                    "`let jobs = channel::<Text>(16)`");
     if (t.name == "Fn" && t.ret.size() != 1) throw error(DiagCode::FnTypeArity, "Fn 需要返回类型", t.line, file);
     if (isBuiltinType(t.name) && t.name != "List" && t.name != "Option" &&
-        t.name != "Result" && t.name != "Fn" && t.name != "Task" && !t.args.empty())
+        t.name != "Result" && t.name != "Fn" && t.name != "Task" &&
+        t.name != "Channel" && !t.args.empty())
       throw error(DiagCode::ArgTypeMismatch, "基础类型 " + t.name + " 不能带类型实参", t.line, file)
           .withHint("Int / Bool / Text / Unit / Float / Path 都是单个类型，没有参数");
     // 6.4 派生：`Eq` / `Show` 的 trait 由编译器按 `derive` 生成，导入层查不到
@@ -470,7 +496,14 @@ struct Loader {
       if (d.kind == Decl::Fn) d.fn.canonicalIdentity = identity;
       if (d.kind == Decl::Enum) d.en.canonicalIdentity = identity;
       resolver.decl(d);
-      if (d.kind == Decl::Fn) { d.fn.sourceName = d.fn.name; d.fn.name = s.name; }
+      if (d.kind == Decl::Fn) {
+        d.fn.sourceName = d.fn.name;
+        // 内建错误类型的合成（types_call.cpp）要带上同一个模块前缀。
+        d.fn.modulePrefix = s.name.size() > d.fn.name.size()
+                                ? s.name.substr(0, s.name.size() - d.fn.name.size())
+                                : std::string();
+        d.fn.name = s.name;
+      }
       else if (d.kind == Decl::Enum) d.en.name = s.name;
       else if (d.kind == Decl::Trait) { d.tr.canonicalIdentity = identity; d.tr.name = s.name; }
       else if (d.kind == Decl::Implementation) d.implementation.name = s.name;

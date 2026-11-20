@@ -75,6 +75,8 @@ void Emitter::emitWhile(const Expr &e) {
   breakStack_.push_back(end); continueStack_.push_back(condition);
   emitBlock(e.loopBody()); endLifetime(); popScope();
   loopOwned_.pop_back(); breakOwned_.pop_back(); breakStack_.pop_back(); continueStack_.pop_back();
+  // 6.3 安全点②：`while` 的回边（体结束 → 条件），按 §4 的逃生方案采样。
+  emitBackedgeSafepoint();
   closeTo(condition); builder_.SetInsertPoint(end); endLifetime();
 }
 void Emitter::emitFor(const Expr &e) {
@@ -140,7 +142,54 @@ void Emitter::emitFor(const Expr &e) {
   loopOwned_.pop_back(); breakOwned_.pop_back(); breakStack_.pop_back(); continueStack_.pop_back();
   closeTo(step); builder_.SetInsertPoint(step);
   builder_.CreateStore(builder_.CreateAdd(builder_.CreateLoad(i64_, index), llvm::ConstantInt::get(i64_, 1)), index);
+  // 6.3 安全点②：`for` 的回边（step → 条件），同样按采样策略。
+  emitBackedgeSafepoint();
   builder_.CreateBr(condition); builder_.SetInsertPoint(end); endLifetime();
+}
+
+/// 回边采样间隔：每 N 次回边查一次安全点。
+///
+/// 为什么不是逐次：实测（`spawn` 存在的纯整数 while 循环，5 000 万次迭代）
+/// 逐次调用 `thesis_safepoint` 把 157 ms 拖到 198 ms（+26%），越过设计 §4 的
+/// 「纯标量循环退化 < 2%」这条门。调用点跨模块，优化器没法把那条读标志的
+/// 分支折进来。按 §4 的逃生方案改成回边采样：每 256 次回边查一次，公平性上界
+/// 是「64 次迭代」而不是「无限」，取消的响应也仍然在毫秒级。
+constexpr uint64_t kSafepointStride = 256;
+
+void Emitter::emitFunctionSafepoint() {
+  if (!tasksUsed_) return;
+  builder_.CreateCall(mod_.getFunction("thesis_safepoint"), {});
+}
+
+void Emitter::emitBackedgeSafepoint() {
+  if (!tasksUsed_) return;
+  // 计数器槽按**当前函数**缓存，第一次用到时在它自己的入口块里建好并清零。
+  // （闭包 thunk / 任务入口是别的函数，共用一个槽会指向错误的栈帧。）
+  llvm::Function *owner = builder_.GetInsertBlock()->getParent();
+  llvm::AllocaInst *slot = nullptr;
+  auto cached = safepointCounters_.find(owner);
+  if (cached != safepointCounters_.end()) {
+    slot = cached->second;
+  } else {
+    llvm::IRBuilder<> entryBuilder(&owner->getEntryBlock(), owner->getEntryBlock().begin());
+    slot = entryBuilder.CreateAlloca(i32_, nullptr, "safepoint.tick");
+    entryBuilder.CreateStore(llvm::ConstantInt::get(i32_, 0), slot);
+    safepointCounters_[owner] = slot;
+  }
+  llvm::Value *tick = builder_.CreateAdd(builder_.CreateLoad(i32_, slot),
+                                         llvm::ConstantInt::get(i32_, 1), "tick");
+  builder_.CreateStore(tick, slot);
+  llvm::Value *due = builder_.CreateICmpEQ(
+      builder_.CreateAnd(tick, llvm::ConstantInt::get(i32_, kSafepointStride - 1)),
+      llvm::ConstantInt::get(i32_, 0), "tick.due");
+  auto *fn = builder_.GetInsertBlock()->getParent();
+  auto *check = llvm::BasicBlock::Create(ctx_, nextLabel("safepoint"), fn);
+  auto *after = llvm::BasicBlock::Create(ctx_, nextLabel("safepoint.after"), fn);
+  builder_.CreateCondBr(due, check, after);
+  builder_.SetInsertPoint(check);
+  builder_.CreateCall(mod_.getFunction("thesis_safepoint"), {});
+  builder_.CreateBr(after);
+  builder_.SetInsertPoint(after);
 }
 
 void Emitter::emitDerivedFunction(const FnDecl &fn) {
@@ -181,9 +230,11 @@ void Emitter::emitFunction(const FnDecl &fn) {
   auto savedBreakOwned = std::move(breakOwned_); const Ty savedReturn = returnType_;
   auto savedMovable = std::move(movableReads_); auto savedParamRoots = std::move(paramRoots_);
   auto savedHandles = std::move(taskHandleSlots_);
+  auto savedChannels = std::move(channelSlots_);
   scope_.clear(); slots_.clear(); slotTy_.clear(); writable_.clear(); scopeStack_.clear();
   lifetimeFrames_.clear(); evalFrames_.clear(); breakStack_.clear(); continueStack_.clear();
   loopOwned_.clear(); breakOwned_.clear(); paramRoots_.clear(); taskHandleSlots_.clear();
+  channelSlots_.clear();
   // 判据只依赖推断层写好的类型，所以在这里一次算完；发射期只查集合。
   movableReads_ = movableReads(fn);
   const bool savedEmittingBody = emittingFunctionBody_;
@@ -197,6 +248,9 @@ void Emitter::emitFunction(const FnDecl &fn) {
   // 行同一个来源；函数名用**源码名**（泛型实例显示用户写的那个名字）。
   builder_.CreateCall(mod_.getFunction("thesis_frame_push"),
                       {rawStringConstant(program_.file), rawStringConstant(currentFunction_)});
+  // 6.3 B 期安全点①：函数入口。它覆盖「递归不让出」；循环回边覆盖「长循环
+  // 不让出」。没有 `spawn` 的程序一条都不发（`tasksUsed_` 是程序级判据）。
+  emitFunctionSafepoint();
   const size_t declaration = functionIndex(fn.name);
   const Ty result = typed_.fnRet.count(declaration) ? typed_.fnRet.at(declaration) : Ty(Ty::Unit);
   returnType_ = result; auto argument = function->arg_begin();
@@ -227,7 +281,13 @@ void Emitter::emitFunction(const FnDecl &fn) {
         // 6.1：任务句柄的寿命就是函数体。出口逐条销毁（必要时等待），
         // 缓存的结果由类型感知的析构函数释放。
         if (statement.expr.kind == ExprKind::Spawn && type.kind == Ty::Task)
-          taskHandleSlots_.push_back({slot, taskResultDropFor(statement.expr)}); }
+          taskHandleSlots_.push_back({slot, taskResultDropFor(statement.expr)});
+        // 并发 B 期切片：通道的寿命也是函数体。出口先 close（叫醒阻塞的
+        // send / recv），等任务都收尾之后再销毁缓冲（规则九）。
+        if (type.isChannel() && statement.expr.kind == ExprKind::Call &&
+            statement.expr.callee().kind == ExprKind::Ident &&
+            statement.expr.callee().text == "channel")
+          channelSlots_.push_back({slot, type}); }
     } else emitExpr(statement.expr);
     endLifetime();
   }
@@ -248,12 +308,32 @@ void Emitter::emitFunction(const FnDecl &fn) {
     if (next) builder_.SetInsertPoint(next); else break;
   }
   closeTo(exit); builder_.SetInsertPoint(exit); unwindLifetimes(0);
+  // 并发 B 期切片：出口先关闭本函数的通道，让阻塞在 send / recv 上的子任务
+  // 看见「关了」而不是等着；然后才逐个收尾任务（销毁会先置取消位再等待）。
+  for (const auto &channel : channelSlots_) {
+    llvm::Value *value = builder_.CreateLoad(ptr_, channel.first, "channel.handle");
+    builder_.CreateCall(runtimeFn("thesis_channel_close",
+                                  llvm::FunctionType::get(voidTy_, {ptr_}, false)),
+                        {value});
+  }
   // 6.1 规则三/五：函数返回前把本函数启动的任务全部收尾。句柄逃不出去
-  // （T0475），所以这里看到的就是全部任务；`thesis_task_destroy` 会等待
-  // 还在跑的任务、释放缓存结果，再销毁句柄。
+  // （T0475），所以这里看到的就是全部任务。先广播取消，再逐个等待；
+  // 否则先等的任务可能依赖另一个尚未收到取消请求的任务。
+  for (const auto &handle : taskHandleSlots_) {
+    auto *value = builder_.CreateLoad(ptr_, handle.first, "task.cancel.handle");
+    builder_.CreateCall(runtimeFn("thesis_task_cancel",
+                                  llvm::FunctionType::get(voidTy_, {ptr_}, false)), {value});
+  }
   for (const auto &handle : taskHandleSlots_) {
     llvm::Value *value = builder_.CreateLoad(ptr_, handle.first, "task.handle");
     builder_.CreateCall(runtimeFn("thesis_task_destroy",
+                                  llvm::FunctionType::get(voidTy_, {ptr_}, false)),
+                        {value});
+  }
+  // 子任务都收尾之后，通道不会再有别人碰：取空缓冲、释放残留值、销毁句柄。
+  for (const auto &channel : channelSlots_) {
+    llvm::Value *value = builder_.CreateLoad(ptr_, channel.first, "channel.handle");
+    builder_.CreateCall(runtimeFn("thesis_channel_destroy",
                                   llvm::FunctionType::get(voidTy_, {ptr_}, false)),
                         {value});
   }
@@ -282,5 +362,7 @@ void Emitter::emitFunction(const FnDecl &fn) {
   movableReads_ = std::move(savedMovable); paramRoots_ = std::move(savedParamRoots);
   emittingFunctionBody_ = savedEmittingBody;
   taskHandleSlots_ = std::move(savedHandles);
+  channelSlots_ = std::move(savedChannels);
 }
 }  // namespace thesis::emit_detail
+

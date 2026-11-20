@@ -111,7 +111,7 @@ if(MSVC)
 endif()
 
 # AOT runtime deliberately excludes compiler TLS providers and native test resolvers.
-add_library(thesis_collections STATIC runtime/memory.cpp runtime/task.cpp runtime/text.cpp runtime/text_ops.cpp runtime/list_ops.cpp runtime/bytes.cpp runtime/float.cpp runtime/collections.cpp runtime/test_report.cpp runtime/trap.cpp runtime/capability.cpp runtime/tape.cpp runtime/numeric.cpp)
+add_library(thesis_collections STATIC runtime/memory.cpp runtime/task.cpp runtime/sched.cpp runtime/poller.cpp runtime/text.cpp runtime/text_ops.cpp runtime/list_ops.cpp runtime/bytes.cpp runtime/float.cpp runtime/collections.cpp runtime/test_report.cpp runtime/trap.cpp runtime/capability.cpp runtime/tape.cpp runtime/numeric.cpp)
 add_executable(collections_runtime_tests tests/collections_runtime.cpp tests/value_collections_runtime.cpp
   tests/collection_semantics.cpp tests/runtime_type_resolver.cpp tests/memory_runtime.cpp tests/float_runtime.cpp
   tests/text_runtime.cpp tests/list_runtime.cpp)
@@ -125,8 +125,23 @@ target_link_libraries(collections_runtime_tests PRIVATE thesis_collections)
 add_executable(fs_stream_tests tests/fs_stream.cpp tests/runtime_type_resolver.cpp)
 target_link_libraries(fs_stream_tests PRIVATE thesis_collections)
 
+# ---- 独立工作包：线性时间正则（`regex_match` / `regex_find` / `regex_replace`）----
+#
+# 和 4.5 / 7.6 同一个追加方式：新文件用 `target_sources` 追加。
+#   * `runtime/regex.cpp`：解析 + Thompson 构造 + Pike VM（O(n·m)，无 ReDoS）；
+#   * `src/thesis/emit_regex.cpp`：三个内建的 `Result<…, RegexError>` 组装。
+# 测试只碰运行期原语（匹配/查找/替换/捕获/非法 pattern 的位置/码点下标/
+# 10 万字符的 ReDoS 回归）；语法层的端到端在 `examples/regex.ths`。
+target_sources(thesis_collections PRIVATE runtime/regex.cpp)
+add_executable(regex_tests tests/regex.cpp tests/runtime_type_resolver.cpp)
+target_link_libraries(regex_tests PRIVATE thesis_collections)
+add_test(NAME regex COMMAND regex_tests)
+set_tests_properties(regex PROPERTIES TIMEOUT 120)
+
 add_library(thesis_lib STATIC ${THESIS_FRONTEND_SOURCES} ${THESIS_COMPAT_SOURCES})
 add_dependencies(thesis_lib thesis_collections)
+# 独立工作包：三个正则内建的 `Result<…, RegexError>` 组装（见上文注释）。
+target_sources(thesis_lib PRIVATE src/thesis/emit_regex.cpp)
 # 运行时(.lib)同时以两种身份存在:
 #   1. 链接期给**产物**用的路径(THESIS_COLLECTIONS_RUNTIME,给 toolchain 的 clang 链接);
 #   2. 链进 thesis_lib 本身 —— jit.cpp 要拿运行时函数的地址注册给 JIT,
@@ -282,6 +297,18 @@ add_test(NAME net_runtime COMMAND net_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SO
 set_tests_properties(net_runtime PROPERTIES TIMEOUT 120)
 add_test(NAME net_http COMMAND net_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 set_tests_properties(net_http PROPERTIES TIMEOUT 180)
+
+# 6.2 的 HTTP 客户端（specs/stdlib2-design.md §4）。两个 ctest 用例共用一个
+# 可执行文件，和 net_tests 同一套做法：
+#   http_runtime —— 纯解析（状态行/头/Content-Length/chunked/8 MiB 上限/URL 边界）
+#                   加假网络的预置响应路径，**不碰套接字**；
+#   http_client  —— 本机回环服务器（只碰 127.0.0.1，端口由内核挑）真跑请求。
+add_executable(http_tests tests/http.cpp)
+target_link_libraries(http_tests PRIVATE thesis_lib)
+add_test(NAME http_runtime COMMAND http_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(http_runtime PROPERTIES TIMEOUT 120)
+add_test(NAME http_client COMMAND http_tests --client WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(http_client PROPERTIES TIMEOUT 120)
 # 三个可执行文件都要在项目根目录跑:fixtures/ 和 tests/diagnostics.golden.json
 # 里的路径是相对的,诊断文本里的文件名也因此和快照一致。
 add_test(NAME unit COMMAND unit_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
@@ -330,6 +357,16 @@ add_executable(ffi_tests tests/ffi.cpp)
 target_link_libraries(ffi_tests PRIVATE thesis_lib zlib_compat)
 add_dependencies(ffi_tests ffi_crash_support)
 add_test(NAME ffi COMMAND ffi_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
+# 4.1 的 ForeignHandle 切片（specs/foreign-handle-design.md）：C 侧分配的不透明
+# 句柄经 extern fn 创建、透传、使用、释放。`ffi_handle_support` 是只做这几件事的
+# 最小 C 库；`ffi_handle_tests` 生成 .ths 并断言 example 通过、非法位置被拒。
+add_library(ffi_handle_support STATIC tests/support/ffi_handle_support.cpp)
+add_executable(ffi_handle_tests tests/ffi_handle.cpp)
+target_link_libraries(ffi_handle_tests PRIVATE thesis_lib)
+add_dependencies(ffi_handle_tests ffi_handle_support)
+add_test(NAME ffi_handle COMMAND ffi_handle_tests $<TARGET_FILE:thesis>
+         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
 # 4.2 包管理：内容哈希的规范化口径、thesis.toml / thesis.lock 的解析与生成，
 # 以及 add / fetch / api-diff / docs 四条命令的端到端行为。
@@ -485,6 +522,75 @@ if(WIN32)
   target_link_libraries(thesis_collections PUBLIC ws2_32)
 endif()
 
+# ---- 6.2 的 HTTP 客户端（specs/stdlib2-design.md §4）----
+#
+# 和 4.5 / 7.6 / 6.2 同一个追加方式：
+#   * `runtime/http.cpp`：URL 解析、请求构造、响应解析（Content-Length /
+#     chunked / 读到连接关闭 / 8 MiB 上限）与假网络的预置响应表；传输层只借
+#     `runtime/net.cpp` 的原语，不自己开套接字；
+#   * `src/thesis/emit_http.cpp`：`http_get` / `http_post` 与 `fake_net_response`
+#     的发射（分派在 emit_calls.cpp）。
+target_sources(thesis_lib PRIVATE src/thesis/emit_http.cpp)
+target_sources(thesis_collections PRIVATE runtime/http.cpp runtime/http_server.cpp runtime/http_server_protocol.cpp)
+
+add_executable(thesis-http src/http_server_main.cpp)
+target_link_libraries(thesis-http PRIVATE thesis_lib)
+add_executable(http_server_protocol_tests tests/http_server_protocol.cpp)
+target_link_libraries(http_server_protocol_tests PRIVATE thesis_collections)
+add_test(NAME http_server_protocol COMMAND http_server_protocol_tests)
+set_tests_properties(http_server_protocol PROPERTIES TIMEOUT 15 LABELS "net")
+if(WIN32)
+  add_executable(http_server_integration_tests tests/http_server_integration.cpp)
+  target_link_libraries(http_server_integration_tests PRIVATE thesis_lib)
+  add_test(NAME http_server_io COMMAND http_server_integration_tests)
+  add_test(NAME http_server_poll COMMAND http_server_integration_tests)
+  add_test(NAME http_server_block COMMAND http_server_integration_tests)
+  add_test(NAME http_server_load COMMAND http_server_integration_tests 256 4)
+  set_tests_properties(http_server_io http_server_load PROPERTIES ENVIRONMENT "THESIS_IO=iocp")
+  set_tests_properties(http_server_poll PROPERTIES ENVIRONMENT "THESIS_IO=poll")
+  set_tests_properties(http_server_block PROPERTIES ENVIRONMENT "THESIS_IO=block")
+  set_tests_properties(http_server_io http_server_poll http_server_block http_server_load
+    PROPERTIES TIMEOUT 60 LABELS "net")
+endif()
+# ROADMAP 6.2：TLS 客户端（Windows 自带 SChannel，零第三方依赖）。
+#
+# 和上面同一条追加方式：新源文件用 `target_sources` 追加，清单一行不动。
+# `runtime/tls.cpp` 进 `thesis_collections`（它和 `runtime/net.cpp` 是同一层：
+# 都是运行期原语，不是编译器前端），所以它声明的 `thesis_tls_*` 在链接期
+# 对所有链到 `thesis_lib` 的可执行文件（含测试）都可见。
+#
+# `secur32` 给 SChannel（SSPI），`crypt32` 给证书链的建链与 `CERT_CHAIN_POLICY_SSL`
+# 校验。两个都是 Windows 系统库，**不是第三方依赖**（设计稿 §1）。
+# 只在 Windows 上链：非 Windows 的 `tls.cpp` 每个入口都返回 `Unsupported`，
+# 不需要这两个库，也不该为它们放宽「零第三方依赖」这条线。
+target_sources(thesis_collections PRIVATE runtime/tls.cpp)
+if(WIN32)
+  target_link_libraries(thesis_collections PUBLIC secur32 crypt32)
+endif()
+
+# ROADMAP 6.2 的 TLS 验收。一个目标、四条用例（`tests/tls.cpp` 文件头写清了）：
+#   * 明文对端必须报 `HandshakeFailed`（本进程在 127.0.0.1 上起明文端口）；
+#   * 有外网时连 example.com:443，`verify=1` 完成握手并收到 `HTTP/1.1 200`；
+#   * 句柄与参数的边界（null / 已关闭 / max_bytes <= 0 / 幂等关闭）；
+#   * 无外网（`THESIS_TLS_ONLINE=0` 或裸 TCP 连不上）打印 SKIP 并返回 0。
+#
+# 和 `net_tests` 一样要链 `thesis_lib`：它要 `thesis_text_from_utf8` 与
+# `thesis_bytes_from_raw` 这一整套运行期原语，以及真 `thesis_type_info` 的解析器。
+# 不需要 `thesis` 可执行文件 —— 这个用例全程进程内。
+add_executable(tls_tests tests/tls.cpp)
+target_link_libraries(tls_tests PRIVATE thesis_lib)
+add_test(NAME tls_runtime COMMAND tls_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+# 外网那条有 30 s 的读超时兜底，握手本身几毫秒；60 s 足够，也不会因为一次
+# 抖动把整条 ctest 拖到全局超时。
+set_tests_properties(tls_runtime PROPERTIES TIMEOUT 60)
+
+# ---- 流式文件 I/O：文件句柄（`FileReader` / `FileWriter`）----
+#
+# 仍然按「追加」的规矩：只加一个发射文件，上面两张清单一行不动。
+# 运行期原语落在已有的 `runtime/capability.cpp`（和 `fs_read` 同一张家表），
+# 不新开运行时文件：真假 Fs 的分流逻辑本来就只在那儿有一份。
+target_sources(thesis_lib PRIVATE src/thesis/emit_fs_stream.cpp)
+
 # ROADMAP 7.6 的验收：
 #   * `path_match` 的正反例（纯内建，例子可以逐条钉语义）；
 #   * `env_get(env, name)` 的真假两条路（真进程环境 / 假宿主表）；
@@ -516,6 +622,12 @@ set_tests_properties(corpus PROPERTIES TIMEOUT 600)
 
 add_test(NAME ir_scalar COMMAND ir_scalar_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
+# 6.3 B 期：安全点的发射门（有 `spawn` 才有调用；回边按 256 采样）。
+add_executable(safepoint_ir_tests tests/safepoint_ir.cpp)
+target_link_libraries(safepoint_ir_tests PRIVATE thesis_lib)
+add_test(NAME safepoint_ir COMMAND safepoint_ir_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(safepoint_ir PROPERTIES TIMEOUT 120 LABELS "sched")
+
 # ---- 工作包 6.3：B 期里不依赖 6.1 内部结构的内存切片 ----
 #
 # 两个门，共用一个可执行文件（第二个参数选模式）：
@@ -538,6 +650,20 @@ set_tests_properties(release_scale PROPERTIES TIMEOUT 300 LABELS "memory;release
 # 它不需要起编译器子进程；两个标签让内存类目标能按名字筛出来。
 set_tests_properties(collections_runtime memory PROPERTIES LABELS "memory")
 
+# ---- 6.3 分批释放：单次停顿与 RSS ----
+#
+# `runtime/memory.cpp` 的释放队列按预算前进（256 个对象 / 64 KiB，见
+# specs/mn-scheduler-design.md §3.3）。这个目标只用运行时原语：
+#   * 十万节点链一次 release + 逐个 drain_step，QPC 记单次最长墙钟；
+#   * 预算语义（对象/字节/<=0 取默认）；
+#   * 分步排空后活对象/字节回基线；
+#   * 九轮（预热 + 8 轮）十万节点构造/释放的 RSS 走平。
+# 不链接编译器，和 `collections_runtime` 共用同一套类型解析器夹具。
+add_executable(release_latency_tests tests/release_latency.cpp tests/runtime_type_resolver.cpp)
+target_link_libraries(release_latency_tests PRIVATE thesis_collections)
+add_test(NAME release_latency COMMAND release_latency_tests)
+set_tests_properties(release_latency PROPERTIES TIMEOUT 300 LABELS "memory;release")
+
 # ---- 6.3 设计证据：固定工作线程池（不改语言语法） ----
 #
 # 只验证 B 期调度器的队列形状（本地双端队列 + 批量窃取 + 全局队列）与
@@ -546,3 +672,64 @@ set_tests_properties(collections_runtime memory PROPERTIES LABELS "memory")
 add_executable(scheduler_proto_tests tests/scheduler_proto.cpp)
 add_test(NAME scheduler_proto COMMAND scheduler_proto_tests)
 set_tests_properties(scheduler_proto PROPERTIES TIMEOUT 120 LABELS "design")
+
+# 6.3 B 期：M:N 运行时契约（任务恰好一次、嵌套 join、park/wake、回基线）。
+# 同一二进制两条：默认 1 worker（能证「join 不占住 worker」），--stress 4 workers。
+add_executable(scheduler_tests tests/scheduler.cpp tests/runtime_type_resolver.cpp)
+target_link_libraries(scheduler_tests PRIVATE thesis_collections)
+add_test(NAME scheduler_runtime COMMAND scheduler_tests)
+add_test(NAME scheduler_stress COMMAND scheduler_tests --stress)
+set_tests_properties(scheduler_runtime scheduler_stress PROPERTIES TIMEOUT 300 LABELS "memory;sched")
+
+add_executable(scheduler_scale_tests tests/scheduler_scale.cpp tests/runtime_type_resolver.cpp)
+target_link_libraries(scheduler_scale_tests PRIVATE thesis_collections)
+add_test(NAME scheduler_scale COMMAND scheduler_scale_tests 2)
+set_tests_properties(scheduler_scale PROPERTIES TIMEOUT 30 LABELS "sched")
+
+# 6.3 B 期：I/O 轮询。
+#
+# 一个二进制、五个条目，全部只碰 127.0.0.1：
+#   io_poller / io_poller_block —— 同规模往返，poll 与非阻塞挂起必须与 6.2 的
+#                                 纯阻塞结果一致（`--suite roundtrip`）；
+#   io_poller_park             —— 单 worker 上「一个任务等在 recv 上时 worker
+#                                 还能跑别的任务」，并断言真的挂起过；
+#   io_poller_edge             —— 超时、已关闭句柄的读写、幂等关闭；
+#   io_poller_idle             —— N 条空闲连接的常驻内存增量（只记录）。
+# 只有 Windows 有轮询实现；其它平台这一层不接管等待，没有可测的东西。
+if(WIN32)
+  add_executable(io_poller_tests tests/io_poller.cpp tests/runtime_type_resolver.cpp)
+  target_link_libraries(io_poller_tests PRIVATE thesis_collections)
+  add_test(NAME io_poller COMMAND io_poller_tests --suite roundtrip --count 300)
+  add_test(NAME io_poller_wsapoll COMMAND io_poller_tests --suite roundtrip --count 300 --mode poll)
+  add_test(NAME io_poller_block COMMAND io_poller_tests --suite roundtrip --count 300 --block)
+  add_test(NAME io_poller_park COMMAND io_poller_tests --suite park)
+  add_test(NAME io_poller_edge COMMAND io_poller_tests --suite edge)
+  add_test(NAME io_poller_idle COMMAND io_poller_tests --suite idle --count 2000)
+  add_test(NAME io_poller_parked COMMAND io_poller_tests --suite parked --count 1000)
+  set_tests_properties(io_poller_parked PROPERTIES TIMEOUT 90 LABELS "sched;net")
+  option(THESIS_CONCURRENCY_B_PERF_GATE "Run the 10k loopback receive p99 gate on a dedicated Windows runner" OFF)
+  if(THESIS_CONCURRENCY_B_PERF_GATE)
+    add_test(NAME io_poller_parked_10k COMMAND io_poller_tests --suite parked --count 10000 --max-p99-us 10000)
+    set_tests_properties(io_poller_parked_10k PROPERTIES RUN_SERIAL TRUE TIMEOUT 300 LABELS "sched;net;perf")
+  endif()
+  add_test(NAME memory_jit_thread COMMAND memory_jit_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  set_tests_properties(memory_jit_thread PROPERTIES ENVIRONMENT "THESIS_SCHED=thread" TIMEOUT 120 LABELS "memory;sched")
+  set_tests_properties(io_poller io_poller_wsapoll io_poller_block io_poller_park io_poller_edge io_poller_idle
+    PROPERTIES TIMEOUT 300 LABELS "sched;net")
+endif()
+# ---- 并发 B 期切片：有界通道 + join_until ----
+#
+# 运行期 `runtime/channel.cpp` 是有界环形缓冲 + 两个条件变量，关闭/取消都
+# 用轮询（一个任务一个线程，没有调度器能叫醒阻塞者，见 channel.cpp）。
+# `join_until` / `thesis_task_cancel` 落在 `runtime/task.cpp` 里，不新增文件。
+#
+# `concurrency` 目标分两层：
+#   * 原生原语层：send/recv 阻塞、关闭、取消、`join_until` 的两种结局；
+#   * 端到端层：编译并运行 `examples/channels.ths`，检查 stdout 与活对象基线。
+target_sources(thesis_collections PRIVATE runtime/channel.cpp)
+
+add_executable(concurrency_tests tests/concurrency.cpp)
+target_link_libraries(concurrency_tests PRIVATE thesis_lib)
+add_dependencies(concurrency_tests thesis)
+add_test(NAME concurrency COMMAND concurrency_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(concurrency PROPERTIES TIMEOUT 300 LABELS "concurrency")

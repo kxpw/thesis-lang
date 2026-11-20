@@ -616,6 +616,47 @@ fn length_of(ffi: Foreign, s: Text) -> Int
 是 `const char*`（指向托管值的字节，只在调用期间有效）；要长度就在 thesis 侧把长度作为
 单独的 `Int` 形参传。完整的类型映射与边界见 [cpp/docs/ffi.md](cpp/docs/ffi.md)。
 
+#### 3.5.8.1 不透明句柄：`ForeignHandle`
+
+C 库经常交给你一个不透明指针（`FILE*`、`sqlite3*`、`gzFile`）。`ForeignHandle` 就是它：
+一个机器字的不透明值，**thesis 侧不能解引用、不能比较、不能打印**，只能拿住并原样传回 C。
+
+```thesis
+extern fn fh_dup(ffi: Foreign, s: Text) -> ForeignHandle
+  library "msvcrt"
+  symbol "_strdup"
+
+extern fn fh_strlen(ffi: Foreign, h: ForeignHandle) -> Int
+  library "msvcrt"
+  symbol "strlen"
+
+extern fn fh_free(ffi: Foreign, h: ForeignHandle) -> Unit
+  library "msvcrt"
+  symbol "free"
+
+fn handle_round_trip(ffi: Foreign, s: Text) -> Int
+  intent "把 C 侧分配的字符串句柄传回去量长度，再释放；返回字节长度。"
+  example handle_round_trip(fake_foreign(), "hello") => 5
+  let h = fh_dup(ffi, s)
+  let n = fh_strlen(ffi, h)
+  fh_free(ffi, h)
+  otherwise → n
+```
+
+四条规矩：
+
+- **只能裸着出现**：`let` 绑定、普通函数的最外层形参/返回类型、`extern fn` 的实参或返回。
+  放进 `List` / `Map` / `Set`、`Option` / `Result`、枚举/记录字段、闭包捕获、顶层
+  `const`、泛型实参都是 `T0480` `ForeignHandleMisplaced`。
+- **签名里有句柄就必须有 `Foreign` 形参**（`T0479` `ForeignHandleNeedsForeign`），
+  和调外部函数的规则一致：碰 C 对象的函数不是纯函数。
+- **释放由 C 侧负责**：用 `extern fn` 调 `free` / `destroy`，签名写成返回 `Unit`；
+  不写就是泄漏，语言不自动释放、也不检测。句柄不参与引用计数。
+- **比较报 `T0411`，打印报 `T0481`**：身份不是 thesis 的值；要判断「是不是同一个
+  对象」，让 C 侧返回 `Int` 编号或 `Bool`。设计稿见
+  [specs/foreign-handle-design.md](specs/foreign-handle-design.md)。
+
+
 ### 3.5.9 数值：`Decimal`、`BigInt`、`FloatArray`（7.4）
 
 `Int` 是 64 位、溢出回绕；`Float` 是 IEEE binary64；在这之上有三个更专的类型：

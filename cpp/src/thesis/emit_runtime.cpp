@@ -64,6 +64,9 @@ void Emitter::emitRuntime() {
   declare("thesis_frame_push", voidTy_, {ptr_, ptr_});
   declare("thesis_frame_pop", voidTy_, {});
   declare("thesis_frame_line", voidTy_, {i64_});
+  // 6.3 B 期：函数入口 + 循环回边的安全点（runtime/sched.cpp）。没有 worker
+  // 时是一条空返回；有任务时检查本 worker 的 yield 请求。
+  declare("thesis_safepoint", voidTy_, {});
   declare("thesis_err_note", voidTy_, {i32_});
   declare("thesis_err_chain_print", voidTy_, {});
   declare("thesis_test_only", i64_, {});
@@ -74,6 +77,14 @@ void Emitter::emitRuntime() {
   declare("thesis_task_context_new", ptr_, {i64_});
   declare("thesis_spawn", ptr_, {ptr_, ptr_, i64_, ptr_});
   declare("thesis_join", ptr_, {ptr_});
+  // 并发 B 期切片：带截止时刻的等待，以及有界通道的五条原语
+  // （runtime/task.cpp 的 `thesis_join_until`、runtime/channel.cpp）。
+  declare("thesis_join_until", i64_, {ptr_, ptr_, i64_});
+  declare("thesis_channel_new", ptr_, {i64_, i64_, ptr_});
+  declare("thesis_channel_send", i64_, {ptr_, ptr_});
+  declare("thesis_channel_recv", i64_, {ptr_, ptr_});
+  declare("thesis_channel_close", voidTy_, {ptr_});
+  declare("thesis_channel_destroy", voidTy_, {ptr_});
   declare("thesis_task_destroy", voidTy_, {ptr_});
   declare("thesis_drain", voidTy_, {}); declare("thesis_live_objects", i64_, {}); declare("thesis_live_bytes", i64_, {});
   declare("thesis_builtin_type_info", ptr_, {i32_});

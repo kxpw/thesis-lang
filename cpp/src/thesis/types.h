@@ -99,6 +99,11 @@ bool resultTagOf(const Expr &e, bool &isOk);
 inline bool isIoBuiltinName(const std::string &name) {
   return name == "println" || name == "fs_read" || name == "fs_read_bytes" ||
       name == "fs_write" || name == "fs_append" || name == "fs_list" || name == "fs_exists" ||
+      // 流式文件 I/O：句柄的打开/读块/读行/写块/关闭，以及三个文件系统变更。
+      name == "fs_open_read" || name == "fs_open_write" || name == "fs_open_append" ||
+      name == "fs_read_chunk" || name == "fs_read_line" || name == "fs_write_bytes" ||
+      name == "fs_close" || name == "fs_remove" || name == "fs_rename" ||
+      name == "fs_mkdir" || name == "fs_stat" ||
       name == "read_line" || name == "eprintln" ||
       // ROADMAP 4.5：子进程（`Process`）。名字早就占在能力表里
       // （capability-design.md §1、ROADMAP-DETAIL §9），这里把它接上真实现。
@@ -120,7 +125,19 @@ inline bool isIoBuiltinName(const std::string &name) {
       // 收发、关句柄。`net_close` 也算 —— 它释放的是内核对象，不是纯计算。
       name == "net_listen" || name == "net_local_port" || name == "net_accept" ||
       name == "net_connect" || name == "net_send" || name == "net_recv" ||
-      name == "net_close";
+      name == "net_close" ||
+      // 6.2 的 HTTP 客户端（specs/stdlib2-design.md §4）：一次请求就要连一次
+      // 外网，所以和 `net_*` 一样是 `Net` 下的 I/O 内建。
+      // `fake_net_response` 也在这一张表里：它预置的是**真请求**的回答，
+      // 调用点没有 `Net` 形参时写出来只会让人以为「不用网络也能发请求」。
+      name == "http_get" || name == "http_post" || name == "fake_net_response";
+}
+
+/// 6.2 的 HTTP 客户端：`http_get` / `http_post` / `fake_net_response`。
+/// 签名表在 `types_call.cpp`，发射在 `emit_http.cpp`，运行期在 `runtime/http.cpp`。
+/// 集中成一个谓词，是为了让这三处读同一张名单。
+inline bool isHttpBuiltinName(const std::string &name) {
+  return name == "http_get" || name == "http_post" || name == "fake_net_response";
 }
 
 /// ROADMAP 6.2：七个网络内建。它们同时是 `Net` 能力下的 I/O 内建，签名表在
@@ -151,8 +168,8 @@ inline bool isFakeNetHandleBuiltin(const std::string &name) {
 /// 也不需要能力形参——这正是 example 能拿假能力的原因。
 inline bool isFakeCapabilityBuiltin(const std::string &name) {
   return name == "fake_console" || name == "fake_console_input" || name == "fake_fs" ||
-      name == "fake_fs_file" || name == "fake_env" || name == "fake_clock" ||
-      name == "fake_foreign" ||
+      name == "fake_fs_file" || name == "fake_fs_bytes" || name == "fake_env" ||
+      name == "fake_clock" || name == "fake_foreign" ||
       // 4.5：假 `Process`。`fake_process()` 造一个空的假句柄（任何命令都 Denied），
       // `fake_process_result(proc, 命令, 退出码, stdout, stderr)` 预置一条记录。
       name == "fake_process" || name == "fake_process_result" ||
@@ -168,7 +185,7 @@ inline bool isFakeCapabilityBuiltin(const std::string &name) {
 }
 
 inline std::string capabilityOfFakeBuiltin(const std::string &name) {
-  if (name == "fake_fs" || name == "fake_fs_file") return "Fs";
+  if (name == "fake_fs" || name == "fake_fs_file" || name == "fake_fs_bytes") return "Fs";
   if (name == "fake_env" || name == "fake_env_var") return "Env";
   if (name == "fake_clock") return "Clock";
   if (name == "fake_foreign") return "Foreign";
@@ -179,7 +196,11 @@ inline std::string capabilityOfFakeBuiltin(const std::string &name) {
 
 inline std::string capabilityOfIoBuiltin(const std::string &name) {
   if (name == "fs_read" || name == "fs_read_bytes" || name == "fs_write" ||
-      name == "fs_append" || name == "fs_list" || name == "fs_exists")
+      name == "fs_append" || name == "fs_list" || name == "fs_exists" ||
+      name == "fs_open_read" || name == "fs_open_write" || name == "fs_open_append" ||
+      name == "fs_read_chunk" || name == "fs_read_line" || name == "fs_write_bytes" ||
+      name == "fs_close" || name == "fs_remove" || name == "fs_rename" ||
+      name == "fs_mkdir" || name == "fs_stat")
     return "Fs";
   // ROADMAP 6.7：`replay_fs` 碰文件系统（读磁带），所以它自己也要 `Fs`；
   // `replay_console` 要 `Console`。它们返回的是能力值，但在能力规则里
@@ -198,6 +219,9 @@ inline std::string capabilityOfIoBuiltin(const std::string &name) {
   if (name == "net_listen" || name == "net_local_port" || name == "net_accept" ||
       name == "net_connect" || name == "net_send" || name == "net_recv" ||
       name == "net_close")
+    return "Net";
+  // 6.2 的 HTTP 客户端：一次请求就是一次往外连，能力同样是 `Net`。
+  if (name == "http_get" || name == "http_post" || name == "fake_net_response")
     return "Net";
   return "Console";
 }

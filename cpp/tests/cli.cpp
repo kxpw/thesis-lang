@@ -801,6 +801,17 @@ void entry_point_arguments_and_exit_codes() {
   if (!contains(missing.stderrText, missingPath))
     report("stderr 里没有那个缺掉的路径 " + missingPath + ":\n" + missing.stderrText);
 
+  // `--` 之后的参数不再经过选项解析（2.2 的待定缺口）：分隔符自己也不转发。
+  const Run afterDash = runWith(bin, {"run", file.string(), "--", realPath});
+  if (afterDash.code != 0)
+    report("`--` 之后的程序参数退出码 " + std::to_string(afterDash.code) + ":\n" + afterDash.stderrText);
+  if (!contains(afterDash.stdoutText, "3")) report("`--` 之后的参数应该照常转发:\n" + afterDash.stdoutText);
+  const Run dashedArg = runWith(bin, {"run", file.string(), "--", "--weird"});
+  if (dashedArg.code != 1)
+    report("`--` 之后的 `--weird` 应该作为程序参数，退出码 " + std::to_string(dashedArg.code) + ":\n" + dashedArg.stderrText);
+  if (!contains(dashedArg.stderrText, "IoError.NotFound(\"--weird\")"))
+    report("`--weird` 没有被当成程序参数:\n" + dashedArg.stderrText);
+
   // 标准③：陷阱和 `Err` 是两回事。除以零走 1.12 的 70，不走 1。
   // 除数来自形参（`trap.cpp` 用的就是这个形状）：写成常量 `1 / 0` 会被常量
   // 折叠吃掉，测到的就不是运行期陷阱了。

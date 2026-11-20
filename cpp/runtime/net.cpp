@@ -1,4 +1,4 @@
-// `Net` 能力（ROADMAP 6.2）的运行期一侧：阻塞 TCP + 脚本化的假网络。
+// `Net` 能力的运行期：同步语义的 TCP（Windows 可挂起任务）+ 脚本化的假网络。
 // 设计见 specs/net-design.md §1–§4。
 //
 // 三件在这里说清的事：
@@ -16,20 +16,28 @@
 
 #include "net.h"
 
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <climits>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <deque>
 #include <memory>
+#include <mutex>
+#include <new>
 #include <string>
 #include <vector>
 
-#ifdef _WIN32
-#else
+#ifndef _WIN32
 #include <cerrno>
 #endif
 
 #include "bytes.h"
 #include "memory.h"
+#include "poller.h"
+
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -40,10 +48,14 @@
 #endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <mswsock.h>
 #else
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
@@ -120,6 +132,7 @@ std::string borrowedText(const void *text) noexcept {
 // ---- 假网络的队列 ----
 
 struct FakeNetwork {
+  std::mutex mutex;
   std::deque<std::string> incoming;
 };
 
@@ -128,25 +141,33 @@ struct FakeNetwork {
 struct NetHandle {
   bool listener = false;
   bool fake = false;
-  bool closed = false;
+  std::atomic<bool> closed{false};
+  bool nonblocking = false;
+  // 非阻塞系统调用和 close 互斥；park 前必须释放锁。假连接也用它保护读游标。
+  std::mutex mutex;
   NativeSocket socket = kInvalidSocket;
   int64_t port = 0;
+  // 测试接缝设的接收超时（毫秒，0 = 无限等）；轮询器拿它当等待截止时间。
+  std::atomic<int64_t> recvTimeoutMs{0};
   // 假连接待读的字节（真连接不用这两个字段）。
   std::string pending;
   size_t cursor = 0;
 };
 
 /// 进程级 arena：单个句柄的存储不单独回收（设计稿 §1.2）。
+std::mutex g_handlesMutex;
 std::vector<std::unique_ptr<NetHandle>> g_handles;
 
 NetHandle *newHandle() noexcept {
-  g_handles.emplace_back(new NetHandle());
+  auto handle = std::make_unique<NetHandle>();
+  std::lock_guard<std::mutex> lock(g_handlesMutex);
+  g_handles.push_back(std::move(handle));
   return g_handles.back().get();
 }
 
 /// 句柄可用吗：null / 已关闭 / 类型不符都算无效。
 bool usable(const NetHandle *handle, bool listener) noexcept {
-  return handle != nullptr && !handle->closed && handle->listener == listener;
+  return handle != nullptr && !handle->closed.load(std::memory_order_acquire) && handle->listener == listener;
 }
 
 /// `getsockname` / `getpeername` 里的端口。
@@ -157,8 +178,128 @@ int64_t portOf(NativeSocket socket) noexcept {
   return static_cast<int64_t>(ntohs(address.sin_port));
 }
 
+#ifdef _WIN32
+bool setNonblocking(NativeSocket socket) noexcept {
+  u_long enabled = 1;
+  return ::ioctlsocket(socket, FIONBIO, &enabled) == 0;
+}
+
+bool usesIocp() noexcept { return thesis::io::backend() == thesis::io::Backend::Iocp; }
+
+bool associateIocp(NativeSocket socket) noexcept {
+  return thesis::io::associate(static_cast<uintptr_t>(socket));
+}
+
+constexpr DWORD kAcceptAddressLength = sizeof(sockaddr_in) + 16;
+struct AcceptRequest {
+  NativeSocket listener;
+  NativeSocket accepted;
+  std::array<char, 2 * kAcceptAddressLength> addresses{};
+  DWORD bytes = 0;
+};
+
+unsigned long issueAccept(void *context, OVERLAPPED *overlapped) noexcept {
+  auto *request = static_cast<AcceptRequest *>(context);
+  LPFN_ACCEPTEX acceptEx = nullptr;
+  GUID id = WSAID_ACCEPTEX;
+  DWORD bytes = 0;
+  if (::WSAIoctl(request->listener, SIO_GET_EXTENSION_FUNCTION_POINTER, &id, sizeof(id),
+                 &acceptEx, sizeof(acceptEx), &bytes, nullptr, nullptr) == SOCKET_ERROR)
+    return static_cast<unsigned long>(::WSAGetLastError());
+  if (acceptEx(request->listener, request->accepted, request->addresses.data(), 0,
+               kAcceptAddressLength, kAcceptAddressLength, &request->bytes, overlapped)) return 0;
+  return static_cast<unsigned long>(::WSAGetLastError());
+}
+
+struct ConnectRequest {
+  NativeSocket socket;
+  const sockaddr *address;
+  int length;
+  DWORD bytes = 0;
+};
+
+unsigned long issueConnect(void *context, OVERLAPPED *overlapped) noexcept {
+  auto *request = static_cast<ConnectRequest *>(context);
+  LPFN_CONNECTEX connectEx = nullptr;
+  GUID id = WSAID_CONNECTEX;
+  DWORD bytes = 0;
+  if (::WSAIoctl(request->socket, SIO_GET_EXTENSION_FUNCTION_POINTER, &id, sizeof(id),
+                 &connectEx, sizeof(connectEx), &bytes, nullptr, nullptr) == SOCKET_ERROR)
+    return static_cast<unsigned long>(::WSAGetLastError());
+  if (connectEx(request->socket, request->address, request->length, nullptr, 0,
+                &request->bytes, overlapped)) return 0;
+  return static_cast<unsigned long>(::WSAGetLastError());
+}
+
+struct TransferRequest {
+  NativeSocket socket;
+  char *buffer;
+  int length;
+  bool receive;
+  DWORD flags = 0;
+};
+
+unsigned long issueTransfer(void *context, OVERLAPPED *overlapped) noexcept {
+  auto *request = static_cast<TransferRequest *>(context);
+  // Winsock 在返回前获取 WSABUF 的内容；缓冲区和 flags 由调用方保持到结算。
+  // 就算同步成功，也统一从完成包取字节数。
+  WSABUF buffer{static_cast<ULONG>(request->length), request->buffer};
+  const int result = request->receive
+      ? ::WSARecv(request->socket, &buffer, 1, nullptr, &request->flags, overlapped, nullptr)
+      : ::WSASend(request->socket, &buffer, 1, nullptr, 0, overlapped, nullptr);
+  return result == 0 ? 0U : static_cast<unsigned long>(::WSAGetLastError());
+}
+#endif
+
+using thesis::io::Clock;
+using thesis::io::Interest;
+using thesis::io::Result;
+
+#ifdef _WIN32
+int64_t iocpError(Result result, int64_t operationError) noexcept {
+  if (result == Result::Closed) return kInvalidHandle;
+  if (result == Result::Cancelled) return kCancelled;
+  return operationError;
+}
+#endif
+
+// 阻塞回退直接调用原系统调用；Windows 轮询模式只在 WSAEWOULDBLOCK 时等待。
+// 每次重试都在锁内重新检查句柄，防止关闭后误操作复用的套接字编号。
+template <typename T, typename Call>
+T socketCall(NetHandle *handle, T failure, Interest interest, int64_t *errorCode,
+             int64_t operationError, const Call &call,
+             Clock::time_point deadline = Clock::time_point::max()) noexcept {
+#ifdef _WIN32
+  if (handle->nonblocking) {
+    for (;;) {
+      {
+        std::lock_guard<std::mutex> lock(handle->mutex);
+        if (handle->closed.load(std::memory_order_acquire)) {
+          fail(errorCode, kInvalidHandle);
+          return failure;
+        }
+        const T result = call();
+        if (result != failure) return result;
+        if (::WSAGetLastError() != WSAEWOULDBLOCK) break;
+      }
+      const Result waited =
+          thesis::io::wait(static_cast<uintptr_t>(handle->socket), handle->closed, interest,
+                           deadline);
+      if (waited == Result::Ready) continue;
+      fail(errorCode, waited == Result::Closed ? kInvalidHandle : operationError);
+      return failure;
+    }
+    fail(errorCode, operationError);
+    return failure;
+  }
+#endif
+  const T result = call();
+  if (result == failure) fail(errorCode, operationError);
+  return result;
+}
+
 /// 解析 `host:port` 并连上去（IPv4、SOCK_STREAM），失败时写原因码。
-NativeSocket connectSocket(const std::string &host, int64_t port, int64_t *errorCode) noexcept {
+NativeSocket connectSocket(const std::string &host, int64_t port, bool nonblocking, int64_t *errorCode) noexcept {
   addrinfo hints{};
   hints.ai_family = AF_INET;
   hints.ai_socktype = SOCK_STREAM;
@@ -173,7 +314,26 @@ NativeSocket connectSocket(const std::string &host, int64_t port, int64_t *error
     NativeSocket candidate =
         ::socket(entry->ai_family, entry->ai_socktype, entry->ai_protocol);
     if (candidate == kInvalidSocket) continue;
-    if (::connect(candidate, entry->ai_addr, static_cast<SockLen>(entry->ai_addrlen)) == 0) {
+#ifdef _WIN32
+    if (nonblocking && !setNonblocking(candidate)) {
+      closeSocket(candidate);
+      continue;
+    }
+#endif
+    bool ok = ::connect(candidate, entry->ai_addr, static_cast<SockLen>(entry->ai_addrlen)) == 0;
+#ifdef _WIN32
+    if (!ok && nonblocking && ::WSAGetLastError() == WSAEWOULDBLOCK) {
+      // candidate 未发布，只有本调用拥有它。可写并不代表连接成功，必须读 SO_ERROR。
+      std::atomic<bool> closed{false};
+      if (thesis::io::wait(static_cast<uintptr_t>(candidate), closed, Interest::Write) == Result::Ready) {
+        int error = 0;
+        SockLen length = sizeof(error);
+        ok = ::getsockopt(candidate, SOL_SOCKET, SO_ERROR,
+                          reinterpret_cast<char *>(&error), &length) == 0 && error == 0;
+      }
+    }
+#endif
+    if (ok) {
       connected = candidate;
       break;
     }
@@ -182,6 +342,110 @@ NativeSocket connectSocket(const std::string &host, int64_t port, int64_t *error
   ::freeaddrinfo(resolved);
   if (connected == kInvalidSocket) return static_cast<NativeSocket>(fail(errorCode, kConnectFailed));
   return connected;
+}
+
+#ifdef _WIN32
+NativeSocket connectIocpSocket(const std::string &host, int64_t port, int64_t *errorCode) noexcept {
+  addrinfo hints{};
+  hints.ai_family = AF_INET;
+  hints.ai_socktype = SOCK_STREAM;
+  hints.ai_protocol = IPPROTO_TCP;
+  const std::string service = std::to_string(port);
+  addrinfo *resolved = nullptr;
+  if (::getaddrinfo(host.empty() ? "127.0.0.1" : host.c_str(), service.c_str(), &hints,
+                    &resolved) != 0)
+    return static_cast<NativeSocket>(fail(errorCode, kResolveFailed));
+
+  NativeSocket connected = kInvalidSocket;
+  int64_t failure = kConnectFailed;
+  for (addrinfo *entry = resolved; entry != nullptr; entry = entry->ai_next) {
+    NativeSocket candidate = ::WSASocket(AF_INET, SOCK_STREAM, IPPROTO_TCP, nullptr, 0,
+                                         WSA_FLAG_OVERLAPPED);
+    if (candidate == kInvalidSocket) continue;
+    sockaddr_in local{};
+    local.sin_family = AF_INET;
+    local.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (::bind(candidate, reinterpret_cast<sockaddr *>(&local), sizeof(local)) == SOCKET_ERROR ||
+        !associateIocp(candidate)) {
+      closeSocket(candidate);
+      continue;
+    }
+    ConnectRequest request{candidate, entry->ai_addr, static_cast<int>(entry->ai_addrlen)};
+    std::atomic<bool> closed{false};
+    std::mutex socketMutex;
+    const auto result = thesis::io::overlapped(static_cast<uintptr_t>(candidate), closed,
+                                                socketMutex, issueConnect, &request);
+    if (result.result == Result::Ready &&
+        ::setsockopt(candidate, SOL_SOCKET, SO_UPDATE_CONNECT_CONTEXT, nullptr, 0) == 0) {
+      connected = candidate;
+      break;
+    }
+    closeSocket(candidate);
+    if (result.result == Result::Cancelled) {
+      failure = kCancelled;
+      break;
+    }
+  }
+  ::freeaddrinfo(resolved);
+  if (connected == kInvalidSocket) return static_cast<NativeSocket>(fail(errorCode, failure));
+  return connected;
+}
+#endif
+
+NativeSocket openListenerSocket(const char *host, const char *service, int backlog,
+                                int64_t *errorCode, bool http = false) noexcept {
+  addrinfo hints{};
+  hints.ai_family = AF_INET;
+  hints.ai_socktype = SOCK_STREAM;
+  hints.ai_protocol = IPPROTO_TCP;
+  const bool anyAddress = !host || *host == '\0' || std::strcmp(host, "0.0.0.0") == 0;
+  if (anyAddress) hints.ai_flags = AI_PASSIVE;
+  addrinfo *resolved = nullptr;
+  if (::getaddrinfo(anyAddress ? nullptr : host, service, &hints, &resolved) != 0)
+    return static_cast<NativeSocket>(fail(errorCode, kResolveFailed));
+
+#ifdef _WIN32
+  NativeSocket socket = usesIocp()
+      ? ::WSASocket(AF_INET, SOCK_STREAM, IPPROTO_TCP, nullptr, 0, WSA_FLAG_OVERLAPPED)
+      : ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+#else
+  NativeSocket socket = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+#endif
+  if (socket == kInvalidSocket) {
+    ::freeaddrinfo(resolved);
+    return static_cast<NativeSocket>(fail(errorCode, kBindFailed));
+  }
+  int reuse = 1;
+#ifdef _WIN32
+  // Windows SO_REUSEADDR can let another listener bind the same port.
+  // HTTP opts into exclusive ownership without changing the old ABI's policy.
+  if (http) {
+    if (::setsockopt(socket, SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
+                     reinterpret_cast<const char *>(&reuse), sizeof(reuse)) != 0) {
+      const int64_t code = socketErrorCode();
+      ::freeaddrinfo(resolved);
+      closeSocket(socket);
+      return static_cast<NativeSocket>(fail(errorCode, code));
+    }
+  } else
+#else
+  (void)http;
+#endif
+    ::setsockopt(socket, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char *>(&reuse),
+                 static_cast<SockLen>(sizeof(reuse)));
+  if (::bind(socket, resolved->ai_addr, static_cast<SockLen>(resolved->ai_addrlen)) != 0) {
+    const int64_t code = socketErrorCode();
+    ::freeaddrinfo(resolved);
+    closeSocket(socket);
+    return static_cast<NativeSocket>(fail(errorCode, code));
+  }
+  ::freeaddrinfo(resolved);
+  if (::listen(socket, backlog) != 0) {
+    const int64_t code = socketErrorCode();
+    closeSocket(socket);
+    return static_cast<NativeSocket>(fail(errorCode, code));
+  }
+  return socket;
 }
 
 }  // namespace
@@ -194,8 +458,11 @@ void *thesis_fake_net_new() noexcept {
 }
 
 void *thesis_fake_net_incoming(void *net, const void *request) noexcept {
-  if (net != nullptr)
-    static_cast<FakeNetwork *>(net)->incoming.push_back(borrowedText(request));
+  if (net != nullptr) {
+    auto &network = *static_cast<FakeNetwork *>(net);
+    std::lock_guard<std::mutex> lock(network.mutex);
+    network.incoming.push_back(borrowedText(request));
+  }
   return net;
 }
 
@@ -224,40 +491,21 @@ void *thesis_net_listen_raw(void *net, const void *host, int64_t port,
   ensureNetworkStarted();
   const std::string hostText = borrowedText(host);
   const std::string service = std::to_string(port);
-  addrinfo hints{};
-  hints.ai_family = AF_INET;
-  hints.ai_socktype = SOCK_STREAM;
-  hints.ai_protocol = IPPROTO_TCP;
-  // 空串或 0.0.0.0 = 所有网卡。空串交给 AI_PASSIVE。
-  const bool anyAddress = hostText.empty() || hostText == "0.0.0.0";
-  if (anyAddress) hints.ai_flags = AI_PASSIVE;
-  addrinfo *resolved = nullptr;
-  if (::getaddrinfo(anyAddress ? nullptr : hostText.c_str(), service.c_str(), &hints,
-                    &resolved) != 0)
-    return failPointer(errorCode, kResolveFailed);
-
-  NativeSocket socket = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-  if (socket == kInvalidSocket) {
-    ::freeaddrinfo(resolved);
+  const NativeSocket socket = openListenerSocket(hostText.c_str(), service.c_str(), SOMAXCONN,
+                                                 errorCode);
+  if (socket == kInvalidSocket) return nullptr;
+#ifdef _WIN32
+  const bool nonblocking = thesis::io::backend() == thesis::io::Backend::Poll;
+  if (nonblocking ? !setNonblocking(socket) : (usesIocp() && !associateIocp(socket))) {
+    closeSocket(socket);
     return failPointer(errorCode, kBindFailed);
   }
-  int reuse = 1;
-  ::setsockopt(socket, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char *>(&reuse),
-               static_cast<SockLen>(sizeof(reuse)));
-  if (::bind(socket, resolved->ai_addr, static_cast<SockLen>(resolved->ai_addrlen)) != 0) {
-    const int64_t code = socketErrorCode();
-    ::freeaddrinfo(resolved);
-    closeSocket(socket);
-    return failPointer(errorCode, code);
-  }
-  ::freeaddrinfo(resolved);
-  if (::listen(socket, SOMAXCONN) != 0) {
-    const int64_t code = socketErrorCode();
-    closeSocket(socket);
-    return failPointer(errorCode, code);
-  }
+#else
+  const bool nonblocking = false;
+#endif
   NetHandle *handle = newHandle();
   handle->listener = true;
+  handle->nonblocking = nonblocking;
   handle->socket = socket;
   handle->port = portOf(socket);
   return handle;
@@ -267,10 +515,7 @@ int64_t thesis_net_local_port_raw(void *net, void *listener, int64_t *errorCode)
   if (errorCode != nullptr) *errorCode = kSuccess;
   NetHandle *handle = static_cast<NetHandle *>(listener);
   if (!usable(handle, /*listener=*/true)) return fail(errorCode, kInvalidHandle);
-  if (handle->fake || net != nullptr) return handle->port;
-  const int64_t port = portOf(handle->socket);
-  if (port <= 0) return fail(errorCode, kInvalidHandle);
-  return port;
+  return handle->port > 0 ? handle->port : fail(errorCode, kInvalidHandle);
 }
 
 void *thesis_net_accept_raw(void *net, void *listener, int64_t *errorCode) noexcept {
@@ -280,7 +525,9 @@ void *thesis_net_accept_raw(void *net, void *listener, int64_t *errorCode) noexc
   if (handle->fake || net != nullptr) {
     // 假网络：从队头取一条；队列空了就是确定性终止条件。
     if (net == nullptr) return failPointer(errorCode, kClosed);
-    auto &queue = static_cast<FakeNetwork *>(net)->incoming;
+    auto &network = *static_cast<FakeNetwork *>(net);
+    std::lock_guard<std::mutex> lock(network.mutex);
+    auto &queue = network.incoming;
     if (queue.empty()) return failPointer(errorCode, kClosed);
     NetHandle *connection = newHandle();
     connection->fake = true;
@@ -288,10 +535,54 @@ void *thesis_net_accept_raw(void *net, void *listener, int64_t *errorCode) noexc
     queue.pop_front();
     return connection;
   }
-  NativeSocket accepted =
-      ::accept(handle->socket, nullptr, nullptr);
-  if (accepted == kInvalidSocket) return failPointer(errorCode, kAcceptFailed);
+  ensureNetworkStarted();
+  NativeSocket accepted = kInvalidSocket;
+#ifdef _WIN32
+  if (usesIocp()) {
+    // AcceptEx 的完成包在监听 socket 上。子 socket 在发布给调用者前关联完成端口。
+    accepted = ::WSASocket(AF_INET, SOCK_STREAM, IPPROTO_TCP, nullptr, 0, WSA_FLAG_OVERLAPPED);
+    if (accepted == kInvalidSocket) return failPointer(errorCode, kAcceptFailed);
+    AcceptRequest request{handle->socket, accepted};
+    const auto completed = thesis::io::overlapped(
+        static_cast<uintptr_t>(handle->socket), handle->closed, handle->mutex,
+        issueAccept, &request);
+    if (completed.result != Result::Ready) {
+      closeSocket(accepted);
+      return failPointer(errorCode, iocpError(completed.result, kAcceptFailed));
+    }
+    // 完成包与 close 可竞争。更新上下文时监听句柄必须还有效，不能把已复用的
+    // SOCKET 编号交给 Winsock。
+    {
+      std::lock_guard<std::mutex> lock(handle->mutex);
+      if (handle->closed.load(std::memory_order_relaxed)) {
+        closeSocket(accepted);
+        return failPointer(errorCode, kInvalidHandle);
+      }
+      if (::setsockopt(accepted, SOL_SOCKET, SO_UPDATE_ACCEPT_CONTEXT,
+                       reinterpret_cast<const char *>(&handle->socket), sizeof(handle->socket)) == SOCKET_ERROR) {
+        closeSocket(accepted);
+        return failPointer(errorCode, kAcceptFailed);
+      }
+    }
+    if (!associateIocp(accepted)) {
+      closeSocket(accepted);
+      return failPointer(errorCode, kAcceptFailed);
+    }
+  } else
+#endif
+  {
+    accepted = socketCall(handle, kInvalidSocket, Interest::Read, errorCode,
+                          kAcceptFailed, [&] { return ::accept(handle->socket, nullptr, nullptr); });
+    if (accepted == kInvalidSocket) return nullptr;
+#ifdef _WIN32
+    if (handle->nonblocking && !setNonblocking(accepted)) {
+      closeSocket(accepted);
+      return failPointer(errorCode, kAcceptFailed);
+    }
+#endif
+  }
   NetHandle *connection = newHandle();
+  connection->nonblocking = handle->nonblocking;
   connection->socket = accepted;
   connection->port = handle->port;
   return connection;
@@ -307,9 +598,19 @@ void *thesis_net_connect_raw(void *net, const void *host, int64_t port,
     return connection;
   }
   ensureNetworkStarted();
-  NativeSocket socket = connectSocket(borrowedText(host), port, errorCode);
+#ifdef _WIN32
+  const auto mode = thesis::io::backend();
+  const bool nonblocking = mode == thesis::io::Backend::Poll;
+  NativeSocket socket = mode == thesis::io::Backend::Iocp
+      ? connectIocpSocket(borrowedText(host), port, errorCode)
+      : connectSocket(borrowedText(host), port, nonblocking, errorCode);
+#else
+  const bool nonblocking = false;
+  NativeSocket socket = connectSocket(borrowedText(host), port, nonblocking, errorCode);
+#endif
   if (socket == kInvalidSocket) return nullptr;
   NetHandle *connection = newHandle();
+  connection->nonblocking = nonblocking;
   connection->socket = socket;
   connection->port = port;
   return connection;
@@ -325,10 +626,32 @@ int64_t thesis_net_send_raw(void *net, void *conn, const void *bytes,
   if (handle->fake || net != nullptr) return length;  // 假的没有对端，写不会失败
   ensureNetworkStarted();
   int64_t sent = 0;
+#ifdef _WIN32
+  if (usesIocp()) {
+    // 同一套接字的 WSA 调用由 handle->mutex 串行投递，但不跨挂起持锁。
+    // 这里保持原有的 TCP stream 语义：并发 send 调用之间没有消息边界。
+    while (sent < length) {
+      TransferRequest request{handle->socket, const_cast<char *>(data + sent),
+                              static_cast<int>(std::min<int64_t>(INT_MAX, length - sent)), false};
+      const auto completed = thesis::io::overlapped(
+          static_cast<uintptr_t>(handle->socket), handle->closed, handle->mutex,
+          issueTransfer, &request);
+      if (completed.result != Result::Ready) {
+        return fail(errorCode, iocpError(completed.result, kSendFailed));
+      }
+      if (completed.bytes == 0) return fail(errorCode, kSendFailed);
+      sent += completed.bytes;
+    }
+    return sent;
+  }
+#endif
   while (sent < length) {
-    const int chunk = ::send(handle->socket, data + sent,
-                             static_cast<int>(length - sent), 0);
-    if (chunk <= 0) return fail(errorCode, kSendFailed);
+    const int chunk = socketCall(handle, -1, Interest::Write, errorCode, kSendFailed, [&] {
+      return ::send(handle->socket, data + sent,
+                    static_cast<int>(std::min<int64_t>(INT_MAX, length - sent)), 0);
+    });
+    if (chunk < 0) return -1;
+    if (chunk == 0) return fail(errorCode, kSendFailed);
     sent += chunk;
   }
   return sent;
@@ -344,6 +667,8 @@ void *thesis_net_recv_raw(void *net, void *conn, int64_t maxBytes,
   const size_t limit = static_cast<size_t>(
       maxBytes > 16 * 1024 * 1024 ? 16 * 1024 * 1024 : maxBytes);
   if (handle->fake || net != nullptr) {
+    std::lock_guard<std::mutex> lock(handle->mutex);
+    if (!usable(handle, false)) return failPointer(errorCode, kInvalidHandle);
     const size_t remaining = handle->pending.size() - handle->cursor;
     const size_t take = remaining < limit ? remaining : limit;
     const std::string chunk = handle->pending.substr(handle->cursor, take);
@@ -352,29 +677,55 @@ void *thesis_net_recv_raw(void *net, void *conn, int64_t maxBytes,
     return thesis_bytes_from_raw(chunk.data(), static_cast<int64_t>(chunk.size()));
   }
   ensureNetworkStarted();
-  std::vector<char> buffer(limit);
-  const int received = ::recv(handle->socket, buffer.data(), static_cast<int>(buffer.size()), 0);
-  if (received < 0) return failPointer(errorCode, kRecvFailed);
-  return thesis_bytes_from_raw(buffer.data(), static_cast<int64_t>(received));
+  const auto timeout = handle->recvTimeoutMs.load(std::memory_order_relaxed);
+  const auto deadline = timeout == 0 ? Clock::time_point::max()
+                                    : Clock::now() + std::chrono::milliseconds(timeout);
+  // 首次只分配堆缓冲，不触页；每次重试写入同一块区域。
+  std::unique_ptr<char[]> buffer(new char[limit]);
+#ifdef _WIN32
+  if (usesIocp()) {
+    TransferRequest request{handle->socket, buffer.get(), static_cast<int>(limit), true};
+    const auto completed = thesis::io::overlapped(
+        static_cast<uintptr_t>(handle->socket), handle->closed, handle->mutex,
+        issueTransfer, &request, deadline);
+    if (completed.result != Result::Ready) {
+      return failPointer(errorCode, iocpError(completed.result, kRecvFailed));
+    }
+    return thesis_bytes_from_raw(buffer.get(), static_cast<int64_t>(completed.bytes));
+  }
+#endif
+  const int received = socketCall(handle, -1, Interest::Read, errorCode, kRecvFailed, [&] {
+    return ::recv(handle->socket, buffer.get(), static_cast<int>(limit), 0);
+  }, deadline);
+  if (received < 0) return nullptr;
+  return thesis_bytes_from_raw(buffer.get(), static_cast<int64_t>(received));
 }
 
 void thesis_net_close_raw(void *net, void *handle) noexcept {
   (void)net;
   NetHandle *value = static_cast<NetHandle *>(handle);
-  // 幂等：关一个已经关掉的句柄（或 null）是空操作。
-  if (value == nullptr || value->closed) return;
-  value->closed = true;
-  if (!value->fake && value->socket != kInvalidSocket) {
-    closeSocket(value->socket);
-    value->socket = kInvalidSocket;
-  }
+  if (value == nullptr) return;
+  std::lock_guard<std::mutex> lock(value->mutex);
+  if (value->closed.load(std::memory_order_acquire)) return;
+#ifdef _WIN32
+  if (usesIocp()) thesis::io::closeOverlapped(value->closed);
+  else if (value->nonblocking) thesis::io::closeWaits(value->closed);
+  else value->closed.store(true, std::memory_order_release);
+#else
+  value->closed.store(true, std::memory_order_release);
+#endif
+  if (!value->fake && value->socket != kInvalidSocket) closeSocket(value->socket);
 }
 
 void thesis_net_set_recv_timeout_ms(void *handle, int64_t ms) noexcept {
   // 只有测试用（net.h 里写清了理由）：假句柄没有套接字可设，静默忽略。
   NetHandle *value = static_cast<NetHandle *>(handle);
   if (value == nullptr || value->fake || value->socket == kInvalidSocket) return;
-  if (ms < 0) ms = 0;
+  std::lock_guard<std::mutex> lock(value->mutex);
+  if (value->closed.load(std::memory_order_acquire)) return;
+  ms = std::clamp<int64_t>(ms, 0, UINT32_MAX);
+  // 轮询器用同一份值做等待截止时间（park 之后 SO_RCVTIMEO 拦不住我们）。
+  value->recvTimeoutMs = ms;
 #ifdef _WIN32
   DWORD timeout = static_cast<DWORD>(ms);
   ::setsockopt(value->socket, SOL_SOCKET, SO_RCVTIMEO,
@@ -388,3 +739,364 @@ void thesis_net_set_recv_timeout_ms(void *handle, int64_t ms) noexcept {
 }
 
 }  // extern "C"
+
+namespace thesis::http_transport {
+
+struct Listener {
+  std::mutex mutex;
+  std::atomic<bool> closed{false};
+  NativeSocket socket = kInvalidSocket;
+  int port = 0;
+#ifndef _WIN32
+  // Leave the write end closed on stop so every waiter observes persistent HUP.
+  int wake[2] = {-1, -1};
+#endif
+  // Native poll may still use the descriptor after close() signals stop. Keep
+  // the descriptor reserved until the last native poll returns.
+  std::size_t nativeWaiters = 0;
+};
+
+struct Connection {
+  NativeSocket socket = kInvalidSocket;
+#ifdef _WIN32
+  // The Windows backends take these for submission/wait registration. HTTP
+  // sends and receives stay serialized by the owning worker.
+  std::atomic<bool> closed{false};
+  std::mutex mutex;
+#endif
+};
+
+namespace {
+
+bool expired(Deadline deadline) noexcept { return deadline <= Clock::now(); }
+
+int waitMilliseconds(Deadline deadline) noexcept {
+  if (deadline == Deadline::max()) return -1;
+  const auto now = Clock::now();
+  if (deadline <= now) return 0;
+  const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(deadline - now);
+  return static_cast<int>(std::min<decltype(remaining.count())>(remaining.count(), INT_MAX));
+}
+
+#ifdef _WIN32
+Status waitStatus(Result result) noexcept {
+  switch (result) {
+    case Result::Ready: return Status::ok;
+    case Result::Timeout: return Status::timeout;
+    case Result::Closed:
+    case Result::Cancelled: return Status::closed;
+    default: return Status::error;
+  }
+}
+#endif
+
+bool wouldBlock(int error) noexcept {
+#ifdef _WIN32
+  return error == WSAEWOULDBLOCK;
+#else
+  return error == EAGAIN || error == EWOULDBLOCK;
+#endif
+}
+
+int nativeError() noexcept {
+#ifdef _WIN32
+  return ::WSAGetLastError();
+#else
+  return errno;
+#endif
+}
+
+bool interrupted(int error) noexcept {
+#ifdef _WIN32
+  return error == WSAEINTR;
+#else
+  return error == EINTR;
+#endif
+}
+
+bool configureNonblocking(NativeSocket socket) noexcept {
+#ifdef _WIN32
+  return setNonblocking(socket);
+#else
+  const int flags = ::fcntl(socket, F_GETFL);
+  return flags != -1 && ::fcntl(socket, F_SETFL, flags | O_NONBLOCK) != -1 &&
+         ::fcntl(socket, F_SETFD, FD_CLOEXEC) != -1;
+#endif
+}
+
+// On the native fallback a worker blocks in poll, with its socket always in
+// nonblocking mode. Retrying the syscall after readiness cannot hang on a race.
+Status nativeWait(NativeSocket socket, Interest interest, Deadline deadline,
+                  const Listener *listener = nullptr) noexcept {
+  for (;;) {
+    if (listener && listener->closed.load(std::memory_order_acquire)) return Status::closed;
+    int milliseconds = waitMilliseconds(deadline);
+    if (milliseconds == 0) return Status::timeout;
+#ifdef _WIN32
+    // Block backend: bounded probes let shutdown observe the stop flag.
+    if (listener) milliseconds = 25;
+    WSAPOLLFD fd{socket, static_cast<short>(interest == Interest::Read ? POLLRDNORM : POLLWRNORM), 0};
+    const int ready = ::WSAPoll(&fd, 1, milliseconds);
+    const auto events = fd.revents;
+#else
+    pollfd fds[2]{{socket, static_cast<short>(interest == Interest::Read ? POLLIN : POLLOUT), 0},
+                   {listener ? listener->wake[0] : -1, POLLIN, 0}};
+    const int ready = ::poll(fds, listener ? 2 : 1, milliseconds);
+    if (ready > 0 && fds[1].revents != 0) return Status::closed;
+    const auto events = fds[0].revents;
+#endif
+    if (ready > 0) return (events & POLLNVAL) != 0 ? Status::error : Status::ok;
+    if (ready < 0 && !interrupted(nativeError())) return Status::error;
+    // A timer may be rounded or capped. Recompute from the absolute deadline.
+  }
+}
+
+void closeNativeListener(Listener *listener) noexcept {
+  if (listener->socket != kInvalidSocket) {
+    closeSocket(listener->socket);
+    listener->socket = kInvalidSocket;
+  }
+}
+
+Status waitAccept(Listener *listener, NativeSocket socket) noexcept {
+#ifdef _WIN32
+  if (io::backend() == io::Backend::Poll) {
+    return waitStatus(io::wait(static_cast<uintptr_t>(socket), listener->closed, Interest::Read));
+  }
+#endif
+  const Status status = nativeWait(socket, Interest::Read, Deadline::max(), listener);
+  std::lock_guard<std::mutex> lock(listener->mutex);
+  --listener->nativeWaiters;
+  if (listener->closed.load(std::memory_order_relaxed)) {
+    if (listener->nativeWaiters == 0) closeNativeListener(listener);
+    return Status::closed;
+  }
+  return status;
+}
+
+Status acceptNative(Listener *listener, NativeSocket &accepted) noexcept {
+#ifdef _WIN32
+  const bool nativePolling = io::backend() != io::Backend::Poll;
+#else
+  constexpr bool nativePolling = true;
+#endif
+  for (;;) {
+    NativeSocket socket;
+    {
+      std::lock_guard<std::mutex> lock(listener->mutex);
+      if (listener->closed.load(std::memory_order_relaxed)) return Status::closed;
+      socket = listener->socket;
+      accepted = ::accept(socket, nullptr, nullptr);
+      if (accepted != kInvalidSocket) return Status::ok;
+      const int error = nativeError();
+#ifdef _WIN32
+      if (error == WSAECONNRESET || error == WSAECONNABORTED) continue;
+#else
+      if (error == ECONNABORTED) continue;
+#endif
+      if (interrupted(error)) continue;
+      if (!wouldBlock(error)) return Status::error;
+      if (nativePolling) ++listener->nativeWaiters;
+    }
+    const Status status = waitAccept(listener, socket);
+    if (status != Status::ok) return status;
+  }
+}
+
+#ifdef _WIN32
+Status acceptIocp(Listener *listener, NativeSocket &accepted) noexcept {
+  for (;;) {
+    NativeSocket socket;
+    {
+      std::lock_guard<std::mutex> lock(listener->mutex);
+      if (listener->closed.load(std::memory_order_relaxed)) return Status::closed;
+      socket = listener->socket;
+    }
+    accepted = ::WSASocket(AF_INET, SOCK_STREAM, IPPROTO_TCP, nullptr, 0, WSA_FLAG_OVERLAPPED);
+    if (accepted == kInvalidSocket) return Status::error;
+    AcceptRequest request{socket, accepted};
+    const auto completed = io::overlapped(static_cast<uintptr_t>(socket), listener->closed,
+                                          listener->mutex, issueAccept, &request);
+    if (completed.result == Result::Failed &&
+        (completed.error == WSAECONNRESET || completed.error == WSAECONNABORTED ||
+         completed.error == ERROR_NETNAME_DELETED || completed.error == ERROR_CONNECTION_ABORTED)) {
+      // A client reset a pending accept. Reissue with a fresh socket; do not
+      // stop the entire accept loop or reuse a potentially connected socket.
+      closeSocket(accepted);
+      accepted = kInvalidSocket;
+      continue;
+    }
+    if (completed.result != Result::Ready) return waitStatus(completed.result);
+    {
+      std::lock_guard<std::mutex> lock(listener->mutex);
+      if (listener->closed.load(std::memory_order_relaxed)) return Status::closed;
+      if (::setsockopt(accepted, SOL_SOCKET, SO_UPDATE_ACCEPT_CONTEXT,
+                       reinterpret_cast<const char *>(&socket), sizeof(socket)) == SOCKET_ERROR)
+        return Status::error;
+    }
+    return associateIocp(accepted) ? Status::ok : Status::error;
+  }
+}
+#endif
+
+IoResult transferResult(std::size_t bytes, bool receive) noexcept {
+  if (bytes != 0) return {Status::ok, bytes};
+  return {receive ? Status::eof : Status::error, 0};
+}
+
+IoResult transfer(Connection *connection, void *buffer, std::size_t length,
+                  Deadline deadline, bool receive) noexcept {
+  if (!connection) return {Status::closed, 0};
+  if (length == 0) return {Status::ok, 0};
+  if (!buffer) return {Status::error, 0};
+  const int size = static_cast<int>(std::min(length, static_cast<std::size_t>(INT_MAX)));
+  const NativeSocket socket = connection->socket;
+#ifdef _WIN32
+  if (usesIocp()) {
+    TransferRequest request{socket, static_cast<char *>(buffer), size, receive};
+    const auto completed = io::overlapped(static_cast<uintptr_t>(socket), connection->closed,
+                                          connection->mutex, issueTransfer, &request, deadline);
+    if (completed.result != Result::Ready) return {waitStatus(completed.result), 0};
+    return transferResult(completed.bytes, receive);
+  }
+#endif
+  const Interest interest = receive ? Interest::Read : Interest::Write;
+#ifdef MSG_NOSIGNAL
+  constexpr int sendFlags = MSG_NOSIGNAL;
+#else
+  constexpr int sendFlags = 0;
+#endif
+  auto *data = static_cast<char *>(buffer);
+  for (;;) {
+    if (expired(deadline)) return {Status::timeout, 0};
+    const auto result = receive ? ::recv(socket, data, size, 0)
+                                : ::send(socket, data, size, sendFlags);
+    if (result >= 0) return transferResult(static_cast<std::size_t>(result), receive);
+    const int error = nativeError();
+    if (interrupted(error)) continue;
+    if (!wouldBlock(error)) return {Status::error, 0};
+    Status waited;
+#ifdef _WIN32
+    if (io::backend() == io::Backend::Poll)
+      waited = waitStatus(io::wait(static_cast<uintptr_t>(socket), connection->closed,
+                                   interest, deadline));
+    else
+#endif
+      waited = nativeWait(socket, interest, deadline);
+    if (waited != Status::ok) return {waited, 0};
+  }
+}
+
+}  // namespace
+
+Listener *listen(const char *host, int port, int backlog) noexcept {
+  if (port < 0 || port > UINT16_MAX || backlog <= 0) return nullptr;
+  ensureNetworkStarted();
+  auto *listener = new (std::nothrow) Listener;
+  if (!listener) return nullptr;
+
+  char service[6];
+  std::snprintf(service, sizeof(service), "%d", port);
+  listener->socket = openListenerSocket(host, service, backlog, nullptr, /*http=*/true);
+  if (listener->socket != kInvalidSocket) {
+    listener->port = static_cast<int>(portOf(listener->socket));
+#ifdef _WIN32
+    const bool ready = usesIocp() ? associateIocp(listener->socket)
+                                 : configureNonblocking(listener->socket);
+#else
+    const bool ready = configureNonblocking(listener->socket) && ::pipe(listener->wake) == 0 &&
+                       ::fcntl(listener->wake[0], F_SETFD, FD_CLOEXEC) != -1 &&
+                       ::fcntl(listener->wake[1], F_SETFD, FD_CLOEXEC) != -1;
+#endif
+    if (ready && listener->port > 0) return listener;
+  }
+  destroy(listener);
+  return nullptr;
+}
+
+int local_port(const Listener *listener) noexcept { return listener ? listener->port : -1; }
+
+void close(Listener *listener) noexcept {
+  if (!listener) return;
+  std::lock_guard<std::mutex> lock(listener->mutex);
+  if (listener->closed.load(std::memory_order_relaxed)) return;
+#ifdef _WIN32
+  if (listener->socket != kInvalidSocket && usesIocp()) io::closeOverlapped(listener->closed);
+  else if (listener->socket != kInvalidSocket && io::backend() == io::Backend::Poll)
+    io::closeWaits(listener->closed);
+  else listener->closed.store(true, std::memory_order_release);
+#else
+  listener->closed.store(true, std::memory_order_release);
+  if (listener->wake[1] != -1) {
+    ::close(listener->wake[1]);
+    listener->wake[1] = -1;
+  }
+#endif
+  if (listener->nativeWaiters == 0) closeNativeListener(listener);
+}
+
+void destroy(Listener *listener) noexcept {
+  if (!listener) return;
+  close(listener);
+#ifndef _WIN32
+  if (listener->wake[0] != -1) ::close(listener->wake[0]);
+#endif
+  delete listener;
+}
+
+Status accept(Listener *listener, Connection *&out) noexcept {
+  out = nullptr;
+  if (!listener) return Status::closed;
+  NativeSocket socket = kInvalidSocket;
+#ifdef _WIN32
+  Status status = usesIocp() ? acceptIocp(listener, socket) : acceptNative(listener, socket);
+  if (status == Status::ok && !usesIocp() && !configureNonblocking(socket)) status = Status::error;
+#else
+  Status status = acceptNative(listener, socket);
+  if (status == Status::ok && !configureNonblocking(socket)) status = Status::error;
+#ifdef SO_NOSIGPIPE
+  int enabled = 1;
+  if (status == Status::ok && ::setsockopt(socket, SOL_SOCKET, SO_NOSIGPIPE,
+                                           &enabled, sizeof(enabled)) != 0)
+    status = Status::error;
+#endif
+#endif
+  if (status == Status::ok) {
+    // HTTP responses often contain separate small header and body writes.
+    int noDelay = 1;
+    (void)::setsockopt(socket, IPPROTO_TCP, TCP_NODELAY,
+                       reinterpret_cast<const char *>(&noDelay), sizeof(noDelay));
+  }
+  // Reject an accept that completed concurrently with shutdown if close won
+  // before this publication check. An already published connection stays open.
+  if (listener->closed.load(std::memory_order_acquire)) status = Status::closed;
+  if (status == Status::ok) {
+    out = new (std::nothrow) Connection;
+    if (out) {
+      out->socket = socket;
+      return Status::ok;
+    }
+    status = Status::error;
+  }
+  if (socket != kInvalidSocket) closeSocket(socket);
+  return status;
+}
+
+IoResult recv(Connection *connection, void *buffer, std::size_t capacity,
+              Deadline deadline) noexcept {
+  return transfer(connection, buffer, capacity, deadline, true);
+}
+
+IoResult send(Connection *connection, const void *buffer, std::size_t length,
+              Deadline deadline) noexcept {
+  return transfer(connection, const_cast<void *>(buffer), length, deadline, false);
+}
+
+void destroy(Connection *connection) noexcept {
+  if (!connection) return;
+  // All IOCP completions were drained before their owning call returned.
+  closeSocket(connection->socket);
+  delete connection;
+}
+
+}  // namespace thesis::http_transport

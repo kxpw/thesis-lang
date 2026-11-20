@@ -136,6 +136,15 @@ void registerEnumShape(Impl &impl, size_t index) {
                       "需要留下「连接过」这件事时，记一个端口号或服务结果");
       // 6.1：任务句柄不能当枚举 / 记录的字段（资源是二等值，T0475）。
       requireNoTaskNesting(impl, field, declaration.line, "枚举字段");
+      // specs/foreign-handle-design.md：C 句柄也不能当字段。枚举值可以活过
+      // 函数的返回，而释放句柄的唯一办法是把它传回 extern fn —— 字段里的
+      // 句柄没有「哪一行负责释放」的答案。
+      if (field.isForeignHandle())
+        throw impl.err(DiagCode::ForeignHandleMisplaced,
+                       "C 句柄 ForeignHandle 不能作为枚举 " + declaration.name + " 的字段",
+                       parameter.ty.line)
+            .withHint("句柄只能裸露地出现在 let、形参、返回类型和 extern 实参里；"
+                      "需要记录「操作过哪个对象」时，存 C 侧给的编号或名字");
       info.fields.push_back(std::move(field));
       info.fieldNames.push_back(parameter.name);
     }

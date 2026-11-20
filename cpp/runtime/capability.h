@@ -72,6 +72,57 @@ void *thesis_read_line_raw(void *console) noexcept;
 void *thesis_fake_console_new() noexcept;
 void *thesis_fake_console_input(void *console, const void *line) noexcept;
 
+// ---- 流式文件 I/O（阶段 6 附加包：文件句柄）----
+//
+// 句柄（`FileReader` / `FileWriter`）和网络句柄同属**资源**：ABI 上是 `ptr`，
+// 不参与引用计数，由 `fs_close` 显式释放（幂等）。失败原因码沿用上面那套：
+// -1 = 成功、0 = NotFound、1 = Denied、2 = Invalid（含「句柄已关闭」和
+// 「max_bytes <= 0」这类调用方错误 —— `IoError` 没有第五个变体）。
+
+/// `fs_open_read|fs_open_write|fs_open_append(fs, path)` 的原语。
+/// `mode`：0 = 读（文件必须存在）、1 = 写（截断/创建）、2 = 追加（创建）。
+/// 成功返回一个非 null 的 `FileHandle`；失败返回 null 并写 `*errorCode`。
+void *thesis_fs_open_raw(void *fs, const void *path, int64_t mode,
+                         int64_t *errorCode) noexcept;
+
+/// `fs_read_chunk(fs, reader, max_bytes) -> Result<Bytes, IoError>`。
+/// 读到 `max_bytes` 字节或文件末尾；**0 字节是 EOF，不是错误**（和 `net_recv`
+/// 一致）。`max_bytes <= 0` 是调用方错误（Invalid），不冒充 EOF。
+void *thesis_fs_read_chunk_raw(void *fs, void *handle, int64_t maxBytes,
+                               int64_t *errorCode) noexcept;
+
+/// `fs_read_line(fs, reader) -> Result<Option<Text>, IoError>`。
+/// 返回**持有一份引用**的一行（不含换行符，`\r\n` 的 `\r` 去掉）。
+/// `*eof` 1 = 输入结束（发射器把它装成 `Ok(None)`），0 = 有一行。
+/// 空行是 `Ok(Some(""))`；非法 UTF-8 是 Invalid。
+void *thesis_fs_read_line_raw(void *fs, void *handle, int64_t *errorCode,
+                              int64_t *eof) noexcept;
+
+/// `fs_write_bytes(fs, writer, bytes) -> Result<Unit, IoError>`：整段写出。
+int64_t thesis_fs_write_bytes_raw(void *fs, void *handle, const void *bytes) noexcept;
+
+/// `fs_close(fs, handle) -> Unit`：关闭 Reader 或 Writer，幂等。
+void thesis_fs_close_raw(void *fs, void *handle) noexcept;
+
+/// 句柄的路径（错误值 `IoError` 要带上是哪个文件）。返回**持有一份引用**的
+/// `Text`；句柄为 null 时给空串。只在失败支调用。
+void *thesis_fs_handle_path(const void *handle) noexcept;
+
+/// `fs_remove|fs_mkdir(fs, path)` 与 `fs_rename(fs, from, to)` 的原语。
+/// 返回原因码（-1 = 成功）；`fs_rename` 的 `path` 参数给出错时 `IoError` 用的路径。
+int64_t thesis_fs_remove_raw(void *fs, const void *path) noexcept;
+int64_t thesis_fs_rename_raw(void *fs, const void *from, const void *to) noexcept;
+int64_t thesis_fs_mkdir_raw(void *fs, const void *path) noexcept;
+
+/// `fs_stat(fs, path) -> Result<FileStat, IoError>`：大小（字节）与是不是目录。
+/// 成功返回 1 并写两个出口参数；失败返回 0 并写 `*errorCode`。
+int64_t thesis_fs_stat_raw(void *fs, const void *path, int64_t *size, int64_t *isDir,
+                           int64_t *errorCode) noexcept;
+
+/// `fake_fs_bytes(fs, path, bytes)`：往假文件系统里放一段**任意字节**（可以不是
+/// 合法 UTF-8）。`fake_fs_file` 收的是 `Text`，表达不了非法 UTF-8 的输入。
+void *thesis_fake_fs_put_bytes(void *fs, const void *path, const void *bytes) noexcept;
+
 /// `eprintln` 要的 stderr 流：发射器不引用 `@stderr` 符号，改调这个。
 void *thesis_stderr_stream() noexcept;
 }

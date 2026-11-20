@@ -1,0 +1,451 @@
+# ROADMAP 阶段 2「三个真实程序」的第二个工具：JSON 查询与格式化。
+#
+# 用法（在仓库里跑）：
+#   thesis run examples/json_tool.ths format examples/json_doc.json
+#   thesis run examples/json_tool.ths format examples/json_doc.json -c
+#   thesis run examples/json_tool.ths query examples/json_doc.json users.0.name
+#   thesis run examples/json_tool.ths query examples/json_doc.json users.*.name
+#   thesis run examples/json_tool.ths help
+#
+# 三条约定的落点：
+#   1. **复用 `examples/json.ths`**：解析与标量渲染来自库（`import json (Json, JsonError, json_parse, json_text)`），
+#      这个文件只负责「怎么展开」与「怎么走路径」。导入只能往同目录或更深，
+#      所以工具和库放在同一个目录里。
+#   2. **纯的部分都能测**：路径解析、遍历、缩进、命令解析全部带 example；
+#      文件读写都走 `Fs`，example 里用 `fake_fs_file`。
+#   3. **失败是值**：main 返回 Result，Err 里带着是读文件失败、解析失败、
+#      还是路径走到了不存在的键。
+#
+# 有意的收窄：
+#   - 路径是 `a.b.*.0` 这种点分写法，不支持引号字段名与表达式；
+#   - `*` 只在数组/对象的**值**上展开，对象按 map_values 的顺序给；
+#   - 格式化会按键排序对象字段，缩进固定两格。
+
+import json (Json, JsonError, json_parse, json_text)
+
+enum Segment
+  Field(name: Text)
+  Index(at: Int)
+  Every
+
+enum ToolError
+  Usage(why: Text)
+  Io(path: Text, cause: IoError)
+  Parse(path: Text, cause: JsonError)
+  Missing(at: Text)
+  WrongKind(at: Text, wanted: Text)
+  OutOfRange(at: Text, index: Int)
+
+enum Command
+  Format(path: Text, compact: Bool)
+  Query(path: Text, pathExpr: Text)
+  Help
+  Bad(why: Text)
+
+fn print_help(out: Console) -> Unit
+  intent "打印用法；没有参数或写 help 时调用。"
+  example print_help(fake_console()) => ()
+  println(out, "usage: json <command> [args]")
+  println(out, "  format FILE [-c]        格式化（默认两格缩进；-c 单行）")
+  println(out, "  query FILE PATH         按路径取值，如 users.0.name / users.*.name")
+  otherwise → println(out, "  help                    这一段")
+
+fn as_index(part: Text) -> Option<Int>
+  intent "纯十进制、非负的片段是数组下标；其余都是字段名。"
+  example as_index("0") => Some(0)
+  example as_index("12") => Some(12)
+  example as_index("007") => Some(7)
+  example as_index("x") => None
+  example as_index("-1") => None
+  otherwise → match text_to_int(part)
+    Option.None → None
+    Option.Some(n) → when n >= 0 → Some(n) otherwise → None
+
+fn parse_segment(part: Text) -> Segment
+  intent "`*` 是通配；纯数字是下标；其余按字段名。"
+  example parse_segment("*") => Segment.Every
+  example parse_segment("3") => Segment.Index(3)
+  example parse_segment("name") => Segment.Field("name")
+  when part == "*" → Segment.Every
+  otherwise        → match as_index(part)
+    Option.Some(n) → Segment.Index(n)
+    Option.None → Segment.Field(part)
+
+fn add_segment(segments: List<Segment>, part: Text) -> List<Segment>
+  intent "把一段收进列表；集合更新放在分支值的位置，符合 1.8 的规则。"
+  example add_segment([], "a") => [Segment.Field("a")]
+  example add_segment([Segment.Field("a")], "*") => [Segment.Field("a"), Segment.Every]
+  otherwise → list_append(segments, parse_segment(part))
+
+fn parse_parts(parts: List<Text>, whole: Text, i: Int, acc: List<Segment>) -> Result<List<Segment>, ToolError>
+  intent "逐段解析；空段（比如 a..b）在拼写这一层就拒绝。"
+  example parse_parts(["a", "b"], "a.b", 0, []) => Ok([Segment.Field("a"), Segment.Field("b")])
+  example parse_parts(["a", ""], "a.", 0, []) => Err(ToolError.Usage("路径里有空段：a."))
+  when i >= len(parts) → Ok(acc)
+  otherwise            → match list_get(parts, i)
+    Option.None → Ok(acc)
+    Option.Some(part) → parse_part(parts, whole, i, acc, part)
+
+fn parse_part(parts: List<Text>, whole: Text, i: Int, acc: List<Segment>, part: Text) -> Result<List<Segment>, ToolError>
+  intent "一个片段：空就报错，否则收下并继续。"
+  example parse_part(["a"], "a", 0, [], "a") => Ok([Segment.Field("a")])
+  example parse_part([""], "", 0, [], "") => Err(ToolError.Usage("路径里有空段："))
+  when part == "" → Err(ToolError.Usage("路径里有空段：" + whole))
+  otherwise       → parse_parts(parts, whole, i + 1, add_segment(acc, part))
+
+fn parse_path(text: Text) -> Result<List<Segment>, ToolError>
+  intent "把 `a.b.*.0` 拆成段；空路径是用法错误。"
+  example parse_path("") => Err(ToolError.Usage("空路径"))
+  example parse_path("a.b") => Ok([Segment.Field("a"), Segment.Field("b")])
+  example parse_path("a.*.0") => Ok([Segment.Field("a"), Segment.Every, Segment.Index(0)])
+  example parse_path("a..b") => Err(ToolError.Usage("路径里有空段：a..b"))
+  when text == "" → Err(ToolError.Usage("空路径"))
+  otherwise       → parse_parts(text_split(text, "."), text, 0, [])
+
+fn empty_fields() -> Map<Text, Json>
+  intent "空的对象字段表；map_new 的元素类型靠返回值标注定下来。"
+  example empty_fields() => map_new()
+  otherwise → map_new()
+
+fn quoted(key: Text) -> Text
+  intent "对象键按 JSON 字符串写；引号与转义交给库里的渲染器。"
+  example quoted("a") => "\"a\""
+  example quoted("a\"b") => "\"a\\\"b\""
+  otherwise → json_text(Json.String(key))
+
+fn pad(depth: Int) -> Text
+  intent "缩进：两格一层。"
+  example pad(0) => ""
+  example pad(2) => "    "
+  when depth <= 0 → ""
+  otherwise       → "  " + pad(depth - 1)
+
+fn lead(i: Int) -> Text
+  intent "数组/对象的项之间用逗号加换行；第一项不用。"
+  example lead(0) => ""
+  example lead(1) => ",\n"
+  otherwise → when i == 0 → "" otherwise → ",\n"
+
+fn pretty(value: Json, depth: Int) -> Text
+  intent "把一份 JSON 展开成带缩进的文本；标量直接叫库来写。"
+  example pretty(Json.Null, 0) => "null"
+  example pretty(Json.Array([Json.Number(1.0), Json.Null]), 0) => "[\n  1,\n  null\n]"
+  otherwise → match value
+    Json.Array(items) → pretty_array(items, depth)
+    Json.Object(fields) → pretty_object(fields, depth)
+    Json.Null → "null"
+    Json.Boolean(flag) → json_text(value)
+    Json.Number(number) → json_text(value)
+    Json.String(text) → json_text(value)
+
+fn pretty_array(items: List<Json>, depth: Int) -> Text
+  intent "空数组写 []；否则一项一行，右括号回到本层缩进。"
+  example pretty_array([], 3) => "[]"
+  example pretty_array([Json.Null], 0) => "[\n  null\n]"
+  when len(items) == 0 → "[]"
+  otherwise            → "[\n" + array_body(items, depth + 1, 0) + "\n" + pad(depth) + "]"
+
+fn array_body(items: List<Json>, depth: Int, i: Int) -> Text
+  intent "逐项写出；depth 是项自己的缩进。"
+  example array_body([], 1, 0) => ""
+  example array_body([Json.Null, Json.Boolean(true)], 1, 0) => "  null,\n  true"
+  when i >= len(items) → ""
+  otherwise            → match list_get(items, i)
+    Option.None → ""
+    Option.Some(value) → lead(i) + pad(depth) + pretty(value, depth) + array_body(items, depth, i + 1)
+
+fn pretty_object(fields: Map<Text, Json>, depth: Int) -> Text
+  intent "对象按键排序后一项一行；空对象写 \{\}。"
+  example pretty_object(map_new("a", Json.Null), 0) => "\{\n  \"a\": null\n\}"
+  otherwise → object_text(list_sort(map_keys(fields)), fields, depth)
+
+fn object_text(keys: List<Text>, fields: Map<Text, Json>, depth: Int) -> Text
+  intent "键排好序之后的展开；空表是 \{\}。"
+  example object_text([], empty_fields(), 0) => "\{\}"
+  example object_text(["a"], map_new("a", Json.Null), 0) => "\{\n  \"a\": null\n\}"
+  when len(keys) == 0 → "\{\}"
+  otherwise           → "\{\n" + object_body(keys, fields, depth + 1, 0) + "\n" + pad(depth) + "\}"
+
+fn object_body(keys: List<Text>, fields: Map<Text, Json>, depth: Int, i: Int) -> Text
+  intent "逐键写成员；depth 是成员自己的缩进。"
+  example object_body([], empty_fields(), 1, 0) => ""
+  example object_body(["a"], map_new("a", Json.Null), 1, 0) => "  \"a\": null"
+  when i >= len(keys) → ""
+  otherwise           → match list_get(keys, i)
+    Option.None → ""
+    Option.Some(key) → member_text(keys, fields, depth, i, key)
+
+fn member_text(keys: List<Text>, fields: Map<Text, Json>, depth: Int, i: Int, key: Text) -> Text
+  intent "一个成员：键、冒号、值，再接下一项。"
+  example member_text(["a"], map_new("a", Json.Null), 1, 0, "a") => "  \"a\": null"
+  otherwise → match map_get(fields, key)
+    Option.None → ""
+    Option.Some(value) → lead(i) + pad(depth) + quoted(key) + ": " + pretty(value, depth) + object_body(keys, fields, depth, i + 1)
+
+fn select_in_object(fields: Map<Text, Json>, seg: Segment, at: Text) -> Result<List<Json>, ToolError>
+  intent "对象上：字段取值、`*` 取全部值；下标不适用。"
+  example select_in_object(map_new("a", Json.Null), Segment.Field("a"), "$.a") => Ok([Json.Null])
+  example select_in_object(empty_fields(), Segment.Field("a"), "$.a") => Err(ToolError.Missing("$.a"))
+  example select_in_object(map_new("a", Json.Null), Segment.Every, "$.*") => Ok([Json.Null])
+  example select_in_object(empty_fields(), Segment.Index(0), "$.0") => Err(ToolError.WrongKind("$.0", "array"))
+  otherwise → match seg
+    Segment.Field(name) → match map_get(fields, name)
+      Option.Some(value) → Ok([value])
+      Option.None → Err(ToolError.Missing(at))
+    Segment.Index(n) → Err(ToolError.WrongKind(at, "array"))
+    Segment.Every → Ok(map_values(fields))
+
+fn select_in_array(items: List<Json>, seg: Segment, at: Text) -> Result<List<Json>, ToolError>
+  intent "数组上：下标取值、`*` 取全部项；字段不适用。"
+  example select_in_array([Json.Null], Segment.Index(0), "$.0") => Ok([Json.Null])
+  example select_in_array([Json.Null], Segment.Index(3), "$.3") => Err(ToolError.OutOfRange("$.3", 3))
+  example select_in_array([Json.Null, Json.Boolean(true)], Segment.Every, "$.*") => Ok([Json.Null, Json.Boolean(true)])
+  example select_in_array([], Segment.Field("a"), "$.a") => Err(ToolError.WrongKind("$.a", "object"))
+  otherwise → match seg
+    Segment.Index(n) → match list_get(items, n)
+      Option.Some(value) → Ok([value])
+      Option.None → Err(ToolError.OutOfRange(at, n))
+    Segment.Every → Ok(items)
+    Segment.Field(name) → Err(ToolError.WrongKind(at, "object"))
+
+fn select_scalar(at: Text) -> Result<List<Json>, ToolError>
+  intent "标量不能再往下走；错误里写清楚这一段。"
+  example select_scalar("$.a") => Err(ToolError.WrongKind("$.a", "object or array"))
+  otherwise → Err(ToolError.WrongKind(at, "object or array"))
+
+fn select_one(value: Json, seg: Segment, at: Text) -> Result<List<Json>, ToolError>
+  intent "按变体把一段交给对象/数组/标量各自的规则。"
+  example select_one(Json.Array([Json.Null]), Segment.Index(0), "$.0") => Ok([Json.Null])
+  example select_one(Json.Boolean(true), Segment.Field("a"), "$.a") => Err(ToolError.WrongKind("$.a", "object or array"))
+  otherwise → match value
+    Json.Object(fields) → select_in_object(fields, seg, at)
+    Json.Array(items) → select_in_array(items, seg, at)
+    Json.Null → select_scalar(at)
+    Json.Boolean(flag) → select_scalar(at)
+    Json.Number(number) → select_scalar(at)
+    Json.String(text) → select_scalar(at)
+
+fn select_many(values: List<Json>, seg: Segment, at: Text) -> Result<List<Json>, ToolError>
+  intent "每一份值各自走一段，结果拼在一起；第一个失败就返回。"
+  example select_many([Json.Array([Json.Null])], Segment.Every, "$.*") => Ok([Json.Null])
+  example select_many([], Segment.Every, "$.*") => Ok([])
+  otherwise → collect(values, seg, at, 0, [])
+
+fn collect(values: List<Json>, seg: Segment, at: Text, i: Int, acc: List<Json>) -> Result<List<Json>, ToolError>
+  intent "逐个选择并把结果接在 acc 后面。"
+  example collect([], Segment.Every, "$.*", 0, []) => Ok([])
+  example collect([Json.Array([Json.Null])], Segment.Every, "$.*", 0, []) => Ok([Json.Null])
+  when i >= len(values) → Ok(acc)
+  otherwise             → match list_get(values, i)
+    Option.None → Ok(acc)
+    Option.Some(value) → collect_next(values, seg, at, i, acc, value)
+
+fn collect_next(values: List<Json>, seg: Segment, at: Text, i: Int, acc: List<Json>, value: Json) -> Result<List<Json>, ToolError>
+  intent "这一份的选择结果接在 acc 后面，再接下一个。"
+  example collect_next([], Segment.Every, "$.*", 0, [], Json.Null) => Err(ToolError.WrongKind("$.*", "object or array"))
+  otherwise → match select_one(value, seg, at)
+    Result.Err(e) → Err(e)
+    Result.Ok(more) → collect(values, seg, at, i + 1, list_concat(acc, more))
+
+fn step_label(prefix: Text, seg: Segment) -> Text
+  intent "错误里显示的路径：字段 `.name`、下标 `.3`、通配 `.*`。"
+  example step_label("$", Segment.Field("a")) => "$.a"
+  example step_label("$", Segment.Index(3)) => "$.3"
+  example step_label("$", Segment.Every) => "$.*"
+  otherwise → match seg
+    Segment.Field(name) → prefix + "." + name
+    Segment.Index(at) → prefix + "." + text_from_int(at)
+    Segment.Every → prefix + ".*"
+
+fn walk(value: Json, segments: List<Segment>, i: Int, label: Text) -> Result<List<Json>, ToolError>
+  intent "从根开始逐段走；走完剩下的就是选中的值。"
+  example walk(Json.Null, [], 0, "$") => Ok([Json.Null])
+  example walk(Json.Array([Json.Null]), [Segment.Every], 0, "$") => Ok([Json.Null])
+  example walk(Json.Null, [Segment.Field("a")], 0, "$") => Err(ToolError.WrongKind("$.a", "object or array"))
+  when i >= len(segments) → Ok([value])
+  otherwise               → match list_get(segments, i)
+    Option.None → Ok([value])
+    Option.Some(seg) → walk_step(value, segments, i, label, seg)
+
+fn walk_step(value: Json, segments: List<Segment>, i: Int, label: Text, seg: Segment) -> Result<List<Json>, ToolError>
+  intent "走一段，再对选出来的每一份继续走下一段。"
+  example walk_step(Json.Array([Json.Null]), [Segment.Every], 0, "$", Segment.Every) => Ok([Json.Null])
+  otherwise → match select_one(value, seg, step_label(label, seg))
+    Result.Err(e) → Err(e)
+    Result.Ok(values) → walk_many(values, segments, i + 1, step_label(label, seg))
+
+fn walk_many(values: List<Json>, segments: List<Segment>, i: Int, label: Text) -> Result<List<Json>, ToolError>
+  intent "对一批值继续走剩下的段；每个结果都只保留一份。"
+  example walk_many([Json.Null], [], 0, "$") => Ok([Json.Null])
+  example walk_many([Json.Array([Json.Null])], [Segment.Every], 0, "$") => Ok([Json.Null])
+  otherwise → walk_each(values, segments, i, label, 0, [])
+
+fn walk_each(values: List<Json>, segments: List<Segment>, i: Int, label: Text, at: Int, acc: List<Json>) -> Result<List<Json>, ToolError>
+  intent "把每一份的 walk 结果接起来。"
+  example walk_each([Json.Null], [], 0, "$", 0, []) => Ok([Json.Null])
+  when at >= len(values) → Ok(acc)
+  otherwise              → match list_get(values, at)
+    Option.None → Ok(acc)
+    Option.Some(value) → walk_next(values, segments, i, label, at, acc, value)
+
+fn walk_next(values: List<Json>, segments: List<Segment>, i: Int, label: Text, at: Int, acc: List<Json>, value: Json) -> Result<List<Json>, ToolError>
+  intent "这一份走完再接下一份。"
+  example walk_next([Json.Null], [], 0, "$", 0, [], Json.Null) => Ok([Json.Null])
+  otherwise → match walk(value, segments, i, label)
+    Result.Err(e) → Err(e)
+    Result.Ok(more) → walk_each(values, segments, i, label, at + 1, list_concat(acc, more))
+
+fn print_values(out: Console, values: List<Json>, i: Int) -> Unit
+  intent "每个结果一段展开文本，一行一段；没有结果就什么都不打印。"
+  example print_values(fake_console(), [], 0) => ()
+  example print_values(fake_console(), [Json.Null], 0) => ()
+  when i >= len(values) → ()
+  otherwise             → match list_get(values, i)
+    Option.None → ()
+    Option.Some(value) → print_value(out, values, i, value)
+
+fn print_value(out: Console, values: List<Json>, i: Int, value: Json) -> Unit
+  intent "打印这一份，再处理下一份。"
+  example print_value(fake_console(), [Json.Null], 0, Json.Null) => ()
+  println(out, pretty(value, 0))
+  otherwise → print_values(out, values, i + 1)
+
+fn parse_json(path: Text, source: Text) -> Result<Json, ToolError>
+  intent "解析失败时把库的 JsonError 嵌进工具自己的错误里。"
+  example parse_json("a.json", "null") => Ok(Json.Null)
+  example parse_json("a.json", "") => Err(ToolError.Parse("a.json", JsonError.UnexpectedEnd))
+  otherwise → match json_parse(source)
+    Result.Err(cause) → Err(ToolError.Parse(path, cause))
+    Result.Ok(value) → Ok(value)
+
+fn read_json(fs: Fs, path: Text) -> Result<Json, ToolError>
+  intent "读文件再解析；两层失败各带各的原因。"
+  example read_json(fake_fs_file(fake_fs(), "a.json", "[1]"), "a.json") => Ok(Json.Array([Json.Number(1.0)]))
+  example read_json(fake_fs(), "a.json") => Err(ToolError.Io("a.json", IoError.NotFound("a.json")))
+  example read_json(fake_fs_file(fake_fs(), "a.json", "["), "a.json") => Err(ToolError.Parse("a.json", JsonError.UnexpectedEnd))
+  otherwise → match fs_read(fs, path)
+    Result.Err(cause) → Err(ToolError.Io(path, cause))
+    Result.Ok(source) → parse_json(path, source)
+
+fn compact_flag(arg: Text) -> Bool
+  intent "`-c` / `--compact` 选单行输出。"
+  example compact_flag("-c") => true
+  example compact_flag("--compact") => true
+  example compact_flag("a.json") => false
+  otherwise → arg == "-c" or arg == "--compact"
+
+fn parse_format(args: List<Text>) -> Command
+  intent "format 接一个文件，可选 -c；其余组合报用法。"
+  example parse_format(["format", "a.json"]) => Command.Format("a.json", false)
+  example parse_format(["format", "a.json", "-c"]) => Command.Format("a.json", true)
+  example parse_format(["format"]) => Command.Bad("format 需要一个文件")
+  example parse_format(["format", "a", "b", "c"]) => Command.Bad("format 只接一个文件")
+  when len(args) < 2 → Command.Bad("format 需要一个文件")
+  when len(args) > 3 → Command.Bad("format 只接一个文件")
+  otherwise          → parse_format_parts(args)
+
+fn parse_format_parts(args: List<Text>) -> Command
+  intent "取出文件名；两个参数就到这里为止。"
+  example parse_format_parts(["format", "a.json"]) => Command.Format("a.json", false)
+  otherwise → match list_get(args, 1)
+    Option.None → Command.Bad("format 需要一个文件")
+    Option.Some(path) → when len(args) == 2 → Command.Format(path, false) otherwise → parse_format_flag(args, path)
+
+fn parse_format_flag(args: List<Text>, path: Text) -> Command
+  intent "第三个参数：是开关就收下，否则报错。"
+  example parse_format_flag(["format", "a.json", "-c"], "a.json") => Command.Format("a.json", true)
+  example parse_format_flag(["format", "a.json", "x"], "a.json") => Command.Bad("format 的第二个参数只能是 -c")
+  otherwise → match list_get(args, 2)
+    Option.None → Command.Format(path, false)
+    Option.Some(flag) → when compact_flag(flag) → Command.Format(path, true) otherwise → Command.Bad("format 的第二个参数只能是 -c")
+
+fn parse_query(args: List<Text>) -> Command
+  intent "query 需要文件与路径两个参数。"
+  example parse_query(["query", "a.json", "a.b"]) => Command.Query("a.json", "a.b")
+  example parse_query(["query", "a.json"]) => Command.Bad("query 需要文件与路径")
+  example parse_query(["query", "a", "b", "c"]) => Command.Bad("query 只接文件与路径")
+  when len(args) < 3 → Command.Bad("query 需要文件与路径")
+  when len(args) > 3 → Command.Bad("query 只接文件与路径")
+  otherwise          → query_file_pair(args)
+
+fn query_file_pair(args: List<Text>) -> Command
+  intent "取出文件参数。"
+  example query_file_pair(["query", "a.json", "a.b"]) => Command.Query("a.json", "a.b")
+  otherwise → match list_get(args, 1)
+    Option.None → Command.Bad("query 需要文件与路径")
+    Option.Some(path) → query_expr(args, path)
+
+fn query_expr(args: List<Text>, path: Text) -> Command
+  intent "取出路径参数。"
+  example query_expr(["query", "a.json", "a.b"], "a.json") => Command.Query("a.json", "a.b")
+  otherwise → match list_get(args, 2)
+    Option.None → Command.Bad("query 需要文件与路径")
+    Option.Some(expr) → Command.Query(path, expr)
+
+fn dispatch_command(args: List<Text>, name: Text) -> Command
+  intent "按子命令分派；help/-h/--help 都是帮助。"
+  example dispatch_command(["help"], "help") => Command.Help
+  example dispatch_command(["format", "a.json"], "format") => Command.Format("a.json", false)
+  example dispatch_command(["query", "a.json", "a"], "query") => Command.Query("a.json", "a")
+  example dispatch_command(["nope"], "nope") => Command.Bad("不认识的子命令：nope")
+  when name == "help" or name == "--help" or name == "-h" → Command.Help
+  when name == "format"                                   → parse_format(args)
+  when name == "query"                                    → parse_query(args)
+  otherwise                                               → Command.Bad("不认识的子命令：" + name)
+
+fn parse_command(args: List<Text>) -> Command
+  intent "没有参数就是帮助；否则看第一个位置参数。"
+  example parse_command([]) => Command.Help
+  example parse_command(["-h"]) => Command.Help
+  example parse_command(["format", "a.json"]) => Command.Format("a.json", false)
+  example parse_command(["query", "a.json", "a.b"]) => Command.Query("a.json", "a.b")
+  when len(args) == 0 → Command.Help
+  otherwise           → match list_get(args, 0)
+    Option.None → Command.Help
+    Option.Some(name) → dispatch_command(args, name)
+
+fn format_value(out: Console, value: Json, compact: Bool) -> Result<Unit, ToolError>
+  intent "紧凑用库的写法，展开用本工具的 pretty。"
+  example format_value(fake_console(), Json.Null, true) => Ok(())
+  example format_value(fake_console(), Json.Null, false) => Ok(())
+  otherwise → when compact → Ok(println(out, json_text(value))) otherwise → Ok(println(out, pretty(value, 0)))
+
+fn run_format(out: Console, fs: Fs, path: Text, compact: Bool) -> Result<Unit, ToolError>
+  intent "读完就写；-c 走库的紧凑渲染，否则两格缩进。"
+  example run_format(fake_console(), fake_fs_file(fake_fs(), "a.json", "[1]"), "a.json", true) => Ok(())
+  example run_format(fake_console(), fake_fs(), "a.json", false) => Err(ToolError.Io("a.json", IoError.NotFound("a.json")))
+  otherwise → match read_json(fs, path)
+    Result.Err(e) → Err(e)
+    Result.Ok(value) → format_value(out, value, compact)
+
+fn query_value(out: Console, value: Json, segments: List<Segment>) -> Result<Unit, ToolError>
+  intent "walk 的结果交给打印；没有匹配就什么都不打印。"
+  example query_value(fake_console(), Json.Null, []) => Ok(())
+  example query_value(fake_console(), Json.Null, [Segment.Field("a")]) => Err(ToolError.WrongKind("$.a", "object or array"))
+  otherwise → match walk(value, segments, 0, "$")
+    Result.Err(e) → Err(e)
+    Result.Ok(values) → Ok(print_values(out, values, 0))
+
+fn query_file(out: Console, fs: Fs, path: Text, segments: List<Segment>) -> Result<Unit, ToolError>
+  intent "读文件后逐段取值，把选中的每一份打印出来。"
+  example query_file(fake_console(), fake_fs_file(fake_fs(), "a.json", "null"), "a.json", []) => Ok(())
+  otherwise → match read_json(fs, path)
+    Result.Err(e) → Err(e)
+    Result.Ok(value) → query_value(out, value, segments)
+
+fn run_query(out: Console, fs: Fs, path: Text, expr: Text) -> Result<Unit, ToolError>
+  intent "先解析路径再读文件；任何一层失败都带着自己的位置。"
+  example run_query(fake_console(), fake_fs_file(fake_fs(), "a.json", "[1]"), "a.json", "0") => Ok(())
+  example run_query(fake_console(), fake_fs(), "a.json", "") => Err(ToolError.Usage("空路径"))
+  otherwise → match parse_path(expr)
+    Result.Err(e) → Err(e)
+    Result.Ok(segments) → query_file(out, fs, path, segments)
+
+fn main(out: Console, fs: Fs, args: List<Text>) -> Result<Unit, ToolError>
+  intent "第二个真实程序：JSON 格式化与按路径查询。"
+  example main(fake_console(), fake_fs(), ["help"]) => Ok(())
+  otherwise → match parse_command(args)
+    Command.Help → Ok(print_help(out))
+    Command.Bad(why) → Err(ToolError.Usage(why))
+    Command.Format(path, compact) → run_format(out, fs, path, compact)
+    Command.Query(path, expr) → run_query(out, fs, path, expr)

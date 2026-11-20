@@ -12,6 +12,7 @@
 
 #include "clock.h"
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
@@ -28,7 +29,7 @@ namespace {
 
 /// 虚拟时钟：起点之后走了多少纳秒。假句柄的全部内容就这一个数。
 struct FakeClock {
-  int64_t nanos = 0;
+  std::atomic<int64_t> nanos{0};
 };
 
 constexpr int64_t kNanosPerSecond = 1000000000;

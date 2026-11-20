@@ -1,0 +1,355 @@
+# ROADMAP 阶段 2「第一个真实程序」的第一个工具：行/词统计与查找。
+#
+# 用法（在仓库里跑）：
+#   thesis run tools/lines.ths count examples/main.ths
+#   thesis run tools/lines.ths count examples/main.ths examples/hello.ths
+#   thesis run tools/lines.ths find println examples/*.ths
+#   thesis run tools/lines.ths find -i -c "THE" examples/*.ths
+#   thesis run tools/lines.ths find -v "TODO" tools/lines.ths
+#   thesis run tools/lines.ths help
+#
+# 三条和路线图一致的决定：
+#   1. **main + 函数，没有顶层语句**（7.2）。全部逻辑都能被 `thesis test` 跑。
+#   2. **能纯的部分全纯**：参数解析、空白判定、词数、命中判定、格式拼装
+#      都带 example；改一处行为而例子没跟着改，编译就失败。
+#   3. **失败是值**：main 返回 Result，Err 里带着哪个文件、底层 IoError 是什么。
+#
+# 和 wc / grep 的差异是有意收窄的：
+#   - 只读文件，不读 stdin（`Console.read_line` 是按行接口，留给下一个工具）；
+#   - 查找是字面量包含，不是正则（4.5 的正则还没实现）；
+#   - 行数按 `text_lines` 算：`\r\n` 是一个分隔符，末尾换行不产生空行；
+#     末尾**没有**换行时最后一行仍算一行（`wc -l` 会少算这一行）。
+
+enum LineError
+  Usage(why: Text)
+  Io(path: Text, cause: IoError)
+
+enum Command
+  Count(files: List<Text>)
+  Find(pattern: Text, files: List<Text>, ignore_case: Bool, invert: Bool, count_only: Bool)
+  Help
+  Bad(why: Text)
+
+enum Stats
+  Counts(lines: Int, words: Int, chars: Int, bytes: Int)
+
+fn print_help(out: Console) -> Unit
+  intent "打印用法；没有参数或写 help 时调用。"
+  example print_help(fake_console()) => ()
+  println(out, "usage: lines <command> [options] [files...]")
+  println(out, "  count FILE...                          行 / 词 / 码点 / 字节")
+  println(out, "  find [-i] [-v] [-c] PATTERN FILE...    按行查找")
+  println(out, "  help                                   这一段")
+  otherwise → println(out, "  -i 忽略大小写 · -v 反选 · -c 只报计数")
+
+fn is_space(ch: Text) -> Bool
+  intent "一个码点是不是空白；口径跟 text_trim 一致（空格、制表、换行、全角空格）。"
+  example is_space(" ") => true
+  example is_space("\t") => true
+  example is_space("\r") => true
+  example is_space("\n") => true
+  example is_space("　") => true
+  example is_space("a") => false
+  example is_space("，") => false
+  otherwise → text_trim(ch) == ""
+
+fn words_scan(chars: List<Text>, i: Int, in_word: Bool) -> Int
+  intent "从第 i 个码点开始数词；空白是唯一的分隔符。"
+  example words_scan([], 0, false) => 0
+  example words_scan(["a", " ", "b"], 0, false) => 2
+  example words_scan(["a", "b"], 0, true) => 0
+  when i >= len(chars) → 0
+  otherwise → match list_get(chars, i)
+    Option.None → 0
+    Option.Some(ch) → words_step(chars, i, in_word, ch)
+
+fn words_step(chars: List<Text>, i: Int, in_word: Bool, ch: Text) -> Int
+  intent "这一个码点：空白结束一个词；非空白且之前不在词里就开一个新词。"
+  example words_step([" "], 0, true, " ") => 0
+  example words_step(["a"], 0, true, "a") => 0
+  example words_step(["a"], 0, false, "a") => 1
+  when is_space(ch) → words_scan(chars, i + 1, false)
+  when in_word → words_scan(chars, i + 1, true)
+  otherwise → 1 + words_scan(chars, i + 1, true)
+
+fn words_in(line: Text) -> Int
+  intent "一行里的词数。"
+  example words_in("") => 0
+  example words_in("  hello   world  ") => 2
+  example words_in("你好 世界") => 2
+  example words_in("a\tb") => 2
+  example words_in("a-b") => 1
+  otherwise → words_scan(text_chars(line), 0, false)
+
+fn zero_stats() -> Stats
+  intent "累加的起点。"
+  example zero_stats() => Stats.Counts(0, 0, 0, 0)
+  otherwise → Stats.Counts(0, 0, 0, 0)
+
+fn text_stats(text: Text) -> Stats
+  intent "一次算出四项：行、词、码点、字节。"
+  example text_stats("") => Stats.Counts(0, 0, 0, 0)
+  example text_stats("a b\nc\n") => Stats.Counts(2, 3, 6, 6)
+  example text_stats("你好 世界") => Stats.Counts(1, 2, 5, 13)
+  example text_stats("a\r\nb") => Stats.Counts(2, 2, 4, 4)
+  let lines = text_lines(text)
+  let words = 0
+  for line in lines
+    words = words + words_in(line)
+  otherwise → Stats.Counts(len(lines), words, text_len(text), len(text_bytes(text)))
+
+fn add_stats(a: Stats, b: Stats) -> Stats
+  intent "四项逐项相加；total 行就是这么来的。"
+  example add_stats(Stats.Counts(1, 2, 3, 4), Stats.Counts(10, 20, 30, 40)) => Stats.Counts(11, 22, 33, 44)
+  otherwise → Stats.Counts(a.lines + b.lines, a.words + b.words, a.chars + b.chars, a.bytes + b.bytes)
+
+fn format_stats(stats: Stats, path: Text) -> Text
+  intent "一行五列：行、词、码点、字节、文件名；制表符分隔。"
+  example format_stats(Stats.Counts(2, 3, 6, 6), "a.txt") => "2\t3\t6\t6\ta.txt"
+  let head = text_from_int(stats.lines) + "\t" + text_from_int(stats.words)
+  let tail = text_from_int(stats.chars) + "\t" + text_from_int(stats.bytes)
+  otherwise → head + "\t" + tail + "\t" + path
+
+fn count_file(fs: Fs, path: Text) -> Result<Stats, LineError>
+  intent "读一个文件并统计；读不了时把路径和底层 IoError 一起带回。"
+  example count_file(fake_fs_file(fake_fs(), "a.txt", "a b\nc\n"), "a.txt") => Ok(Stats.Counts(2, 3, 6, 6))
+  example count_file(fake_fs(), "missing.txt") => Err(LineError.Io("missing.txt", IoError.NotFound("missing.txt")))
+  otherwise → match fs_read(fs, path)
+    Result.Err(e) → Err(LineError.Io(path, e))
+    Result.Ok(text) → Ok(text_stats(text))
+
+fn count_next(fs: Fs, out: Console, files: List<Text>, i: Int, total: Stats,
+              path: Text, stats: Stats) -> Result<Stats, LineError>
+  intent "先报这个文件，再带着累计值处理下一个。"
+  example count_next(fake_fs(), fake_console(), ["a.txt"], 0, Stats.Counts(0, 0, 0, 0),
+                     "a.txt", Stats.Counts(1, 1, 1, 1)) => Ok(Stats.Counts(1, 1, 1, 1))
+  println(out, format_stats(stats, path))
+  otherwise → count_files(fs, out, files, i + 1, add_stats(total, stats))
+
+fn count_files(fs: Fs, out: Console, files: List<Text>, i: Int, total: Stats) -> Result<Stats, LineError>
+  intent "逐文件统计并打印；有一个读不了就停在那一个，不吞掉它。"
+  example count_files(fake_fs_file(fake_fs(), "a.txt", "x\n"), fake_console(),
+                      ["a.txt"], 0, Stats.Counts(0, 0, 0, 0)) => Ok(Stats.Counts(1, 1, 2, 2))
+  when i >= len(files) → Ok(total)
+  otherwise → match list_get(files, i)
+    Option.None → Ok(total)
+    Option.Some(path) → match count_file(fs, path)
+      Result.Err(e) → Err(e)
+      Result.Ok(stats) → count_next(fs, out, files, i, total, path, stats)
+
+fn print_count_total(out: Console, files: List<Text>, total: Stats) -> Unit
+  intent "多于一个文件时补一行 total；单文件不重复。"
+  example print_count_total(fake_console(), ["a"], Stats.Counts(1, 1, 1, 1)) => ()
+  example print_count_total(fake_console(), ["a", "b"], Stats.Counts(2, 2, 2, 2)) => ()
+  when len(files) > 1 → println(out, format_stats(total, "total"))
+  otherwise → ()
+
+fn report_count(out: Console, fs: Fs, files: List<Text>) -> Result<Unit, LineError>
+  intent "count 子命令的全部动作：统计、打印、必要时补 total。"
+  example report_count(fake_console(), fake_fs_file(fake_fs(), "a.txt", "x\n"), ["a.txt"]) => Ok(())
+  otherwise → match count_files(fs, out, files, 0, zero_stats())
+    Result.Err(e) → Err(e)
+    Result.Ok(total) → Ok(print_count_total(out, files, total))
+
+fn normalized(text: Text, ignore_case: Bool) -> Text
+  intent "忽略大小写时统一成小写；否则原样。"
+  example normalized("Hello", true) => "hello"
+  example normalized("Hello", false) => "Hello"
+  otherwise → when ignore_case → text_lower(text) otherwise → text
+
+fn selected_result(hit: Bool, invert: Bool) -> Bool
+  intent "把 -v 的取反集中在一处，免得每个调用点各写一遍。"
+  example selected_result(true, false) => true
+  example selected_result(true, true) => false
+  example selected_result(false, true) => true
+  otherwise → when invert → not hit otherwise → hit
+
+fn line_selected(line: Text, pattern: Text, ignore_case: Bool, invert: Bool) -> Bool
+  intent "这一行算不算命中；先比字面量包含，再按 -v 取反。"
+  example line_selected("Hello", "ell", false, false) => true
+  example line_selected("Hello", "ELL", false, false) => false
+  example line_selected("Hello", "ELL", true, false) => true
+  example line_selected("Hello", "ELL", false, true) => true
+  example line_selected("Hello", "zzz", true, false) => false
+  otherwise → selected_result(text_contains(normalized(line, ignore_case),
+                                            normalized(pattern, ignore_case)), invert)
+
+fn emit_match(out: Console, path: Text, line_no: Int, line: Text) -> Int
+  intent "打印 path:行号:内容，并返回 1（让扫描循环只加一次）。"
+  example emit_match(fake_console(), "a.txt", 3, "hit") => 1
+  println(out, path + ":" + text_from_int(line_no) + ":" + line)
+  otherwise → 1
+
+fn note_hit(out: Console, path: Text, line_no: Int, line: Text, count_only: Bool) -> Int
+  intent "-c 时只记数、不逐行打印。"
+  example note_hit(fake_console(), "a.txt", 1, "hit", true) => 1
+  example note_hit(fake_console(), "a.txt", 1, "hit", false) => 1
+  otherwise → when count_only → 1 otherwise → emit_match(out, path, line_no, line)
+
+fn count_line(out: Console, path: Text, hits: Int) -> Int
+  intent "-c 的汇总行：path:命中数。"
+  example count_line(fake_console(), "a.txt", 2) => 2
+  println(out, path + ":" + text_from_int(hits))
+  otherwise → hits
+
+fn next_hits(out: Console, path: Text, line_no: Int, line: Text, pattern: Text,
+             ignore_case: Bool, invert: Bool, count_only: Bool, hits: Int) -> Int
+  intent "这一行命中就把 hits 加一（打印由 note_hit 决定），否则原样返回。"
+  example next_hits(fake_console(), "a", 1, "hit", "hit", false, false, false, 0) => 1
+  example next_hits(fake_console(), "a", 1, "miss", "hit", false, false, false, 0) => 0
+  when line_selected(line, pattern, ignore_case, invert) → hits + note_hit(out, path, line_no, line, count_only)
+  otherwise → hits
+
+fn scan_lines(out: Console, path: Text, lines: List<Text>, pattern: Text,
+              ignore_case: Bool, invert: Bool, count_only: Bool) -> Int
+  intent "扫一个文件的所有行；返回命中数，-c 时最后报一行。"
+  example scan_lines(fake_console(), "a.txt", ["hit", "miss", "hit"], "hit", false, false, false) => 2
+  example scan_lines(fake_console(), "a.txt", ["hit"], "hit", false, false, true) => 1
+  example scan_lines(fake_console(), "a.txt", ["x", "y"], "hit", false, true, false) => 2
+  let hits = 0
+  let line_no = 0
+  for line in lines
+    line_no = line_no + 1
+    hits = next_hits(out, path, line_no, line, pattern, ignore_case, invert, count_only, hits)
+  when count_only → count_line(out, path, hits)
+  otherwise → hits
+
+fn find_file(fs: Fs, out: Console, path: Text, pattern: Text,
+             ignore_case: Bool, invert: Bool, count_only: Bool) -> Result<Int, LineError>
+  intent "读一个文件并在上面扫；读不了时带出路径与原因。"
+  example find_file(fake_fs_file(fake_fs(), "a.txt", "hit\nmiss\n"), fake_console(),
+                    "a.txt", "hit", false, false, false) => Ok(1)
+  example find_file(fake_fs_file(fake_fs(), "a.txt", "hit\nmiss\n"), fake_console(),
+                    "a.txt", "HIT", true, false, true) => Ok(1)
+  otherwise → match fs_read(fs, path)
+    Result.Err(e) → Err(LineError.Io(path, e))
+    Result.Ok(text) → Ok(scan_lines(out, path, text_lines(text), pattern, ignore_case, invert, count_only))
+
+fn find_files(fs: Fs, out: Console, pattern: Text, files: List<Text>, i: Int,
+              ignore_case: Bool, invert: Bool, count_only: Bool, total: Int) -> Result<Int, LineError>
+  intent "逐文件扫描并累加命中数；有一个读不了就停。"
+  example find_files(fake_fs_file(fake_fs(), "a.txt", "hit\n"), fake_console(),
+                     "hit", ["a.txt"], 0, false, false, false, 0) => Ok(1)
+  example find_files(fake_fs(), fake_console(), "hit", [], 0, false, false, false, 0) => Ok(0)
+  when i >= len(files) → Ok(total)
+  otherwise → match list_get(files, i)
+    Option.None → Ok(total)
+    Option.Some(path) → match find_file(fs, out, path, pattern, ignore_case, invert, count_only)
+      Result.Err(e) → Err(e)
+      Result.Ok(hits) → find_files(fs, out, pattern, files, i + 1, ignore_case, invert, count_only, total + hits)
+
+fn print_find_total(out: Console, files: List<Text>, total: Int, count_only: Bool) -> Unit
+  intent "-c 且多于一个文件时补一行 total:命中数；其余情况不多说一句。"
+  example print_find_total(fake_console(), ["a"], 3, true) => ()
+  example print_find_total(fake_console(), ["a", "b"], 3, true) => ()
+  example print_find_total(fake_console(), ["a", "b"], 3, false) => ()
+  when count_only and len(files) > 1 → println(out, "total:" + text_from_int(total))
+  otherwise → ()
+
+fn report_find(out: Console, fs: Fs, pattern: Text, files: List<Text>,
+               ignore_case: Bool, invert: Bool, count_only: Bool) -> Result<Unit, LineError>
+  intent "find 子命令的全部动作：扫描、打印、必要时补 total。"
+  example report_find(fake_console(), fake_fs_file(fake_fs(), "a.txt", "hit\n"),
+                      "hit", ["a.txt"], false, false, false) => Ok(())
+  otherwise → match find_files(fs, out, pattern, files, 0, ignore_case, invert, count_only, 0)
+    Result.Err(e) → Err(e)
+    Result.Ok(total) → Ok(print_find_total(out, files, total, count_only))
+
+fn add_file(files: List<Text>, arg: Text) -> List<Text>
+  intent "把位置参数收进文件列表；集合更新放在分支值的位置，符合 1.8 的规则。"
+  example add_file([], "a.txt") => ["a.txt"]
+  example add_file(["a.txt"], "b.txt") => ["a.txt", "b.txt"]
+  otherwise → list_append(files, arg)
+
+fn parse_count(args: List<Text>, i: Int, files: List<Text>) -> Command
+  intent "count 后面全是文件；出现选项就说明用户把两种用法混了。"
+  example parse_count(["count"], 1, []) => Command.Count([])
+  example parse_count(["count", "a.txt"], 1, []) => Command.Count(["a.txt"])
+  example parse_count(["count", "-i"], 1, []) => Command.Bad("count 不接受选项：-i")
+  when i >= len(args) → Command.Count(files)
+  otherwise → match list_get(args, i)
+    Option.None → Command.Count(files)
+    Option.Some(arg) → when text_starts_with(arg, "-") → Command.Bad("count 不接受选项：" + arg) otherwise → parse_count(args, i + 1, add_file(files, arg))
+
+fn parse_find_files(args: List<Text>, i: Int, pattern: Text, files: List<Text>,
+                    ignore_case: Bool, invert: Bool, count_only: Bool) -> Command
+  intent "模式之后全是文件；这里不再认选项。"
+  example parse_find_files(["find", "x"], 2, "x", [], false, false, false) => Command.Find("x", [], false, false, false)
+  example parse_find_files(["find", "x", "a.txt"], 2, "x", [], false, false, false) => Command.Find("x", ["a.txt"], false, false, false)
+  when i >= len(args) → Command.Find(pattern, files, ignore_case, invert, count_only)
+  otherwise → match list_get(args, i)
+    Option.None → Command.Find(pattern, files, ignore_case, invert, count_only)
+    Option.Some(arg) → parse_find_files(args, i + 1, pattern, add_file(files, arg), ignore_case, invert, count_only)
+
+fn parse_find_flags(args: List<Text>, i: Int, ignore_case: Bool,
+                    invert: Bool, count_only: Bool) -> Command
+  intent "先吃 -i / -v / -c，第一个非选项就是模式。"
+  example parse_find_flags(["find", "x"], 1, false, false, false) => Command.Find("x", [], false, false, false)
+  example parse_find_flags(["find", "-i", "x"], 1, false, false, false) => Command.Find("x", [], true, false, false)
+  example parse_find_flags(["find", "-v", "-c", "x"], 1, false, false, false) => Command.Find("x", [], false, true, true)
+  example parse_find_flags(["find", "-x", "p"], 1, false, false, false) => Command.Bad("find 不认识的选项：-x")
+  example parse_find_flags(["find"], 1, false, false, false) => Command.Bad("find 需要一个模式")
+  example parse_find_flags(["find", "--"], 1, false, false, false) => Command.Bad("find 不认识的选项：--")
+  when i >= len(args) → Command.Bad("find 需要一个模式")
+  otherwise → match list_get(args, i)
+    Option.None → Command.Bad("find 需要一个模式")
+    Option.Some(arg) → parse_find_arg(args, i, arg, ignore_case, invert, count_only)
+
+fn parse_find_arg(args: List<Text>, i: Int, arg: Text,
+                  ignore_case: Bool, invert: Bool, count_only: Bool) -> Command
+  intent "一个参数：已知选项就记下，未知选项报错，其余当作模式并开始收文件。"
+  example parse_find_arg(["find", "-i"], 1, "-i", false, false, false) => Command.Bad("find 需要一个模式")
+  example parse_find_arg(["find", "-v"], 1, "-v", false, false, false) => Command.Bad("find 需要一个模式")
+  example parse_find_arg(["find", "-c"], 1, "-c", false, false, false) => Command.Bad("find 需要一个模式")
+  example parse_find_arg(["find", "-x"], 1, "-x", false, false, false) => Command.Bad("find 不认识的选项：-x")
+  example parse_find_arg(["find", "x"], 1, "x", false, false, false) => Command.Find("x", [], false, false, false)
+  when arg == "-i" → parse_find_flags(args, i + 1, true, invert, count_only)
+  when arg == "-v" → parse_find_flags(args, i + 1, ignore_case, true, count_only)
+  when arg == "-c" → parse_find_flags(args, i + 1, ignore_case, invert, true)
+  when text_starts_with(arg, "-") → Command.Bad("find 不认识的选项：" + arg)
+  otherwise → parse_find_files(args, i + 1, arg, [], ignore_case, invert, count_only)
+
+fn dispatch_command(args: List<Text>, name: Text) -> Command
+  intent "按第一个位置参数分派；拼错的子命令给出能照着改的一句话。"
+  example dispatch_command(["help"], "help") => Command.Help
+  example dispatch_command(["count", "a"], "count") => Command.Count(["a"])
+  example dispatch_command(["find", "x"], "find") => Command.Find("x", [], false, false, false)
+  example dispatch_command(["frobnicate"], "frobnicate") => Command.Bad("不认识的子命令：frobnicate")
+  when name == "help" or name == "--help" or name == "-h" → Command.Help
+  when name == "count" → parse_count(args, 1, [])
+  when name == "find" → parse_find_flags(args, 1, false, false, false)
+  otherwise → Command.Bad("不认识的子命令：" + name)
+
+fn parse_command(args: List<Text>) -> Command
+  intent "没有参数就是 help；否则看第一个位置参数。"
+  example parse_command([]) => Command.Help
+  example parse_command(["-h"]) => Command.Help
+  example parse_command(["count", "a.txt", "b.txt"]) => Command.Count(["a.txt", "b.txt"])
+  example parse_command(["find", "-i", "-c", "the", "a.txt"]) => Command.Find("the", ["a.txt"], true, false, true)
+  when len(args) == 0 → Command.Help
+  otherwise → match list_get(args, 0)
+    Option.None → Command.Help
+    Option.Some(name) → dispatch_command(args, name)
+
+fn run_count(out: Console, fs: Fs, files: List<Text>) -> Result<Unit, LineError>
+  intent "count 的最少一条规则：没有文件就报用法。"
+  example run_count(fake_console(), fake_fs(), []) => Err(LineError.Usage("count 至少需要一个文件"))
+  example run_count(fake_console(), fake_fs_file(fake_fs(), "a.txt", "x\n"), ["a.txt"]) => Ok(())
+  when len(files) == 0 → Err(LineError.Usage("count 至少需要一个文件"))
+  otherwise → report_count(out, fs, files)
+
+fn run_find(out: Console, fs: Fs, pattern: Text, files: List<Text>,
+            ignore_case: Bool, invert: Bool, count_only: Bool) -> Result<Unit, LineError>
+  intent "find 的最少一条规则：没有文件就报用法。"
+  example run_find(fake_console(), fake_fs(), "x", [], false, false, false) => Err(LineError.Usage("find 至少需要一个文件"))
+  example run_find(fake_console(), fake_fs_file(fake_fs(), "a.txt", "x\n"), "x", ["a.txt"], false, false, false) => Ok(())
+  when len(files) == 0 → Err(LineError.Usage("find 至少需要一个文件"))
+  otherwise → report_find(out, fs, pattern, files, ignore_case, invert, count_only)
+
+fn main(out: Console, fs: Fs, args: List<Text>) -> Result<Unit, LineError>
+  intent "第一个真实程序：统计行/词/码点/字节，以及按行查找。"
+  otherwise → match parse_command(args)
+    Command.Help → Ok(print_help(out))
+    Command.Bad(why) → Err(LineError.Usage(why))
+    Command.Count(files) → run_count(out, fs, files)
+    Command.Find(pattern, files, ignore_case, invert, count_only) → run_find(out, fs, pattern, files, ignore_case, invert, count_only)

@@ -1,0 +1,62 @@
+fn feed(count: Int, jobs: Channel<Int>) -> Int
+  intent "生产者：把 0 到 count-1 依次送进通道，返回真正送出去的个数。"
+  let next = 0
+  while next < count and send(jobs, next)
+    next = next + 1
+  otherwise → next
+
+fn consume(count: Int, jobs: Channel<Int>) -> Int
+  intent "消费者：从通道收满 count 个值再求和；条数写死，所以结果与线程交错无关。"
+  let total = 0
+  let left = count
+  while left > 0
+    let item = recv(jobs)
+    let value = match item
+      Option.Some(v) → v
+      Option.None → 0
+    total = total + value
+    left = left - 1
+  otherwise → total
+
+fn pipeline(count: Int) -> Int
+  intent "单生产者 + 单消费者：容量 16，count 不超过容量时生产者不会阻塞。子任务都收尾之后再关闭，关闭之后 recv 得 None、send 得 false —— 这两条都落在返回值里，写坏了会变成 -1。"
+  example pipeline(0) => 0
+  example pipeline(4) => 6
+  let jobs: Channel<Int> = channel(16)
+  let producer = spawn feed(count, jobs)
+  let consumer = spawn consume(count, jobs)
+  let supplied = join(producer)
+  let total = join(consumer)
+  close(jobs)
+  let trailing = recv(jobs)
+  let extra = match trailing
+    Option.Some(v) → v
+    Option.None → 0
+  let rejected = send(jobs, 99)
+  otherwise → when supplied == count and not rejected → total + extra otherwise → -1
+
+fn doubled(n: Int) -> Int
+  intent "被 spawn 的纯函数：翻倍。"
+  example doubled(21) => 42
+  otherwise → n * 2
+
+fn wait_job(clock: Clock, seed: Int) -> Int
+  intent "有界等待的正例：这是一个纯计算任务，一定在截止之前结束，所以 join_until 拿到 Some；None 在这里会变成 -1。"
+  example wait_job(fake_clock(0), 21) => 42
+  let job = spawn doubled(seed)
+  let outcome = join_until(job, clock, now_millis(clock) + 5000)
+  otherwise → match outcome
+    Option.Some(v) → v
+    Option.None → -1
+
+fn leftover(seed: Int) -> Int
+  intent "通道里没人取的值在函数出口释放：这里送进去一个 Text 就不再 recv，逐例内存检查会盯住那一份引用。"
+  example leftover(7) => 7
+  let jobs: Channel<Text> = channel(4)
+  let queued = send(jobs, "left behind")
+  otherwise → when queued → seed otherwise → 0
+
+fn main(out: Console) -> Unit
+  intent "端到端：4 个值过一遍有界通道，打印它们的和。"
+  let total = spawn pipeline(4)
+  otherwise → println(out, join(total))

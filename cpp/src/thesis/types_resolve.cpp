@@ -106,6 +106,15 @@ Ty Impl::resolve(const TypeRef &t) {
                        "句柄没有参数：`" + t.name + "` 就是它本身");
     return Ty::resource(t.name);
   }
+  // specs/foreign-handle-design.md：C 侧不透明句柄。它只有一种写法、不具名
+  // （所有 C 指针在 thesis 侧是同一个类型），也不带类型实参。
+  if (t.name == "ForeignHandle") {
+    if (!t.args.empty())
+      throw genericErr(DiagCode::ForeignHandleMisplaced,
+                       "ForeignHandle 不能带类型实参", t.line,
+                       "句柄是不透明指针：`ForeignHandle` 就是它本身，不记录 C 侧类型");
+    return Ty(Ty::ForeignHandle);
+  }
   if (Ty::isCapabilityName(t.name)) {
     if (!t.args.empty())
       throw genericErr(DiagCode::ArgTypeMismatch, "能力类型 " + t.name + " 不能带类型实参", t.line,
@@ -142,6 +151,11 @@ Ty Impl::resolve(const TypeRef &t) {
                 "资源句柄 " + inner.displayName() + " 不能放进 Option", t.line)
           .withHint("句柄只能出现在 let、形参、实参和 match 绑定位置；"
                     "要表达「可能没有」，用 net_* 的 Result 或一个普通数据值");
+    if (inner.isForeignHandle())
+      throw err(DiagCode::ForeignHandleMisplaced,
+                "C 句柄 ForeignHandle 不能放进 Option", t.line)
+          .withHint("ForeignHandle 只能裸露出现：let 绑定、形参、返回类型、extern 实参；"
+                    "「有没有拿到句柄」由 C 侧函数自己回答（例如返回一个状态 Int）");
     requireNoTaskNesting(*this, inner, t.line, "Option");
     return Ty::option(std::move(inner));
   }
@@ -151,11 +165,28 @@ Ty Impl::resolve(const TypeRef &t) {
       throw genericErr(DiagCode::ArgTypeMismatch, "Task 需要一个类型参数：Task<Int>", t.line,
                        "Task<T> 的 T 就是被 spawn 的那次调用的返回类型，join 之后拿到的就是它");
     Ty inner = resolve(t.args[0]);
-    if (containsTaskResource(inner))
+    if (inner.isResource() || containsTaskResource(inner))
       throw genericErr(DiagCode::ResourceEscapes,
-                       "Task 的类型参数不能再是任务句柄：" + inner.displayName(), t.line,
-                       "Task<Task<Int>> 没有意义：join 只能拿回一个值，不能拿回一个还没结束的任务");
+                       "Task 的类型参数不能再是资源句柄：" + inner.displayName(), t.line,
+                       "Task<Task<Int>> / Task<Channel<Text>> 没有意义：join 只能拿回一个值，"
+                       "不能拿回一个还没结束的任务或一个句柄");
     return Ty::task(std::move(inner));
+  }
+  // 并发 B 期切片：`Channel<T>` 有界通道（specs/concurrency-syntax-design.md
+  // 规则七）。它是资源句柄，但**带一个**元素类型；容量不是类型的一部分。
+  if (t.name == "Channel") {
+    if (t.args.size() != 1)
+      throw genericErr(DiagCode::ChannelElementType,
+                       "Channel 需要一个元素类型：Channel<Text>", t.line,
+                       "写成 `let jobs: Channel<Text> = channel(16)`，或者 "
+                       "`let jobs = channel::<Text>(16)`");
+    Ty inner = resolve(t.args[0]);
+    if (inner.isResource() || containsTaskResource(inner))
+      throw genericErr(DiagCode::ResourceEscapes,
+                       "通道的元素类型不能是资源句柄：" + inner.displayName(), t.line,
+                       "句柄不能进容器，`Channel<Task<Int>>` / `Channel<Channel<Text>>` 都不行；"
+                       "要传结果就传普通数据值");
+    return Ty::channel(std::move(inner));
   }
   if (t.name == "Result") {
     if (t.args.size() != 2) {
@@ -164,6 +195,11 @@ Ty Impl::resolve(const TypeRef &t) {
     Ty ok = resolve(t.args[0]), error = resolve(t.args[1]);
     requireNoTaskNesting(*this, ok, t.line, "Result 的成功分支");
     requireNoTaskNesting(*this, error, t.line, "Result 的错误分支");
+    if (ok.isForeignHandle() || error.isForeignHandle())
+      throw err(DiagCode::ForeignHandleMisplaced,
+                "C 句柄 ForeignHandle 不能放进 Result", t.line)
+          .withHint("ForeignHandle 只能裸露出现；要表达「创建失败」，让 C 侧返回状态码，"
+                    "或者给包装函数一个普通数据返回值");
     // 成功那一支可以是任何类型;失败那一支必须是具名类型(LANGUAGE.md §1.4)。
     // 运行期两支各有自己的位置,所以这里不再有「表示要相同」的限制。
     if (error.kind != Ty::Variant && error.kind != Ty::Payload) {
@@ -183,6 +219,11 @@ Ty Impl::resolve(const TypeRef &t) {
                 "资源句柄 " + element.displayName() + " 不能放进 List", t.line)
           .withHint("句柄只能出现在 let、形参、实参和 match 绑定位置；"
                     "`List<Listener>` 会让「谁在什么时候关它」失去唯一的答案");
+    if (element.isForeignHandle())
+      throw err(DiagCode::ForeignHandleMisplaced,
+                "C 句柄 ForeignHandle 不能放进 List", t.line)
+          .withHint("句柄是不透明指针，不能装进集合：要保存一组 C 对象，"
+                    "先在 thesis 侧记录它们的普通数据（编号、名字），或者由 C 侧管理数组");
     Ty value = Ty::list(std::move(element));
     requireNoTaskNesting(*this, value, t.line, "List");
     collectionInputs.emplace_back(value, t.line);
@@ -203,6 +244,11 @@ Ty Impl::resolve(const TypeRef &t) {
                   "资源句柄 " + value.displayName() + " 不能放进 " + t.name, t.line)
             .withHint("句柄只能出现在 let、形参、实参和 match 绑定位置；"
                       "集合会活得比句柄的作用域长");
+      if (value.isForeignHandle())
+        throw err(DiagCode::ForeignHandleMisplaced,
+                  "C 句柄 ForeignHandle 不能放进 " + t.name, t.line)
+            .withHint("句柄是不透明指针，不能装进集合；要按名字查 C 对象，"
+                      "让 C 侧提供按名字查找的 extern fn");
       if (t.name != "Map" && t.name != "Set" && value.kind != Ty::Int &&
           value.kind != Ty::Bool && value.kind != Ty::Text && value.kind != Ty::Path)
         throw err(DiagCode::ArgTypeMismatch, "这个集合目前仅支持 Int、Bool、Text", t.line);
@@ -233,6 +279,10 @@ Ty Impl::resolve(const TypeRef &t) {
         throw err(DiagCode::ResourceEscapes,
                   "资源句柄 " + value.displayName() + " 不能出现在闭包形参里", t.line)
             .withHint("句柄只能往下传给普通函数：`fn serve(net: Net, conn: Connection)`");
+      if (value.isForeignHandle())
+        throw err(DiagCode::ForeignHandleMisplaced,
+                  "C 句柄 ForeignHandle 不能出现在闭包形参里", t.line)
+            .withHint("句柄只能往下传给普通函数：`fn use(ffi: Foreign, h: ForeignHandle)`");
       requireNoTaskNesting(*this, value, t.line, "Fn 的参数");
       ps.push_back(std::move(value));
     }
@@ -241,6 +291,10 @@ Ty Impl::resolve(const TypeRef &t) {
       throw err(DiagCode::ResourceEscapes,
                 "资源句柄 " + closureRet.displayName() + " 不能作为闭包返回值", t.line)
           .withHint("在这一层把句柄用完（net_close），闭包只交出普通数据值");
+    if (closureRet.isForeignHandle())
+      throw err(DiagCode::ForeignHandleMisplaced,
+                "C 句柄 ForeignHandle 不能作为闭包返回值", t.line)
+          .withHint("闭包只交出普通数据值；句柄由普通函数返回，再显式传回释放函数");
     requireNoTaskNesting(*this, closureRet, t.line, "Fn 的返回类型");
     return Ty::closure(std::move(ps), std::move(closureRet));
   }

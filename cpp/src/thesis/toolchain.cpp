@@ -196,6 +196,11 @@ void Toolchain::linkObjects(const std::vector<std::string> &objPaths, const std:
   // ROADMAP 6.2：`runtime/net.cpp` 用 Winsock2，产物要链接 `ws2_32`。
   // 它和 C 运行时一样是平台自带的，不算引入第三方依赖。
   args.push_back("-lws2_32");
+  // 6.2 的 TLS 客户端走 SChannel：`secur32`（SSPI）与 `crypt32`（证书链）。
+  // 和 `ws2_32` 一样是 Windows 自带系统库，不是第三方依赖；语言层不直接调用
+  // 它们，只有 `runtime/http.cpp` 的 `https` 路径与 `runtime/tls.cpp` 需要。
+  args.push_back("-lsecur32");
+  args.push_back("-lcrypt32");
 #endif
   if (mode == LinkMode::Static) {
 #if defined(_WIN32)

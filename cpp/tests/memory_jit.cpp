@@ -278,6 +278,22 @@ fn recursive_value(n: Int) -> JitTree
 )ths", temp.path / fs::u8path(u8"结果-浮点.bin"));
     require(!shape.listVisit && !shape.envVisit, "Float payloads and captures generate no RC visitors");
   });
+  test("nested tasks inherit JIT heap types while sharing typed results", [&] {
+    typedSession(R"ths(fn leaf(word: Text) -> List<Text>
+  intent "Allocate a dynamic List in a task."
+  otherwise → [word + "!"]
+fn branch(word: Text) -> List<Text>
+  intent "An inner task inherits the caller's descriptor table."
+  let child = spawn leaf(word)
+  otherwise → join(child)
+fn dispatch(word: Text) -> List<Text>
+  intent "The owning JIT session waits for nested tasks before unloading."
+  example dispatch("abc") => ["abc!"]
+  example dispatch("你好") => ["你好!"]
+  let root = spawn branch(word)
+  otherwise → join(root)
+)ths", temp.path / fs::u8path(u8"结果-任务.bin"), false);
+  });
   test("same Session rejects a second module", [] {
     thesis::JitSession session;
     auto first = manual();

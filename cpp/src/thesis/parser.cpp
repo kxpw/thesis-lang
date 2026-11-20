@@ -243,6 +243,58 @@ Decl makeTimeErrorDecl() {
   return d;
 }
 
+/// `RegexError` / `RegexMatch`：正则三内建的结果类型（specs/verifications/REGEX.md）。
+///
+/// 和 `TextError` / `ProcessError` 同一套做法：合成声明注入，复用现成的枚举机制
+/// （变体、字段、`match`、发射布局），不特判。
+/// `RegexError.InvalidPattern(pattern, at)` 带上**那个** pattern 与第一个看不懂
+/// 的字符的码点下标 —— 写错的正则和没匹配上是两件事（specs/stdlib2-design.md §5）。
+Decl makeRegexErrorDecl() {
+  Decl d;
+  d.kind = Decl::Enum;
+  d.en.name = "RegexError";
+  VariantDecl v;
+  v.name = "InvalidPattern";
+  Param pattern;
+  pattern.name = "pattern";
+  pattern.ty.name = "Text";
+  v.params.push_back(std::move(pattern));
+  Param at;
+  at.name = "at";
+  at.ty.name = "Int";
+  v.params.push_back(std::move(at));
+  d.en.variants.push_back(std::move(v));
+  return d;
+}
+
+/// `RegexMatch(start, end, groups)`：单变体枚举（记录）。`start`/`end` 是**码点**
+/// 下标（与 `text_len` / `text_slice` 同一套），`groups` 只装捕获组 1..n，
+/// 整串匹配由 start/end 表示，不在列表里重复一份。
+Decl makeRegexMatchDecl() {
+  Decl d;
+  d.kind = Decl::Enum;
+  d.en.name = "RegexMatch";
+  VariantDecl v;
+  v.name = "RegexMatch";
+  Param start;
+  start.name = "start";
+  start.ty.name = "Int";
+  v.params.push_back(std::move(start));
+  Param end;
+  end.name = "end";
+  end.ty.name = "Int";
+  v.params.push_back(std::move(end));
+  Param groups;
+  groups.name = "groups";
+  groups.ty.name = "List";
+  TypeRef element;
+  element.name = "Text";
+  groups.ty.args.push_back(std::move(element));
+  v.params.push_back(std::move(groups));
+  d.en.variants.push_back(std::move(v));
+  return d;
+}
+
 /// `NetError`：六个 `net_*` 内建的失败类型（ROADMAP 6.2，specs/net-design.md §3）。
 ///
 /// 十个变体都不带字段：原因由函数名 + 变体说清，地址不进错误值。运行期只回报
@@ -260,6 +312,97 @@ Decl makeNetErrorDecl() {
     v.name = name;
     d.en.variants.push_back(std::move(v));
   }
+  return d;
+}
+
+/// `HttpError` / `HttpResponse`：6.2 的 HTTP 客户端的失败与成功类型
+/// （specs/stdlib2-design.md §4 定下的形状，交付在 6.2 之后）。
+///
+/// 六个失败变体**都带字段**：连接失败要说是哪台主机、哪一层出的错
+/// （ROADMAP §10 第 9 条「错误要指出是哪一层出的错」），URL 拼错要说清是哪个
+/// URL，超过上限要说清上限是多少。`HttpResponse` 是**单变体枚举**——也就是
+/// 这门语言里的「记录」（1.5）：状态码、头、正文；`headers` 每项是
+/// `"Name: value"`，名字保留服务端给的大小写。
+///
+/// 和 `IoError` / `NetError` 同一套做法：按需注入（见到两个类型名或三个内建名
+/// 才合成），用户自己声明了同名枚举就不覆盖他的类型。
+Decl makeHttpErrorDecl() {
+  Decl d;
+  d.kind = Decl::Enum;
+  d.en.name = "HttpError";
+  // 两个字段的变体：`(Text, Text)` 或 `(Text, Int)`，只有名字和第二个类型不同。
+  auto pair = [&d](const char *variant, const char *first, const char *second,
+                   const char *secondType) {
+    VariantDecl v;
+    v.name = variant;
+    Param a;
+    a.name = first;
+    a.ty.name = "Text";
+    v.params.push_back(std::move(a));
+    Param b;
+    b.name = second;
+    b.ty.name = secondType;
+    v.params.push_back(std::move(b));
+    d.en.variants.push_back(std::move(v));
+  };
+  pair("Connect", "host", "cause", "Text");
+  pair("Tls", "host", "cause", "Text");
+  pair("Timeout", "url", "millis", "Int");
+  pair("TooLarge", "url", "limit", "Int");
+  // BadUrl 只有一个字段：拼错 URL 的时候没有能说出口的主机名，只有那条 URL。
+  VariantDecl badUrl;
+  badUrl.name = "BadUrl";
+  Param url;
+  url.name = "url";
+  url.ty.name = "Text";
+  badUrl.params.push_back(std::move(url));
+  d.en.variants.push_back(std::move(badUrl));
+  pair("BadResponse", "url", "cause", "Text");
+  return d;
+}
+
+Decl makeHttpResponseDecl() {
+  Decl d;
+  d.kind = Decl::Enum;
+  d.en.name = "HttpResponse";
+  VariantDecl v;
+  v.name = "HttpResponse";
+  Param status;
+  status.name = "status";
+  status.ty.name = "Int";
+  v.params.push_back(std::move(status));
+  Param headers;
+  headers.name = "headers";
+  headers.ty.name = "List";
+  TypeRef text;
+  text.name = "Text";
+  headers.ty.args.push_back(std::move(text));
+  v.params.push_back(std::move(headers));
+  Param body;
+  body.name = "body";
+  body.ty.name = "Text";
+  v.params.push_back(std::move(body));
+  d.en.variants.push_back(std::move(v));
+  return d;
+}
+
+/// `FileStat`：`fs_stat` 的结果（流式文件 I/O 包）。单变体枚举就是「记录」：
+/// 大小（字节）+ 是不是目录。用户自己声明了同名枚举就不注入。
+Decl makeFileStatDecl() {
+  Decl d;
+  d.kind = Decl::Enum;
+  d.en.name = "FileStat";
+  VariantDecl v;
+  v.name = "FileStat";
+  Param size;
+  size.name = "size";
+  size.ty.name = "Int";
+  Param isDir;
+  isDir.name = "is_dir";
+  isDir.ty.name = "Bool";
+  v.params.push_back(std::move(size));
+  v.params.push_back(std::move(isDir));
+  d.en.variants.push_back(std::move(v));
   return d;
 }
 
@@ -360,7 +503,11 @@ Program Parser::parseProgram() {
   // 调用点不一定写出 `IoError`（比如 `fs_list(fs, "a")` 直接进 `match`），
   // 但它们的名字一定会出现。所以名字表要和 `isIoBuiltinName` 保持同步。
   static const char *const kIoBuiltins[] = {"fs_read",     "fs_read_bytes", "fs_write",
-                                            "fs_append",   "fs_list",       "fs_exists"};
+                                            "fs_append",   "fs_list",       "fs_exists",
+                                            "fs_open_read", "fs_open_write", "fs_open_append",
+                                            "fs_read_chunk", "fs_read_line", "fs_write_bytes",
+                                            "fs_close",    "fs_remove",     "fs_rename",
+                                            "fs_mkdir",    "fs_stat"};
   bool needsIoError = false;
   for (const Token &t : toks_) {
     if (t.text() == "IoError") {
@@ -381,10 +528,27 @@ Program Parser::parseProgram() {
       break;
     }
   if (needsIoError && !hasIoError) program.decls.push_back(makeIoErrorDecl());
-  // `TextError` 同理：`text_from_bytes` 的失败支需要一个具名枚举。
+  // `FileStat` 是 `fs_stat` 的结果类型（流式文件 I/O 包）。和 IoError 同一套
+  // 按需注入：见到 `fs_stat` 或类型名才合成，用户自己写了同名枚举就不注入。
+  bool needsFileStat = false;
+  for (const Token &t : toks_) {
+    if (t.text() == "FileStat" || t.text() == "fs_stat") {
+      needsFileStat = true;
+      break;
+    }
+  }
+  bool hasFileStat = false;
+  for (const Decl &d : program.decls)
+    if (d.kind == Decl::Enum && d.en.name == "FileStat") {
+      hasFileStat = true;
+      break;
+    }
+  if (needsFileStat && !hasFileStat) program.decls.push_back(makeFileStatDecl());
+  // `TextError` 同理：`text_from_bytes` / `text_from_codepoint` 的失败支需要一个具名枚举。
   bool needsTextError = false;
   for (const Token &t : toks_) {
-    if (t.text() == "TextError" || t.text() == "text_from_bytes") {
+    if (t.text() == "TextError" || t.text() == "text_from_bytes" ||
+        t.text() == "text_from_codepoint") {
       needsTextError = true;
       break;
     }
@@ -457,6 +621,52 @@ Program Parser::parseProgram() {
       break;
     }
   if (needsNetError && !hasNetError) program.decls.push_back(makeNetErrorDecl());
+  // 6.2 的 HTTP 客户端：`HttpError`（带字段）与 `HttpResponse`（单变体记录）。
+  // 判据同上面几组 —— 三个内建名或两个类型名出现就注入；用户自己声明了同名
+  // 枚举就不覆盖他的类型。
+  static const char *const kHttpNames[] = {"http_get", "http_post", "fake_net_response",
+                                           "HttpError", "HttpResponse"};
+  bool needsHttp = false;
+  for (const Token &t : toks_) {
+    for (const char *name : kHttpNames)
+      if (t.text() == name) {
+        needsHttp = true;
+        break;
+      }
+    if (needsHttp) break;
+  }
+  bool hasHttpError = false;
+  bool hasHttpResponse = false;
+  for (const Decl &d : program.decls) {
+    if (d.kind != Decl::Enum) continue;
+    if (d.en.name == "HttpError") hasHttpError = true;
+    if (d.en.name == "HttpResponse") hasHttpResponse = true;
+  }
+  if (needsHttp && !hasHttpError) program.decls.push_back(makeHttpErrorDecl());
+  if (needsHttp && !hasHttpResponse) program.decls.push_back(makeHttpResponseDecl());
+
+  // 正则三内建：`RegexError` 与 `RegexMatch`。判据同上：出现任何一个内建名或
+  // 类型名就注入；用户自己写了同名枚举就不覆盖他的类型。
+  static const char *const kRegexNames[] = {"regex_match", "regex_find",  "regex_replace",
+                                            "RegexError",  "RegexMatch"};
+  bool needsRegex = false;
+  for (const Token &t : toks_) {
+    for (const char *name : kRegexNames)
+      if (t.text() == name) {
+        needsRegex = true;
+        break;
+      }
+    if (needsRegex) break;
+  }
+  bool hasRegexError = false;
+  bool hasRegexMatch = false;
+  for (const Decl &d : program.decls) {
+    if (d.kind != Decl::Enum) continue;
+    if (d.en.name == "RegexError") hasRegexError = true;
+    if (d.en.name == "RegexMatch") hasRegexMatch = true;
+  }
+  if (needsRegex && !hasRegexError) program.decls.push_back(makeRegexErrorDecl());
+  if (needsRegex && !hasRegexMatch) program.decls.push_back(makeRegexMatchDecl());
   return program;
 }
 

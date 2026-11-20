@@ -27,6 +27,23 @@ void rejectPrintedResource(Impl &impl, const Ty &type, size_t line) {
                 "（`net_local_port` 的结果）而不是句柄本身");
 }
 
+/// 预置错误枚举在本模块里的名字。导入层会给模块私有声明加 `$mN$` 前缀
+/// （imports.cpp），而内建调用的结果类型是在这里合成的 —— 前缀必须跟着走，
+/// 否则类型层指向一个不存在的枚举名，发射器找不到布局。
+std::string builtinEnumName(Impl &impl, const char *base) {
+  return impl.currentFn != nullptr ? impl.currentFn->modulePrefix + base : std::string(base);
+}
+
+/// `println(out, h)` 打印一个 C 句柄：指针值对读者没有意义，而且暴露的是
+/// 对象的身份而不是内容（specs/foreign-handle-design.md 规则四）。
+void rejectPrintedHandle(Impl &impl, const Ty &type, size_t line) {
+  if (!type.isForeignHandle()) return;
+  throw impl.err(DiagCode::ForeignHandleNotPrintable,
+                 "C 句柄 ForeignHandle 不能打印", line)
+      .withHint("句柄是不透明指针；打印它背后的数据（例如 C 侧返回的长度或名字），"
+                "或者只打印一句固定文本");
+}
+
 }  // namespace
 
 Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
@@ -184,6 +201,116 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
                    "只能直接调用函数名，或者作用域里的一个闭包值", e.line);
   }
   const std::string name = callee.text;
+
+  // 并发 B 期切片：有界通道的四个内建（specs/concurrency-syntax-design.md
+  // 规则七到九）。和 join 一样，它们不是关键字；用户自己声明同名函数时
+  // 用户那个优先。
+  if (!scope.count(name) && !impl.fnSig.count(name) &&
+      (name == "channel" || name == "send" || name == "recv" || name == "close")) {
+    if (name == "channel") {
+      if (argc != 1)
+        throw impl.err(DiagCode::WrongArgCount,
+                       "channel 需要一个容量参数", e.line)
+            .withHint("写成 `let jobs: Channel<Text> = channel(16)`，或者 "
+                      "`let jobs = channel::<Text>(16)`");
+      Ty channelTy;
+      if (!callee.typeArgs.empty()) {
+        if (callee.typeArgs.size() != 1)
+          throw impl.err(DiagCode::ChannelElementType,
+                         "channel 的类型实参只能有一个元素类型", e.line)
+              .withHint("写成 `channel::<Text>(16)`");
+        const Ty elem = impl.resolve(callee.typeArgs[0]);
+        if (elem.isResource() || containsTaskResource(elem))
+          throw impl.err(DiagCode::ResourceEscapes,
+                         "通道的元素类型不能是资源句柄：" + elem.displayName(), e.line)
+              .withHint("句柄不能进容器；通道里只放普通数据值");
+        channelTy = Ty::channel(elem);
+      } else if (expected != nullptr && expected->isChannel() && expected->element) {
+        // 注解 `let jobs: Channel<Text> = channel(16)`：空通道推不出元素类型，
+        // 所以元素类型从注解来（和 `map_new()` 是同一个问题）。
+        channelTy = *expected;
+      } else {
+        throw impl.err(DiagCode::ChannelElementType,
+                       "推不出通道的元素类型", e.line)
+            .withHint("写成 `let jobs: Channel<Text> = channel(16)`，或者 "
+                      "`let jobs = channel::<Text>(16)`");
+      }
+      // 容量必须是 ≥ 1 的编译期常量（规则七）：只认整数字面量，`let n = 4`
+      // 之后 `channel(n)` 不行 —— 「缓冲多少」要写在源码里。
+      const Expr &capacityArg = e.argAt(0);
+      long long capacity = -1;
+      bool isConstant = false;
+      if (capacityArg.kind == ExprKind::Int) {
+        capacity = capacityArg.intValue;
+        isConstant = true;
+      } else if (capacityArg.kind == ExprKind::Unary && capacityArg.text == "-" &&
+                 capacityArg.childAt(0).kind == ExprKind::Int) {
+        capacity = -capacityArg.childAt(0).intValue;
+        isConstant = true;
+      }
+      if (!isConstant || capacity < 1)
+        throw impl.err(DiagCode::ChannelCapacity,
+                       isConstant ? "通道容量必须 ≥ 1，这里是 " + std::to_string(capacity)
+                                   : "通道容量必须是整数字面量",
+                       e.line)
+            .withHint("写成 `channel(16)` 这样的正整数字面量；没有 0 缓冲的会合通道");
+      if (&e != impl.channelInitializer)
+        throw impl.err(DiagCode::ResourceEscapes,
+                       "channel 只能写在函数体顶层 let 的初值位置", e.line)
+            .withHint("先用 let 创建通道，再把通道句柄传给 send 或 recv");
+      return channelTy;
+    }
+
+    const size_t want = name == "send" ? 2 : 1;
+    if (argc != want) {
+      throw impl.err(DiagCode::WrongArgCount,
+                     name + " 需要 " + std::to_string(want) + " 个参数，给了 " +
+                         std::to_string(argc) + " 个",
+                     e.line)
+          .withHint(name == "send" ? "写成 send(通道, 值)"
+                                   : "写成 " + name + "(通道)");
+    }
+    const Ty channel = implInfer(impl, e.argAt(0), scope);
+    if (!channel.isChannel() || !channel.element) {
+      throw impl.err(DiagCode::ChannelRequiresChannel,
+                     name + " 的第一个参数是 " + channel.displayName() + "，不是通道", e.line)
+          .withHint("通道只能来自同一个函数里的 `let ... = channel(...)`，"
+                    "或者一个 Channel<T> 形参");
+    }
+    if (name == "send") {
+      const Ty element = *channel.element;
+      const Ty at = implInfer(impl, e.argAt(1), scope, &element);
+      if (!resultCompatible(at, element))
+        throw impl.err(DiagCode::ArgTypeMismatch,
+                       "send 的值应该是 " + element.displayName() + "，给的是 " +
+                           at.displayName(),
+                       e.line);
+      return Ty(Ty::Bool);
+    }
+    if (name == "recv") return Ty::option(*channel.element);
+    // close：只有创建通道的那个函数能调（规则九）。形参上的通道是借来的，
+    // 在这个函数里关闭它会让「谁负责关」失去唯一答案。
+    if (e.argAt(0).kind != ExprKind::Ident) {
+      throw impl.err(DiagCode::ChannelCloseNotOwner,
+                     "close 只能作用在一个名字上，而且那个名字必须是本函数创建的通道",
+                     e.line)
+          .withHint("写成 `close(jobs)`；被调方只管 send / recv，不负责关闭");
+    }
+    const std::string &target = e.argAt(0).text;
+    if (impl.channelParams.count(target)) {
+      throw impl.err(DiagCode::ChannelCloseNotOwner,
+                     "通道 " + target + " 是形参，不能在这里关闭", e.line)
+          .withHint("把 close 交回创建通道的那个函数：它也是唯一知道"
+                    "「所有生产者都已经 join 完」的函数");
+    }
+    if (!impl.channelHandles.count(target)) {
+      throw impl.err(DiagCode::ChannelCloseNotOwner,
+                     "通道 " + target + " 不是这个函数里创建的，不能关闭", e.line)
+          .withHint("只有 `let " + target + ": Channel<…> = channel(…)` 创建它的"
+                    "函数能关闭它；别名不改变这一点");
+    }
+    return Ty(Ty::Unit);
+  }
 
   // 6.1：`join` / `join_until` 是内建（规则一：它们不是关键字）。用户自己声明
   // 同名函数时用户那个优先 —— 和 1.13 的规矩一致。
@@ -490,8 +617,9 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
     // 并把同一个句柄递回去。其它假能力构造器都没有参数（`fake_clock` 取一个起始时刻）；
     // `fake_process_result(proc, 命令, 退出码, stdout, stderr)` 是 4.5 加的 5 个参数；
     // `fake_env_var(env, 名字, 值)` 是 7.6 加的 3 个参数。
-    const size_t want = name == "fake_fs_file" ? 3 : (name == "fake_console_input" ? 2 :
-                        (name == "fake_clock" ? 1 : (name == "fake_process_result" ? 5 :
+    const size_t want = name == "fake_fs_file" || name == "fake_fs_bytes" ? 3
+                        : (name == "fake_console_input" ? 2
+                        : (name == "fake_clock" ? 1 : (name == "fake_process_result" ? 5 :
                         (name == "fake_env_var" ? 3 : 0))));
     if (argc != want) {
       throw impl.err(DiagCode::WrongArgCount,
@@ -520,7 +648,7 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
       throw impl.err(DiagCode::WrongArgCount, "text_from_codepoint 需要 1 个参数", e.line);
     if (implInfer(impl, e.argAt(0), scope).kind != Ty::Int)
       throw impl.err(DiagCode::ArgTypeMismatch, "text_from_codepoint 需要 Int 码点", e.line);
-    result = Ty::result(Ty(Ty::Text), Ty::variant("TextError", ""));
+    result = Ty::result(Ty(Ty::Text), Ty::variant(builtinEnumName(impl, "TextError"), ""));
     return result;
   }
   if (name == "bytes_at" || name == "bytes_slice") {
@@ -566,7 +694,7 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
       const Ty bytesTy = implInfer(impl, e.argAt(0), scope);
       if (bytesTy.kind != Ty::Bytes)
         throw impl.err(DiagCode::ArgTypeMismatch, "text_from_bytes 需要 Bytes", e.line);
-      result = Ty::result(Ty(Ty::Text), Ty::variant("TextError", ""));
+      result = Ty::result(Ty(Ty::Text), Ty::variant(builtinEnumName(impl, "TextError"), ""));
       return result;
     }
     for (size_t i = 0; i < argc; ++i)
@@ -578,7 +706,30 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
     else if (name == "text_starts_with" || name == "text_ends_with") result = Ty(Ty::Bool);
     else if (name == "text_find") result = Ty::option(Ty(Ty::Int));
     else if (name == "text_bytes") result = Ty(Ty::Bytes);
-    else result = Ty::result(Ty(Ty::Text), Ty::variant("TextError", ""));
+    else result = Ty::result(Ty(Ty::Text), Ty::variant(builtinEnumName(impl, "TextError"), ""));
+    return result;
+  }
+  if (name == "regex_match" || name == "regex_find" || name == "regex_replace") {
+    // 正则三内建：纯函数（没有能力形参），参数一律 Text。
+    // 失败是**具名的运行期值**（`RegexError.InvalidPattern(pattern, at)`），
+    // 不是诊断码 —— 写错的正则和没匹配上是两件事，但都是程序的输入问题。
+    const size_t want = name == "regex_replace" ? 3 : 2;
+    if (argc != want)
+      throw impl.err(DiagCode::WrongArgCount,
+                     name + " 需要 " + std::to_string(want) + " 个参数，给了 " +
+                         std::to_string(argc) + " 个",
+                     e.line);
+    const Ty textType(Ty::Text);
+    for (size_t i = 0; i < argc; ++i)
+      if (implInfer(impl, e.argAt(i), scope, &textType).kind != Ty::Text)
+        throw impl.err(DiagCode::ArgTypeMismatch, name + " 的参数需要 Text", e.line);
+    if (name == "regex_match")
+      result = Ty::result(Ty(Ty::Bool), Ty::variant(builtinEnumName(impl, "RegexError"), ""));
+    else if (name == "regex_find")
+      result = Ty::result(Ty::option(Ty::variant(builtinEnumName(impl, "RegexMatch"), "")),
+                          Ty::variant(builtinEnumName(impl, "RegexError"), ""));
+    else
+      result = Ty::result(Ty(Ty::Text), Ty::variant(builtinEnumName(impl, "RegexError"), ""));
     return result;
   }
   if (isIoBuiltinName(name)) {
@@ -612,6 +763,58 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
       result = Ty::capability(name == "replay_fs" ? "Fs" : "Console");
       return result;
     }
+    if (isHttpBuiltinName(name)) {
+      // 6.2 的 HTTP 客户端（specs/stdlib2-design.md §4 定下的接口形状）：
+      //   http_get(net, url)                      -> Result<HttpResponse, HttpError>
+      //   http_post(net, url, body, content_type) -> Result<HttpResponse, HttpError>
+      //   fake_net_response(net, url, response)   -> Net
+      // 两个枚举由 `parser.cpp` 按需注入（见到这三个名字或两个类型名）。
+      const size_t want = name == "fake_net_response" ? 3 : (name == "http_post" ? 4 : 2);
+      if (argc != want)
+        throw impl.err(DiagCode::WrongArgCount,
+                       name + " 需要 " + std::to_string(want) + " 个参数，给了 " +
+                           std::to_string(argc) + " 个",
+                       e.line);
+      const Ty netType = implInfer(impl, e.argAt(0), scope);
+      if (!capabilityIs(netType, "Net"))
+        throw impl.err(DiagCode::ArgTypeMismatch,
+                       name + " 的第一个参数需要 Net 能力，给的是 " + netType.displayName(),
+                       e.line)
+            .withHint("Net 从函数的形参表里来：`fn fetch(net: Net, url: Text)`，"
+                      "由 main 往下传");
+      const Ty textType(Ty::Text);
+      if (implInfer(impl, e.argAt(1), scope, &textType).kind != Ty::Text)
+        throw impl.err(DiagCode::ArgTypeMismatch, name + " 的 URL 需要 Text", e.line);
+      const std::string okName = builtinEnumName(impl, "HttpResponse");
+      const std::string errName = builtinEnumName(impl, "HttpError");
+      if (name == "fake_net_response") {
+        // 第三个参数必须是一个真的 `HttpResponse` 值：预置表的键是「谁回答的」，
+        // 值就是这个单变体的三个字段，写错类型到了发射器就没有字段可拆。
+        const Ty response = implInfer(impl, e.argAt(2), scope);
+        const bool isResponse =
+            (response.kind == Ty::Variant || response.kind == Ty::Payload) &&
+            response.enumName == okName;
+        if (!isResponse)
+          throw impl.err(DiagCode::ArgTypeMismatch,
+                         "fake_net_response 的第三个参数需要 HttpResponse，给的是 " +
+                             response.displayName(),
+                         e.line)
+              .withHint("造一个：`HttpResponse.HttpResponse(200, [\"Content-Type: text/plain\"], "
+                        "\"hi\")`");
+        result = Ty::capability("Net");
+        return result;
+      }
+      if (name == "http_post") {
+        if (implInfer(impl, e.argAt(2), scope, &textType).kind != Ty::Text)
+          throw impl.err(DiagCode::ArgTypeMismatch, "http_post 的正文需要 Text", e.line);
+        if (implInfer(impl, e.argAt(3), scope, &textType).kind != Ty::Text)
+          throw impl.err(DiagCode::ArgTypeMismatch,
+                         "http_post 的 content_type 需要 Text", e.line)
+              .withHint("写 `\"text/plain\"` 或 `\"application/json\"`：它进 Content-Type 头");
+      }
+      result = Ty::result(Ty::variant(okName, ""), Ty::variant(errName, ""));
+      return result;
+    }
     if (name == "fs_read" || name == "fs_read_bytes") {
       // `fs_read(fs, path) -> Result<Text, IoError>`
       // `fs_read_bytes(fs, path) -> Result<Bytes, IoError>`
@@ -627,7 +830,7 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
       if (implInfer(impl, e.argAt(1), scope, &textType).kind != Ty::Text)
         throw impl.err(DiagCode::ArgTypeMismatch, name + " 的路径需要 Text", e.line);
       result = Ty::result(name == "fs_read" ? Ty(Ty::Text) : Ty(Ty::Bytes),
-                          Ty::variant("IoError", ""));
+                          Ty::variant(builtinEnumName(impl, "IoError"), ""));
       return result;
     }
     if (name == "fs_write" || name == "fs_append") {
@@ -644,7 +847,7 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
         throw impl.err(DiagCode::ArgTypeMismatch, name + " 的路径需要 Text", e.line);
       if (implInfer(impl, e.argAt(2), scope, &textType).kind != Ty::Text)
         throw impl.err(DiagCode::ArgTypeMismatch, name + " 的内容需要 Text", e.line);
-      result = Ty::result(Ty(Ty::Unit), Ty::variant("IoError", ""));
+      result = Ty::result(Ty(Ty::Unit), Ty::variant(builtinEnumName(impl, "IoError"), ""));
       return result;
     }
     if (name == "fs_list") {
@@ -659,7 +862,7 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
       const Ty textType(Ty::Text);
       if (implInfer(impl, e.argAt(1), scope, &textType).kind != Ty::Text)
         throw impl.err(DiagCode::ArgTypeMismatch, "fs_list 的目录需要 Text", e.line);
-      result = Ty::result(Ty::list(Ty(Ty::Text)), Ty::variant("IoError", ""));
+      result = Ty::result(Ty::list(Ty(Ty::Text)), Ty::variant(builtinEnumName(impl, "IoError"), ""));
       return result;
     }
     if (name == "fs_exists") {
@@ -676,6 +879,151 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
       if (implInfer(impl, e.argAt(1), scope, &textType).kind != Ty::Text)
         throw impl.err(DiagCode::ArgTypeMismatch, "fs_exists 的路径需要 Text", e.line);
       result = Ty(Ty::Bool);
+      return result;
+    }
+    if (name == "fs_open_read" || name == "fs_open_write" || name == "fs_open_append") {
+      // `fs_open_read(fs, path)  -> Result<FileReader, IoError>`
+      // `fs_open_write(fs, path) -> Result<FileWriter, IoError>`（覆盖）
+      // `fs_open_append(fs, path)-> Result<FileWriter, IoError>`（创建/追加）
+      if (argc != 2)
+        throw impl.err(DiagCode::WrongArgCount, name + " 需要 2 个参数", e.line);
+      const Ty fsType = implInfer(impl, e.argAt(0), scope);
+      if (!fsType.isCapability() || fsType.displayName() != "Fs")
+        throw impl.err(DiagCode::ArgTypeMismatch,
+                       name + " 的第一个参数需要 Fs 能力，给的是 " + fsType.displayName(),
+                       e.line);
+      const Ty textType(Ty::Text);
+      if (implInfer(impl, e.argAt(1), scope, &textType).kind != Ty::Text)
+        throw impl.err(DiagCode::ArgTypeMismatch, name + " 的路径需要 Text", e.line);
+      result = Ty::result(Ty::resource(name == "fs_open_read" ? "FileReader" : "FileWriter"),
+                          Ty::variant(builtinEnumName(impl, "IoError"), ""));
+      return result;
+    }
+    if (name == "fs_read_chunk") {
+      // `fs_read_chunk(fs, reader, max_bytes) -> Result<Bytes, IoError>`
+      if (argc != 3)
+        throw impl.err(DiagCode::WrongArgCount, "fs_read_chunk 需要 3 个参数", e.line);
+      const Ty fsType = implInfer(impl, e.argAt(0), scope);
+      if (!fsType.isCapability() || fsType.displayName() != "Fs")
+        throw impl.err(DiagCode::ArgTypeMismatch,
+                       "fs_read_chunk 的第一个参数需要 Fs 能力，给的是 " +
+                           fsType.displayName(),
+                       e.line);
+      const Ty reader = implInfer(impl, e.argAt(1), scope);
+      if (!resourceIs(reader, "FileReader"))
+        throw impl.err(DiagCode::ArgTypeMismatch,
+                       "fs_read_chunk 的第二个参数需要 FileReader，给的是 " +
+                           reader.displayName(),
+                       e.line)
+            .withHint("读句柄来自 fs_open_read：`let reader = fs_open_read(fs, path)`");
+      if (implInfer(impl, e.argAt(2), scope).kind != Ty::Int)
+        throw impl.err(DiagCode::ArgTypeMismatch, "fs_read_chunk 的上限需要 Int", e.line);
+      result = Ty::result(Ty(Ty::Bytes), Ty::variant(builtinEnumName(impl, "IoError"), ""));
+      return result;
+    }
+    if (name == "fs_read_line") {
+      // `fs_read_line(fs, reader) -> Result<Option<Text>, IoError>`
+      // EOF 是 `Ok(None)`、空行是 `Ok(Some(""))`；两者必须分开。
+      if (argc != 2)
+        throw impl.err(DiagCode::WrongArgCount, "fs_read_line 需要 2 个参数", e.line);
+      const Ty fsType = implInfer(impl, e.argAt(0), scope);
+      if (!fsType.isCapability() || fsType.displayName() != "Fs")
+        throw impl.err(DiagCode::ArgTypeMismatch,
+                       "fs_read_line 的第一个参数需要 Fs 能力，给的是 " +
+                           fsType.displayName(),
+                       e.line);
+      const Ty reader = implInfer(impl, e.argAt(1), scope);
+      if (!resourceIs(reader, "FileReader"))
+        throw impl.err(DiagCode::ArgTypeMismatch,
+                       "fs_read_line 的第二个参数需要 FileReader，给的是 " +
+                           reader.displayName(),
+                       e.line)
+            .withHint("读句柄来自 fs_open_read：`let reader = fs_open_read(fs, path)`");
+      result = Ty::result(Ty::option(Ty(Ty::Text)), Ty::variant(builtinEnumName(impl, "IoError"), ""));
+      return result;
+    }
+    if (name == "fs_write_bytes") {
+      // `fs_write_bytes(fs, writer, bytes) -> Result<Unit, IoError>`
+      if (argc != 3)
+        throw impl.err(DiagCode::WrongArgCount, "fs_write_bytes 需要 3 个参数", e.line);
+      const Ty fsType = implInfer(impl, e.argAt(0), scope);
+      if (!fsType.isCapability() || fsType.displayName() != "Fs")
+        throw impl.err(DiagCode::ArgTypeMismatch,
+                       "fs_write_bytes 的第一个参数需要 Fs 能力，给的是 " +
+                           fsType.displayName(),
+                       e.line);
+      const Ty writer = implInfer(impl, e.argAt(1), scope);
+      if (!resourceIs(writer, "FileWriter"))
+        throw impl.err(DiagCode::ArgTypeMismatch,
+                       "fs_write_bytes 的第二个参数需要 FileWriter，给的是 " +
+                           writer.displayName(),
+                       e.line)
+            .withHint("写句柄来自 fs_open_write / fs_open_append："
+                      "`let writer = fs_open_write(fs, path)`");
+      const Ty bytesType = implInfer(impl, e.argAt(2), scope);
+      if (bytesType.kind != Ty::Bytes)
+        throw impl.err(DiagCode::ArgTypeMismatch,
+                       "fs_write_bytes 的负载需要 Bytes，给的是 " + bytesType.displayName(),
+                       e.line)
+            .withHint("文本先过 text_bytes：`fs_write_bytes(fs, writer, text_bytes(s))`");
+      result = Ty::result(Ty(Ty::Unit), Ty::variant(builtinEnumName(impl, "IoError"), ""));
+      return result;
+    }
+    if (name == "fs_close") {
+      // `fs_close(fs, handle) -> Unit`：Reader 或 Writer 都接受；幂等，
+      // 所以和 `net_close` 一样不为「关不上」开错误支。
+      if (argc != 2)
+        throw impl.err(DiagCode::WrongArgCount, "fs_close 需要 2 个参数", e.line);
+      const Ty fsType = implInfer(impl, e.argAt(0), scope);
+      if (!fsType.isCapability() || fsType.displayName() != "Fs")
+        throw impl.err(DiagCode::ArgTypeMismatch,
+                       "fs_close 的第一个参数需要 Fs 能力，给的是 " + fsType.displayName(),
+                       e.line);
+      const Ty handle = implInfer(impl, e.argAt(1), scope);
+      if (!resourceIs(handle, "FileReader") && !resourceIs(handle, "FileWriter"))
+        throw impl.err(DiagCode::ArgTypeMismatch,
+                       "fs_close 的第二个参数需要 FileReader 或 FileWriter，给的是 " +
+                           handle.displayName(),
+                       e.line)
+            .withHint("fs_close 只关文件句柄：`fs_close(fs, reader)` / "
+                      "`fs_close(fs, writer)`；网络句柄用 net_close");
+      result = Ty(Ty::Unit);
+      return result;
+    }
+    if (name == "fs_remove" || name == "fs_mkdir" || name == "fs_stat") {
+      // `fs_remove(fs, path) -> Result<Unit, IoError>`
+      // `fs_mkdir(fs, path)  -> Result<Unit, IoError>`
+      // `fs_stat(fs, path)   -> Result<FileStat, IoError>`
+      if (argc != 2)
+        throw impl.err(DiagCode::WrongArgCount,
+                       name + " 需要 2 个参数，给了 " + std::to_string(argc) + " 个",
+                       e.line);
+      const Ty fsType = implInfer(impl, e.argAt(0), scope);
+      if (!fsType.isCapability() || fsType.displayName() != "Fs")
+        throw impl.err(DiagCode::ArgTypeMismatch,
+                       name + " 的第一个参数需要 Fs 能力，给的是 " + fsType.displayName(),
+                       e.line);
+      const Ty textType(Ty::Text);
+      if (implInfer(impl, e.argAt(1), scope, &textType).kind != Ty::Text)
+        throw impl.err(DiagCode::ArgTypeMismatch, name + " 的路径需要 Text", e.line);
+      result = Ty::result(name == "fs_stat" ? Ty::variant(builtinEnumName(impl, "FileStat"), "") : Ty(Ty::Unit),
+                          Ty::variant(builtinEnumName(impl, "IoError"), ""));
+      return result;
+    }
+    if (name == "fs_rename") {
+      // `fs_rename(fs, from, to) -> Result<Unit, IoError>`
+      if (argc != 3)
+        throw impl.err(DiagCode::WrongArgCount, "fs_rename 需要 3 个参数", e.line);
+      const Ty fsType = implInfer(impl, e.argAt(0), scope);
+      if (!fsType.isCapability() || fsType.displayName() != "Fs")
+        throw impl.err(DiagCode::ArgTypeMismatch,
+                       "fs_rename 的第一个参数需要 Fs 能力，给的是 " + fsType.displayName(),
+                       e.line);
+      const Ty textType(Ty::Text);
+      for (size_t i = 1; i < argc; ++i)
+        if (implInfer(impl, e.argAt(i), scope, &textType).kind != Ty::Text)
+          throw impl.err(DiagCode::ArgTypeMismatch, "fs_rename 的路径需要 Text", e.line);
+      result = Ty::result(Ty(Ty::Unit), Ty::variant(builtinEnumName(impl, "IoError"), ""));
       return result;
     }
     if (isNetBuiltinName(name)) {
@@ -703,7 +1051,7 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
                        e.line)
             .withHint("Net 从函数的形参表里来：`fn serve(net: Net)`，由 main 往下传");
       const Ty textType(Ty::Text);
-      const Ty errorType = Ty::variant("NetError", "");
+      const Ty errorType = Ty::variant(builtinEnumName(impl, "NetError"), "");
       if (name == "net_listen" || name == "net_connect") {
         if (implInfer(impl, e.argAt(1), scope, &textType).kind != Ty::Text)
           throw impl.err(DiagCode::ArgTypeMismatch, name + " 的主机需要 Text", e.line);
@@ -797,7 +1145,8 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
       const Ty textType(Ty::Text);
       if (implInfer(impl, e.argAt(1), scope, &textType).kind != Ty::Text)
         throw impl.err(DiagCode::ArgTypeMismatch, "run_process 的命令需要 Text", e.line);
-      result = Ty::result(Ty::variant("ProcessOutput", ""), Ty::variant("ProcessError", ""));
+      result = Ty::result(Ty::variant(builtinEnumName(impl, "ProcessOutput"), ""),
+                          Ty::variant(builtinEnumName(impl, "ProcessError"), ""));
       return result;
     }
     if (name == "now_seconds" || name == "now_millis" || name == "sleep_seconds" ||
@@ -829,7 +1178,7 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
         const Ty textType(Ty::Text);
         if (implInfer(impl, e.argAt(2), scope, &textType).kind != Ty::Text)
           throw impl.err(DiagCode::ArgTypeMismatch, "format_time 的格式串需要 Text", e.line);
-        result = Ty::result(Ty(Ty::Text), Ty::variant("TimeError", ""));
+        result = Ty::result(Ty(Ty::Text), Ty::variant(builtinEnumName(impl, "TimeError"), ""));
       } else {
         result = Ty(Ty::Int);
       }
@@ -854,6 +1203,7 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
       for (size_t i = 0; i < argc; ++i) {
         const Ty arg = implInfer(impl, e.argAt(i), scope);
         rejectPrintedResource(impl, arg, e.line);
+        rejectPrintedHandle(impl, arg, e.line);
       }
       result = Ty(Ty::Unit);
       return result;
@@ -861,6 +1211,7 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
     for (size_t i = 0; i < argc; ++i) {
       const Ty arg = implInfer(impl, e.argAt(i), scope);
       rejectPrintedResource(impl, arg, e.line);
+      rejectPrintedHandle(impl, arg, e.line);
       // 6.1 规则十：句柄不能打印 —— 打印它会暴露对象身份（I7）。
       if (containsTaskResource(arg)) {
         throw impl.err(DiagCode::ResourceEscapes,

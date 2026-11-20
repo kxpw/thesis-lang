@@ -76,10 +76,8 @@ void acquireFence() noexcept {
 // 它不能像本地对象那样写成 0（0 是永久，会跟共享对象的手写竞争）。
 constexpr int32_t kSharedPinned = std::numeric_limits<int32_t>::min();
 
-struct ReleaseEntry {
-  void *payload;
-  bool shared;
-};
+using thesis::memory::ReleaseEntry;
+using thesis::memory::ReleaseQueue;
 
 struct MemoryState {
   int64_t live_objects = 0;
@@ -87,13 +85,17 @@ struct MemoryState {
   uint64_t total_allocations = 0;
   // 本线程执行过的原子计数操作（共享对象加/减）。单线程程序必须保持 0。
   int64_t atomic_ops = 0;
-  bool draining = false;
-  std::vector<ReleaseEntry> queue;
+  ReleaseQueue standalone_queue;
   bool profile_checked = false;
   bool profiling = false;
   std::ofstream profile;
 };
 thread_local MemoryState state;
+thread_local ReleaseQueue *activeQueue = nullptr;
+
+ReleaseQueue &releaseQueue() noexcept {
+  return activeQueue != nullptr ? *activeQueue : state.standalone_queue;
+}
 
 int64_t totalLiveObjects() noexcept {
   return state.live_objects + sharedObjects.load(std::memory_order_relaxed);
@@ -173,6 +175,69 @@ void sampleProfile() noexcept {
 }
 
 void releaseChild(void *child, void *) { thesis_release(child); }
+
+// ---- 6.3：分批释放的默认预算（specs/mn-scheduler-design.md §3.3）----
+//
+// 「256 个对象或 64 KiB 释放字节」：一次 release 最多做这么多，剩下的留在
+// 当前任务或线程的队列里等下一轮。两个上限先到先停。
+constexpr int64_t kDrainStepObjects = 256;
+constexpr int64_t kDrainStepBytes = 64 * 1024;
+
+// 处理队列尾部的**一条**，返回它占用的字节数（含 8 字节对象头），给分批预算用。
+// 顺序与 1.4 起一致，不能改：
+//   1. 先算 payload 长度（fixed_size / size）—— `drop` 可能改动它（Variable 夹具
+//      就靠这一点：赋值之后长度就不对了），所以必须在 drop 之前取；
+//   2. visit 释放子边（归零的子对象只是入队，不递归）；
+//   3. drop 释放 native 辅助存储/析构；
+//   4. free 规范分配；
+//   5. 最后记账：共享记进程级、本地记线程（§5.5）。
+uint64_t releaseEntryAtQueueBack(ReleaseQueue &queue) noexcept {
+  const ReleaseEntry entry = queue.entries.back();
+  queue.entries.pop_back();
+  void *payload = entry.payload;
+  auto *h = header(payload);
+  const auto &info = type(h->type_index);
+  const uint64_t payload_bytes = info.fixed_size ? info.fixed_size : info.size(payload);
+  if (!payload_bytes || payload_bytes > std::numeric_limits<uint64_t>::max() - sizeof(ThesisHeader))
+    fail("invalid payload size during release");
+  const uint64_t bytes = payload_bytes + sizeof(ThesisHeader);
+  if (info.visit) info.visit(payload, releaseChild, nullptr);
+  if (info.drop) info.drop(payload);
+  std::free(h);
+  if (entry.shared) {
+    // 共享对象的账在进程级；这里可能在任意线程上执行（§5.5）。
+    if (sharedObjects.fetch_sub(1, std::memory_order_relaxed) <= 0 ||
+        sharedBytes.fetch_sub(bytes, std::memory_order_relaxed) < bytes)
+      fail("unbalanced shared memory statistics");
+  } else {
+    if (state.live_objects <= 0 || state.live_bytes < bytes) fail("unbalanced memory statistics");
+    --state.live_objects;
+    state.live_bytes -= bytes;
+  }
+  return bytes;
+}
+
+// 按预算处理队列，返回处理完之后队列里还剩多少个对象。
+// 嵌套调用（draining 已置位）什么都不做，只把剩余量报出去 —— 与 1.4 起
+// 「visit 期间再入的 drain 是空操作」的规则一致（`runtime_test` 的 nodeVisit
+// 就在 visit 里调 thesis_drain 钉住这一条）。
+int64_t drainBatch(int64_t max_objects, int64_t max_bytes) noexcept {
+  if (max_objects <= 0) max_objects = kDrainStepObjects;
+  const uint64_t byte_budget =
+      max_bytes <= 0 ? static_cast<uint64_t>(kDrainStepBytes) : static_cast<uint64_t>(max_bytes);
+  auto &queue = releaseQueue();
+  if (queue.draining) return static_cast<int64_t>(queue.entries.size());
+  queue.draining = true;
+  uint64_t bytes_left = byte_budget;
+  // 单个对象不可切分；允许它耗尽剩余预算，但不要让累计字节数回绕。
+  while (!queue.entries.empty() && max_objects-- > 0 && bytes_left > 0) {
+    const uint64_t bytes = releaseEntryAtQueueBack(queue);
+    bytes_left = bytes < bytes_left ? bytes_left - bytes : 0;
+  }
+  queue.draining = false;
+  return static_cast<int64_t>(queue.entries.size());
+}
+
 const ThesisHeapTypeInfo emptyListType{sizeof(ThesisListPayload), nullptr, nullptr, nullptr};
 struct EmptyList {
   ThesisHeader header;
@@ -180,6 +245,12 @@ struct EmptyList {
 };
 static_assert(offsetof(EmptyList, payload) == sizeof(ThesisHeader), "empty List header offset");
 const EmptyList emptyList{{0, THESIS_HEAP_EMPTY_LIST}, {0, 0}};
+}
+
+thesis::memory::ReleaseQueue *thesis::memory::exchangeReleaseQueue(ReleaseQueue *queue) noexcept {
+  auto *previous = activeQueue;
+  activeQueue = queue;
+  return previous;
 }
 
 extern "C" const ThesisHeapTypeInfo *thesis_builtin_type_info(uint32_t id) noexcept {
@@ -259,53 +330,38 @@ extern "C" void thesis_release(void *payload) noexcept {
   if (!payload) return;
   auto *h = header(payload);
   if (h->refs == 0 || h->refs == kSharedPinned) return;
-  if (h->refs < 0) {
-    // 共享：减一就是 refs 加一。原来是 -1（最后一个持有者）时归零销毁；
-    // 计数只在还有别的持有者时才可能被并发加/减，最后一个引用归零后
-    // 不可能再有人从这里加一。
+  const bool shared = h->refs < 0;
+  if (shared) {
+    // 共享：减一就是 refs 加一；只有最后一个持有者把对象入队。
     ++state.atomic_ops;
     const int32_t previous = atomicAddRelease(&h->refs, 1);
     if (previous != -1) return;
     acquireFence();
-    try { state.queue.push_back(ReleaseEntry{payload, true}); }
-    catch (...) { fail("cannot grow release work queue"); }
-    if (!state.draining) thesis_drain();
+  } else if (--h->refs != 0) {
     return;
   }
-  if (--h->refs != 0) return;
-  try { state.queue.push_back(ReleaseEntry{payload, false}); }
+  auto &queue = releaseQueue();
+  try { queue.entries.push_back(ReleaseEntry{payload, shared}); }
   catch (...) { fail("cannot grow release work queue"); }
-  if (!state.draining) thesis_drain();
+  // 归零只做一批；遍历子边时只入队，不递归进入下一批。
+  if (!queue.draining) thesis_drain_step(0, 0);
+}
+
+extern "C" bool thesis_drain_step(int64_t max_objects, int64_t max_bytes) noexcept {
+  return drainBatch(max_objects, max_bytes) != 0;
+}
+
+extern "C" bool thesis_drain_pending() noexcept { return !releaseQueue().entries.empty(); }
+
+extern "C" int64_t thesis_release_queue_length() noexcept {
+  return static_cast<int64_t>(releaseQueue().entries.size());
 }
 
 extern "C" void thesis_drain() noexcept {
-  if (state.draining) return;
-  state.draining = true;
-  while (!state.queue.empty()) {
-    const ReleaseEntry entry = state.queue.back();
-    state.queue.pop_back();
-    void *payload = entry.payload;
-    auto *h = header(payload);
-    const auto &info = type(h->type_index);
-    const uint64_t payload_bytes = info.fixed_size ? info.fixed_size : info.size(payload);
-    if (!payload_bytes || payload_bytes > std::numeric_limits<uint64_t>::max() - sizeof(ThesisHeader))
-      fail("invalid payload size during release");
-    const uint64_t bytes = payload_bytes + sizeof(ThesisHeader);
-    if (info.visit) info.visit(payload, releaseChild, nullptr);
-    if (info.drop) info.drop(payload);
-    std::free(h);
-    if (entry.shared) {
-      // 共享对象的账在进程级；这里可能在任意线程上执行（§5.5）。
-      if (sharedObjects.fetch_sub(1, std::memory_order_relaxed) <= 0 ||
-          sharedBytes.fetch_sub(bytes, std::memory_order_relaxed) < bytes)
-        fail("unbalanced shared memory statistics");
-    } else {
-      if (state.live_objects <= 0 || state.live_bytes < bytes) fail("unbalanced memory statistics");
-      --state.live_objects;
-      state.live_bytes -= bytes;
-    }
-  }
-  state.draining = false;
+  if (releaseQueue().draining) return;
+  // 排空：反复做一批直到空。作用域出口、`--leak-check` 和泄漏基线依赖这个
+  // 语义（观测不到释放时机，但这些门要在量之前把队列清干净）。
+  while (thesis_drain_step(0, 0)) {}
 }
 
 extern "C" int64_t thesis_live_objects() noexcept { return totalLiveObjects(); }

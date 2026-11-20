@@ -75,6 +75,46 @@
     {
       "code": 1,
       "command": "check",
+      "diag_code": "T0489",
+      "name": "err-channel-capacity-not-literal.ths",
+      "stderr": "fixtures/err-channel-capacity-not-literal.ths:3:1: 通道容量必须是整数字面量\n  hint: 写成 `channel(16)` 这样的正整数字面量；没有 0 缓冲的会合通道\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0489",
+      "name": "err-channel-capacity.ths",
+      "stderr": "fixtures/err-channel-capacity.ths:3:1: 通道容量必须 ≥ 1，这里是 0\n  hint: 写成 `channel(16)` 这样的正整数字面量；没有 0 缓冲的会合通道\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0490",
+      "name": "err-channel-close-param.ths",
+      "stderr": "fixtures/err-channel-close-param.ths:3:1: 通道 jobs 是形参，不能在这里关闭\n  hint: 把 close 交回创建通道的那个函数：它也是唯一知道「所有生产者都已经 join 完」的函数\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0491",
+      "name": "err-channel-element-type.ths",
+      "stderr": "fixtures/err-channel-element-type.ths:3:1: 推不出通道的元素类型\n  hint: 写成 `let jobs: Channel<Text> = channel(16)`，或者 `let jobs = channel::<Text>(16)`\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0492",
+      "name": "err-channel-requires-channel.ths",
+      "stderr": "fixtures/err-channel-requires-channel.ths:3:1: send 的第一个参数是 Int，不是通道\n  hint: 通道只能来自同一个函数里的 `let ... = channel(...)`，或者一个 Channel<T> 形参\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
       "diag_code": "T0422",
       "name": "err-closure-param-default.ths",
       "stderr": "fixtures/err-closure-param-default.ths:5:19: 闭包的参数不能有默认值：a 后面直接写了「=」\n    let g = |a: Int = 1| → a\n                    ^\n  hint: 默认值写在函数参数上；闭包的参数调用时全部都要给\n",
@@ -179,6 +219,14 @@
     {
       "code": 1,
       "command": "check",
+      "diag_code": "T0475",
+      "name": "err-file-resource-closure.ths",
+      "stderr": "fixtures/err-file-resource-closure.ths:7:1: 闭包不能捕获资源句柄 FileReader\n  hint: 句柄只能出现在 let、形参、实参和 match 绑定位置：把 FileReader 作为形参直接传给需要的函数，用完 fs_close\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
       "diag_code": "T0423",
       "name": "err-fn-type-arity.ths",
       "stderr": "fixtures/err-fn-type-arity.ths:3:1: Fn 类型要写全：Fn<参数类型…> -> 返回类型\n  hint: 至少一个参数类型，并且 -> 后面写上返回类型\n",
@@ -199,6 +247,30 @@
       "name": "err-foreign-class.ths",
       "stderr": "fixtures/err-foreign-class.ths:3:15: thesis 没有 class：数据用 `enum` 声明，只有一个变体时可以直接取字段\n    otherwise → class 1\n                ^\n  hint: 用单变体 enum 当记录\n",
       "stdout": ""
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0479",
+      "name": "err-foreign-handle-cap.ths",
+      "stderr": "fixtures/err-foreign-handle-cap.ths:5:1: 函数 wrap 的签名里有 C 句柄 ForeignHandle，但没有 `Foreign` 形参\n  hint: 加一个 `Foreign` 形参（惯例叫 `ffi`）并往下传：`fn wrap(ffi: Foreign, …)`；句柄只能从拿到 `Foreign` 的地方来\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0480",
+      "name": "err-foreign-handle-field.ths",
+      "stderr": "fixtures/err-foreign-handle-field.ths:2:1: C 句柄 ForeignHandle 不能作为枚举 Holder 的字段\n  hint: 句柄只能裸露地出现在 let、形参、返回类型和 extern 实参里；需要记录「操作过哪个对象」时，存 C 侧给的编号或名字\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
+      "diag_code": "T0481",
+      "name": "err-foreign-handle-print.ths",
+      "stderr": "fixtures/err-foreign-handle-print.ths:8:1: C 句柄 ForeignHandle 不能打印\n  hint: 句柄是不透明指针；打印它背后的数据（例如 C 侧返回的长度或名字），或者只打印一句固定文本\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
     },
     {
       "code": 1,

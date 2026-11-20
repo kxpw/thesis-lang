@@ -1,0 +1,7 @@
+extern fn make_handle(ffi: Foreign, s: Text) -> ForeignHandle
+  library "msvcrt"
+  symbol "_strdup"
+
+fn wrap(h: ForeignHandle) -> Int
+  intent "形参是 C 句柄，但这个函数没有 Foreign 形参。"
+  otherwise → 0

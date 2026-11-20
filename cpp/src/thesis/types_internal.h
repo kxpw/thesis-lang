@@ -92,11 +92,17 @@ struct Impl {
   /// 为什么不是传一个 bool：`implInfer` 的递归调用层数很多，一个布尔量会漏进
   /// 实参、分支值、条件里；「就是这一节点」写成一个身份比较，漏不出去。
   const Expr *spawnInitializer = nullptr;
+  const Expr *channelInitializer = nullptr;
   /// 当前函数里由 `spawn` 绑出来的名字 → 行号（规则五：绑了就得用）。
   std::map<std::string, size_t> taskHandles;
   /// `taskHandles` 里已经「用过」的名字：`join` / `join_until` 的第一实参，
   /// 或者作为实参传给了别的函数。
   std::set<std::string> consumedTasks;
+  /// 并发 B 期切片：当前函数里由 `channel(...)` 创建出来的通道名 → 行号。
+  /// 只有这些名字能调用 `close`（规则九：唯一一个关的人）。
+  std::map<std::string, size_t> channelHandles;
+  /// 当前函数的**形参**里有哪些是通道。在这些名字上 `close` 报 T0490。
+  std::set<std::string> channelParams;
   /// 当前函数里**用 `const` 声明过**的名字。它和 `assignable` 不互补:
   /// 既不在 `assignable` 也不在这里的,是形参和捕获值。
   ///
@@ -196,6 +202,25 @@ bool dependsOnGeneric(Impl &impl, Expr &e, const Scope &known);
 bool resultCompatible(const Ty &a, const Ty &b);
 Ty containerType(const Ty &type);
 std::optional<Ty> mergeBranches(const Ty &a, const Ty &b);
+
+/// 递归地问「这个类型里有没有 C 侧不透明句柄」（`ForeignHandle`）。
+///
+/// 用在两个地方：函数签名里出现了它就要有 `Foreign` 形参（`T0479`），以及
+/// 「只能裸露出现」的各个位置（容器、枚举字段、闭包、顶层 const，`T0480`）。
+/// 和 `containsResourceType` 分开是因为句柄**允许**做返回值——规则不一样，
+/// 共用一个谓词会让两边的判据纠缠在一起。
+inline bool containsForeignHandle(const Ty &type) {
+  if (type.isForeignHandle()) return true;
+  if (type.element && containsForeignHandle(*type.element)) return true;
+  if (type.ok && containsForeignHandle(*type.ok)) return true;
+  if (type.err && containsForeignHandle(*type.err)) return true;
+  for (const Ty &field : type.fields)
+    if (containsForeignHandle(field)) return true;
+  for (const Ty &parameter : type.params)
+    if (containsForeignHandle(parameter)) return true;
+  if (type.ret && containsForeignHandle(*type.ret)) return true;
+  return false;
+}
 
 /// Infer an expression and write its type back to the AST node.
 Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected = nullptr);

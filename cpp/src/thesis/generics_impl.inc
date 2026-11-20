@@ -75,6 +75,17 @@ size_t Impl::instantiate(const std::string &name, const std::vector<TypeRef> &ar
                      "按声明写全类型实参，数量要和 typeParams 一致");
   std::vector<TypeRef> canonical;
   for (const auto &a : args) { typeKey(a); canonical.push_back(typeRef(resolve(a), a.line != 0 ? a.line : line)); }
+  // specs/foreign-handle-design.md：句柄不能作为类型实参。泛型实例化会把 T
+  // 展开到任意位置（字段、容器、闭包），而句柄只允许裸露出现；在这里拦一次，
+  // 比等展开之后逐处解释更准确。嵌套形态（List<ForeignHandle> 之类）已经在
+  // resolve 里拒掉了，这里只剩裸露的 ForeignHandle。
+  for (const auto &a : canonical) {
+    if (a.name == "ForeignHandle" && a.args.empty() && a.ret.empty())
+      throw genericErr(DiagCode::ForeignHandleMisplaced,
+                       "C 句柄 ForeignHandle 不能作为泛型类型实参", line,
+                       "泛型会把类型实参展开到字段、容器或闭包里，而句柄只能裸露出现；"
+                       "不要用泛型包装句柄");
+  }
   const auto &identity = isEnum ? source.en.canonicalIdentity : source.fn.canonicalIdentity;
   std::vector<TypeRef> identities;
   for (const auto &a : canonical) identities.push_back(typeIdentity(program, a));

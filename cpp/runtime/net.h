@@ -15,6 +15,8 @@
 //   4 SendFailed / 5 RecvFailed / 6 Closed / 7 InvalidHandle /
 //   8 PermissionDenied / 9 Cancelled。
 
+#include <chrono>
+#include <cstddef>
 #include <cstdint>
 
 extern "C" {
@@ -78,3 +80,38 @@ void thesis_net_close_raw(void *net, void *handle) noexcept;
 /// 而不是把 ctest 挂到全局超时。语言层拿不到这个入口。
 void thesis_net_set_recv_timeout_ms(void *handle, int64_t ms) noexcept;
 }
+
+// Internal HTTP transport API. These handles are separately allocated and must be
+// destroyed by the caller; unlike the language ABI handles they are not arena-backed.
+// A listener may be borrowed by multiple accept workers. close() is idempotent and
+// wakes blocked accepts. The owner calls destroy() after all listener users
+// have returned. A Connection is independent of the listener and has one
+// owning worker, which must call destroy() when finished.
+// IOCP and Windows Poll can park a scheduler task. The native fallback on
+// POSIX and Windows Block occupies its OS thread during a wait.
+namespace thesis::http_transport {
+
+enum class Status { ok, eof, timeout, closed, error };
+struct IoResult {
+  Status status = Status::error;
+  std::size_t bytes = 0;
+};
+using Deadline = std::chrono::steady_clock::time_point;
+
+struct Listener;
+struct Connection;
+
+// Empty host, "0.0.0.0", or nullptr binds all IPv4 interfaces. Port 0 is supported.
+Listener *listen(const char *host, int port, int backlog = 128) noexcept;
+int local_port(const Listener *listener) noexcept;
+void close(Listener *listener) noexcept;
+void destroy(Listener *listener) noexcept;
+
+Status accept(Listener *listener, Connection *&out) noexcept;
+IoResult recv(Connection *connection, void *buffer, std::size_t capacity,
+              Deadline deadline) noexcept;
+IoResult send(Connection *connection, const void *buffer, std::size_t length,
+              Deadline deadline) noexcept;
+void destroy(Connection *connection) noexcept;
+
+}  // namespace thesis::http_transport

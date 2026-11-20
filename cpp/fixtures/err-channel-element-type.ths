@@ -1,0 +1,4 @@
+fn make() -> Int
+  intent "空通道里没有值可看，元素类型推不出来。"
+  let jobs = channel(16)
+  otherwise → 0

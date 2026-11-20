@@ -8,7 +8,7 @@
 |---|---|
 | 子进程（`Process`） | **可用**，`run_process(proc, command)` |
 | 时间（`Clock`） | **可用**，`now_seconds` / `now_millis` / `sleep_seconds` / `format_time` |
-| HTTP 客户端 | **未实现**（本机没有 libcurl，`Net` 能力归 6.2）。设计稿 §4 有接口与接入计划 |
+| HTTP 客户端 | **可用（HTTP/1.1 + `https`）**：`http_get` / `http_post`，一次请求一个连接，响应上限 8 MiB。`https` 走 Windows SChannel，证书校验默认开启（握手/证书失败是 `HttpError.Tls`，不假装成功）。**边界**：只有 Windows 有 TLS 实现；无 keep-alive、连接池、HTTP/2、重定向、gzip。详见 `docs/stdlib/builtins.md` 与 `examples/http-client.ths` |
 | 正则 | **未实现**（本机没有正则库）。设计稿 §5 有接口与接入计划 |
 
 ## 1. 子进程
@@ -97,7 +97,9 @@ fn at(clock: Clock) -> Int
 
 ## 4. 已知不做
 
-- **HTTP 客户端**与**正则**：见设计稿 §4 / §5 的接口与接入计划。两者都需要本机
-  没有的 C 库；HTTP 还额外需要 `Net` 能力（6.2）。
+- **正则**：见设计稿 §5 的接口与接入计划；本机没有正则库。
+- **TLS**：`https://` 认识但不支持，`http_get` / `http_post` 回报
+  `Err(HttpError.Tls(url, "TLS 未接入"))`。阻塞点是「`Net` 要不要拆成 `Net`/`Tls`」
+  与信任根放哪（specs/net-design.md §8）；明文 HTTP/1.1 本身已经可用了。
 - 流式读子进程输出（现在是跑完一次性读回）、给子进程喂 stdin、信号与超时。
 - 时区的显式指定（`format_time` 走本机时区；假 `Clock` 与它无关）。

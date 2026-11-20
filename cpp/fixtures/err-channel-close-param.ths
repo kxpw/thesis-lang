@@ -1,0 +1,3 @@
+fn worker(jobs: Channel<Int>) -> Unit
+  intent "形参上的通道是借来的：关闭它会让「谁负责关」失去唯一答案。"
+  otherwise → close(jobs)

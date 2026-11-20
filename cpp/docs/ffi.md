@@ -31,8 +31,9 @@ fn crc32_of_123456789(ffi: Foreign) -> Int
 C 侧可能崩、可能阻塞、可能吃掉指针。签名上要看得出这件事，否则「没有能力参数的函数
 是纯的」这句话对调 C 库就不成立。
 
-**规则二：能跨过去的类型只有 `Int`、`Float`、`Bool`、`Bytes`、`Text`。**
-第二个形参起、以及返回类型，都必须落在这张白名单里。其余类型报 `T0465`。
+**规则二：能跨过去的类型只有 `Int`、`Float`、`Bool`、`Bytes`、`Text`、`ForeignHandle`。**
+第二个形参起、以及返回类型，都必须落在这张白名单里（返回类型另接受 `Unit`，见
+「不透明句柄」）。其余类型报 `T0465`。
 
 **规则三：没有 `Foreign` 形参的函数里调外部函数是编译错误。** 和高层 I/O 内建要
 `Console` / `Fs` 是同一条思路（`T0462`）；外部调用报 `T0466`。
@@ -49,6 +50,7 @@ C 侧可能崩、可能阻塞、可能吃掉指针。签名上要看得出这件
 | `Bool`（i1） | `int` | 传参时零扩展到 i32；返回时截断到 i1 |
 | `Text` | `const char*` | `thesis_text_data` 解出字节指针（带长度前缀、结尾 NUL） |
 | `Bytes` | `const char*` | `thesis_bytes_data` 解出字节指针（可含 NUL） |
+| `ForeignHandle` | `void*` | 不透明句柄，直接传指针（不复制、不解引用） |
 
 `Foreign` 形参**不传给 C**——它只是授权标记。发射器求值这个实参（确认类型、确认没有
 逃逸），但不放进 C 调用的参数表。
@@ -63,6 +65,44 @@ C 侧可能崩、可能阻塞、可能吃掉指针。签名上要看得出这件
 实参在**调用点**求值，值由调用方的作用域持有；外部调用是一次普通的表达式，
 发射出来的 `call` 就发生在这个表达式内部，所以指针在调用期间必然有效，
 调用返回之后值才可能被释放。
+
+## 不透明句柄 `ForeignHandle`
+
+C 库的句柄（`FILE*`、`sqlite3*`、`ArrowArray*`）用一个不透明指针类型跨界：
+`ForeignHandle` 在 LLVM 里是 `ptr`，thesis 侧不能解引用、比较或打印。
+
+```thesis
+extern fn fh_dup(ffi: Foreign, s: Text) -> ForeignHandle
+  library "msvcrt"
+  symbol "_strdup"
+
+extern fn fh_strlen(ffi: Foreign, h: ForeignHandle) -> Int
+  library "msvcrt"
+  symbol "strlen"
+
+extern fn fh_free(ffi: Foreign, h: ForeignHandle) -> Unit
+  library "msvcrt"
+  symbol "free"
+
+fn handle_round_trip(ffi: Foreign, s: Text) -> Int
+  intent "把 C 侧分配的字符串句柄传回去量长度，再释放；返回字节长度。"
+  example handle_round_trip(fake_foreign(), "hello") => 5
+  let h = fh_dup(ffi, s)
+  let n = fh_strlen(ffi, h)
+  fh_free(ffi, h)
+  otherwise → n
+```
+
+- **允许**：`let`、普通函数最外层形参/返回、`extern fn` 实参/返回。普通函数的签名里
+  只要出现句柄，就必须有 `Foreign` 形参（`T0479`）。
+- **禁止**：集合元素、`Option` / `Result`、枚举/记录字段、闭包捕获、顶层 `const`、
+  泛型实参（`T0480`）；比较（`T0411`）；打印（`T0481`）。
+- **返回 `Unit`**：C 的 `void free(void*)` 直接映射；语句位置可以裸调
+  `fh_free(ffi, h)`。
+- **寿命**：句柄不是引用计数值，`let` 不拥有它。释放就是那一行对 `free` / `destroy`
+  的 extern 调用；忘了写就是泄漏，语言不检测。空指针是合法值，语言不做空检查。
+- 设计稿与验收：[specs/foreign-handle-design.md](../../specs/foreign-handle-design.md)、
+  [specs/verifications/FFI-HANDLE.md](../../specs/verifications/FFI-HANDLE.md)。
 
 ## 链接
 
@@ -80,6 +120,8 @@ C 侧可能崩、可能阻塞、可能吃掉指针。签名上要看得出这件
 
 - **回调**（C 调 thesis）：需要把 thesis 闭包交给 C，涉及生命周期和 ABI 的完整定义。
 - **结构体按值**：跨界白名单不含任何聚合类型。
+- **句柄池 / 自动释放**：`ForeignHandle` 只能裸传；没有池对象、RAII 包装或 finalizer，
+  释放是一次显式的 extern 调用，泄漏不检测。
 - **可变缓冲区**：`Bytes` / `Text` 跨过去是只读指针，C 侧不能改 thesis 的值。
 - **可选的 NULL 参数**：没有「这个参数可以不传」的写法。
 - **变参函数**：C 的 `...` 没有对应的类型规则。
