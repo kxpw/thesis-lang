@@ -7,6 +7,7 @@
 //     逐块断言退出码 0，并断言抽出的块数（防止路径/扩展名写错让测试变成空转）。
 //
 // 退出码只看 check；警告不算失败（examples/ 里本来就有若干「没有 example」的提示）。
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -131,21 +132,23 @@ bool checkOnePagerTokens(const fs::path &repo, size_t limit) {
   return true;
 }
 
-void walkDocs(const fs::path &dir, std::vector<fs::path> &out) {
-  std::error_code ec;
-  for (auto it = fs::recursive_directory_iterator(dir, ec);
-       it != fs::recursive_directory_iterator(); ++it) {
-    if (ec) break;
-    const fs::path p = it->path();
-    const std::string name = p.filename().string();
-    if (it->is_directory()) {
-      if (name == ".git" || name == "node_modules" || name == ".llvm" || name == "build" ||
-          name == "archive" || name == ".qoder")
-        it.disable_recursion_pending();
-      continue;
-    }
-    if (p.extension() == ".md") out.push_back(p);
+bool trackedDocs(const fs::path &repo, std::vector<fs::path> &out) {
+  const ProcResult result = captureProcess(
+      "git", {"-C", repo.string(), "ls-files", "-z", "--", "*.md"});
+  if (result.code != 0) {
+    std::printf("FAIL cannot enumerate tracked documentation\n%s\n",
+                result.stderrText.c_str());
+    return false;
   }
+  size_t start = 0;
+  while (start < result.stdoutText.size()) {
+    const size_t end = result.stdoutText.find('\0', start);
+    if (end == std::string::npos) return false;
+    const fs::path path = repo / fs::u8path(result.stdoutText.substr(start, end - start));
+    if (fs::is_regular_file(path)) out.push_back(path);
+    start = end + 1;
+  }
+  return true;
 }
 
 }  // namespace
@@ -159,7 +162,7 @@ int main(int argc, char **argv) {
   const fs::path repo = fs::current_path().parent_path();  // ctest 的 cwd 是 cpp/
 
   std::vector<fs::path> docs;
-  walkDocs(repo, docs);
+  if (!trackedDocs(repo, docs)) return 1;
   // 被 gitignore 的历史证据不参与：它们不在 CI 检出里，也不该被当作现行文档。
   std::vector<Block> collected;
   for (const fs::path &doc : docs) {
@@ -168,10 +171,15 @@ int main(int argc, char **argv) {
     collectBlocks(doc, collected);
   }
 
-  const fs::path scratch = fs::temp_directory_path() / "thesis-docs-blocks";
+  const fs::path scratch = fs::temp_directory_path() /
+      ("thesis-docs-blocks-" + std::to_string(
+          std::chrono::steady_clock::now().time_since_epoch().count()));
   std::error_code ec;
-  fs::remove_all(scratch, ec);
-  fs::create_directories(scratch, ec);
+  if (!fs::create_directory(scratch, ec)) {
+    std::printf("FAIL cannot create isolated documentation scratch directory: %s\n",
+                ec.message().c_str());
+    return 1;
+  }
   // LANGUAGE.md / README.md 的 import 块要能找到同目录的 lib/math.ths。
   const fs::path lib = scratch / "lib";
   fs::create_directories(lib, ec);
@@ -197,7 +205,7 @@ int main(int argc, char **argv) {
   fs::remove_all(scratch, ec);
 
   // 一页说明的词元上限独立成一条：失败信息不会被上面的块计数混淆。
-  // 它的代码块由 walkDocs 扫到，这里只负责数词元。
+  // 它的代码块由 trackedDocs 扫到，这里只负责数词元。
   const bool onePagerOk = checkOnePagerTokens(repo, 4000);
 
   if (failures) {
