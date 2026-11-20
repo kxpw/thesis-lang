@@ -25,8 +25,14 @@ if not defined VS_INSTALL (
   echo No Visual Studio installation with the C++ workload was found. 1>&2
   exit /b 1
 )
-call "%VS_INSTALL%\VC\Auxiliary\Build\vcvars64.bat" > "%TEMP%\vcvars.log" 2>&1
+rem Keep environment setup inside this shell; a shared temporary log races with
+rem builds in other worktrees and can prevent the batch file from running.
+call "%VS_INSTALL%\VC\Auxiliary\Build\vcvars64.bat"
 if errorlevel 1 exit /b 1
+if not defined INCLUDE (
+  echo MSVC environment initialization did not set INCLUDE. 1>&2
+  exit /b 1
+)
 rem Prefer the CMake/Ninja that ships inside VS so users need not install another copy.
 set "PATH=%PATH%;%VS_INSTALL%\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin;%VS_INSTALL%\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja"
 
