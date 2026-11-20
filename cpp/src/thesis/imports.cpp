@@ -124,7 +124,7 @@ const std::set<std::string> &builtinNameSet() {
       // 6.2 的 HTTP 客户端（specs/stdlib2-design.md §4）：两个请求内建要 `Net`
       // 能力（也在 `isIoBuiltinName` 那张表里），外加假网络的第三个构造器
       // `fake_net_response`。
-      "http_get", "http_post", "fake_net_response",
+      "http_get", "http_post", "fake_net_response", "http_serve",
       // 6.1：结构化并发的两个内建（`spawn` 是关键字，不在这张表里）。
       "join", "join_until",
       // 并发 B 期切片：有界通道的四个内建（specs/concurrency-syntax-design.md

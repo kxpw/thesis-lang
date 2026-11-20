@@ -28,6 +28,8 @@
 
 #include "../runtime/bytes.h"
 #include "../runtime/http.h"
+#include "../runtime/http_pool.h"
+#include "../runtime/http_server.h"
 #include "../runtime/memory.h"
 #include "../runtime/net.h"
 #include "thesis/runtime_types_host.h"
@@ -583,7 +585,7 @@ void loopback_requests() {
   if (requests.size() == script.size()) {
     checkText(requests.at(0),
               "GET / HTTP/1.1\r\nHost: 127.0.0.1:" + std::to_string(port) +
-                  "\r\nAccept: */*\r\nConnection: close\r\n\r\n",
+                  "\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
               "GET 请求行与头逐字节符合形状");
     const std::string &post = requests.at(4);
     check(post.find("POST /submit?x=1 HTTP/1.1\r\n") == 0, "POST 的方法与目标");
@@ -608,12 +610,76 @@ void client_suite() {
   real_network_errors();
   https_against_plain_port();
   loopback_requests();
+  // Existing scripted responders close their sockets without announcing close;
+  // their following GET already exercises the single stale-lease retry.
+  thesis_http_pool_clear();
+  using namespace thesis::http_server;
+  ServerOptions options;
+  options.port = 0;
+  options.max_connections = 4;
+  options.max_total_requests = 3;
+  Server server(options, [](const Request &) { return Response{200, {}, "ok\n"}; });
+  check(server.listen(), "pooled loopback server listens");
+  bool served = false;
+  std::thread worker([&] { served = server.serve(); });
+  const auto url = "http://127.0.0.1:" + std::to_string(server.port()) + "/health";
+  for (int i = 0; i < 3; ++i) {
+    const auto reply = request(nullptr, url);
+    checkCode(reply.code, kOk, "pooled request succeeds");
+    checkText(reply.body, "ok\n", "pooled response body");
+  }
+  worker.join();
+  check(served, "bounded pooled server stops normally");
+  check(server.stats().accepted == 1, "three requests reuse exactly one TCP connection");
+  thesis_http_pool_clear();
+  check(thesis_http_pool_live() == 0, "pool teardown returns capacity baseline");
+
+  int64_t code = -1;
+  void *host = textBytes("127.0.0.1");
+  void *listener = thesis_net_listen_raw(nullptr, host, 0, &code);
+  thesis_release(host);
+  check(listener != nullptr, "stale POST responder listens");
+  if (listener) {
+    const auto endpoint = "http://127.0.0.1:" +
+        std::to_string(thesis_net_local_port_raw(nullptr, listener, &code)) + "/";
+    std::thread once([&] { serveScript(listener,
+        {"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nx"}, nullptr); });
+    checkCode(request(nullptr, endpoint).code, kOk, "prepare stale pooled connection");
+    once.join();
+    thesis_net_close_raw(nullptr, listener);
+    check(thesis_http_pool_idle() == 1, "stale transport remains idle until next use");
+    checkCode(request(nullptr, endpoint, "payload", "text/plain").code, kBadResponse,
+              "POST failure is not retried against the now closed listener");
+  }
+  thesis_http_pool_clear();
 }
 
 void runtime_suite() {
   url_parsing();
   request_building();
   response_parsing();
+  const std::vector<std::string> ambiguous{
+    "HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nxy",
+    "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+    "HTTP/1.1 200 OK\r\nTransfer-Encoding: notchunked\r\n\r\n0\r\n\r\n",
+    "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nxXX0\r\n\r\n",
+    "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nContent-Length: 0\r\n\r\n",
+    "HTTP/1.1 200 OK\r\nBad Name: x\r\nContent-Length: 0\r\n\r\n"
+  };
+  for (const auto &wire : ambiguous) {
+    thesis_http::Response response;
+    std::string cause;
+    check(thesis_http::parseResponse(wire, 0, &response, &cause) == thesis_http::ResponseOutcome::Bad,
+          "ambiguous response is rejected before connection reuse");
+  }
+  const std::string valid = "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+  for (size_t split = 0; split <= valid.size(); ++split) {
+    thesis_http::ResponseParser parser;
+    parser.feed(valid.data(), static_cast<int64_t>(split));
+    check(parser.feed(valid.data() + split, static_cast<int64_t>(valid.size() - split)) == thesis_http::ResponseOutcome::Done,
+          "informational and final response survive every split");
+    check(parser.reusable(), "self-delimited response is reusable");
+  }
   fake_network_path();
   real_network_errors();
 }
@@ -635,6 +701,7 @@ int main(int argc, char **argv) {
   }
 
   thesis_drain();
+  thesis_http_pool_clear();
   if (failures == 0) {
     std::printf(client ? "6.2 HTTP 客户端：回环用例通过\n" : "6.2 HTTP 客户端：运行时契约通过\n");
     return 0;

@@ -17,6 +17,7 @@
 // 变体留着占位，真行为等 6.1 的取消 API。
 
 #include "http.h"
+#include "http_pool.h"
 
 #include <cstdint>
 #include <map>
@@ -275,7 +276,7 @@ UrlResult parseUrl(const std::string &url) {
 }
 
 std::string buildRequest(const Url &url, bool post, const std::string &body,
-                         const std::string &contentType) {
+                         const std::string &contentType, bool keepAlive) {
   std::string request;
   request += post ? "POST " : "GET ";
   request += url.target;
@@ -295,7 +296,7 @@ std::string buildRequest(const Url &url, bool post, const std::string &body,
   }
   // 一次请求一个连接：`Connection: close` 让「读到对端关闭为止」这条终止条件
   // 对没有 `Content-Length` 的响应也成立（net-design §8 不做 keep-alive）。
-  request += "Connection: close\r\n\r\n";
+  request += keepAlive ? "Connection: keep-alive\r\n\r\n" : "Connection: close\r\n\r\n";
   if (post) request += body;
   return request;
 }
@@ -305,15 +306,19 @@ ResponseParser::ResponseParser(int64_t limit)
 
 ResponseOutcome ResponseParser::fail(ResponseOutcome outcome, std::string cause) {
   cause_ = std::move(cause);
+  state_ = State::Failed;
+  reusable_ = false;
+  failure_ = outcome;
   return outcome;
 }
 
 ResponseOutcome ResponseParser::feed(const char *data, int64_t size) {
-  if (state_ == State::Done) return ResponseOutcome::Done;
+  if (state_ == State::Failed) return failure_;
+  if (state_ == State::Done) return size == 0 ? ResponseOutcome::Done
+      : fail(ResponseOutcome::Bad, "完整响应之后还有字节");
   if (size < 0) return fail(ResponseOutcome::Bad, "收到负长度的数据");
   if (size > 0 && data == nullptr) return fail(ResponseOutcome::Bad, "收到空指针");
-  if (received_ + size > limit_) {
-    received_ += size;
+  if (size > limit_ - received_) {
     return fail(ResponseOutcome::TooLarge, "响应超过上限");
   }
   buffer_.append(data, static_cast<size_t>(size));
@@ -325,6 +330,8 @@ ResponseOutcome ResponseParser::finish() {
   switch (state_) {
     case State::Done:
       return ResponseOutcome::Done;
+    case State::Failed:
+      return failure_;
     case State::UntilClose:
       // 没有 `Content-Length` 也没有 chunked：对端关写端就是正文的结束。
       response_.body.assign(buffer_, cursor_);
@@ -359,6 +366,8 @@ ResponseOutcome ResponseParser::advance() {
         const int64_t available = static_cast<int64_t>(buffer_.size() - cursor_);
         if (available < remaining_) return ResponseOutcome::More;
         response_.body.assign(buffer_, cursor_, static_cast<size_t>(remaining_));
+        cursor_ += static_cast<size_t>(remaining_);
+        if (cursor_ != buffer_.size()) return fail(ResponseOutcome::Bad, "Content-Length 之后还有字节");
         state_ = State::Done;
         return ResponseOutcome::Done;
       }
@@ -385,6 +394,8 @@ ResponseOutcome ResponseParser::advance() {
       case State::ChunkData: {
         const int64_t available = static_cast<int64_t>(buffer_.size() - cursor_);
         if (available < remaining_ + 2) return ResponseOutcome::More;
+        if (buffer_.compare(cursor_ + static_cast<size_t>(remaining_), 2, "\r\n") != 0)
+          return fail(ResponseOutcome::Bad, "分块正文之后缺 CRLF");
         response_.body.append(buffer_, cursor_, static_cast<size_t>(remaining_));
         cursor_ += static_cast<size_t>(remaining_) + 2;  // 数据 + 结尾的 CRLF
         remaining_ = 0;
@@ -394,18 +405,29 @@ ResponseOutcome ResponseParser::advance() {
       case State::ChunkTrail: {
         // 0 块之后是可选的 trailer 头，最后一定是一个空行。trailer 丢弃：
         // `HttpResponse.headers` 只装状态行之后、空行之前的那些头。
+        const size_t trailerStart = cursor_;
         const size_t lineEnd = buffer_.find("\r\n", cursor_);
         if (lineEnd == kNpos) return ResponseOutcome::More;
         const bool empty = lineEnd == cursor_;
         cursor_ = lineEnd + 2;
         if (empty) {
+          if (cursor_ != buffer_.size()) return fail(ResponseOutcome::Bad, "分块响应结束之后还有字节");
           state_ = State::Done;
           return ResponseOutcome::Done;
         }
+        const auto trailer = buffer_.substr(trailerStart, lineEnd - trailerStart);
+        const auto colon = trailer.find(':');
+        if (colon == kNpos || colon == 0 || trailer.front() == ' ' || trailer.front() == '\t')
+          return fail(ResponseOutcome::Bad, "非法 trailer 字段");
+        const auto name = asciiLower(trailer.substr(0, colon));
+        if (name == "content-length" || name == "transfer-encoding" || name == "connection")
+          return fail(ResponseOutcome::Bad, "trailer 不能改变消息边界");
         continue;
       }
       case State::Done:
         return ResponseOutcome::Done;
+      case State::Failed:
+        return failure_;
     }
   }
 }
@@ -441,6 +463,8 @@ bool ResponseParser::parseHead(size_t headEnd) {
                      (statusLine[11] - '0');
 
   bool chunked = false;
+  bool hasTransfer = false;
+  bool connectionClose = statusLine[7] != '1';
   bool hasLength = false;
   int64_t length = 0;
   for (size_t i = 1; i < lines.size(); ++i) {
@@ -452,12 +476,32 @@ bool ResponseParser::parseHead(size_t headEnd) {
       return false;
     }
     const std::string name = line.substr(0, colon);
+    static const std::string token = "!#$%&'*+-.^_`|~";
+    for (unsigned char c : name)
+      if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+            (c >= '0' && c <= '9') || token.find(static_cast<char>(c)) != std::string::npos)) {
+        fail(ResponseOutcome::Bad, "响应头名含非法字符"); return false;
+      }
     const std::string value = trim(line.substr(colon + 1));
     // 头名大小写不敏感（RFC 7230 §3.2），但装进 `headers` 的是服务端写的那份。
     response_.headers.push_back(name + ": " + value);
     const std::string lower = asciiLower(name);
-    if (lower == "transfer-encoding" && asciiLower(value).find("chunked") != kNpos) {
-      chunked = true;
+    for (unsigned char c : value)
+      if ((c < 32 && c != '\t') || c == 127) { fail(ResponseOutcome::Bad, "响应头值含控制字符"); return false; }
+    if (lower == "transfer-encoding") {
+      if (hasTransfer || asciiLower(value) != "chunked") {
+        fail(ResponseOutcome::Bad, "只接受唯一 chunked Transfer-Encoding"); return false;
+      }
+      hasTransfer = chunked = true;
+    } else if (lower == "connection") {
+      size_t position = 0;
+      while (position < value.size()) {
+        const auto end = value.find(',', position);
+        const auto item = asciiLower(trim(value.substr(position, end - position)));
+        if (item == "close") connectionClose = true;
+        if (end == kNpos) break;
+        position = end + 1;
+      }
     } else if (lower == "content-length") {
       if (value.empty()) {
         fail(ResponseOutcome::Bad, "Content-Length 是空的");
@@ -486,6 +530,25 @@ bool ResponseParser::parseHead(size_t headEnd) {
   }
 
   cursor_ = headEnd + 4;
+  if (chunked && hasLength) { fail(ResponseOutcome::Bad, "Transfer-Encoding 与 Content-Length 冲突"); return false; }
+  if (response_.status >= 100 && response_.status < 200) {
+    if (response_.status == 101 || chunked || hasLength || ++informational_ > 16) {
+      fail(ResponseOutcome::Bad, "不支持升级或非法临时响应"); return false;
+    }
+    buffer_.erase(0, cursor_);
+    cursor_ = headFrom_ = 0;
+    response_ = {};
+    state_ = State::Head;
+    return true;
+  }
+  reusable_ = !connectionClose && (chunked || hasLength || response_.status == 204 || response_.status == 304);
+  if (response_.status == 204 || response_.status == 304) {
+    if (chunked || (response_.status == 204 && hasLength && length != 0)) {
+      fail(ResponseOutcome::Bad, "无正文响应含非法消息长度"); return false;
+    }
+    remaining_ = 0;
+    state_ = State::Fixed;
+  } else
   if (chunked) {
     // 两者同时出现时以 Transfer-Encoding 为准（RFC 7230 §3.3.3）。
     state_ = State::ChunkSize;
@@ -533,11 +596,11 @@ void *thesis_fake_net_response_put(void *net, const void *url, int64_t status,
   return net;
 }
 
-int64_t thesis_http_request_raw(void *net, const void *urlText, const void *bodyText,
+static int64_t requestImpl(void *net, const void *urlText, const void *bodyText,
                                 const void *contentTypeText, uint32_t headersHeapType,
                                 int64_t *outStatus, void **outHeaders, void **outBody,
                                 void **outText1, void **outText2,
-                                int64_t *outNumber) noexcept {
+                                int64_t *outNumber, bool allowRetry) {
   // 出口参数先全部归零：失败支不该让发射器读到上一次的残值。
   if (outStatus != nullptr) *outStatus = 0;
   if (outHeaders != nullptr) *outHeaders = nullptr;
@@ -579,36 +642,32 @@ int64_t thesis_http_request_raw(void *net, const void *urlText, const void *body
 
   const thesis_http::Url &target = parsed.url;
   int64_t code = kHttpOk;
-  void *hostText = ownedText(target.host);
-  void *connection = nullptr;
-  void *tlsConnection = nullptr;
-  if (target.tls) {
-    // `https`：先 TLS 握手，再把记录层当作字节管道。证书校验默认打开；
-    // 语言层没有「关掉校验」的开关（TLS 的设计稿 §2.3）。
-    tlsConnection = thesis_tls_connect(hostText, target.port, 1, &code);
-    thesis_release(hostText);
-    if (tlsConnection == nullptr) {
-      if (outText1 != nullptr) *outText1 = ownedText(target.host);
-      if (outText2 != nullptr) *outText2 = ownedText(tlsErrorText(code));
-      return kHttpTls;
-    }
-  } else {
-    connection = thesis_net_connect_raw(nullptr, hostText, target.port, &code);
-    thesis_release(hostText);
-    if (connection == nullptr) {
-      if (outText1 != nullptr) *outText1 = ownedText(target.host);
-      if (outText2 != nullptr)
-        *outText2 = ownedText(std::string("连接失败：") + netErrorText(code));
-      return kHttpConnect;
-    }
+  thesis_http::ConnectionLease guard(target, code);
+  void *connection = guard.net();
+  void *tlsConnection = guard.tls();
+  if (!guard.valid()) {
+    if (outText1) *outText1 = ownedText(target.host);
+    if (outText2) *outText2 = ownedText(code == -2 ? "连接池达到上限" :
+                                      target.tls ? tlsErrorText(code) : netErrorText(code));
+    if (code == -2) return kHttpConnect;
+    return target.tls ? kHttpTls : kHttpConnect;
   }
-  // 从这里开始每条出口路径都要关连接（两种 close 都是幂等的）。
-  TransportGuard guard{connection, tlsConnection};
 
   const std::string body = post ? borrowedText(bodyText) : std::string();
   const std::string contentType =
       contentTypeText == nullptr ? std::string() : borrowedText(contentTypeText);
-  const std::string request = thesis_http::buildRequest(target, post, body, contentType);
+  if (contentType.find_first_of("\r\n") != std::string::npos) {
+    if (outText1) *outText1 = ownedText(url);
+    if (outText2) *outText2 = ownedText("Content-Type 含换行");
+    return kHttpBadResponse;
+  }
+  const std::string request = thesis_http::buildRequest(target, post, body, contentType, true);
+  auto retry = [&]() {
+    guard.discard();
+    return requestImpl(net, urlText, bodyText, contentTypeText, headersHeapType,
+                        outStatus, outHeaders, outBody, outText1, outText2, outNumber, false);
+  };
+  const bool retryPermitted = allowRetry && !post && guard.reused();
 
   code = kHttpOk;
   int64_t sent = 0;
@@ -616,6 +675,7 @@ int64_t thesis_http_request_raw(void *net, const void *urlText, const void *body
     sent = thesis_tls_send(tlsConnection, request.data(), static_cast<int64_t>(request.size()),
                            &code);
     if (sent < 0) {
+      if (retryPermitted) return retry();
       if (outText1 != nullptr) *outText1 = ownedText(url);
       if (outText2 != nullptr)
         *outText2 = ownedText(std::string("发送请求失败：") + tlsErrorText(code));
@@ -627,6 +687,7 @@ int64_t thesis_http_request_raw(void *net, const void *urlText, const void *body
     sent = thesis_net_send_raw(nullptr, connection, requestBytes, &code);
     thesis_release(requestBytes);
     if (sent < 0) {
+      if (retryPermitted) return retry();
       if (outText1 != nullptr) *outText1 = ownedText(url);
       if (outText2 != nullptr)
         *outText2 = ownedText(std::string("发送请求失败：") + netErrorText(code));
@@ -635,6 +696,7 @@ int64_t thesis_http_request_raw(void *net, const void *urlText, const void *body
   }
 
   thesis_http::ResponseParser parser(thesis_http::kMaxResponseBytes);
+  bool responseStarted = false;
   for (;;) {
     code = kHttpOk;
     void *chunk = tlsConnection != nullptr
@@ -642,6 +704,7 @@ int64_t thesis_http_request_raw(void *net, const void *urlText, const void *body
                       : thesis_net_recv_raw(nullptr, connection,
                                             thesis_http::kRecvChunkBytes, &code);
     if (chunk == nullptr) {
+      if (retryPermitted && !responseStarted) return retry();
       if (outText1 != nullptr) *outText1 = ownedText(url);
       if (outText2 != nullptr)
         *outText2 = ownedText(std::string("接收响应失败：") +
@@ -650,6 +713,7 @@ int64_t thesis_http_request_raw(void *net, const void *urlText, const void *body
     }
     const char *data = thesis_bytes_data(chunk);
     const int64_t size = thesis_bytes_length(chunk);
+    responseStarted |= size > 0;
     thesis_http::ResponseOutcome outcome = parser.feed(data, size);
     thesis_release(chunk);
     // `net_recv` 读到 0 字节 = 对端关了写端（不是错误），此时让解析器收尾。
@@ -661,6 +725,7 @@ int64_t thesis_http_request_raw(void *net, const void *urlText, const void *body
       return kHttpTooLarge;
     }
     if (outcome == thesis_http::ResponseOutcome::Bad) {
+      if (retryPermitted && !responseStarted) return retry();
       if (outText1 != nullptr) *outText1 = ownedText(url);
       if (outText2 != nullptr) *outText2 = ownedText(parser.cause());
       return kHttpBadResponse;
@@ -671,7 +736,26 @@ int64_t thesis_http_request_raw(void *net, const void *urlText, const void *body
   if (outStatus != nullptr) *outStatus = response.status;
   if (outHeaders != nullptr) *outHeaders = ownedTextList(response.headers, headersHeapType);
   if (outBody != nullptr) *outBody = ownedText(response.body);
+  guard.reuse(parser.reusable());
   return kHttpOk;
+}
+
+int64_t thesis_http_request_raw(void *net, const void *url, const void *body,
+                                const void *contentType, uint32_t heap,
+                                int64_t *status, void **headers, void **responseBody,
+                                void **text1, void **text2, int64_t *number) noexcept {
+  try {
+    return requestImpl(net, url, body, contentType, heap, status, headers,
+                        responseBody, text1, text2, number, true);
+  } catch (...) {
+    if (headers && *headers) { thesis_release(*headers); *headers = nullptr; }
+    if (responseBody && *responseBody) { thesis_release(*responseBody); *responseBody = nullptr; }
+    if (text1 && *text1) { thesis_release(*text1); *text1 = nullptr; }
+    if (text2 && *text2) { thesis_release(*text2); *text2 = nullptr; }
+    if (status) *status = 0;
+    if (number) *number = 0;
+    return kHttpBadResponse;
+  }
 }
 
 }  // extern "C"

@@ -1,0 +1,27 @@
+fn route(request: HttpRequest) -> HttpReply
+  intent "HTTP业务处理使用普通值，正文保持二进制；health固定返回ok，echo返回原正文。"
+  when request.target == "/health" → HttpReply.HttpReply(200, ["Content-Type: text/plain"], text_bytes("ok\n"))
+  when request.target == "/echo"   → HttpReply.HttpReply(200, ["Content-Type: application/octet-stream"], request.body)
+  otherwise                        → HttpReply.HttpReply(404, [], text_bytes("not found\n"))
+
+fn health_status() -> Int
+  intent "健康检查响应的状态由业务handler决定。"
+  example health_status() => 200
+  let reply = route(HttpRequest.HttpRequest("GET", "/health", [], text_bytes("")))
+  otherwise → reply.status
+
+fn binary_echo() -> Option<Int>
+  intent "无效UTF8的单字节正文保持二进制，重复请求头仍是列表。"
+  example binary_echo() => Some(228)
+  let reply = route(HttpRequest.HttpRequest("POST", "/echo", ["X-Test: a", "X-Test: b"], bytes_slice(text_bytes("你"), 0, 1)))
+  otherwise → bytes_at(reply.body, 0)
+
+fn sample(net: Net) -> Result<Int, NetError>
+  intent "假网络也调用同一份解析器和编译后的handler；请求数达到上限后所有服务任务收尾。"
+  example sample(fake_net_incoming(fake_net(), "GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n")) => Ok(1)
+  otherwise → http_serve(net, "127.0.0.1", 8080, 1, |request: HttpRequest| → route(request))
+
+fn main(net: Net) -> Unit
+  intent "在8080端口提供一个thesis编写的HTTP服务；0表示持续服务。"
+  let result = http_serve(net, "127.0.0.1", 8080, 0, |request: HttpRequest| → route(request))
+  otherwise → ()

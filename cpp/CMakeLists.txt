@@ -531,7 +531,8 @@ endif()
 #   * `src/thesis/emit_http.cpp`：`http_get` / `http_post` 与 `fake_net_response`
 #     的发射（分派在 emit_calls.cpp）。
 target_sources(thesis_lib PRIVATE src/thesis/emit_http.cpp)
-target_sources(thesis_collections PRIVATE runtime/http.cpp runtime/http_server.cpp runtime/http_server_protocol.cpp)
+target_sources(thesis_lib PRIVATE src/thesis/emit_http_service.cpp)
+target_sources(thesis_collections PRIVATE runtime/http.cpp runtime/http_pool.cpp runtime/http_server.cpp runtime/http_server_protocol.cpp runtime/http_service.cpp)
 
 add_executable(thesis-http src/http_server_main.cpp)
 target_link_libraries(thesis-http PRIVATE thesis_lib)
@@ -539,6 +540,21 @@ add_executable(http_server_protocol_tests tests/http_server_protocol.cpp)
 target_link_libraries(http_server_protocol_tests PRIVATE thesis_collections)
 add_test(NAME http_server_protocol COMMAND http_server_protocol_tests)
 set_tests_properties(http_server_protocol PROPERTIES TIMEOUT 15 LABELS "net")
+add_test(NAME http_service COMMAND thesis test --leak-check ../examples/http_service.ths
+  WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(http_service PROPERTIES TIMEOUT 30 LABELS "net")
+add_executable(http_service_type_tests tests/http_service_types.cpp)
+target_link_libraries(http_service_type_tests PRIVATE thesis_lib)
+add_test(NAME http_service_types COMMAND http_service_type_tests $<TARGET_FILE:thesis>
+  WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(http_service_types PROPERTIES TIMEOUT 30 LABELS "net")
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+  add_test(NAME http_service_process COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/http_service_process.py $<TARGET_FILE:thesis>
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  set_tests_properties(http_service_process PROPERTIES TIMEOUT 60 LABELS "net")
+endif()
 if(WIN32)
   add_executable(http_server_integration_tests tests/http_server_integration.cpp)
   target_link_libraries(http_server_integration_tests PRIVATE thesis_lib)

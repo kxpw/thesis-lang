@@ -1,0 +1,146 @@
+#include "http_service.h"
+
+#include "bytes.h"
+#include "collections.h"
+#include "http_server.h"
+#include "memory.h"
+#include "net.h"
+
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace {
+using namespace thesis::http_server;
+
+struct References {
+  std::vector<void *> values;
+  ~References() { for (void *value : values) thesis_release(value); }
+  void *add(void *value) { values.push_back(value); return value; }
+};
+
+std::string text(const void *value) {
+  if (!value) return {};
+  return {thesis_text_data(value), static_cast<size_t>(thesis_text_byte_length(value))};
+}
+
+void *headers(const Headers &source, uint32_t heap) {
+  void *result = thesis_list_alloc(heap, static_cast<int64_t>(source.size()), sizeof(void *));
+  auto *payload = static_cast<ThesisListPayload *>(result);
+  auto **slots = reinterpret_cast<void **>(static_cast<char *>(result) + sizeof(ThesisListPayload));
+  for (size_t i = 0; i < source.size(); ++i) {
+    const auto line = source[i].first + ": " + source[i].second;
+    slots[i] = thesis_text_from_utf8(line.data(), static_cast<int64_t>(line.size()));
+    payload->count = static_cast<int64_t>(i + 1);
+  }
+  return result;
+}
+
+Response invoke(const Request &request, ThesisHttpHandler handler, void *context, uint32_t heap) {
+  References refs;
+  refs.values.reserve(6);
+  void *method = refs.add(thesis_text_from_utf8(request.method.data(), request.method.size()));
+  void *target = refs.add(thesis_text_from_utf8(request.target.data(), request.target.size()));
+  void *fields = refs.add(headers(request.headers, heap));
+  void *body = refs.add(thesis_bytes_from_raw(request.body.data(), request.body.size()));
+  int64_t status = 0;
+  void *replyHeaders = nullptr, *replyBody = nullptr;
+  handler(context, method, target, fields, body, &status, &replyHeaders, &replyBody);
+  refs.add(replyHeaders);
+  refs.add(replyBody);
+  if (status < 200 || status > 599 || !replyHeaders || !replyBody)
+    throw std::invalid_argument("invalid thesis HTTP reply");
+  Response response;
+  response.status = static_cast<int>(status);
+  const auto *payload = static_cast<const ThesisListPayload *>(replyHeaders);
+  const auto *slots = reinterpret_cast<void *const *>(static_cast<const char *>(replyHeaders) + sizeof(ThesisListPayload));
+  if (payload->count > 1024) throw std::length_error("HTTP reply header count");
+  for (int64_t i = 0; i < payload->count; ++i) {
+    const auto line = text(slots[i]);
+    const auto colon = line.find(':');
+    if (colon == std::string::npos) throw std::invalid_argument("invalid HTTP reply header");
+    response.headers.emplace_back(line.substr(0, colon), line.substr(colon + 1));
+  }
+  const auto size = thesis_bytes_length(replyBody);
+  if (size < 0 || size > 8 * 1024 * 1024) throw std::length_error("HTTP reply body limit");
+  response.body.assign(thesis_bytes_data(replyBody), static_cast<size_t>(size));
+  return response;
+}
+
+int64_t fakeServe(void *net, const void *host, int64_t port, int64_t maximum,
+                  ThesisHttpHandler handler, void *context, uint32_t heap, int64_t *error) {
+  void *listener = thesis_net_listen_raw(net, host, port, error);
+  if (!listener) return -1;
+  struct Close { void *net; void *handle; ~Close() { thesis_net_close_raw(net, handle); } } listening{net, listener};
+  int64_t count = 0;
+  for (; count < maximum; ++count) {
+    void *connection = thesis_net_accept_raw(net, listener, error);
+    if (!connection) return -1;
+    Close connected{net, connection};
+    Parser parser;
+    Request request;
+    for (;;) {
+      References refs;
+      void *chunk = refs.add(thesis_net_recv_raw(net, connection, 65536, error));
+      if (!chunk) return -1;
+      const auto size = thesis_bytes_length(chunk);
+      std::string_view remaining(thesis_bytes_data(chunk), static_cast<size_t>(size));
+      bool ready = false;
+      while (!remaining.empty()) {
+        auto parsed = parser.feed(remaining);
+        remaining.remove_prefix(parsed.consumed);
+        if (parsed.event == ParseEvent::error) { *error = 5; return -1; }
+        if (parsed.event == ParseEvent::request) { request = parser.take_request(); ready = true; break; }
+        if (parsed.event == ParseEvent::need_more) break;
+      }
+      if (ready) break;
+      if (size == 0) { *error = 5; return -1; }
+    }
+    Response response;
+    try { response = invoke(request, handler, context, heap); }
+    catch (...) { response = {500, {{"Content-Type", "text/plain"}}, "500\n"}; }
+    const auto wire = serialize_response(response, false, request.method == "HEAD");
+    References refs;
+    void *bytes = refs.add(thesis_bytes_from_raw(wire.data(), wire.size()));
+    if (thesis_net_send_raw(net, connection, bytes, error) < 0) return -1;
+  }
+  *error = -1;
+  return count;
+}
+}
+
+extern "C" int64_t thesis_http_serve_in_domain(
+    void *net, const void *host, int64_t port, int64_t maximum, ThesisHttpHandler handler,
+    void *context, uint32_t heap, int64_t *error, const void *domain,
+    ThesisTaskDomainExchange exchange) noexcept {
+  if (!error) return -1;
+  *error = -1;
+  if (!handler || port < 0 || port > 65535 || maximum < 0 || (net && maximum == 0)) {
+    *error = 0;
+    return -1;
+  }
+  try {
+    if (net) return fakeServe(net, host, port, maximum, handler, context, heap, error);
+    ServerOptions options;
+    options.host = text(host);
+    options.port = static_cast<int>(port);
+    options.max_total_requests = static_cast<uint64_t>(maximum);
+    options.max_connections = 32;
+    options.type_domain = domain;
+    options.exchange_domain = exchange;
+    Server server(options, [=](const Request &request) { return invoke(request, handler, context, heap); });
+    if (!server.listen()) { *error = 0; return -1; }
+    if (!server.serve()) { *error = 3; return -1; }
+    return static_cast<int64_t>(server.stats().requests);
+  } catch (...) {
+    *error = 5;
+    return -1;
+  }
+}
+
+extern "C" int64_t thesis_http_serve_raw(
+    void *net, const void *host, int64_t port, int64_t maximum, ThesisHttpHandler handler,
+    void *context, uint32_t heap, int64_t *error) noexcept {
+  return thesis_http_serve_in_domain(net, host, port, maximum, handler, context, heap,
+                                    error, nullptr, nullptr);
+}

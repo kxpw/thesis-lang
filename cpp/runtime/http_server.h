@@ -1,6 +1,7 @@
 #pragma once
 
 #include "http_server_protocol.h"
+#include "task.h"
 
 #include <chrono>
 #include <cstdint>
@@ -15,6 +16,11 @@ struct ServerOptions {
   int backlog = 1024;
   unsigned max_connections = 1024;
   unsigned max_requests_per_connection = 1000;
+  /// Zero means unlimited; otherwise reserve at most this many handler calls.
+  uint64_t max_total_requests = 0;
+  /// JIT descriptor domain propagated to every service task and thread.
+  const void *type_domain = nullptr;
+  ThesisTaskDomainExchange exchange_domain = nullptr;
   size_t max_response_bytes = 256 * 1024;
   Limits request_limits{32 * 1024, 256 * 1024};
   std::chrono::milliseconds idle_timeout{15000};

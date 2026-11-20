@@ -347,7 +347,22 @@ int main(int argc, char **argv) {
   if (!std::getenv("THESIS_IO")) _putenv_s("THESIS_IO", "iocp");
   _putenv_s("THESIS_SCHED", "mn");
   _putenv_s("THESIS_WORKERS", argc == 1 ? "1" : "4");
-  if (argc == 1) protocolSuite();
+  if (argc == 1) {
+    protocolSuite();
+    ServerOptions bounded;
+    bounded.port = 0;
+    bounded.max_connections = 8;
+    bounded.max_total_requests = 3;
+    RunningServer running(bounded);
+    Client client(running.server.port());
+    for (unsigned i = 0; i < 3; ++i) {
+      require(client.send(health), "bounded server request");
+      require(client.receive().body == "ok\n", "limit does not discard the final response");
+    }
+    running.stop();
+    require(running.server.stats().requests == 3 && running.server.stats().accepted == 1,
+            "request limit is global and preserves keepalive");
+  }
   else if (std::strcmp(argv[1], "paced") == 0) {
     const int clients = argc > 2 ? std::atoi(argv[2]) : 10000;
     const int requests = argc > 3 ? std::atoi(argv[3]) : 100000;

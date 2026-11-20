@@ -386,6 +386,32 @@ Decl makeHttpResponseDecl() {
   return d;
 }
 
+Decl makeHttpServiceRecord(bool request) {
+  Decl d;
+  d.kind = Decl::Enum;
+  d.en.name = request ? "HttpRequest" : "HttpReply";
+  VariantDecl variant;
+  variant.name = d.en.name;
+  auto field = [&](const char *name, const char *type) {
+    Param p;
+    p.name = name;
+    p.ty.name = type;
+    variant.params.push_back(std::move(p));
+  };
+  if (request) { field("method", "Text"); field("target", "Text"); }
+  else field("status", "Int");
+  Param headers;
+  headers.name = "headers";
+  headers.ty.name = "List";
+  TypeRef text;
+  text.name = "Text";
+  headers.ty.args.push_back(std::move(text));
+  variant.params.push_back(std::move(headers));
+  field("body", "Bytes");
+  d.en.variants.push_back(std::move(variant));
+  return d;
+}
+
 /// `FileStat`：`fs_stat` 的结果（流式文件 I/O 包）。单变体枚举就是「记录」：
 /// 大小（字节）+ 是不是目录。用户自己声明了同名枚举就不注入。
 Decl makeFileStatDecl() {
@@ -604,7 +630,7 @@ Program Parser::parseProgram() {
   static const char *const kNetNames[] = {"net_listen",  "net_local_port",   "net_accept",
                                           "net_connect", "net_send",         "net_recv",
                                           "net_close",   "fake_net",         "fake_net_incoming",
-                                          "fake_net_listener", "fake_net_connection", "NetError"};
+                                          "fake_net_listener", "fake_net_connection", "NetError", "http_serve"};
   bool needsNetError = false;
   for (const Token &t : toks_) {
     for (const char *name : kNetNames)
@@ -644,6 +670,17 @@ Program Parser::parseProgram() {
   }
   if (needsHttp && !hasHttpError) program.decls.push_back(makeHttpErrorDecl());
   if (needsHttp && !hasHttpResponse) program.decls.push_back(makeHttpResponseDecl());
+  bool needsService = false;
+  bool hasRequest = false, hasReply = false;
+  for (const Token &t : toks_)
+    if (t.text() == "http_serve" || t.text() == "HttpRequest" || t.text() == "HttpReply") needsService = true;
+  for (const Decl &d : program.decls) {
+    if (d.kind != Decl::Enum) continue;
+    hasRequest |= d.en.name == "HttpRequest";
+    hasReply |= d.en.name == "HttpReply";
+  }
+  if (needsService && !hasRequest) program.decls.push_back(makeHttpServiceRecord(true));
+  if (needsService && !hasReply) program.decls.push_back(makeHttpServiceRecord(false));
 
   // 正则三内建：`RegexError` 与 `RegexMatch`。判据同上：出现任何一个内建名或
   // 类型名就注入；用户自己写了同名枚举就不覆盖他的类型。

@@ -18,6 +18,7 @@
 #include "../../runtime/env.h"
 #include "../../runtime/net.h"
 #include "../../runtime/http.h"
+#include "../../runtime/http_service.h"
 #include "../../runtime/tls.h"
 
 #include "../../runtime/regex.h"
@@ -118,6 +119,13 @@ void *spawnJitTask(ThesisTaskEntry entry, void *context, int64_t resultSize,
   // JIT heap 类型编号只在当前模块中有意义。任务在每次执行或恢复时用这份表。
   // 结构化任务的句柄在函数退出前销毁，因此表和 JIT 代码仍然存活。
   return thesis_spawn_in_domain(entry, context, resultSize, drop, getRuntimeTypes(), exchangeTaskTypes);
+}
+
+int64_t serveHttpJit(void *net, const void *host, int64_t port, int64_t maximum,
+                     ThesisHttpHandler handler, void *context, uint32_t heap,
+                     int64_t *error) noexcept {
+  return thesis_http_serve_in_domain(net, host, port, maximum, handler, context,
+                                     heap, error, getRuntimeTypes(), exchangeTaskTypes);
 }
 
 /// 把宿主进程里的运行时函数按名字注册进 JIT。
@@ -261,6 +269,7 @@ llvm::orc::SymbolMap runtimeSymbols(llvm::orc::ExecutionSession &es,
   add("thesis_share", reinterpret_cast<void *>(&thesis_share));
   add("thesis_task_context_new", reinterpret_cast<void *>(&thesis_task_context_new));
   add("thesis_spawn", reinterpret_cast<void *>(&spawnJitTask));
+  add("thesis_http_serve_raw", reinterpret_cast<void *>(&serveHttpJit));
   add("thesis_join", reinterpret_cast<void *>(&thesis_join));
   add("thesis_task_destroy", reinterpret_cast<void *>(&thesis_task_destroy));
   // 6.3 B 期：函数入口 + 循环回边的安全点（编译器发射，runtime/sched.cpp 实现）。

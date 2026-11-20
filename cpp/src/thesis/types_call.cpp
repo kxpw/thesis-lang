@@ -763,6 +763,40 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
       result = Ty::capability(name == "replay_fs" ? "Fs" : "Console");
       return result;
     }
+    if (name == "http_serve") {
+      if (argc != 5) throw impl.err(DiagCode::WrongArgCount, "http_serve 需要 5 个参数", e.line);
+      const Ty netType = implInfer(impl, e.argAt(0), scope);
+      if (!capabilityIs(netType, "Net"))
+        throw impl.err(DiagCode::ArgTypeMismatch, "http_serve 的第一个参数需要 Net", e.line);
+      const Ty textType(Ty::Text), intType(Ty::Int);
+      if (implInfer(impl, e.argAt(1), scope, &textType).kind != Ty::Text)
+        throw impl.err(DiagCode::ArgTypeMismatch, "http_serve 的 host 需要 Text", e.line);
+      for (size_t i : {size_t{2}, size_t{3}})
+        if (implInfer(impl, e.argAt(i), scope, &intType).kind != Ty::Int)
+          throw impl.err(DiagCode::ArgTypeMismatch, "http_serve 的 port 和 max_requests 需要 Int", e.line);
+      const Ty request = Ty::variant(builtinEnumName(impl, "HttpRequest"), "");
+      const Ty reply = Ty::variant(builtinEnumName(impl, "HttpReply"), "");
+      auto requireRecord = [&](const Ty &type, const char *variant, const std::vector<Ty> &fields,
+                               const std::vector<std::string> &names) {
+        const auto found = impl.variantInfo.find({type.enumName, variant});
+        if (impl.enumVariants(type.enumName).size() != 1 || found == impl.variantInfo.end() ||
+            found->second.fields.size() != fields.size() || found->second.fieldNames != names)
+          throw impl.err(DiagCode::ArgTypeMismatch, std::string("http_serve 的 ") + variant + " 声明形状不正确", e.line);
+        for (size_t i = 0; i < fields.size(); ++i)
+          if (!resultCompatible(found->second.fields[i], fields[i]))
+            throw impl.err(DiagCode::ArgTypeMismatch, std::string("http_serve 的 ") + variant + " 字段类型不正确", e.line);
+      };
+      requireRecord(request, "HttpRequest", {textType, textType, Ty::list(textType), Ty(Ty::Bytes)},
+                    {"method", "target", "headers", "body"});
+      requireRecord(reply, "HttpReply", {intType, Ty::list(textType), Ty(Ty::Bytes)},
+                    {"status", "headers", "body"});
+      const Ty wanted = Ty::closure({request}, reply);
+      const Ty actual = implInfer(impl, e.argAt(4), scope, &wanted);
+      if (!resultCompatible(actual, wanted))
+        throw impl.err(DiagCode::ArgTypeMismatch, "http_serve 的 handler 需要 Fn<HttpRequest> -> HttpReply", e.line);
+      result = Ty::result(intType, Ty::variant(builtinEnumName(impl, "NetError"), ""));
+      return result;
+    }
     if (isHttpBuiltinName(name)) {
       // 6.2 的 HTTP 客户端（specs/stdlib2-design.md §4 定下的接口形状）：
       //   http_get(net, url)                      -> Result<HttpResponse, HttpError>

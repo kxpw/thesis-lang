@@ -78,7 +78,7 @@ UrlResult parseUrl(const std::string &url);
 ///   6.2 不做 keep-alive，也不做连接池（specs/net-design.md §8），一次请求
 ///   一个连接，读完就关。
 std::string buildRequest(const Url &url, bool post, const std::string &body,
-                         const std::string &contentType);
+                         const std::string &contentType, bool keep_alive = false);
 
 /// 解析结果。`headers` 每项都是 `"Name: value"`——名字保留服务端给的大小写，
 /// 查找时由调用方按大小写不敏感处理。
@@ -123,9 +123,11 @@ class ResponseParser {
 
   const Response &response() const noexcept { return response_; }
   const std::string &cause() const noexcept { return cause_; }
+  /// True only after a complete, self-delimited message without Connection: close.
+  bool reusable() const noexcept { return state_ == State::Done && reusable_; }
 
  private:
-  enum class State { Head, Fixed, ChunkSize, ChunkData, ChunkTrail, UntilClose, Done };
+  enum class State { Head, Fixed, ChunkSize, ChunkData, ChunkTrail, UntilClose, Done, Failed };
 
   ResponseOutcome advance();
   ResponseOutcome fail(ResponseOutcome outcome, std::string cause);
@@ -140,6 +142,9 @@ class ResponseParser {
   int64_t remaining_ = 0;  ///< `Fixed` 还差多少字节；`ChunkData` 本块还差多少。
   Response response_;
   std::string cause_;
+  bool reusable_ = false;
+  ResponseOutcome failure_ = ResponseOutcome::Bad;
+  unsigned informational_ = 0;
 };
 
 /// 「字节已经收全了」的一次性解析：`feed` + `finish`。

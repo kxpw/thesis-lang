@@ -1,6 +1,7 @@
 #include "http_server.h"
 
 #include "net.h"
+#include "memory.h"
 #include "poller.h"
 #include "sched.h"
 #include "task.h"
@@ -48,6 +49,7 @@ struct Server::State {
   bool started = false;
   std::atomic<bool> failed{false};
   std::atomic<uint64_t> accepted{0}, active{0}, peak{0}, requests{0}, errors{0};
+  std::atomic<uint64_t> reservations{0};
   // 两套直方图，bucket i 覆盖 [2^i, 2^(i+1)) 微秒：
   //   work    —— 解析到响应字节备好（纯服务端工作）；
   //   latency —— 再加上写出全部字节的等待。连接多、压测端收得慢时，后者包含
@@ -104,6 +106,19 @@ struct Server::State {
     sendAll(connection, serialize_response(errorResponse(status), false), Clock::now() + options.write_timeout);
   }
 
+  bool reserveRequest() noexcept {
+    if (options.max_total_requests == 0) return true;
+    auto current = reservations.load(std::memory_order_relaxed);
+    while (current < options.max_total_requests) {
+      if (reservations.compare_exchange_weak(current, current + 1, std::memory_order_relaxed)) {
+        // Closing the listener wakes accepts, but never closes active connections.
+        if (current + 1 == options.max_total_requests) stop();
+        return true;
+      }
+    }
+    return false;
+  }
+
   void connectionLoop(net::Connection *connection) {
     Parser parser(options.request_limits);
     std::array<char, 4096> buffer;
@@ -148,10 +163,11 @@ struct Server::State {
         if (parsed.event == ParseEvent::error) { sendError(connection, parsed.status); return; }
         const auto request = parser.take_request();
         const auto workStart = Clock::now();
-        requests.fetch_add(1, std::memory_order_relaxed);
         bool keep = false;
         std::string wire;
         try {
+          if (!reserveRequest()) { sendError(connection, 503); return; }
+          requests.fetch_add(1, std::memory_order_relaxed);
           auto response = handler(request);
           if (response.body.size() > options.max_response_bytes)
             throw std::length_error("HTTP handler response body limit");
@@ -259,12 +275,19 @@ bool Server::serve() {
     for (unsigned i = 0; i < state_->options.max_connections; ++i) {
       if (state_->stopping.load(std::memory_order_acquire)) break;
       if (threads) {
-        blockingSlots.emplace_back([state = state_.get()] { state->slot(); });
+        blockingSlots.emplace_back([state = state_.get()] {
+          const auto exchange = state->options.exchange_domain;
+          const void *previous = exchange ? exchange(state->options.type_domain) : nullptr;
+          state->slot();
+          thesis_drain();
+          if (exchange) (void)exchange(previous);
+        });
       } else {
         auto *context = static_cast<State **>(thesis_task_context_new(sizeof(State *)));
         *context = state_.get();
-        slots.push_back(thesis_spawn([](void *ctx, void *) { (*static_cast<State **>(ctx))->slot(); },
-                                     context, 1, nullptr));
+        slots.push_back(thesis_spawn_in_domain(
+            [](void *ctx, void *) { (*static_cast<State **>(ctx))->slot(); }, context, 1,
+            nullptr, state_->options.type_domain, state_->options.exchange_domain));
       }
     }
   } catch (...) {

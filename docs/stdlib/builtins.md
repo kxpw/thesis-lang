@@ -6,7 +6,7 @@ thesis 内建函数的唯一事实来源。由 tools/gen_stdlib_docs.py 生成 b
 
 每条给出签名、能力、一句话说明，以及至少一条 `调用 => 期望`。例子里的 `=>` 右边是**跑出来的值**：`cpp/tests/stdlib_docs.cpp` 会把每条例子放进合成的 `.ths` 里过 `thesis check` 与 `thesis test`。能力函数用 `fake_*` 代替真实环境（`fake_console()` / `fake_fs()` / `fake_env()` / `fake_clock(0)` / `fake_process()` / `fake_net()`）。返回资源句柄（`Listener` / `Connection`）或 `Bytes` 的条目写成 `Ok(<Listener>)` / `Ok(<Bytes>)` 这种形状：它们没有可打印的字面量（`T0475`；`Bytes` 没有字面量语法），那一格只是它在类型上的样子，具体断言由条目的 `probe` 把 `Result` 折成可打印的值完成。
 
-共 114 条正文、29 个显式排除的名字。
+共 115 条正文、29 个显式排除的名字。
 
 ## println
 
@@ -1219,7 +1219,7 @@ net_close(net, fake_net_listener(0)) => ()
 
 **能力**：`Net`。以参数 `net: Net` 传入，调用方决定用真实环境还是 `fake_net()`。
 
-**做什么**：对一个 http:// 的 URL 发一次 GET：一次请求一个连接，读完就关（不做 keep-alive、不做连接池）。只支持明文 http，https 回报 Err(HttpError.Tls)——不假装成功。响应体上限 8 MiB，超了是 Err(HttpError.TooLarge)；URL 不认是 Err(HttpError.BadUrl)，连不上是 Err(HttpError.Connect)，连上了但回答读不懂是 Err(HttpError.BadResponse)。假网络用 fake_net_response 预置「这个 URL 回这个响应」，未命中报 Err(HttpError.Connect)。
+**做什么**：发送HTTP/HTTPS GET，完整且边界明确的响应可复用连接；池最多64条连接、每origin最多8条、空闲最多32条且30秒过期。死空闲连接只对GET重连一次，POST不自动重发。响应上限8 MiB，协议歧义报BadResponse。HTTPS默认验证证书。
 
 **例子**：
 
@@ -1234,7 +1234,7 @@ http_get(net, "http://example.com/missing") => Err(HttpError.Connect(…))
 
 **能力**：`Net`。以参数 `net: Net` 传入，调用方决定用真实环境还是 `fake_net()`。
 
-**做什么**：发一次 POST：正文写进请求体，content_type 写进 Content-Type，Content-Length 是正文的字节数；其余规则与 http_get 一样（一次一个连接、只做明文 http、正文上限 8 MiB、失败分层）。
+**做什么**：发送HTTP/HTTPS POST，正文和Content-Type显式传入。连接池、响应上限及协议检查与http_get相同；发送失败或死连接不会自动重发POST。
 
 **例子**：
 
@@ -1696,6 +1696,20 @@ regex_find("a**", "aaa") => Err(RegexError.InvalidPattern("a**", 2))
 regex_replace("(\\w+)@(\\w+)", "bob@a", "$2:$1") => Ok("a:bob")
 regex_replace("[0-9]+", "a1b22", "<$0>") => Ok("a<1>b<22>")
 regex_replace("(", "x", "y") => Err(RegexError.InvalidPattern("(", 0))
+```
+
+## http_serve
+
+**签名**：`http_serve(net: Net, host: Text, port: Int, max_requests: Int, handler: Fn<HttpRequest> -> HttpReply) -> Result<Int, NetError>`
+
+**能力**：`Net`。以参数 `net: Net` 传入，调用方决定用真实环境还是 `fake_net()`。
+
+**做什么**：运行HTTP/1.1服务；普通thesis handler接收HttpRequest并返回HttpReply，正文为Bytes、重复头保持列表。正请求上限达到后关闭监听并等待在途响应及子任务；0持续服务。假Net必须给正上限并走同一parser和handler。
+
+**例子**：
+
+```text
+http_serve(net, "127.0.0.1", 0, 1, |request: HttpRequest| → HttpReply.HttpReply(200, [], text_bytes("ok"))) => Ok(1)
 ```
 
 ## 不收录的名字
