@@ -13,11 +13,13 @@ endif()
 
 # Windows 预编译包把 zlib/zstd/libxml2 静态吸收进了 LLVMSupport.lib,
 # 但导出的 LLVMExports.cmake 仍然引用这些 imported target,占位补齐。
-foreach(_dep ZLIB::ZLIB zstd::libzstd_shared zstd::libzstd_static LibXml2::LibXml2)
-  if(NOT TARGET ${_dep})
-    add_library(${_dep} INTERFACE IMPORTED GLOBAL)
-  endif()
-endforeach()
+if(WIN32)
+  foreach(_dep ZLIB::ZLIB zstd::libzstd_shared zstd::libzstd_static LibXml2::LibXml2)
+    if(NOT TARGET ${_dep})
+      add_library(${_dep} INTERFACE IMPORTED GLOBAL)
+    endif()
+  endforeach()
+endif()
 
 find_package(LLVM REQUIRED CONFIG)
 message(STATUS "Found LLVM ${LLVM_PACKAGE_VERSION} at ${LLVM_DIR}")

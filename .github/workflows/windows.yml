@@ -66,9 +66,4 @@ jobs:
           if errorlevel 1 exit /b 1
           popd
       - name: Check source file size limits
-        shell: pwsh
-        run: |
-          $oversized = Get-ChildItem cpp/src/thesis -File | Where-Object {
-            $_.Extension -in '.cpp', '.h' -and (Get-Content $_.FullName).Count -gt 1000
-          }
-          if ($oversized) { throw "Source files exceed 1000 lines: $($oversized.Name -join ', ')" }
+        run: python .github/check-source-size.py

@@ -90,6 +90,17 @@ jobs:
           zstd -dc --long=30 "$archive" | tar -xf - -C "$RUNNER_TEMP/llvm" --strip-components=1
           rm "$archive"
 
+      - name: Select the matching LLVM LTO library (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -eu
+          lto="$RUNNER_TEMP/llvm/lib/libLTO.dylib"
+          test -f "$lto"
+          # The release's static libraries contain LLVM 23 bitcode; the
+          # system linker defaults to the older libLTO bundled with Xcode.
+          printf 'LDFLAGS=-Wl,-lto_library,%s\n' "$lto" >> "$GITHUB_ENV"
+
       # ---- 第 1 步：平台自己的工具链编出 thesis（这一步和 7.6 无关）----
       - name: Bootstrap the compiler (Windows)
         if: runner.os == 'Windows'
@@ -161,10 +172,4 @@ jobs:
           ctest --test-dir cpp/build-automation --output-on-failure
 
       - name: Check source file size limits
-        shell: bash
-        run: |
-          set -eu
-          for f in cpp/src/thesis/*.cpp cpp/src/thesis/*.h; do
-            lines=$(wc -l < "$f")
-            if [ "$lines" -gt 1000 ]; then echo "source file exceeds 1000 lines: $f"; exit 1; fi
-          done
+        run: python .github/check-source-size.py
