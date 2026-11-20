@@ -52,3 +52,14 @@ The C++ secret and codec streaming resources are usable; language streaming
 resources depend on the common resource-scope work package.
 
 TLS service support is a separate follow-up commit with its own verification.
+
+## Cooperative value-driver follow-up
+
+The value driver now supplies at most 64 KiB input to each native step, marks
+only the final input chunk as finishing, and calls a task-safe safepoint between
+steps. A completed frame is accepted only when cumulative consumption equals
+the entire caller input length. Native regression passes a raw Zstd frame
+ending exactly at 64 KiB followed by one trailing byte and requires rejection.
+A single-worker M:N regression starts a 32 MiB gzip operation, then verifies a
+small control task runs before compression completes and the final compressed
+result remains correct. Native service-codec contracts passed after this change.

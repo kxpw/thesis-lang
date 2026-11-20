@@ -2,11 +2,17 @@
 #include "../runtime/compression.h"
 #include "../runtime/crypto.h"
 #include "../runtime/memory.h"
+#include "../runtime/sched.h"
+#include "../runtime/task.h"
 
 #include <array>
+#include <atomic>
+#include <chrono>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -115,6 +121,65 @@ void knownFrames() {
   check(g.value && error == -1 && asBytes(g.value) == "foo", "known gzip fixture");
   Owner z(thesis_zstd_decompress_raw(zs.value, 3, &error));
   check(z.value && error == -1 && asBytes(z.value) == "foo", "known raw-block zstd fixture");
+  // A raw-block frame ends exactly at the value driver's 64 KiB input boundary.
+  const uint32_t payload = 65536 - 10;
+  const uint32_t block = (payload << 3) | 1;
+  std::string boundary;
+  for (const unsigned char byte : {0x28, 0xb5, 0x2f, 0xfd, 0x60}) boundary.push_back(static_cast<char>(byte));
+  boundary.push_back(static_cast<char>((payload - 256) & 255));
+  boundary.push_back(static_cast<char>((payload - 256) >> 8));
+  for (unsigned shift = 0; shift < 24; shift += 8) boundary.push_back(static_cast<char>(block >> shift));
+  boundary.append(payload, '\0');
+  check(boundary.size() == 65536, "fixture ends at driver chunk boundary");
+  Owner complete(bytes(boundary));
+  Owner decoded(thesis_zstd_decompress_raw(complete.value, payload, &error));
+  check(decoded.value && error == -1 && thesis_bytes_length(decoded.value) == payload,
+        "complete boundary frame decodes");
+  boundary.push_back('x');
+  Owner extra(bytes(boundary));
+  Owner refused(thesis_zstd_decompress_raw(extra.value, payload, &error));
+  check(!refused.value && error == static_cast<int64_t>(thesis::compression::Error::TrailingData),
+        "trailing data in next input chunk rejected");
+}
+
+struct CodecContext { const void *input; std::atomic<bool> *started, *finished; };
+void codecTask(void *opaque, void *result) {
+  const auto &context = *static_cast<const CodecContext *>(opaque);
+  context.started->store(true, std::memory_order_release);
+  int64_t error = -1;
+  void *encoded = thesis_gzip_compress_raw(context.input, 9, &error);
+  *static_cast<int64_t *>(result) = encoded && error == -1;
+  thesis_release(encoded);
+  context.finished->store(true, std::memory_order_release);
+}
+void controlTask(void *opaque, void *result) {
+  const auto *finished = *static_cast<std::atomic<bool> **>(opaque);
+  *static_cast<int64_t *>(result) = !finished->load(std::memory_order_acquire);
+}
+void codecFairness() {
+  if (thesis::sched::threadBackend()) return; // Explicit compatibility mode is not M:N.
+#ifdef _WIN32
+  _putenv_s("THESIS_WORKERS", "1");
+#else
+  setenv("THESIS_WORKERS", "1", 1);
+#endif
+  Owner input(bytes(std::string(32 * 1024 * 1024, 'x')));
+  thesis_share(input.value);
+  std::atomic<bool> started{false}, finished{false};
+  auto *context = static_cast<CodecContext *>(thesis_task_context_new(sizeof(CodecContext)));
+  *context = {input.value, &started, &finished};
+  void *codec = thesis_spawn(codecTask, context, sizeof(int64_t), nullptr);
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (!started.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline)
+    std::this_thread::yield();
+  auto **control = static_cast<std::atomic<bool> **>(thesis_task_context_new(sizeof(void *)));
+  *control = &finished;
+  void *tiny = thesis_spawn(controlTask, control, sizeof(int64_t), nullptr);
+  check(*static_cast<int64_t *>(thesis_join(tiny)) == 1, "single-worker codec yields before completion");
+  check(*static_cast<int64_t *>(thesis_join(codec)) == 1, "yielded codec result is correct");
+  check(thesis_sched_workers() == 1, "fairness regression uses one worker");
+  thesis_task_destroy(tiny);
+  thesis_task_destroy(codec);
 }
 
 void cryptoValues() {
@@ -210,6 +275,7 @@ int main() {
   codecStreaming(thesis::compression::Codec::Zstd);
   cryptoValues();
   secretStreams();
+  codecFairness();
   thesis_drain();
   check(thesis::compression::liveStreams() == 0, "codec contexts released");
   check(thesis::crypto::liveSecrets() == 0, "guarded secret allocations released");

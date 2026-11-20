@@ -1,5 +1,6 @@
 #include "compression.h"
 #include "bytes.h"
+#include "sched.h"
 
 #include <zlib.h>
 #include <zstd.h>
@@ -176,14 +177,19 @@ void *valueOperation(const void *input, int64_t parameter, int64_t *error,
     size_t consumed = 0;
     const auto *bytes = thesis_bytes_data(input);
     for (;;) {
-      const Step step = stream.process(bytes + consumed, static_cast<size_t>(length) - consumed,
-                                        buffer.data(), buffer.size(), true);
+      const size_t chunk = std::min(buffer.size(), static_cast<size_t>(length) - consumed);
+      const bool finish = consumed + chunk == static_cast<size_t>(length);
+      const Step step = stream.process(bytes + consumed, chunk, buffer.data(), buffer.size(), finish);
       if (step.status == Status::Failed) return fail(step.error);
       consumed += step.consumed;
       output.insert(output.end(), buffer.begin(), buffer.begin() + step.produced);
-      if (step.status == Status::Finished)
+      // A frame can end at a chunk boundary before all caller input is consumed.
+      if (step.status == Status::Finished) {
+        if (consumed != static_cast<size_t>(length)) return fail(Error::TrailingData);
         return thesis_bytes_from_raw(output.data(), static_cast<int64_t>(output.size()));
+      }
       if (!step.consumed && !step.produced) return fail(Error::InvalidData);
+      thesis_safepoint(); // No-op outside a scheduler task.
     }
   } catch (const CodecFailure &failure) { return fail(failure.error); }
   catch (const std::bad_alloc &) { return fail(Error::OutOfMemory); }

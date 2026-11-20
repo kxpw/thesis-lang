@@ -27,6 +27,9 @@ Value helpers accept at most 256 MiB input/output. They stream internally in
 decoder window is limited to 64 MiB. Native `thesis::compression::Stream`
 supports bounded caller-owned buffers and arbitrary fragmentation; each live
 stream owns its own context. Completion drains all frame finalization bytes.
+Value drivers also limit input to 64 KiB per step and offer scheduler safepoints
+between steps. Finishing a frame at an intermediate input boundary does not
+permit trailing caller data to be discarded.
 An errored context is discarded, not reused without reset. Native destructors
 release contexts on every exit.
 
