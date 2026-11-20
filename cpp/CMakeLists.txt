@@ -771,6 +771,13 @@ endif()
 #   * 端到端层：编译并运行 `examples/channels.ths`，检查 stdout 与活对象基线。
 target_sources(thesis_collections PRIVATE runtime/channel.cpp)
 
+# Cross-platform TLS 1.2/1.3 feed/drain provider, independent of socket ownership.
+include(cmake/TlsEngine.cmake)
+add_executable(tls_engine_tests tests/tls_engine.cpp)
+target_link_libraries(tls_engine_tests PRIVATE thesis_collections)
+add_test(NAME tls_engine COMMAND tls_engine_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(tls_engine PROPERTIES TIMEOUT 90)
+
 add_executable(concurrency_tests tests/concurrency.cpp)
 target_link_libraries(concurrency_tests PRIVATE thesis_lib)
 add_dependencies(concurrency_tests thesis)
