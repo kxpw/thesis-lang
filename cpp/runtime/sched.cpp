@@ -19,6 +19,11 @@
 // 把栈预算退回系统默认值，用作对照与逃生。Fiber 按 worker **池化复用**：
 // 十万次创建销毁不能十万次 VirtualAlloc。
 
+// Darwin exposes the deprecated context API only with X/Open enabled.
+#if defined(__APPLE__) && !defined(_XOPEN_SOURCE)
+#define _XOPEN_SOURCE 700
+#endif
+
 #include "sched.h"
 
 #include <algorithm>

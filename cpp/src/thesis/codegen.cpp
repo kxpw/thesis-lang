@@ -25,11 +25,27 @@ namespace thesis {
 void ensureTargetsInitialized() {
   static std::once_flag once;
   std::call_once(once, [] {
-    llvm::InitializeAllTargetInfos();
-    llvm::InitializeAllTargets();
-    llvm::InitializeAllTargetMCs();
-    llvm::InitializeAllAsmParsers();
-    llvm::InitializeAllAsmPrinters();
+    // Keep this list in sync with the target libraries in CMakeLists.txt.
+    // InitializeAll* would also reference any other backends built into LLVM.
+#define THESIS_INIT_TARGET(Name) \
+    LLVMInitialize##Name##TargetInfo(); \
+    LLVMInitialize##Name##Target(); \
+    LLVMInitialize##Name##TargetMC(); \
+    LLVMInitialize##Name##AsmPrinter()
+    THESIS_INIT_TARGET(X86);
+    THESIS_INIT_TARGET(AArch64);
+    THESIS_INIT_TARGET(ARM);
+    THESIS_INIT_TARGET(BPF);
+    THESIS_INIT_TARGET(RISCV);
+    THESIS_INIT_TARGET(WebAssembly);
+    THESIS_INIT_TARGET(NVPTX);
+#undef THESIS_INIT_TARGET
+    LLVMInitializeX86AsmParser();
+    LLVMInitializeAArch64AsmParser();
+    LLVMInitializeARMAsmParser();
+    LLVMInitializeBPFAsmParser();
+    LLVMInitializeRISCVAsmParser();
+    LLVMInitializeWebAssemblyAsmParser();
   });
 }
 

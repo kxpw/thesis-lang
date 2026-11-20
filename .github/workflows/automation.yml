@@ -32,31 +32,87 @@ jobs:
       matrix:
         include:
           - os: windows-2025
+            llvm_arch: x64
             llvm_archive: clang+llvm-23.1.5-x86_64-pc-windows-msvc.tar.xz
+            llvm_sha256: 62fdada7f6fa2b73856486dfbbdba3d2c1882991621615bcb55c60207611c6d4
           - os: ubuntu-24.04
-            llvm_archive: clang+llvm-23.1.5-x86_64-linux-gnu-ubuntu-24.04.tar.xz
           - os: macos-15
-            llvm_archive: clang+llvm-23.1.5-arm64-apple-darwin.tar.xz
+            llvm_arch: arm64
+            llvm_archive: LLVM-23.1.5-macOS-ARM64.tar.zst
+            llvm_sha256: 503de30ef90311e0b143623801b19af2250adac6d69faed65ad0051170202e3b
     env:
       LLVM_VERSION: 23.1.5
     steps:
       - uses: actions/checkout@v4
 
+      - name: Install LLVM 23 (Ubuntu)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          key="$RUNNER_TEMP/llvm-archive.asc"
+          curl --fail --location --retry 3 --silent --show-error https://apt.llvm.org/llvm-snapshot.gpg.key --output "$key"
+          fingerprint=$(gpg --batch --show-keys --with-colons "$key" | awk -F: '$1 == "fpr" && !seen++ {print $10}')
+          test "$fingerprint" = '6084F3CF814B57C1CF12EFD515CF4D18AF4F7421'
+          sudo install -m 0644 "$key" /usr/share/keyrings/thesis-llvm.asc
+          echo 'deb [signed-by=/usr/share/keyrings/thesis-llvm.asc] https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main' | sudo tee /etc/apt/sources.list.d/thesis-llvm.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-23 llvm-23-dev libzstd-dev zlib1g-dev libxml2-dev libedit-dev
+          printf 'LLVM_ROOT=/usr/lib/llvm-23\n' >> "$GITHUB_ENV"
+
       - name: Cache LLVM
+        if: runner.os != 'Linux'
         id: llvm-cache
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/llvm
-          key: llvm-${{ matrix.os }}-${{ env.LLVM_VERSION }}-${{ matrix.llvm_archive }}
+          key: llvm-${{ matrix.os }}-${{ matrix.llvm_arch }}-${{ env.LLVM_VERSION }}-${{ matrix.llvm_sha256 }}
 
-      - name: Download LLVM
-        if: steps.llvm-cache.outputs.cache-hit != 'true'
+      - name: Download and verify LLVM (Windows)
+        if: runner.os == 'Windows' && steps.llvm-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        env:
+          LLVM_ARCHIVE: ${{ matrix.llvm_archive }}
+          LLVM_SHA256: ${{ matrix.llvm_sha256 }}
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP $env:LLVM_ARCHIVE
+          $dest = Join-Path $env:RUNNER_TEMP 'llvm'
+          $url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-$env:LLVM_VERSION/$env:LLVM_ARCHIVE"
+          Invoke-WebRequest $url -OutFile $archive
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $env:LLVM_SHA256) {
+            throw 'LLVM archive checksum mismatch'
+          }
+          New-Item -ItemType Directory -Force $dest | Out-Null
+          tar.exe -xf $archive -C $dest --strip-components=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Download and verify LLVM (POSIX)
+        if: runner.os == 'macOS' && steps.llvm-cache.outputs.cache-hit != 'true'
+        shell: bash
+        env:
+          LLVM_ARCHIVE: ${{ matrix.llvm_archive }}
+          LLVM_SHA256: ${{ matrix.llvm_sha256 }}
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/$LLVM_ARCHIVE"
+          url="https://github.com/llvm/llvm-project/releases/download/llvmorg-$LLVM_VERSION/$LLVM_ARCHIVE"
+          curl --fail --location --retry 3 --retry-all-errors --silent --show-error --output "$archive" "$url"
+          printf '%s  %s\n' "$LLVM_SHA256" "$archive" | shasum -a 256 -c -
+          mkdir -p "$RUNNER_TEMP/llvm"
+          # LLVM release archives use a 1 GiB Zstandard window.
+          zstd -dc --long=30 "$archive" | tar -xf - -C "$RUNNER_TEMP/llvm" --strip-components=1
+          rm "$archive"
+
+      - name: Select the matching LLVM LTO library (macOS)
+        if: runner.os == 'macOS'
         shell: bash
         run: |
           set -eu
-          url="https://github.com/llvm/llvm-project/releases/download/llvmorg-$LLVM_VERSION/${{ matrix.llvm_archive }}"
-          mkdir -p "$RUNNER_TEMP/llvm"
-          curl -fsSL "$url" | tar -xJ -C "$RUNNER_TEMP/llvm" --strip-components=1
+          lto="$RUNNER_TEMP/llvm/lib/libLTO.dylib"
+          test -f "$lto"
+          # The release's static libraries contain LLVM 23 bitcode; the
+          # system linker defaults to the older libLTO bundled with Xcode.
+          printf 'LDFLAGS=-Wl,-lto_library,%s\nLLVM_ROOT=%s/llvm\n' "$lto" "$RUNNER_TEMP" >> "$GITHUB_ENV"
 
       # ---- 第 1 步：平台自己的工具链编出 thesis（这一步和 7.6 无关）----
       - name: Bootstrap the compiler (Windows)
@@ -64,9 +120,12 @@ jobs:
         shell: cmd
         run: |
           for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VS_INSTALL=%%i"
+          if not defined VS_INSTALL exit /b 1
           call "%VS_INSTALL%\VC\Auxiliary\Build\vcvars64.bat"
-          cmake -S cpp -B cpp/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DLLVM_DIR=%RUNNER_TEMP%\llvm\lib\cmake\llvm
-          cmake --build cpp/build --parallel 2
+          if errorlevel 1 exit /b 1
+          cmake -S cpp -B cpp/build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DLLVM_DIR=%RUNNER_TEMP%\llvm\lib\cmake\llvm"
+          if errorlevel 1 exit /b 1
+          cmake --build cpp/build --parallel 2 --target thesis
 
       - name: Bootstrap the compiler (POSIX)
         if: runner.os != 'Windows'
@@ -74,8 +133,8 @@ jobs:
         run: |
           set -eu
           cmake -S cpp -B cpp/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DLLVM_DIR="$RUNNER_TEMP/llvm/lib/cmake/llvm"
-          cmake --build cpp/build --parallel 2
+            -DLLVM_DIR="$LLVM_ROOT/lib/cmake/llvm"
+          cmake --build cpp/build --parallel 2 --target thesis
 
       # ---- 第 2 步：用刚编出来的 thesis 跑 tools/build.ths（7.6 的验收）----
       - name: tools/build.ths --dry-run (Windows)
@@ -90,29 +149,43 @@ jobs:
       - name: tools/build.ths --dry-run (POSIX)
         if: runner.os != 'Windows'
         shell: bash
-        env:
-          LLVM_ROOT: ${{ runner.temp }}/llvm
         run: |
           set -eu
           cpp/build/bin/thesis run tools/build.ths --dry-run
 
-      - name: tools/build.ths configures and builds a clean tree
+      - name: tools/build.ths configures and builds a clean tree (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        env:
+          LLVM_ROOT: ${{ runner.temp }}\llvm
+          THESIS_BUILD_DIR: cpp/build-automation
+          # Keep the local TLS contracts; external servers are covered outside CI.
+          THESIS_TLS_ONLINE: '0'
+        run: |
+          set "PATH=%LLVM_ROOT%\bin;%PATH%"
+          set "THESIS_LLVM_BIN=%LLVM_ROOT%\bin"
+          cpp\build\bin\thesis.exe run tools\build.ths
+          if errorlevel 1 exit /b 1
+          ctest --test-dir cpp/build-automation --output-on-failure
+
+      - name: tools/build.ths configures and builds a clean tree (POSIX)
+        if: runner.os != 'Windows'
         shell: bash
         env:
-          LLVM_ROOT: ${{ runner.temp }}/llvm
           THESIS_BUILD_DIR: cpp/build-automation
+          THESIS_TLS_ONLINE: '0'
         run: |
           set -eu
-          exe=cpp/build/bin/thesis
-          [ -x "$exe" ] || exe=cpp/build/bin/thesis.exe
-          "$exe" run tools/build.ths
+          export PATH="$LLVM_ROOT/bin:$PATH"
+          export THESIS_LLVM_BIN="$LLVM_ROOT/bin"
+          # Match the bootstrap's parallelism on hosted runners.
+          cpp/build/bin/thesis run tools/build.ths -j2
+          if [ "$RUNNER_OS" = macOS ]; then
+            # Upstream Clang needs the SDK path to link the example executables.
+            SDKROOT=$(xcrun --sdk macosx --show-sdk-path)
+            export SDKROOT
+          fi
           ctest --test-dir cpp/build-automation --output-on-failure
 
       - name: Check source file size limits
-        shell: bash
-        run: |
-          set -eu
-          for f in cpp/src/thesis/*.cpp cpp/src/thesis/*.h; do
-            lines=$(wc -l < "$f")
-            if [ "$lines" -gt 1000 ]; then echo "source file exceeds 1000 lines: $f"; exit 1; fi
-          done
+        run: python .github/check-source-size.py

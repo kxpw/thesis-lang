@@ -20,6 +20,8 @@ jobs:
     env:
       LLVM_VERSION: 23.1.5
       LLVM_ARCHIVE_SHA256: 62fdada7f6fa2b73856486dfbbdba3d2c1882991621615bcb55c60207611c6d4
+      # Keep TLS contract tests independent of public endpoints in CI.
+      THESIS_TLS_ONLINE: '0'
       THESIS_CONCURRENCY_B_PERF_GATE: ${{ inputs.concurrency_b_perf == true && 'ON' || 'OFF' }}
     steps:
       - uses: actions/checkout@v4
@@ -58,12 +60,10 @@ jobs:
           if errorlevel 1 exit /b 1
           ctest --test-dir cpp/build --output-on-failure
           if errorlevel 1 exit /b 1
-          cpp\build\bin\thesis.exe test examples
+          pushd cpp
           if errorlevel 1 exit /b 1
+          build\bin\thesis.exe test ..\examples
+          if errorlevel 1 exit /b 1
+          popd
       - name: Check source file size limits
-        shell: pwsh
-        run: |
-          $oversized = Get-ChildItem cpp/src/thesis -File | Where-Object {
-            $_.Extension -in '.cpp', '.h' -and (Get-Content $_.FullName).Count -gt 1000
-          }
-          if ($oversized) { throw "Source files exceed 1000 lines: $($oversized.Name -join ', ')" }
+        run: python .github/check-source-size.py

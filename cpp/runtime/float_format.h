@@ -6,6 +6,13 @@
 #include <string>
 #include <system_error>
 
+#ifdef __APPLE__
+#include <cerrno>
+#include <cfenv>
+#include <cstdlib>
+#include <xlocale.h>
+#endif
+
 namespace thesis_runtime {
 
 // Locale-independent shortest round-trippable binary64 text. NaN payloads are
@@ -29,8 +36,34 @@ inline bool parseFloat(const char *begin, const char *end, double &out) {
     if (begin == end || *begin == '+' || *begin == '-') return false;
   }
   double parsed = 0.0;
+#ifdef __APPLE__
+  // Apple libc++ lacks floating-point from_chars on macOS 15. Match its
+  // grammar by rejecting leading whitespace and C-style hexadecimal numbers.
+  if (*begin == ' ' || (*begin >= '\t' && *begin <= '\r')) return false;
+  const char *digits = begin + (*begin == '-');
+  if (end - digits >= 2 && digits[0] == '0' && (digits[1] == 'x' || digits[1] == 'X')) return false;
+  static const locale_t cLocale = newlocale(LC_NUMERIC_MASK, "C", nullptr);
+  if (!cLocale) return false;
+  const std::string text(begin, end);
+  char *parsedEnd = nullptr;
+  std::fenv_t environment;
+  if (std::feholdexcept(&environment) != 0) return false;
+  if (std::fesetround(FE_TONEAREST) != 0) {
+    std::fesetenv(&environment);
+    return false;
+  }
+  const int savedErrno = errno;
+  errno = 0;
+  parsed = strtod_l(text.c_str(), &parsedEnd, cLocale);
+  const bool outOfRange = errno == ERANGE && (parsed == 0.0 || !std::isfinite(parsed));
+  errno = savedErrno;
+  std::fesetenv(&environment);
+  // A rounded, nonzero subnormal is representable even when strtod sets ERANGE.
+  if (outOfRange || parsedEnd != text.c_str() + text.size()) return false;
+#else
   const auto result = std::from_chars(begin, end, parsed, std::chars_format::general);
   if (result.ec != std::errc{} || result.ptr != end) return false;
+#endif
   out = parsed;
   return true;
 }

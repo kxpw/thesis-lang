@@ -52,8 +52,10 @@ ThesisError error(DiagCode code, const std::string &message, size_t line,
   return ThesisError(message).withCode(code).at(line, 1).withFile(file);
 }
 
-void bind(Names &names, const std::string &name, const Symbol &symbol, size_t line,
-          const std::string &file) {
+// Avoid unqualified `bind`: ADL on Names (std::map) can choose std::bind
+// when the standard library exposes it through transitive includes.
+void bindOwnName(Names &names, const std::string &name, const Symbol &symbol, size_t line,
+                 const std::string &file) {
   auto it = names.find(name);
   if (it != names.end() && it->second.module != symbol.module)
     throw error(DiagCode::DuplicateName, "名字 " + name + " 重复定义", line, file);
@@ -437,7 +439,7 @@ struct Loader {
       const bool exported = d.kind != Decl::Implementation && (!explicitExports || d.isPublic);
       // ponytail: keep package-entry exports' legacy LLVM names; local imports use canonical IDs.
       const Symbol s{packageEntry && exported ? name : prefix + name, d.kind, moduleId};
-      bind(visible, name, s, d.line(), file.string());
+      bindOwnName(visible, name, s, d.line(), file.string());
       own.emplace(name, s);
       if (executableEntry && d.kind == Decl::Fn && name == "main") program.entryFunction = s.name;
       if (exported) exports.emplace(name, s);
@@ -483,7 +485,7 @@ struct Loader {
                 .withHint("给 import 加 `as 别名`，或者用导入列表只拿需要的名字");
           bindImported(visible, s.first, s.second, im.line, file.string());
           // Legacy modules retain their transitive, unqualified exports.
-          if (!explicitExports) bind(exports, s.first, s.second, im.line, file.string());
+          if (!explicitExports) bindOwnName(exports, s.first, s.second, im.line, file.string());
         }
       }
     }
@@ -521,7 +523,7 @@ Compiled loadImports(const std::vector<fs::path> &entries, const fs::path &entry
   Loader loader;
   for (const auto &file : entries) {
     Names exports = loader.expandImports(file, true, file == entry);
-    for (const auto &s : exports) bind(loader.packages, s.first, s.second, 1, file.string());
+    for (const auto &s : exports) bindOwnName(loader.packages, s.first, s.second, 1, file.string());
   }
   Compiled result;
   result.file = entry.string();

@@ -256,7 +256,7 @@ void testFloatArray() {
     assert(thesis_floatarray_len(array) == 3);
     double item = 0.0;
     assert(thesis_floatarray_get(array, 0, &item) == 1 && item == 1.5);
-    assert(thesis_floatarray_get(array, 3, &item) == 0, "out-of-range read returns None");
+    assert(thesis_floatarray_get(array, 3, &item) == 0 && "out-of-range read returns None");
     assert(thesis_floatarray_get(array, -1, &item) == 0);
     assert(thesis_floatarray_sum(array) == 4.5);
     assert(thesis_floatarray_mean(array) == 1.5);
@@ -268,7 +268,7 @@ void testFloatArray() {
     Owner array(thesis_floatarray_new(0, 0.0));
     assert(thesis_floatarray_len(array) == 0);
     assert(thesis_floatarray_sum(array) == 0.0);
-    assert(thesis_floatarray_mean(array) == 0.0, "empty mean is zero, like Float mean");
+    assert(thesis_floatarray_mean(array) == 0.0 && "empty mean is zero, like Float mean");
   }
   baseline.check("FloatArray empty");
 
@@ -283,14 +283,14 @@ void testFloatArray() {
   {
     void *array = thesis_floatarray_new(3, 0.0);
     void *again = thesis_floatarray_set_take(array, 1, 7.0);
-    assert(again == array, "unique owner is updated in place");
+    assert(again == array && "unique owner is updated in place");
     double item = 0.0;
     assert(thesis_floatarray_get(array, 1, &item) == 1 && item == 7.0);
     // 制造共享：多持有一份引用，再 set。
     void *shared = thesis_retain(array);
     assert(shared == array);
     void *copy = thesis_floatarray_set_take(array, 2, 9.0);
-    assert(copy != array, "shared value is copied before writing");
+    assert(copy != array && "shared value is copied before writing");
     assert(thesis_floatarray_get(copy, 1, &item) == 1 && item == 7.0);
     assert(thesis_floatarray_get(copy, 2, &item) == 1 && item == 9.0);
     // 原来的那份没有看到 9.0 —— 这就是值语义。

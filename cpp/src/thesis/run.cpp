@@ -1,6 +1,7 @@
 #include "thesis/run.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdint>
 #include <cstdlib>
@@ -457,7 +458,10 @@ std::string selfIdentity() {
     if (!ec) out += ";exe:" + std::to_string(size);
     ec.clear();
     const auto stamp = std::filesystem::last_write_time(self, ec);
-    if (!ec) out += ":" + std::to_string(stamp.time_since_epoch().count());
+    if (!ec) {
+      const auto ticks = std::chrono::duration_cast<std::chrono::microseconds>(stamp.time_since_epoch());
+      out += ":us:" + std::to_string(ticks.count());
+    }
     ec.clear();
   }
   return out;
