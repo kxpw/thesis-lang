@@ -201,6 +201,8 @@ void Toolchain::linkObjects(const std::vector<std::string> &objPaths, const std:
   // 它们，只有 `runtime/http.cpp` 的 `https` 路径与 `runtime/tls.cpp` 需要。
   args.push_back("-lsecur32");
   args.push_back("-lcrypt32");
+  // libsodium's OS entropy/guarded-memory provider is linked into the AOT archive.
+  args.push_back("-ladvapi32");
 #endif
   if (mode == LinkMode::Static) {
 #if defined(_WIN32)

@@ -6,7 +6,7 @@ thesis 内建函数的唯一事实来源。由 tools/gen_stdlib_docs.py 生成 b
 
 每条给出签名、能力、一句话说明，以及至少一条 `调用 => 期望`。例子里的 `=>` 右边是**跑出来的值**：`cpp/tests/stdlib_docs.cpp` 会把每条例子放进合成的 `.ths` 里过 `thesis check` 与 `thesis test`。能力函数用 `fake_*` 代替真实环境（`fake_console()` / `fake_fs()` / `fake_env()` / `fake_clock(0)` / `fake_process()` / `fake_net()`）。返回资源句柄（`Listener` / `Connection`）或 `Bytes` 的条目写成 `Ok(<Listener>)` / `Ok(<Bytes>)` 这种形状：它们没有可打印的字面量（`T0475`；`Bytes` 没有字面量语法），那一格只是它在类型上的样子，具体断言由条目的 `probe` 把 `Result` 折成可打印的值完成。
 
-共 115 条正文、29 个显式排除的名字。
+共 125 条正文、29 个显式排除的名字。
 
 ## println
 
@@ -1710,6 +1710,146 @@ regex_replace("(", "x", "y") => Err(RegexError.InvalidPattern("(", 0))
 
 ```text
 http_serve(net, "127.0.0.1", 0, 1, |request: HttpRequest| → HttpReply.HttpReply(200, [], text_bytes("ok"))) => Ok(1)
+```
+
+## gzip_compress
+
+**签名**：`gzip_compress(data: Bytes, level: Int) -> Result<Bytes, CompressionError>`
+
+**能力**：无（纯函数）。
+
+**做什么**：以固定元数据生成 gzip；level 0..9。
+
+**例子**：
+
+```text
+gzip_compress(text_bytes("abc"), 99) => Err(CompressionError.InvalidLevel)
+```
+
+## gzip_decompress
+
+**签名**：`gzip_decompress(data: Bytes, max_output_bytes: Int) -> Result<Bytes, CompressionError>`
+
+**能力**：无（纯函数）。
+
+**做什么**：严格解压单个 gzip frame；限制实际输出，拒绝截断与尾随数据。
+
+**例子**：
+
+```text
+gzip_decompress(text_bytes("bad"), 10) => Err(CompressionError.InvalidData)
+```
+
+## zstd_compress
+
+**签名**：`zstd_compress(data: Bytes, level: Int) -> Result<Bytes, CompressionError>`
+
+**能力**：无（纯函数）。
+
+**做什么**：生成 Zstandard frame；level 1..22。
+
+**例子**：
+
+```text
+zstd_compress(text_bytes("abc"), 99) => Err(CompressionError.InvalidLevel)
+```
+
+## zstd_decompress
+
+**签名**：`zstd_decompress(data: Bytes, max_output_bytes: Int) -> Result<Bytes, CompressionError>`
+
+**能力**：无（纯函数）。
+
+**做什么**：严格解压单个 Zstandard frame；输出及窗口均有上限。
+
+**例子**：
+
+```text
+zstd_decompress(text_bytes("bad"), 10) => Err(CompressionError.InvalidData)
+```
+
+## crypto_sha256
+
+**签名**：`crypto_sha256(data: Bytes) -> Result<Bytes, CryptoError>`
+
+**能力**：无（纯函数）。
+
+**做什么**：计算 SHA-256，返回 32 字节摘要；不生成随机数。
+
+**例子**：
+
+```text
+crypto_sha256(text_bytes("abc")) => Ok(b"\xba\x78\x16\xbf\x8f\x01\xcf\xea\x41\x41\x40\xde\x5d\xae\x22\x23\xb0\x03\x61\xa3\x96\x17\x7a\x9c\xb4\x10\xff\x61\xf2\x00\x15\xad")
+```
+
+## crypto_seal
+
+**签名**：`crypto_seal(key: Bytes, nonce: Bytes, data: Bytes, aad: Bytes) -> Result<Bytes, CryptoError>`
+
+**能力**：无（纯函数）。
+
+**做什么**：XChaCha20-Poly1305 认证加密；密钥 32 字节、nonce 24 字节且同钥不可重复。
+
+**例子**：
+
+```text
+crypto_seal(text_bytes(""), text_bytes(""), text_bytes(""), text_bytes("")) => Err(CryptoError.InvalidKey)
+```
+
+## crypto_open
+
+**签名**：`crypto_open(key: Bytes, nonce: Bytes, data: Bytes, aad: Bytes) -> Result<Bytes, CryptoError>`
+
+**能力**：无（纯函数）。
+
+**做什么**：验证并解密；认证失败不返回明文。
+
+**例子**：
+
+```text
+crypto_open(text_bytes("kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk"), text_bytes("nnnnnnnnnnnnnnnnnnnnnnnn"), text_bytes(""), text_bytes("")) => Err(CryptoError.Authentication)
+```
+
+## crypto_random_bytes
+
+**签名**：`crypto_random_bytes(ffi: Foreign, length: Int) -> Result<Bytes, CryptoError>`
+
+**能力**：`Foreign`。以参数 `ffi: Foreign` 传入，调用方决定用真实环境还是 `fake_foreign()`。
+
+**做什么**：通过 OS 熵生成随机字节；需显式 Foreign 能力，最多 16 MiB。
+
+**例子**：
+
+```text
+crypto_random_bytes(ffi, -1) => Err(CryptoError.ResourceLimit)
+```
+
+## crypto_password_hash
+
+**签名**：`crypto_password_hash(ffi: Foreign, password: Bytes, ops: Int, memory_bytes: Int) -> Result<Text, CryptoError>`
+
+**能力**：`Foreign`。以参数 `ffi: Foreign` 传入，调用方决定用真实环境还是 `fake_foreign()`。
+
+**做什么**：Argon2id 带随机盐编码；需 Foreign，成本与内存有界。
+
+**例子**：
+
+```text
+crypto_password_hash(ffi, text_bytes("pw"), 0, 8192) => Err(CryptoError.ResourceLimit)
+```
+
+## crypto_password_verify
+
+**签名**：`crypto_password_verify(encoded: Text, password: Bytes, max_ops: Int, max_memory_bytes: Int) -> Result<Bool, CryptoError>`
+
+**能力**：无（纯函数）。
+
+**做什么**：验证 Argon2id；调用 provider 前检查编码成本，超过预算即拒绝。
+
+**例子**：
+
+```text
+crypto_password_verify("bad", text_bytes("pw"), 2, 67108864) => Err(CryptoError.InvalidInput)
 ```
 
 ## 不收录的名字

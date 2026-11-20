@@ -1,0 +1,77 @@
+fn compression_bytes(value: Result<Bytes, CompressionError>) -> Bytes
+  intent "把 codec 结果解开；测试失败时空字节会使后续相等断言失败。"
+  otherwise → match value
+    Result.Ok(data) → data
+    Result.Err(_) → text_bytes("")
+
+fn crypto_bytes(value: Result<Bytes, CryptoError>) -> Bytes
+  intent "把密码学成功结果解开，失败返回空字节供例子检测。"
+  otherwise → match value
+    Result.Ok(data) → data
+    Result.Err(_) → text_bytes("")
+
+fn gzip_roundtrip(data: Bytes) -> Bool
+  intent "gzip 保存包括 NUL 的任意字节；解压预算恰好等于原文长度。"
+  example gzip_roundtrip(text_bytes("hello世界world")) => true
+  example gzip_roundtrip(text_bytes("")) => true
+  let encoded = compression_bytes(gzip_compress(data, 3))
+  otherwise → gzip_decompress(encoded, len(data)) == Ok(data)
+
+fn zstd_roundtrip(data: Bytes) -> Bool
+  intent "Zstandard 保存任意字节并在结束时验证完整 frame。"
+  example zstd_roundtrip(text_bytes("hello世界world")) => true
+  example zstd_roundtrip(text_bytes("")) => true
+  let encoded = compression_bytes(zstd_compress(data, 3))
+  otherwise → zstd_decompress(encoded, len(data)) == Ok(data)
+
+fn compression_limit(data: Bytes) -> Result<Bytes, CompressionError>
+  intent "实际解压输出超过预算就返回 OutputLimit，不截断成成功值。"
+  example compression_limit(text_bytes("abc")) => Err(CompressionError.OutputLimit)
+  let encoded = compression_bytes(gzip_compress(data, 3))
+  otherwise → gzip_decompress(encoded, 1)
+
+fn deterministic_gzip(data: Bytes) -> Bool
+  intent "固定 gzip 元数据，同一输入和 level 产生相同字节。"
+  example deterministic_gzip(text_bytes("abc")) => true
+  otherwise → gzip_compress(data, 3) == gzip_compress(data, 3)
+
+fn sealed_roundtrip(data: Bytes) -> Bool
+  intent "显式测试密钥和 nonce 下的认证加密保存任意字节；真实应用同钥不能重复 nonce。"
+  example sealed_roundtrip(text_bytes("hello世界world")) => true
+  example sealed_roundtrip(text_bytes("")) => true
+  let key = text_bytes("kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk")
+  let nonce = text_bytes("nnnnnnnnnnnnnnnnnnnnnnnn")
+  let aad = text_bytes("version-1")
+  let encrypted = crypto_bytes(crypto_seal(key, nonce, data, aad))
+  otherwise → crypto_open(key, nonce, encrypted, aad) == Ok(data)
+
+fn rejected_metadata() -> Result<Bytes, CryptoError>
+  intent "关联数据经过认证，更换它时拒绝密文而不输出明文。"
+  example rejected_metadata() => Err(CryptoError.Authentication)
+  let key = text_bytes("kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk")
+  let nonce = text_bytes("nnnnnnnnnnnnnnnnnnnnnnnn")
+  let encrypted = crypto_bytes(crypto_seal(key, nonce, text_bytes("private"), text_bytes("version-1")))
+  otherwise → crypto_open(key, nonce, encrypted, text_bytes("version-2"))
+
+fn random_size(ffi: Foreign, length: Int) -> Int
+  intent "随机数从系统熵读取，签名显式有 Foreign；例子只验证长度，不假定随机值。"
+  example random_size(fake_foreign(), 32) => 32
+  example random_size(fake_foreign(), 0) => 0
+  example random_size(fake_foreign(), -1) => -1
+  otherwise → match crypto_random_bytes(ffi, length)
+    Result.Ok(data) → len(data)
+    Result.Err(_) → -1
+
+fn password_roundtrip(ffi: Foreign, password: Bytes) -> Bool
+  intent "Argon2id 使用系统随机盐，验证同一密码成功；64 MiB 和两轮为示例预算。"
+  example password_roundtrip(fake_foreign(), text_bytes("correct horse battery staple")) => true
+  otherwise → match crypto_password_hash(ffi, password, 2, 67108864)
+    Result.Ok(encoded) → crypto_password_verify(encoded, password, 2, 67108864) == Ok(true)
+    Result.Err(_) → false
+
+fn main(out: Console) -> Unit
+  intent "运行字节压缩及认证加密的简短演示。"
+  example main(fake_console()) => ()
+  let compressed = gzip_roundtrip(text_bytes("hello thesis"))
+  let encrypted = sealed_roundtrip(text_bytes("hello thesis"))
+  otherwise → println(out, when compressed and encrypted → "codec and crypto ready" otherwise → "failed")

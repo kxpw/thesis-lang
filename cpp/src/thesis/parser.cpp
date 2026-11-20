@@ -1,6 +1,7 @@
 #include "thesis/parser.h"
 #include "thesis/float.h"
 #include "thesis/parser_internal.h"
+#include "thesis/service_builtins.h"
 
 #include <utility>
 
@@ -704,6 +705,28 @@ Program Parser::parseProgram() {
   }
   if (needsRegex && !hasRegexError) program.decls.push_back(makeRegexErrorDecl());
   if (needsRegex && !hasRegexMatch) program.decls.push_back(makeRegexMatchDecl());
+  bool needsCompression = false, needsCrypto = false;
+  for (const Token &token : toks_) {
+    const std::string name = token.text();
+    if (name == "CompressionError" || name.rfind("gzip_", 0) == 0 || name.rfind("zstd_", 0) == 0)
+      needsCompression = true;
+    if (name == "CryptoError" || name.rfind("crypto_", 0) == 0) needsCrypto = true;
+  }
+  auto injectError = [&](const char *name, const std::array<const char *, 7> &variants) {
+    for (const Decl &decl : program.decls)
+      if (decl.kind == Decl::Enum && decl.en.name == name) return;
+    Decl decl;
+    decl.kind = Decl::Enum;
+    decl.en.name = name;
+    for (const char *variant : variants) {
+      VariantDecl item;
+      item.name = variant;
+      decl.en.variants.push_back(std::move(item));
+    }
+    program.decls.push_back(std::move(decl));
+  };
+  if (needsCompression) injectError("CompressionError", compressionErrorNames());
+  if (needsCrypto) injectError("CryptoError", cryptoErrorNames());
   return program;
 }
 

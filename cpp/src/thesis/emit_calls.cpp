@@ -3,6 +3,7 @@
 #include "thesis/types_internal.h"
 #include "thesis/generics.h"
 #include "thesis/numeric_builtins.h"
+#include "thesis/service_builtins.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -233,6 +234,7 @@ llvm::Value *Emitter::emitCallRaw(const Expr &e) {
     }
     if (!fns_.count(name) && (name == "bytes_at" || name == "bytes_slice" || name == "text_from_codepoint"))
       return emitTextOp(e, name);
+    if (!fns_.count(name) && isServiceBuiltinName(name)) return emitServiceBuiltin(e, name);
     if (!fns_.count(name) &&
         (name == "regex_match" || name == "regex_find" || name == "regex_replace"))
       return emitRegex(e, name);

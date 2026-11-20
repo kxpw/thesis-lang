@@ -20,6 +20,8 @@
 #include "../../runtime/http.h"
 #include "../../runtime/http_service.h"
 #include "../../runtime/tls.h"
+#include "../../runtime/compression.h"
+#include "../../runtime/crypto.h"
 
 #include "../../runtime/regex.h"
 #include "../../runtime/float.h"
@@ -334,6 +336,16 @@ llvm::orc::SymbolMap runtimeSymbols(llvm::orc::ExecutionSession &es,
 
   // 独立工作包：线性时间正则（解析 + Thompson 构造 + Pike VM）。
   add("thesis_regex_match_raw", reinterpret_cast<void *>(&thesis_regex_match_raw));
+  add("thesis_gzip_compress_raw", reinterpret_cast<void *>(&thesis_gzip_compress_raw));
+  add("thesis_gzip_decompress_raw", reinterpret_cast<void *>(&thesis_gzip_decompress_raw));
+  add("thesis_zstd_compress_raw", reinterpret_cast<void *>(&thesis_zstd_compress_raw));
+  add("thesis_zstd_decompress_raw", reinterpret_cast<void *>(&thesis_zstd_decompress_raw));
+  add("thesis_crypto_sha256_raw", reinterpret_cast<void *>(&thesis_crypto_sha256_raw));
+  add("thesis_crypto_seal_raw", reinterpret_cast<void *>(&thesis_crypto_seal_raw));
+  add("thesis_crypto_open_raw", reinterpret_cast<void *>(&thesis_crypto_open_raw));
+  add("thesis_crypto_random_bytes_raw", reinterpret_cast<void *>(&thesis_crypto_random_bytes_raw));
+  add("thesis_crypto_password_hash_raw", reinterpret_cast<void *>(&thesis_crypto_password_hash_raw));
+  add("thesis_crypto_password_verify_raw", reinterpret_cast<void *>(&thesis_crypto_password_verify_raw));
   add("thesis_regex_find_raw", reinterpret_cast<void *>(&thesis_regex_find_raw));
   add("thesis_regex_replace_raw", reinterpret_cast<void *>(&thesis_regex_replace_raw));
   // thesis_type_info is defined by IR for AOT. Native runtime calls in this host

@@ -95,9 +95,8 @@ set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
 # （压缩只在写 bitcode / 调试信息时才用到）。占位实现里 crc32 是真的
 # ——COFF 出码要拿它算 checksum,其余一律 abort,好过静默走错分支。
 set(THESIS_COMPAT_SOURCES "")
-if(WIN32)
-  list(APPEND THESIS_COMPAT_SOURCES src/compat/compression_stubs.cpp)
-endif()
+# Real, pinned zlib/zstd provider objects now satisfy LLVM's compression symbols.
+# Do not link the former aborting compression stubs beside real providers.
 
 # `/utf-8` 挂在**目录级**,不是逐个目标挂。
 #
@@ -117,6 +116,7 @@ add_executable(collections_runtime_tests tests/collections_runtime.cpp tests/val
   tests/text_runtime.cpp tests/list_runtime.cpp)
 find_package(Threads REQUIRED)
 target_link_libraries(thesis_collections PUBLIC Threads::Threads)
+include(cmake/ServiceCodecs.cmake)
 target_link_libraries(collections_runtime_tests PRIVATE thesis_collections)
 
 # ROADMAP 2.3：文件与流的运行时契约（含 NUL / 非 UTF-8 / 原子写 / 行尾）。
@@ -138,10 +138,16 @@ target_link_libraries(regex_tests PRIVATE thesis_collections)
 add_test(NAME regex COMMAND regex_tests)
 set_tests_properties(regex PROPERTIES TIMEOUT 120)
 
+add_executable(service_codecs_tests tests/service_codecs.cpp tests/runtime_type_resolver.cpp)
+target_link_libraries(service_codecs_tests PRIVATE thesis_collections)
+add_test(NAME service_codecs COMMAND service_codecs_tests)
+set_tests_properties(service_codecs PROPERTIES TIMEOUT 120)
+
 add_library(thesis_lib STATIC ${THESIS_FRONTEND_SOURCES} ${THESIS_COMPAT_SOURCES})
 add_dependencies(thesis_lib thesis_collections)
 # 独立工作包：三个正则内建的 `Result<…, RegexError>` 组装（见上文注释）。
 target_sources(thesis_lib PRIVATE src/thesis/emit_regex.cpp)
+target_sources(thesis_lib PRIVATE src/thesis/emit_service.cpp src/thesis/types_service.cpp)
 # 运行时(.lib)同时以两种身份存在:
 #   1. 链接期给**产物**用的路径(THESIS_COLLECTIONS_RUNTIME,给 toolchain 的 clang 链接);
 #   2. 链进 thesis_lib 本身 —— jit.cpp 要拿运行时函数的地址注册给 JIT,

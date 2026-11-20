@@ -1605,6 +1605,123 @@
           "fake": "fake_net_incoming(fake_net(), \"GET / HTTP/1.1\\r\\nHost: localhost\\r\\n\\r\\n\")"
         }
       ]
+    },
+    {
+      "name": "gzip_compress",
+      "signature": "gzip_compress(data: Bytes, level: Int) -> Result<Bytes, CompressionError>",
+      "intent": "以固定元数据生成 gzip；level 0..9。",
+      "examples": [
+        {
+          "call": "gzip_compress(text_bytes(\"abc\"), 99)",
+          "expected": "Err(CompressionError.InvalidLevel)"
+        }
+      ]
+    },
+    {
+      "name": "gzip_decompress",
+      "signature": "gzip_decompress(data: Bytes, max_output_bytes: Int) -> Result<Bytes, CompressionError>",
+      "intent": "严格解压单个 gzip frame；限制实际输出，拒绝截断与尾随数据。",
+      "examples": [
+        {
+          "call": "gzip_decompress(text_bytes(\"bad\"), 10)",
+          "expected": "Err(CompressionError.InvalidData)"
+        }
+      ]
+    },
+    {
+      "name": "zstd_compress",
+      "signature": "zstd_compress(data: Bytes, level: Int) -> Result<Bytes, CompressionError>",
+      "intent": "生成 Zstandard frame；level 1..22。",
+      "examples": [
+        {
+          "call": "zstd_compress(text_bytes(\"abc\"), 99)",
+          "expected": "Err(CompressionError.InvalidLevel)"
+        }
+      ]
+    },
+    {
+      "name": "zstd_decompress",
+      "signature": "zstd_decompress(data: Bytes, max_output_bytes: Int) -> Result<Bytes, CompressionError>",
+      "intent": "严格解压单个 Zstandard frame；输出及窗口均有上限。",
+      "examples": [
+        {
+          "call": "zstd_decompress(text_bytes(\"bad\"), 10)",
+          "expected": "Err(CompressionError.InvalidData)"
+        }
+      ]
+    },
+    {
+      "name": "crypto_sha256",
+      "signature": "crypto_sha256(data: Bytes) -> Result<Bytes, CryptoError>",
+      "intent": "计算 SHA-256，返回 32 字节摘要；不生成随机数。",
+      "examples": [
+        {
+          "call": "crypto_sha256(text_bytes(\"abc\"))",
+          "expected": "Ok(b\"\\xba\\x78\\x16\\xbf\\x8f\\x01\\xcf\\xea\\x41\\x41\\x40\\xde\\x5d\\xae\\x22\\x23\\xb0\\x03\\x61\\xa3\\x96\\x17\\x7a\\x9c\\xb4\\x10\\xff\\x61\\xf2\\x00\\x15\\xad\")",
+          "probe": {
+            "type": "Bool",
+            "body": "match crypto_sha256(text_bytes(\"abc\"))\n  Result.Ok(data) → len(data) == 32 and bytes_at(data, 0) == Some(186) and bytes_at(data, 31) == Some(173)\n  Result.Err(_) → false",
+            "expected": "true"
+          }
+        }
+      ]
+    },
+    {
+      "name": "crypto_seal",
+      "signature": "crypto_seal(key: Bytes, nonce: Bytes, data: Bytes, aad: Bytes) -> Result<Bytes, CryptoError>",
+      "intent": "XChaCha20-Poly1305 认证加密；密钥 32 字节、nonce 24 字节且同钥不可重复。",
+      "examples": [
+        {
+          "call": "crypto_seal(text_bytes(\"\"), text_bytes(\"\"), text_bytes(\"\"), text_bytes(\"\"))",
+          "expected": "Err(CryptoError.InvalidKey)"
+        }
+      ]
+    },
+    {
+      "name": "crypto_open",
+      "signature": "crypto_open(key: Bytes, nonce: Bytes, data: Bytes, aad: Bytes) -> Result<Bytes, CryptoError>",
+      "intent": "验证并解密；认证失败不返回明文。",
+      "examples": [
+        {
+          "call": "crypto_open(text_bytes(\"kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk\"), text_bytes(\"nnnnnnnnnnnnnnnnnnnnnnnn\"), text_bytes(\"\"), text_bytes(\"\"))",
+          "expected": "Err(CryptoError.Authentication)"
+        }
+      ]
+    },
+    {
+      "name": "crypto_random_bytes",
+      "signature": "crypto_random_bytes(ffi: Foreign, length: Int) -> Result<Bytes, CryptoError>",
+      "intent": "通过 OS 熵生成随机字节；需显式 Foreign 能力，最多 16 MiB。",
+      "examples": [
+        {
+          "call": "crypto_random_bytes(ffi, -1)",
+          "expected": "Err(CryptoError.ResourceLimit)"
+        }
+      ],
+      "capability": "Foreign"
+    },
+    {
+      "name": "crypto_password_hash",
+      "signature": "crypto_password_hash(ffi: Foreign, password: Bytes, ops: Int, memory_bytes: Int) -> Result<Text, CryptoError>",
+      "intent": "Argon2id 带随机盐编码；需 Foreign，成本与内存有界。",
+      "examples": [
+        {
+          "call": "crypto_password_hash(ffi, text_bytes(\"pw\"), 0, 8192)",
+          "expected": "Err(CryptoError.ResourceLimit)"
+        }
+      ],
+      "capability": "Foreign"
+    },
+    {
+      "name": "crypto_password_verify",
+      "signature": "crypto_password_verify(encoded: Text, password: Bytes, max_ops: Int, max_memory_bytes: Int) -> Result<Bool, CryptoError>",
+      "intent": "验证 Argon2id；调用 provider 前检查编码成本，超过预算即拒绝。",
+      "examples": [
+        {
+          "call": "crypto_password_verify(\"bad\", text_bytes(\"pw\"), 2, 67108864)",
+          "expected": "Err(CryptoError.InvalidInput)"
+        }
+      ]
     }
   ],
   "excluded": [

@@ -226,6 +226,8 @@ inline bool containsForeignHandle(const Ty &type) {
 Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected = nullptr);
 
 Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected);
+/// Infer the fixed service codec/crypto signatures and entropy capability gate.
+Ty serviceBuiltinResult(Impl &impl, Expr &e, const Scope &scope, const std::string &name);
 /// 6.1：这个类型里有没有任务句柄（`Task<T>`，任意深度）。资源是二等值：
 /// 句柄只能做 `let` / 形参的最外层类型，别处出现就是 `T0475`。
 bool containsTaskResource(const Ty &type);

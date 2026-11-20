@@ -1,6 +1,7 @@
 #include "thesis/types_internal.h"
 #include "thesis/collections.h"
 #include "thesis/numeric_builtins.h"
+#include "thesis/service_builtins.h"
 
 namespace thesis::types_detail {
 
@@ -709,6 +710,7 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
     else result = Ty::result(Ty(Ty::Text), Ty::variant(builtinEnumName(impl, "TextError"), ""));
     return result;
   }
+  if (isServiceBuiltinName(name)) return serviceBuiltinResult(impl, e, scope, name);
   if (name == "regex_match" || name == "regex_find" || name == "regex_replace") {
     // 正则三内建：纯函数（没有能力形参），参数一律 Text。
     // 失败是**具名的运行期值**（`RegexError.InvalidPattern(pattern, at)`），

@@ -186,6 +186,8 @@ class Emitter {
   llvm::Value *emitRegexMatchResult(const Expr &e);
   llvm::Value *emitRegexFindResult(const Expr &e);
   llvm::Value *emitRegexReplaceResult(const Expr &e);
+  /// Mature gzip/zstd/crypto value operations with typed Result errors.
+  llvm::Value *emitServiceBuiltin(const Expr &e, const std::string &name);
   /// `Result<Text, TextError>` 的组装（`emit_text.cpp`）。
   llvm::Value *emitTextErrorResult(const Expr &e, llvm::Value *payload, llvm::Value *atSlot,
                                    const std::string &label);

@@ -53,6 +53,7 @@ CAPABILITY_PARAMETERS = {
     "Clock": "clock",
     "Process": "proc",
     "Net": "net",
+    "Foreign": "ffi",
 }
 
 

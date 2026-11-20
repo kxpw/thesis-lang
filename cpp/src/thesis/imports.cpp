@@ -1,6 +1,7 @@
 #include "thesis/imports.h"
 
 #include "thesis/numeric_builtins.h"
+#include "thesis/service_builtins.h"
 
 #include <algorithm>
 #include <fstream>
@@ -134,7 +135,7 @@ const std::set<std::string> &builtinNameSet() {
 }
 
 bool builtin(const std::string &name) {
-  return builtinNameSet().count(name) || collectionBuiltin(name) || isNumericBuiltinName(name);
+  return builtinNameSet().count(name) || collectionBuiltin(name) || isNumericBuiltinName(name) || isServiceBuiltinName(name);
 }
 
 struct Resolver {
@@ -539,6 +540,7 @@ Compiled loadImports(const std::vector<fs::path> &entries, const fs::path &entry
 
 std::vector<std::string> builtinNames() {
   std::set<std::string> all = builtinNameSet();
+  for (const char *name : serviceBuiltinNames()) all.insert(name);
   for (const std::string &name : numericBuiltinNames()) all.insert(name);
   for (const std::string &name : collectionBuiltinNames()) all.insert(name);
   return std::vector<std::string>(all.begin(), all.end());

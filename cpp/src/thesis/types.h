@@ -97,7 +97,8 @@ bool resultTagOf(const Expr &e, bool &isOk);
 /// 其余（写文件、目录、环境变量、时钟）随 2.3/2.4 补，补的时候**只在这里加名字** ——
 /// 两条能力规则都从这张表读。
 inline bool isIoBuiltinName(const std::string &name) {
-  return name == "println" || name == "fs_read" || name == "fs_read_bytes" ||
+  return name == "crypto_random_bytes" || name == "crypto_password_hash" ||
+      name == "println" || name == "fs_read" || name == "fs_read_bytes" ||
       name == "fs_write" || name == "fs_append" || name == "fs_list" || name == "fs_exists" ||
       // 流式文件 I/O：句柄的打开/读块/读行/写块/关闭，以及三个文件系统变更。
       name == "fs_open_read" || name == "fs_open_write" || name == "fs_open_append" ||
@@ -195,6 +196,7 @@ inline std::string capabilityOfFakeBuiltin(const std::string &name) {
 }
 
 inline std::string capabilityOfIoBuiltin(const std::string &name) {
+  if (name == "crypto_random_bytes" || name == "crypto_password_hash") return "Foreign";
   if (name == "fs_read" || name == "fs_read_bytes" || name == "fs_write" ||
       name == "fs_append" || name == "fs_list" || name == "fs_exists" ||
       name == "fs_open_read" || name == "fs_open_write" || name == "fs_open_append" ||

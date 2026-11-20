@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "providers": [
+    {"name": "zlib", "version": "1.4", "url": "https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.gz", "sha256": "02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584", "license": "Zlib"},
+    {"name": "zstd", "version": "1.5.7", "url": "https://github.com/meta/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz", "sha256": "eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3", "license": "BSD-3-Clause OR GPL-2.0-only"},
+    {"name": "libsodium", "version": "1.0.22", "url": "https://github.com/jedisct1/libsodium/releases/download/1.0.22-RELEASE/libsodium-1.0.22.tar.gz", "sha256": "adbdd8f16149e81ac6078a03aca6fc03b592b89ef7b5ed83841c086191be3349", "license": "ISC"}
+  ]
+}
