@@ -86,3 +86,36 @@
 .\build\bin\io_poller_tests.exe --suite idle   --count 100000
 .\build\bin\io_poller_tests.exe --suite parked --count 100000
 ```
+
+## 16 KiB 不是死路：自管栈原型的实测（未落地运行时）
+
+上面的 16 KiB 是 **`CreateFiberEx` 的下限**，不是「一个挂起任务」的下限。为了判断
+要不要改架构，做了一个**不进仓库**的原型：不用 Fiber，自己 `VirtualAlloc` 栈，
+用一段 x64 MASM 保存/恢复非易失寄存器（含 `xmm6`–`xmm15`、`mxcsr`）做协作切换。
+1 万个任务各自在 8 KiB 提交 / 256 KiB 预留的自管栈上跑、挂起一次、再恢复收尾：
+
+```
+coroutine probe: commit=8192 reserve=262144
+parked=10000 commit=87707648 B (8770.8 B/task) rss=41590784 B (4159.1 B/task)
+mismatches=0
+finished all, sum=6800525128 (sink=13601040256)
+```
+
+- **commit 8,771 B/任务、工作集 4,159 B/任务**，且 10 000 个任务的恢复结果与
+  独立算出的期望值逐个比对 **0 处不一致**（说明寄存器与栈真的被完整保存/恢复）。
+- 每加一个 guard 页 +4 KiB：8 KiB 提交 + guard = 12,801 B/任务。
+- 再叠加运行时任务/连接对象（约 1.8 KiB），落点约 **10.6 KiB**（无 guard）或
+  **14.6 KiB**（带 guard），**都在 16 KiB 门内**。
+
+也就是说 16 KiB 门是可以达成的，代价是换掉 Fiber 机制。落地要动三处：
+
+1. `cpp/runtime/swap_x64.asm`（MASM64，`enable_language(ASM_MASM)`）——切换原语；
+2. `runtime/sched.cpp` 的 `createFiber`/`destroyFiber`/`switchInto`/`switchAway`/
+   `worker->scheduler`/`bindStackBudget` 改成自管栈（TEB 的 `StackBase` 不再跟着换，
+   栈预算要显式绑）；
+3. 栈增长：8 KiB 初始提交之外要按需提交。真线程栈靠内核移动 guard 页自动增长，
+   自管栈得自己装 VEH 处理 `PAGE_GUARD`/访问违规，或者把 `budget` 压到提交量以内。
+   这是唯一有真实风险的部件——写错了是静默踩内存，不是崩。
+
+建议的落地方式：**先做成可切换后端**（`THESIS_STACKS=fiber|manual`，默认仍是
+fiber），跑通 69 条 CTest + 并发/HTTP/内存专项后再翻默认。这样默认路径零风险。
