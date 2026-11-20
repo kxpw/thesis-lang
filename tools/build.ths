@@ -302,6 +302,12 @@ fn step_result(proc: Process, out: Console, step: Text, command: Text) -> Result
 fn step_output(out: Console, step: Text, command: Text, output: ProcessOutput) -> Result<Unit, BuildError>
   intent "退出码 0 就报一声「过了」；非零把这一步、命令行、退出码和 stderr 一起带回。"
   when output.code == 0 → Ok(println(out, "[" + step + "] ok"))
+  otherwise → report_failed_step(out, step, command, output)
+
+fn report_failed_step(out: Console, step: Text, command: Text, output: ProcessOutput) -> Result<Unit, BuildError>
+  intent "失败时保留完整日志：Ninja 等工具会把编译器错误写到 stdout。"
+  println(out, output.stdout)
+  println(out, output.stderr)
   otherwise → Err(BuildError.Step(step, command, output.code, brief(output.stderr)))
 
 fn configure_and_build(proc: Process, env: Env, fs: Fs, out: Console, root: Text, dry: Bool,

@@ -178,7 +178,13 @@ jobs:
           set -eu
           export PATH="$LLVM_ROOT/bin:$PATH"
           export THESIS_LLVM_BIN="$LLVM_ROOT/bin"
-          cpp/build/bin/thesis run tools/build.ths
+          # Match the bootstrap's parallelism on hosted runners.
+          cpp/build/bin/thesis run tools/build.ths -j2
+          if [ "$RUNNER_OS" = macOS ]; then
+            # Upstream Clang needs the SDK path to link the example executables.
+            SDKROOT=$(xcrun --sdk macosx --show-sdk-path)
+            export SDKROOT
+          fi
           ctest --test-dir cpp/build-automation --output-on-failure
 
       - name: Check source file size limits
