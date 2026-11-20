@@ -1,0 +1,5 @@
+fn reject(net: Net) -> Unit
+  intent "Result 中的成功资源仍然不能通过赋值替换所有者。"
+  let opened = net_listen(net, "127.0.0.1", 0)
+  opened = net_listen(net, "127.0.0.1", 0)
+  otherwise → ()

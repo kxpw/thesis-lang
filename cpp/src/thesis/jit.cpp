@@ -319,6 +319,10 @@ llvm::orc::SymbolMap runtimeSymbols(llvm::orc::ExecutionSession &es,
   add("thesis_net_send_raw", reinterpret_cast<void *>(&thesis_net_send_raw));
   add("thesis_net_recv_raw", reinterpret_cast<void *>(&thesis_net_recv_raw));
   add("thesis_net_close_raw", reinterpret_cast<void *>(&thesis_net_close_raw));
+  add("thesis_net_live_handles", reinterpret_cast<void *>(&thesis_net_live_handles));
+  add("thesis_net_live_storage", reinterpret_cast<void *>(&thesis_net_live_storage));
+  add("thesis_net_set_deadline_ms", reinterpret_cast<void *>(&thesis_net_set_deadline_ms));
+  add("thesis_net_connect_timeout_raw", reinterpret_cast<void *>(&thesis_net_connect_timeout_raw));
   // 6.2 的 HTTP 客户端（runtime/http.h）：和上面同一张表的同一套理由。
   add("thesis_fake_net_response_put", reinterpret_cast<void *>(&thesis_fake_net_response_put));
   add("thesis_http_request_raw", reinterpret_cast<void *>(&thesis_http_request_raw));

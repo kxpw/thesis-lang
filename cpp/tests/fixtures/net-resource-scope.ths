@@ -1,0 +1,140 @@
+extern fn net_count(ffi: Foreign) -> Int
+  symbol "thesis_net_live_handles"
+
+fn open_port(net: Net) -> Int
+  intent "返回端口时离开作用域，未显式关闭的监听资源由作用域回收。"
+  example open_port(fake_net()) => 40000
+  let opened = net_listen(net, "127.0.0.1", 0)
+  otherwise → match opened
+    Result.Ok(listener) → match net_local_port(net, listener)
+      Result.Ok(port) → port
+      Result.Err(_) → -1
+    Result.Err(_) → -1
+
+fn repeat_port(net: Net, ffi: Foreign, port: Int) -> Bool
+  intent "每轮循环离开作用域就回收监听，同一端口可以连续重新绑定。"
+  example repeat_port(fake_net(), fake_foreign(), 40000) => true
+  let iteration = 0
+  let good = true
+  let baseline = net_count(ffi)
+  while iteration < 20
+    good = good and net_count(ffi) == baseline
+    let opened = net_listen(net, "127.0.0.1", port)
+    let success = match opened
+      Result.Ok(_) → true
+      Result.Err(_) → false
+    good = good and success
+    iteration = iteration + 1
+  otherwise → good and net_count(ffi) == baseline
+
+fn main(net: Net, ffi: Foreign, out: Console) -> Unit
+  intent "在真实回环端口验证函数出口及循环迭代出口的自动关闭。"
+  let baseline = net_count(ffi)
+  let port = open_port(net)
+  let good = net_count(ffi) == baseline and repeat_port(net, ffi, port) and break_port(net, ffi, port) and continue_port(net, ffi, port) and error_port(net, ffi, port) and borrowed_port(net) and churn() == 300 and choose(net) == Ok(1) and valid_port(choose_match(net)) and choose_temporary(ffi) == 1 and bytes_reassign()
+  otherwise → println(out, good and net_count(ffi) == baseline)
+
+fn break_port(net: Net, ffi: Foreign, port: Int) -> Bool
+  intent "break 清理本轮创建的监听资源，随后可以再次绑定。"
+  example break_port(fake_net(), fake_foreign(), 40000) => true
+  let good = false
+  let baseline = net_count(ffi)
+  for iteration in 0..2
+    let opened = net_listen(net, "127.0.0.1", port)
+    let success = match opened
+      Result.Ok(_) → true
+      Result.Err(_) → false
+    good = success
+    break
+  otherwise → good and net_count(ffi) == baseline and repeat_port(net, ffi, port)
+
+fn continue_port(net: Net, ffi: Foreign, port: Int) -> Bool
+  intent "continue 清理本轮资源，下一轮仍能绑定同一端口。"
+  example continue_port(fake_net(), fake_foreign(), 40000) => true
+  let good = true
+  let baseline = net_count(ffi)
+  for iteration in 0..20
+    good = good and net_count(ffi) == baseline
+    let opened = net_listen(net, "127.0.0.1", port)
+    let success = match opened
+      Result.Ok(_) → true
+      Result.Err(_) → false
+    good = good and success
+    continue
+  otherwise → good and net_count(ffi) == baseline and repeat_port(net, ffi, port)
+
+fn leave_with_error(net: Net, port: Int) -> Result<Int, NetError>
+  intent "函数以具名错误返回时，也清理已经成功创建的监听。"
+  example leave_with_error(fake_net(), 40000) => Err(NetError.Closed)
+  let opened = net_listen(net, "127.0.0.1", port)
+  otherwise → match opened
+    Result.Ok(_) → Err(NetError.Closed)
+    Result.Err(error) → Err(error)
+
+fn error_port(net: Net, ffi: Foreign, port: Int) -> Bool
+  intent "错误出口之后，同一个端口仍可重新绑定。"
+  example error_port(fake_net(), fake_foreign(), 40000) => true
+  let failed = leave_with_error(net, port)
+  otherwise → match failed
+    Result.Err(_) → repeat_port(net, ffi, port)
+    Result.Ok(_) → false
+
+fn read_borrowed_port(net: Net, listener: Listener) -> Bool
+  intent "借用形参只读取端口，不获得监听资源的关闭责任。"
+  otherwise → match net_local_port(net, listener)
+    Result.Ok(_) → true
+    Result.Err(_) → false
+
+fn borrowed_port(net: Net) -> Bool
+  intent "被调用函数离开作用域之后，调用者仍然能使用自己创建的监听。"
+  example borrowed_port(fake_net()) => true
+  let opened = net_listen(net, "127.0.0.1", 0)
+  otherwise → match opened
+    Result.Ok(listener) → read_borrowed_port(net, listener) and read_borrowed_port(net, listener)
+    Result.Err(_) → false
+
+fn ready(item: Listener) -> Bool
+  intent "借用一个监听资源，调用者仍负责它的作用域。"
+  otherwise → true
+
+fn churn() -> Int
+  intent "循环条件中的临时监听每次条件求值后都关闭，不能累计到循环出口。"
+  example churn() => 300
+  let iteration = 0
+  while iteration < 300 and ready(fake_net_listener(123))
+    iteration = iteration + 1
+  otherwise → iteration
+
+fn choose(net: Net) -> Result<Int, NetError>
+  intent "when 表达式产生的资源属于外层 let，分支退出不能提前关闭它。"
+  example choose(fake_net()) => Ok(1)
+  let resource = when true → fake_net_listener(1) otherwise → fake_net_listener(2)
+  otherwise → net_local_port(net, resource)
+
+fn choose_match(net: Net) -> Result<Int, NetError>
+  intent "match 成功绑定返回的资源提升到实际 let 的作用域。"
+  example choose_match(fake_net()) => Ok(40000)
+  let resource = match net_listen(net, "127.0.0.1", 0)
+    Result.Ok(listener) → listener
+    Result.Err(_) → fake_net_listener(3)
+  otherwise → net_local_port(net, resource)
+
+fn valid_port(result: Result<Int, NetError>) -> Bool
+  intent "成功取得正端口说明 match 返回的监听仍然有效。"
+  otherwise → match result
+    Result.Ok(port) → port > 0
+    Result.Err(_) → false
+
+fn choose_temporary(ffi: Foreign) -> Int
+  intent "when 条件中的临时借用不提升，只保留分支返回给 let 的一个资源。"
+  example choose_temporary(fake_foreign()) => 1
+  let baseline = net_count(ffi)
+  let selected = when ready(fake_net_listener(8)) → fake_net_listener(1) otherwise → fake_net_listener(2)
+  otherwise → net_count(ffi) - baseline
+
+fn bytes_reassign() -> Bool
+  intent "普通 Result 的 Bytes 值仍然可以重新赋值，不受资源规则影响。"
+  example bytes_reassign() => true
+  let value: Result<Bytes, IoError> = Ok(text_bytes("a"))
+  value = Ok(text_bytes("b"))
+  otherwise → value == Ok(text_bytes("b"))

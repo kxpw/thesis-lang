@@ -7,6 +7,7 @@
 #include <set>
 #include <string>
 #include <utility>
+#include <unordered_map>
 #include <vector>
 
 #include "llvm/IR/DerivedTypes.h"
@@ -65,6 +66,7 @@ struct ScopeFrame {
   std::vector<TempId> roots;
   bool temporary = false;
   bool releases = false;
+  std::vector<llvm::AllocaInst *> networkResources;
 };
 struct EvalFrame { std::optional<EmitValue> result; };
 struct AssignmentTransfer {
@@ -206,6 +208,10 @@ class Emitter {
   llvm::Value *copyValue(llvm::Value *value, const Ty &type);
   void dropValue(llvm::Value *value, const Ty &type);
   size_t beginLifetime(bool temporary = false);
+  /// Register a new network handle in its evaluation or designated binding frame.
+  void registerNetworkResource(const Expr &expression, llvm::Value *handle);
+  /// Emit an initializer with resource-producing result paths owned by its binding.
+  EmitValue emitBindingInitializer(const Expr &expression);
   void endLifetime();
   void unwindLifetimes(size_t from);
   TempId registerRoot(llvm::AllocaInst *slot, const Ty &type, size_t frame);
@@ -417,6 +423,7 @@ class Emitter {
   std::map<std::string, llvm::Constant *> rawStringPool_;
   std::map<TempId, OwnedRoot> roots_;
   std::vector<ScopeFrame> lifetimeFrames_;
+  std::unordered_map<const Expr *, size_t> resourceOwnerFrames_;
   std::vector<EvalFrame> evalFrames_;
   std::map<llvm::AllocaInst *, TempId> ownedSlots_;
   TempId nextRoot_ = 1;

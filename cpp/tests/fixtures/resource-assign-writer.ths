@@ -1,0 +1,5 @@
+fn reject(fs: Fs, writer: FileWriter) -> Unit
+  intent "FileWriter 资源绑定不允许重新赋值。"
+  let outer = writer
+  outer = writer
+  otherwise → ()

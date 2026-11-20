@@ -1,0 +1,7 @@
+fn reject() -> Unit
+  intent "内层创建的资源不能通过重新赋值逃逸到外层。"
+  let outer = fake_net_listener(1)
+  for iteration in 0..1
+    let inner = fake_net_listener(2)
+    outer = inner
+  otherwise → ()

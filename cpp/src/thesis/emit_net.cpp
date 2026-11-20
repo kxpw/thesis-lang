@@ -96,6 +96,9 @@ llvm::Value *Emitter::emitNetBuiltin(const Expr &e, const std::string &name) {
         {net, handle, limit, errSlot}, "net.bytes");
   }
 
+  if (name == "net_listen" || name == "net_connect" || name == "net_accept")
+    registerNetworkResource(e, payload);
+
   const Ty &resultTy = e.ty;
   llvm::StructType *st = resultStruct(resultTy);
   const std::string errName = resultTy.err != nullptr ? resultTy.err->enumName : std::string("NetError");
@@ -171,16 +174,20 @@ llvm::Value *Emitter::emitFakeNet(const Expr &e, const std::string &name) {
   }
   if (name == "fake_net_listener") {
     llvm::Value *port = emitArgument(e.argAt(0)).ir;
-    return builder_.CreateCall(
+    auto *handle = builder_.CreateCall(
         runtimeFn("thesis_fake_net_listener",
                   llvm::FunctionType::get(ptr_, {i64_}, false)),
         {port}, "fake.net.listener");
+    registerNetworkResource(e, handle);
+    return handle;
   }
   llvm::Value *request = emitArgument(e.argAt(0)).ir;
-  return builder_.CreateCall(
+  auto *handle = builder_.CreateCall(
       runtimeFn("thesis_fake_net_connection",
                 llvm::FunctionType::get(ptr_, {ptr_}, false)),
       {request}, "fake.net.connection");
+  registerNetworkResource(e, handle);
+  return handle;
 }
 
 }  // namespace thesis::emit_detail

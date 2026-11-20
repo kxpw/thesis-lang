@@ -8,14 +8,15 @@
 struct _OVERLAPPED;
 #endif
 
-// Windows TCP 的 IOCP 完成与 WSAPoll 就绪等待。只给运行时用，不进入语言 ABI。
+// TCP completion/readiness waits: IOCP/WSAPoll, epoll and kqueue.
 namespace thesis::io {
 using Clock = std::chrono::steady_clock;
 enum class Backend { Block, Poll, Iocp };
 enum class Interest { Read, Write };
 enum class Result { Ready, Timeout, Closed, Failed, Cancelled };
 
-// 非 Windows 始终阻塞。Windows 默认 IOCP，开关在进程内只读一次。
+// Windows defaults to IOCP; POSIX defaults to epoll/kqueue readiness.
+// THESIS_IO=block preserves native blocking waits. Read once per process.
 Backend backend() noexcept;
 // 旧运行时接缝：Windows 的异步后端（poll / IOCP）已启用。
 bool enabled() noexcept;

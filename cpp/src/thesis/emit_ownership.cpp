@@ -20,7 +20,8 @@ bool Emitter::needsRc(const Ty &type) const {
       case Ty::BigInt: case Ty::FloatArray: return true;
       // 能力是 null 或一个假能力句柄；两者都不归发射器所有，不参与引用计数。
       case Ty::Capability: return false;
-      // 资源句柄同样不归发射器所有：它由 `net_close` 显式释放（幂等）。
+      // Native network resources use separate evaluation/binding cleanup
+      // records; they do not participate in value reference counting.
       case Ty::Resource: return false;
       // 6.1：任务句柄的寿命等于创建它的函数体，由出口序列 join + 销毁；
       // 它不是引用计数对象，所以没有 RC 边。
@@ -85,8 +86,46 @@ llvm::Value *Emitter::immortalResult(llvm::Value *v, const Ty &t) {
 llvm::Value *Emitter::ownedResult(llvm::Value *v, const Ty &t) { return publish(trackOwned(v, t)); }
 
 size_t Emitter::beginLifetime(bool temporary) {
-  lifetimeFrames_.push_back({{}, temporary, false});
+  lifetimeFrames_.push_back({{}, temporary, false, {}});
   return lifetimeFrames_.size() - 1;
+}
+
+void Emitter::registerNetworkResource(const Expr &expression, llvm::Value *handle) {
+  if (lifetimeFrames_.empty()) bug("network resource without cleanup frame");
+  const auto owner = resourceOwnerFrames_.find(&expression);
+  const size_t frame = owner == resourceOwnerFrames_.end()
+      ? lifetimeFrames_.size() - 1 : owner->second;
+  if (frame >= lifetimeFrames_.size()) bug("invalid network resource owner frame");
+  auto *slot = createEntryAlloca(ptr_, "net.resource");
+  llvm::IRBuilder<> init(slot->getParent(), std::next(slot->getIterator()));
+  init.CreateStore(llvm::ConstantPointerNull::get(ptr_), slot);
+  builder_.CreateStore(handle, slot);
+  lifetimeFrames_[frame].networkResources.push_back(slot);
+}
+
+EmitValue Emitter::emitBindingInitializer(const Expr &expression) {
+  size_t frame = lifetimeFrames_.size();
+  while (frame && lifetimeFrames_[frame - 1].temporary) --frame;
+  if (!frame) bug("binding without lexical cleanup frame");
+  auto saved = std::move(resourceOwnerFrames_);
+  resourceOwnerFrames_.clear();
+  std::function<bool(const Ty &)> resource = [&](const Ty &type) {
+    if (type.isResource()) return type.enumName == "Listener" || type.enumName == "Connection";
+    if (type.kind == Ty::Result) return type.ok && resource(*type.ok);
+    if (type.kind == Ty::Option) return type.element && resource(*type.element);
+    return false;
+  };
+  std::function<void(const Expr &)> mark = [&](const Expr &value) {
+    if (!value.hasTy || !resource(value.ty)) return;
+    resourceOwnerFrames_[&value] = frame - 1;
+    // Only follow paths which contribute a resource result. In a match the
+    // scrutinee can own the resource subsequently bound by a result arm.
+    for (const Expr &child : value.children) mark(child);
+  };
+  mark(expression);
+  auto result = emitValue(expression);
+  resourceOwnerFrames_ = std::move(saved);
+  return result;
 }
 
 TempId Emitter::registerRoot(llvm::AllocaInst *slot, const Ty &type, size_t frame) {
@@ -147,6 +186,12 @@ void Emitter::dropValue(llvm::Value *v, const Ty &type) {
 }
 
 void Emitter::cleanupRoots(const ScopeFrame &frame) {
+  for (auto it = frame.networkResources.rbegin(); it != frame.networkResources.rend(); ++it) {
+    builder_.CreateCall(
+        runtimeFn("thesis_net_close_raw", llvm::FunctionType::get(voidTy_, {ptr_, ptr_}, false)),
+        {llvm::ConstantPointerNull::get(ptr_), builder_.CreateLoad(ptr_, *it)});
+    builder_.CreateStore(llvm::ConstantPointerNull::get(ptr_), *it);
+  }
   for (auto it = frame.roots.rbegin(); it != frame.roots.rend(); ++it) {
     const auto &root = roots_.at(*it);
     auto *fn = builder_.GetInsertBlock()->getParent();

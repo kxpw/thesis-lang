@@ -38,7 +38,7 @@ void Emitter::emitAssign(const Expr &e) {
   if (old) dropValue(old, type);
 }
 void Emitter::emitBind(const Expr &e) {
-  auto value = emitValue(e.childAt(0)); const Ty type = e.childAt(0).ty;
+  auto value = emitBindingInitializer(e.childAt(0)); const Ty type = e.childAt(0).ty;
   slotTy_[e.text] = type; writable_.insert(e.text);
   if (type.isUnit()) { scope_[e.text] = nullptr; return; }
   auto *slot = createEntryAlloca(llvmType(type), e.text); registerOwnedSlot(slot, type);
@@ -273,7 +273,7 @@ void Emitter::emitFunction(const FnDecl &fn) {
   for (const Stmt &statement : fn.prelude) {
     beginLifetime(true);
     if (statement.isBinding()) {
-      auto value = emitValue(statement.expr); const Ty &type = statement.expr.ty;
+      auto value = emitBindingInitializer(statement.expr); const Ty &type = statement.expr.ty;
       slotTy_[statement.name] = type; writable_.insert(statement.name);
       if (type.isUnit()) scope_[statement.name] = nullptr;
       else { auto *slot = createEntryAlloca(llvmType(type), statement.name);

@@ -1,5 +1,10 @@
 # 6.2 网络：设计稿
 
+> 后续实现说明：2026-11-20 的 [service-transport-design.md](service-transport-design.md)
+> 已替换本稿的进程级 arena 保留边界：语言网络句柄采用 token + 在途 lease，
+> `net_close` 删除登记，编译器生成求值/绑定作用域清理；默认等待为 Windows IOCP、
+> Linux epoll、macOS kqueue。下文保留 6.2 原始工作包的接口与历史裁决。
+
 > 状态：**设计稿先于实现**。范围是「把 `Net` 从占位能力名变成能干活的阻塞 TCP」，
 > 外加一个能跑通的最小 HTTP/1.1 服务端。TLS、HTTP/2、连接池**不实现**，只写清阻塞点（§8）。
 >

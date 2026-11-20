@@ -3,6 +3,15 @@
 
 namespace thesis::types_detail {
 
+namespace {
+bool containsScopedResource(const Ty &type) {
+  if (type.isResource()) return true;
+  if (type.kind == Ty::Result) return type.ok && containsScopedResource(*type.ok);
+  if (type.kind == Ty::Option) return type.element && containsScopedResource(*type.element);
+  return false;
+}
+}
+
 /// `intent` 里有没有写到 `Enum.Variant` 这种分支全名。
 ///
 /// 认得三种写法:
@@ -430,6 +439,12 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
         throw impl.err(DiagCode::ResourceEscapes,
                        "通道 " + e.text + " 不能重新赋值", e.line)
             .withHint("一个通道配一个名字；要换缓冲大小就再起一个 let");
+      }
+      if (containsScopedResource(it->second)) {
+        throw impl.err(DiagCode::ResourceEscapes,
+                       "资源绑定 " + e.text + " 不能重新赋值", e.line)
+            .withHint("资源的关闭责任属于创建它的作用域；需要新资源时再声明一个 let，"
+                      "不要把内层句柄赋给外层绑定");
       }
       const Ty vt = implInfer(impl, e.childAt(0), scope, &it->second);
       if (!resultCompatible(vt, it->second)) {

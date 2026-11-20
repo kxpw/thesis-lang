@@ -58,6 +58,12 @@ void *thesis_net_accept_raw(void *net, void *listener, int64_t *errorCode) noexc
 void *thesis_net_connect_raw(void *net, const void *host, int64_t port,
                              int64_t *errorCode) noexcept;
 
+/// Internal client seam: one positive millisecond budget starts at entry.
+/// Synchronous DNS is not interruptible; after it returns an exhausted budget
+/// fails immediately. TCP waits and subsequent transfers use the same deadline.
+void *thesis_net_connect_timeout_raw(void *net, const void *host, int64_t port,
+                                     int64_t timeoutMs, int64_t *errorCode) noexcept;
+
 /// `net_send(net, conn, bytes)`：阻塞地把 `bytes` 全部写完，返回写的字节数。
 int64_t thesis_net_send_raw(void *net, void *conn, const void *bytes,
                             int64_t *errorCode) noexcept;
@@ -69,9 +75,20 @@ void *thesis_net_recv_raw(void *net, void *conn, int64_t maxBytes,
                           int64_t *errorCode) noexcept;
 
 /// `net_close(net, handle)`：**幂等**；对已关闭的句柄（或 null）是空操作。
-/// 立刻 `closesocket` / `close`，所以文件描述符不会泄漏；句柄的宿主结构留在
-/// 进程级 arena 里到进程退出（设计稿 §1.2 记下了这条已知边界）。
+/// 移除句柄登记并关闭 socket；在途操作持有控制块直到完成，随后释放宿主存储。
+/// 句柄 token 永不复用，已关闭的 token 不会误指向后续创建的连接。
 void thesis_net_close_raw(void *net, void *handle) noexcept;
+
+/// Test seam: number of registered live language network handles.
+int64_t thesis_net_live_handles() noexcept;
+/// Test seam: allocated control blocks, including leases for closed handles.
+int64_t thesis_net_live_storage() noexcept;
+
+/// Internal client seam: set one monotonic deadline for subsequent send/recv.
+/// ms > 0 starts the budget now; ms <= 0 clears it. Retries never reset it.
+/// The explicitly selected blocking compatibility backend does not interrupt
+/// native blocking syscalls; default asynchronous backends enforce this budget.
+void thesis_net_set_deadline_ms(void *handle, int64_t ms) noexcept;
 
 /// **测试接缝**：给一条真连接设上 `SO_RCVTIMEO`（毫秒）。
 ///

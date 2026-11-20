@@ -572,12 +572,19 @@ fn main(out: Console) -> Unit
   otherwise → println(out, "capabilities ready")
 ```
 
-- **六种能力**：`Console`、`Fs`、`Env`、`Clock`、`Net`、`Process`。`Net` / `Process` 的名字先占住，写出来是「还没有实现」，不是「不认识的名字」。
+- **基础能力**：`Console`、`Fs`、`Env`、`Clock`、`Net`、`Process`。`Net` 的 TCP 与 `Process` 的子进程操作已实现；调 C 库的 `Foreign` 见下一节。
 - **能力只能从形参来，只能往下传。** 捕获进闭包、存进集合、放进枚举字段、作为返回值，都是 `T0461` `CapabilityEscapes`。
 - **纯函数调 I/O 内建是编译错误**（`T0462` `ImpureCall`）：`println(out, …)`、`fs_read` 这类只能在带了对应能力的函数里调。
 - **例子里传假的，`main` 拿真的**：`fake_console()` / `fake_fs()` / `fake_fs_file(fs, 路径, 内容)` / `fake_env()` / `fake_clock(时刻)` 造假能力，运行时在入口处把真能力交给 `main`。
 - **`main` 一般没有 `example`**：它拿的是真能力，返回值只是成败，没有可比较的东西；`check` 只给一条「没有 example」的提示。
 - **入口签名与退出码见 §3「程序入口」**；违规报 `T0463` `MainSignature`。
+
+网络资源 `Listener` / `Connection` 的创建表达式默认由本次求值作用域关闭；
+实际 `let` 初值交出的资源（包括 `when` / `match` 的资源结果）提升到绑定的词法作用域，
+该作用域退出时自动关闭，显式 `net_close` 仍然幂等。借用形参和别名不接管关闭责任。
+资源绑定不能重新赋值（`T0475`），包括 `FileReader` / `FileWriter` 及成功支含资源的
+`Result`；普通 `Result<Bytes, E>` 仍可赋值。细节与取消边界见
+[资源与传输设计](specs/service-transport-design.md)。`ForeignHandle` 的 C 侧释放规则不变。
 
 ### 3.5.8 调 C 库：`extern fn`（4.1）
 

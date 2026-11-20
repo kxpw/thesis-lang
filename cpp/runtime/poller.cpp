@@ -41,7 +41,7 @@ struct Waiter {
   bool task;
   Result result = Result::Failed;
   bool done = false;
-  std::condition_variable cv;
+  sched::WaitNode node;
 };
 
 class Poller {
@@ -68,13 +68,18 @@ class Poller {
       return Result::Failed;
     }
     cv_.notify_one();
-    if (waiter.task) {
-      lock.unlock();
-      // scheduler 的 permit 覆盖「先完成、后 park」；回来仍取锁读取结算结果。
-      thesis_sched_park(&waiter);
-      lock.lock();
-    } else {
-      waiter.cv.wait(lock, [&] { return waiter.done; });
+    lock.unlock();
+    const bool completed = sched::wait(waiter.node, true);
+    lock.lock();
+    if (!completed && !waiter.done) {
+      for (size_t i = 0; i < waiters_.size(); ++i) {
+        if (waiters_[i] != &waiter) continue;
+        waiters_.erase(waiters_.begin() + static_cast<std::ptrdiff_t>(i));
+        fds_.erase(fds_.begin() + static_cast<std::ptrdiff_t>(i));
+        break;
+      }
+      waiter.result = Result::Cancelled;
+      waiter.done = true;
     }
     return waiter.result;
   }
@@ -124,8 +129,7 @@ class Poller {
   static void settle(Waiter *waiter, Result result) noexcept {
     waiter->result = result;
     waiter->done = true;
-    if (waiter->task) thesis_sched_wake(waiter);
-    else waiter->cv.notify_one();
+    sched::notify(waiter->node);
   }
 
   void run() noexcept {
@@ -190,7 +194,8 @@ struct Operation {
   Completion completion{};
   Result cancellation = Result::Failed;  // Failed 表示尚未请求取消
   bool done = false;
-  std::condition_variable cv;
+  sched::WaitNode node;
+  sched::WaitNode drained;
   Deadlines::iterator deadline;
 };
 
@@ -251,12 +256,16 @@ class CompletionPort {
       return {Result::Failed, 0, error};
     }
     socketLock.unlock();
-    if (task) {
+    lock.unlock();
+    const bool completed = sched::wait(op->node, true);
+    lock.lock();
+    if (!completed && !op->done) {
+      cancel(op.get(), Result::Cancelled);
       lock.unlock();
-      thesis_sched_park(op.get());  // 唤醒可先到：park 会消费 scheduler 许可
+      // Cancellation is not completion: submitted storage remains alive
+      // until the real completion is drained, including the thread backend.
+      (void)sched::wait(op->drained, false);
       lock.lock();
-    } else {
-      op->cv.wait(lock, [&] { return op->done; });
     }
     return op->completion;
   }
@@ -333,8 +342,8 @@ class CompletionPort {
       result = op->cancellation == Result::Failed ? Result::Cancelled : op->cancellation;
     op->completion = {result, bytes, error};
     op->done = true;
-    if (op->task) thesis_sched_wake(op);
-    else op->cv.notify_one();
+    sched::notify(op->node);
+    sched::notify(op->drained);
   }
 
   void run() noexcept {
@@ -437,17 +446,4 @@ extern "C" void thesis_io_poller_shutdown() noexcept {
     default: break;
   }
 }
-#else
-namespace thesis::io {
-Backend backend() noexcept { return Backend::Block; }
-bool enabled() noexcept { return false; }
-Result wait(uintptr_t, const std::atomic<bool> &, Interest, Clock::time_point) noexcept {
-  return Result::Failed;
-}
-void closeWaits(std::atomic<bool> &closed) noexcept { closed.store(true, std::memory_order_release); }
-}
-extern "C" int64_t thesis_io_poller_started() noexcept { return 0; }
-extern "C" int64_t thesis_io_waiters() noexcept { return 0; }
-extern "C" int64_t thesis_io_iocp_completions() noexcept { return 0; }
-extern "C" void thesis_io_poller_shutdown() noexcept {}
 #endif

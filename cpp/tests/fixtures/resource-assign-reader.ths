@@ -1,0 +1,5 @@
+fn reject(fs: Fs, reader: FileReader) -> Unit
+  intent "FileReader 资源绑定不允许重新赋值。"
+  let outer = reader
+  outer = reader
+  otherwise → ()
