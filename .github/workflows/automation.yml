@@ -80,13 +80,14 @@ jobs:
           LLVM_ARCHIVE: ${{ matrix.llvm_archive }}
           LLVM_SHA256: ${{ matrix.llvm_sha256 }}
         run: |
-          set -eu
+          set -euo pipefail
           archive="$RUNNER_TEMP/$LLVM_ARCHIVE"
           url="https://github.com/llvm/llvm-project/releases/download/llvmorg-$LLVM_VERSION/$LLVM_ARCHIVE"
           curl --fail --location --retry 3 --output "$archive" "$url"
           printf '%s  %s\n' "$LLVM_SHA256" "$archive" | shasum -a 256 -c -
           mkdir -p "$RUNNER_TEMP/llvm"
-          tar -xf "$archive" -C "$RUNNER_TEMP/llvm" --strip-components=1
+          # LLVM release archives use a 1 GiB Zstandard window.
+          zstd -dc --long=30 "$archive" | tar -xf - -C "$RUNNER_TEMP/llvm" --strip-components=1
           rm "$archive"
 
       # ---- 第 1 步：平台自己的工具链编出 thesis（这一步和 7.6 无关）----
