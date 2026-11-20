@@ -295,6 +295,8 @@ bool Server::serve() {
     stop();
   }
   for (auto &thread : blockingSlots) thread.join();
+  // Destroy requests cancellation; first wait for normal service completion.
+  for (void *task : slots) (void)thesis_join(task);
   for (void *task : slots) thesis_task_destroy(task);
   return !state_->failed.load(std::memory_order_acquire);
 }
