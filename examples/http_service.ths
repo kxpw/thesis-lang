@@ -21,6 +21,17 @@ fn sample(net: Net) -> Result<Int, NetError>
   example sample(fake_net_incoming(fake_net(), "GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n")) => Ok(1)
   otherwise → http_serve(net, "127.0.0.1", 8080, 1, |request: HttpRequest| → route(request))
 
+fn file_reply(store: Fs, request: HttpRequest) -> HttpReply
+  intent "文件能力由handler的形参显式接住；文件错误映射成404响应。"
+  otherwise → match fs_read(store, "service.txt")
+    Result.Ok(content) → HttpReply.HttpReply(200, [], text_bytes(content))
+    Result.Err(_) → HttpReply.HttpReply(404, [], text_bytes("not found\n"))
+
+fn sample_fs(net: Net, disk: Fs) -> Result<Int, NetError>
+  intent "服务把Fs显式交给回调，不捕获能力；假Fs在假Net中串行执行。"
+  example sample_fs(fake_net_incoming(fake_net(), "GET /file HTTP/1.1\r\nHost: localhost\r\n\r\n"), fake_fs_file(fake_fs(), "service.txt", "from file")) => Ok(1)
+  otherwise → http_serve_with_fs(net, disk, "127.0.0.1", 8080, 1, |store: Fs, request: HttpRequest| → file_reply(store, request))
+
 fn main(net: Net) -> Unit
   intent "在8080端口提供一个thesis编写的HTTP服务；0表示持续服务。"
   let result = http_serve(net, "127.0.0.1", 8080, 0, |request: HttpRequest| → route(request))

@@ -10,6 +10,8 @@ HttpRequest.HttpRequest(method: Text, target: Text, headers: List<Text>, body: B
 HttpReply.HttpReply(status: Int, headers: List<Text>, body: Bytes)
 http_serve(net: Net, host: Text, port: Int, max_requests: Int,
            handler: Fn<HttpRequest> -> HttpReply) -> Result<Int, NetError>
+http_serve_with_fs(net: Net, fs: Fs, host: Text, port: Int, max_requests: Int,
+                   handler: Fn<Fs, HttpRequest> -> HttpReply) -> Result<Int, NetError>
 ```
 
 `max_requests = 0` means run until cancelled; a positive number stops accepting
@@ -20,10 +22,13 @@ spelling; bodies remain bytes. Invalid responses become a 500 response and close
 their connection. The closure is shared before concurrent use and retained until
 all service tasks finish. Every callback establishes the current JIT type domain.
 
-This first bridge accepts ordinary immutable closures. Capability capture and
-resource escape remain forbidden. Stateful handlers and request-body streaming
-require a separately checked scoped callback contract; this change does not
-silently relax the existing `Fn` rules.
+The Fs variant borrows the explicit capability for the entire synchronous serve
+call and passes it to the callback as a parameter. The callback checks I/O
+against its own parameters, not the outer function's authority. Non-null fake Fs
+uses a single connection task to serialize mutable fake state. Capability capture
+and resource escape remain forbidden. Function signatures such as `Fn<Fs>` store
+no Fs value and may appear inside value collections. Request-body streaming still
+requires a separately checked scoped resource contract.
 
 Client keep-alive is only permitted for messages with an unambiguous, completely
 consumed boundary. Duplicate conflicting Content-Length, TE/CL ambiguity,

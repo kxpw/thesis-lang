@@ -131,14 +131,14 @@ inline bool isIoBuiltinName(const std::string &name) {
       // 外网，所以和 `net_*` 一样是 `Net` 下的 I/O 内建。
       // `fake_net_response` 也在这一张表里：它预置的是**真请求**的回答，
       // 调用点没有 `Net` 形参时写出来只会让人以为「不用网络也能发请求」。
-      name == "http_get" || name == "http_post" || name == "fake_net_response" || name == "http_serve";
+      name == "http_get" || name == "http_post" || name == "fake_net_response" || name == "http_serve" || name == "http_serve_with_fs";
 }
 
 /// 6.2 的 HTTP 客户端：`http_get` / `http_post` / `fake_net_response`。
 /// 签名表在 `types_call.cpp`，发射在 `emit_http.cpp`，运行期在 `runtime/http.cpp`。
 /// 集中成一个谓词，是为了让这三处读同一张名单。
 inline bool isHttpBuiltinName(const std::string &name) {
-  return name == "http_get" || name == "http_post" || name == "fake_net_response" || name == "http_serve";
+  return name == "http_get" || name == "http_post" || name == "fake_net_response" || name == "http_serve" || name == "http_serve_with_fs";
 }
 
 /// ROADMAP 6.2：七个网络内建。它们同时是 `Net` 能力下的 I/O 内建，签名表在
@@ -223,7 +223,7 @@ inline std::string capabilityOfIoBuiltin(const std::string &name) {
       name == "net_close")
     return "Net";
   // 6.2 的 HTTP 客户端：一次请求就是一次往外连，能力同样是 `Net`。
-  if (name == "http_get" || name == "http_post" || name == "fake_net_response" || name == "http_serve")
+  if (name == "http_get" || name == "http_post" || name == "fake_net_response" || name == "http_serve" || name == "http_serve_with_fs")
     return "Net";
   return "Console";
 }

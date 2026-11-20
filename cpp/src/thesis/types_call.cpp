@@ -765,15 +765,19 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
       result = Ty::capability(name == "replay_fs" ? "Fs" : "Console");
       return result;
     }
-    if (name == "http_serve") {
-      if (argc != 5) throw impl.err(DiagCode::WrongArgCount, "http_serve 需要 5 个参数", e.line);
+    if (name == "http_serve" || name == "http_serve_with_fs") {
+      const bool withFs = name == "http_serve_with_fs";
+      const size_t offset = withFs ? 1 : 0;
+      if (argc != 5 + offset) throw impl.err(DiagCode::WrongArgCount, name + " 的参数个数不正确", e.line);
       const Ty netType = implInfer(impl, e.argAt(0), scope);
       if (!capabilityIs(netType, "Net"))
         throw impl.err(DiagCode::ArgTypeMismatch, "http_serve 的第一个参数需要 Net", e.line);
       const Ty textType(Ty::Text), intType(Ty::Int);
-      if (implInfer(impl, e.argAt(1), scope, &textType).kind != Ty::Text)
+      if (withFs && !capabilityIs(implInfer(impl, e.argAt(1), scope), "Fs"))
+        throw impl.err(DiagCode::ArgTypeMismatch, "http_serve_with_fs 的第二个参数需要 Fs", e.line);
+      if (implInfer(impl, e.argAt(1 + offset), scope, &textType).kind != Ty::Text)
         throw impl.err(DiagCode::ArgTypeMismatch, "http_serve 的 host 需要 Text", e.line);
-      for (size_t i : {size_t{2}, size_t{3}})
+      for (size_t i : {size_t{2} + offset, size_t{3} + offset})
         if (implInfer(impl, e.argAt(i), scope, &intType).kind != Ty::Int)
           throw impl.err(DiagCode::ArgTypeMismatch, "http_serve 的 port 和 max_requests 需要 Int", e.line);
       const Ty request = Ty::variant(builtinEnumName(impl, "HttpRequest"), "");
@@ -792,10 +796,22 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
                     {"method", "target", "headers", "body"});
       requireRecord(reply, "HttpReply", {intType, Ty::list(textType), Ty(Ty::Bytes)},
                     {"status", "headers", "body"});
-      const Ty wanted = Ty::closure({request}, reply);
-      const Ty actual = implInfer(impl, e.argAt(4), scope, &wanted);
+      const std::string errorName = builtinEnumName(impl, "NetError");
+      const char *errorVariants[] = {"BindFailed", "ConnectFailed", "ResolveFailed", "AcceptFailed",
+                                    "SendFailed", "RecvFailed", "Closed", "InvalidHandle",
+                                    "PermissionDenied", "Cancelled"};
+      if (impl.enumVariants(errorName).size() != 10)
+        throw impl.err(DiagCode::ArgTypeMismatch, name + " 的 NetError 声明形状不正确", e.line);
+      for (const char *variant : errorVariants) {
+        const auto found = impl.variantInfo.find({errorName, variant});
+        if (found == impl.variantInfo.end() || !found->second.fields.empty())
+          throw impl.err(DiagCode::ArgTypeMismatch, name + " 的 NetError 变体不正确", e.line);
+      }
+      const Ty wanted = Ty::closure(withFs ? std::vector<Ty>{Ty::capability("Fs"), request}
+                                           : std::vector<Ty>{request}, reply);
+      const Ty actual = implInfer(impl, e.argAt(4 + offset), scope, &wanted);
       if (!resultCompatible(actual, wanted))
-        throw impl.err(DiagCode::ArgTypeMismatch, "http_serve 的 handler 需要 Fn<HttpRequest> -> HttpReply", e.line);
+        throw impl.err(DiagCode::ArgTypeMismatch, name + " 的 handler 需要 " + wanted.displayName(), e.line);
       result = Ty::result(intType, Ty::variant(builtinEnumName(impl, "NetError"), ""));
       return result;
     }

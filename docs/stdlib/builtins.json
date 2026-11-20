@@ -1722,6 +1722,19 @@
           "expected": "Err(CryptoError.InvalidInput)"
         }
       ]
+    },
+    {
+      "name": "http_serve_with_fs",
+      "signature": "http_serve_with_fs(net: Net, fs: Fs, host: Text, port: Int, max_requests: Int, handler: Fn<Fs, HttpRequest> -> HttpReply) -> Result<Int, NetError>",
+      "intent": "把文件能力作为handler的显式形参传入；服务返回前等待全部回调，闭包仍禁止捕获能力。真实Fs支持并发请求，假Fs采用单连接任务串行访问，假Net在同一解析路径中串行运行。",
+      "capability": "Net",
+      "examples": [
+        {
+          "call": "http_serve_with_fs(net, fake_fs(), \"127.0.0.1\", 0, 1, |store: Fs, request: HttpRequest| → HttpReply.HttpReply(200, [], text_bytes(\"ok\")))",
+          "expected": "Ok(1)",
+          "fake": "fake_net_incoming(fake_net(), \"GET / HTTP/1.1\\r\\nHost: localhost\\r\\n\\r\\n\")"
+        }
+      ]
     }
   ],
   "excluded": [

@@ -15,8 +15,9 @@ int main(int argc, char **argv) {
   const std::string declarations[] = {
       "enum HttpRequest\n  Wrong(value: Int)\n",
       "enum HttpReply\n  HttpReply(status: Text, headers: List<Text>, body: Bytes)\n",
-      "enum HttpReply\n  HttpReply(status: Int, headers: List<Text>, body: Bytes)\n  Other\n"};
-  for (size_t i = 0; i < 3; ++i) {
+      "enum HttpReply\n  HttpReply(status: Int, headers: List<Text>, body: Bytes)\n  Other\n",
+      "enum NetError\n  Wrong\n"};
+  for (size_t i = 0; i < 4; ++i) {
     const auto path = dir / (std::to_string(i) + ".ths");
     {
       std::ofstream out(path);

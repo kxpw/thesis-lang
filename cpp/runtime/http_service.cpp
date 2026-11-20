@@ -112,7 +112,7 @@ int64_t fakeServe(void *net, const void *host, int64_t port, int64_t maximum,
 extern "C" int64_t thesis_http_serve_in_domain(
     void *net, const void *host, int64_t port, int64_t maximum, ThesisHttpHandler handler,
     void *context, uint32_t heap, int64_t *error, const void *domain,
-    ThesisTaskDomainExchange exchange) noexcept {
+    ThesisTaskDomainExchange exchange, unsigned connections) noexcept {
   if (!error) return -1;
   *error = -1;
   if (!handler || port < 0 || port > 65535 || maximum < 0 || (net && maximum == 0)) {
@@ -125,7 +125,7 @@ extern "C" int64_t thesis_http_serve_in_domain(
     options.host = text(host);
     options.port = static_cast<int>(port);
     options.max_total_requests = static_cast<uint64_t>(maximum);
-    options.max_connections = 32;
+    options.max_connections = connections;
     options.type_domain = domain;
     options.exchange_domain = exchange;
     Server server(options, [=](const Request &request) { return invoke(request, handler, context, heap); });
@@ -136,6 +136,13 @@ extern "C" int64_t thesis_http_serve_in_domain(
     *error = 5;
     return -1;
   }
+}
+
+extern "C" int64_t thesis_http_serve_with_fs_raw(
+    void *net, void *fs, const void *host, int64_t port, int64_t maximum,
+    ThesisHttpHandler handler, void *context, uint32_t heap, int64_t *error) noexcept {
+  return thesis_http_serve_in_domain(net, host, port, maximum, handler, context, heap,
+                                    error, nullptr, nullptr, fs ? 1 : 32);
 }
 
 extern "C" int64_t thesis_http_serve_raw(

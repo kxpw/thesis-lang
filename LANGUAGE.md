@@ -574,6 +574,7 @@ fn main(out: Console) -> Unit
 
 - **基础能力**：`Console`、`Fs`、`Env`、`Clock`、`Net`、`Process`。`Net` 的 TCP 与 `Process` 的子进程操作已实现；调 C 库的 `Foreign` 见下一节。
 - **能力只能从形参来，只能往下传。** 捕获进闭包、存进集合、放进枚举字段、作为返回值，都是 `T0461` `CapabilityEscapes`。
+- **闭包也可以显式接收能力形参。** `Fn<Fs> -> Result<Text, IoError>` 描述调用契约，不保存一份 `Fs`；调用时必须传入能力，闭包体按自己的形参检查 I/O。这样的闭包及其纯环境可以存进列表，能力值本身仍不能被捕获或返回。
 - **纯函数调 I/O 内建是编译错误**（`T0462` `ImpureCall`）：`println(out, …)`、`fs_read` 这类只能在带了对应能力的函数里调。
 - **例子里传假的，`main` 拿真的**：`fake_console()` / `fake_fs()` / `fake_fs_file(fs, 路径, 内容)` / `fake_env()` / `fake_clock(时刻)` 造假能力，运行时在入口处把真能力交给 `main`。
 - **`main` 一般没有 `example`**：它拿的是真能力，返回值只是成败，没有可比较的东西；`check` 只给一条「没有 example」的提示。

@@ -45,8 +45,13 @@ reconnection; the POST control cannot retry after its listener has closed.
 
 ## Remaining scope
 
-This commit is the bounded complete-body bridge. Request bodies and responses
-remain bounded buffered values; scoped streaming, explicit handler capabilities
+The follow-up Fs slice adds `http_serve_with_fs` and passed a real compiled service
+that reads a temporary file through its explicit Fs parameter. The language
+example now has four passing assertions with zero leak imbalances. Closure effect
+controls cover explicit authorization, forbidden capture/return/container
+values, List<Fn<Fs>> invocation, imported error identity and generic obligations.
+
+Request bodies and responses remain bounded buffered values; scoped streaming
 and native TLS service transport are separate follow-up implementation slices.
 Client TCP/TLS connection deadlines will use the transport/provider interfaces
 being implemented in parallel. No claim of a throughput improvement is made

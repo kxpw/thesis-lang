@@ -6,7 +6,7 @@ thesis 内建函数的唯一事实来源。由 tools/gen_stdlib_docs.py 生成 b
 
 每条给出签名、能力、一句话说明，以及至少一条 `调用 => 期望`。例子里的 `=>` 右边是**跑出来的值**：`cpp/tests/stdlib_docs.cpp` 会把每条例子放进合成的 `.ths` 里过 `thesis check` 与 `thesis test`。能力函数用 `fake_*` 代替真实环境（`fake_console()` / `fake_fs()` / `fake_env()` / `fake_clock(0)` / `fake_process()` / `fake_net()`）。返回资源句柄（`Listener` / `Connection`）或 `Bytes` 的条目写成 `Ok(<Listener>)` / `Ok(<Bytes>)` 这种形状：它们没有可打印的字面量（`T0475`；`Bytes` 没有字面量语法），那一格只是它在类型上的样子，具体断言由条目的 `probe` 把 `Result` 折成可打印的值完成。
 
-共 125 条正文、29 个显式排除的名字。
+共 126 条正文、29 个显式排除的名字。
 
 ## println
 
@@ -1850,6 +1850,20 @@ crypto_password_hash(ffi, text_bytes("pw"), 0, 8192) => Err(CryptoError.Resource
 
 ```text
 crypto_password_verify("bad", text_bytes("pw"), 2, 67108864) => Err(CryptoError.InvalidInput)
+```
+
+## http_serve_with_fs
+
+**签名**：`http_serve_with_fs(net: Net, fs: Fs, host: Text, port: Int, max_requests: Int, handler: Fn<Fs, HttpRequest> -> HttpReply) -> Result<Int, NetError>`
+
+**能力**：`Net`。以参数 `net: Net` 传入，调用方决定用真实环境还是 `fake_net()`。
+
+**做什么**：把文件能力作为handler的显式形参传入；服务返回前等待全部回调，闭包仍禁止捕获能力。真实Fs支持并发请求，假Fs采用单连接任务串行访问，假Net在同一解析路径中串行运行。
+
+**例子**：
+
+```text
+http_serve_with_fs(net, fake_fs(), "127.0.0.1", 0, 1, |store: Fs, request: HttpRequest| → HttpReply.HttpReply(200, [], text_bytes("ok"))) => Ok(1)
 ```
 
 ## 不收录的名字

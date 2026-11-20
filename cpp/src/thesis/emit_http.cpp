@@ -38,7 +38,7 @@ constexpr size_t kHttpErrorCount = sizeof(kHttpErrorNames) / sizeof(kHttpErrorNa
 }  // namespace
 
 llvm::Value *Emitter::emitHttpBuiltin(const Expr &e, const std::string &name) {
-  if (name == "http_serve") return emitHttpServe(e);
+  if (name == "http_serve" || name == "http_serve_with_fs") return emitHttpServe(e);
   if (name == "fake_net_response") {
     // `fake_net_response(net, url, response) -> Net`：把 `HttpResponse` 的三个字段
     // 拆出来交给运行期存进预置表，`net` 原样返回（和 `fake_fs_file` 一样，让发射器

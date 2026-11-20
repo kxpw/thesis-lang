@@ -8,7 +8,7 @@ import tempfile
 import time
 
 
-def run_service(executable, status, body, expected_status, expected_body):
+def run_service(executable, status, body, expected_status, expected_body, with_fs=False):
     with socket.socket() as reserved:
         reserved.bind(("127.0.0.1", 0))
         port = reserved.getsockname()[1]
@@ -21,6 +21,22 @@ def run_service(executable, status, body, expected_status, expected_body):
     Result.Err(_) -> println(out, "error")
 '''
     with tempfile.TemporaryDirectory(prefix="thesis-http-process-") as directory:
+        if with_fs:
+            value = Path(directory) / "value.txt"
+            value.write_text("from explicit Fs", encoding="utf-8")
+            source = f'''fn file_reply(store: Fs, request: HttpRequest, captured: Text) -> HttpReply
+  intent "Read a file using the explicit capability, outside socket ownership."
+  otherwise → match fs_read(store, "{value.as_posix()}")
+    Result.Ok(content) → HttpReply.HttpReply(200, ["X-Test: a", "X-Test: b", "X-Capture: {{captured}}"], text_bytes(content))
+    Result.Err(_) → HttpReply.HttpReply(404, [], text_bytes("missing"))
+fn main(net: Net, disk: Fs, out: Console) -> Unit
+  intent "Inject Fs into a scoped callback, never capture its authority."
+  let captured = "captured value"
+  let result = http_serve_with_fs(net, disk, "127.0.0.1", {port}, 1, |store: Fs, request: HttpRequest| → file_reply(store, request, captured))
+  otherwise → match result
+    Result.Ok(n) → println(out, text_from_int(n))
+    Result.Err(_) → println(out, "error")
+'''
         path = Path(directory) / "server.ths"
         path.write_text(source, encoding="utf-8")
         env = os.environ.copy()
@@ -70,4 +86,5 @@ if __name__ == "__main__":
     exe = str(Path(sys.argv[1]).resolve())
     run_service(exe, 200, 'bytes_slice(text_bytes("你"), 0, 1)', 200, bytes([228]))
     run_service(exe, 4294967496, 'text_bytes("bad")', 500, b"500\n")
+    run_service(exe, 200, '', 200, b"from explicit Fs", with_fs=True)
     print("compiled HTTP service: binary body, captures, duplicate headers and status checks passed")

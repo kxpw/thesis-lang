@@ -631,7 +631,7 @@ Program Parser::parseProgram() {
   static const char *const kNetNames[] = {"net_listen",  "net_local_port",   "net_accept",
                                           "net_connect", "net_send",         "net_recv",
                                           "net_close",   "fake_net",         "fake_net_incoming",
-                                          "fake_net_listener", "fake_net_connection", "NetError", "http_serve"};
+                                          "fake_net_listener", "fake_net_connection", "NetError", "http_serve", "http_serve_with_fs"};
   bool needsNetError = false;
   for (const Token &t : toks_) {
     for (const char *name : kNetNames)
@@ -674,7 +674,7 @@ Program Parser::parseProgram() {
   bool needsService = false;
   bool hasRequest = false, hasReply = false;
   for (const Token &t : toks_)
-    if (t.text() == "http_serve" || t.text() == "HttpRequest" || t.text() == "HttpReply") needsService = true;
+    if (t.text() == "http_serve" || t.text() == "http_serve_with_fs" || t.text() == "HttpRequest" || t.text() == "HttpReply") needsService = true;
   for (const Decl &d : program.decls) {
     if (d.kind != Decl::Enum) continue;
     hasRequest |= d.en.name == "HttpRequest";
