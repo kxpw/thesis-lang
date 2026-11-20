@@ -2,7 +2,30 @@
 #include "thesis/service_builtins.h"
 
 namespace thesis::types_detail {
+void validateServiceErrorShape(Impl &impl, const std::string &name,
+                              const std::string &prefix, size_t line) {
+  const bool compression = name.rfind("gzip_", 0) == 0 || name.rfind("zstd_", 0) == 0;
+  const std::string error = prefix + (compression ? "CompressionError" : "CryptoError");
+  const auto found = impl.enumNames.find(error);
+  bool valid = found != impl.enumNames.end();
+  const auto &required = compression ? compressionErrorNames() : cryptoErrorNames();
+  if (valid) {
+    const auto &decl = impl.program.decls.at(found->second).en;
+    valid = decl.typeParams.empty() && decl.variants.size() == required.size();
+    for (const char *variant : required) {
+      size_t count = 0;
+      for (const auto &item : decl.variants)
+        if (item.name == variant && item.params.empty()) ++count;
+      valid = valid && count == 1;
+    }
+  }
+  if (!valid)
+    throw impl.err(DiagCode::ArgTypeMismatch, error + " 与内建服务错误类型的形状不一致", line)
+        .withHint("使用标准错误枚举，或者保留全部标准无字段变体；不能增加泛型参数或变体字段");
+}
+
 Ty serviceBuiltinResult(Impl &impl, Expr &e, const Scope &scope, const std::string &name) {
+  validateServiceErrorShape(impl, name, impl.currentFn ? impl.currentFn->modulePrefix : std::string(), e.line);
   std::vector<Ty> parameters;
   Ty payload(Ty::Bytes);
   const bool compression = name.rfind("gzip_", 0) == 0 || name.rfind("zstd_", 0) == 0;

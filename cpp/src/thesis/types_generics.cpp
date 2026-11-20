@@ -1,4 +1,5 @@
 #include "thesis/types_internal.h"
+#include "thesis/service_builtins.h"
 #include "thesis/collections.h"
 
 namespace thesis::types_detail {
@@ -511,6 +512,13 @@ void Impl::validateTraitCalls(FnDecl &function) {
     }
     if (e.kind != ExprKind::Call) return std::nullopt;
     const auto &callee = e.callee();
+    if (callee.kind == ExprKind::Ident && isServiceBuiltinName(callee.text) &&
+        !scope.count(callee.text) && !fnSig.count(callee.text)) {
+      validateServiceErrorShape(*this, callee.text, function.modulePrefix, e.line);
+      if (serviceNeedsForeign(callee.text) && !fnHasCapability(function, "Foreign"))
+        throw err(DiagCode::ImpureCall, callee.text + " 需要显式 Foreign 能力", e.line)
+            .withHint("给泛型函数增加 ffi: Foreign 形参，不能把随机操作隐藏在纯函数里");
+    }
     if (callee.kind == ExprKind::Field && callee.childAt(0).kind == ExprKind::Ident) {
       const auto &base = callee.childAt(0);
       const auto found = traits.find(base.text);
