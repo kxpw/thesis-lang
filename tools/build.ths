@@ -173,15 +173,13 @@ fn msvc_prefix(vs: Text) -> Text
   example msvc_prefix("C:/VS") => "call \"C:/VS/VC/Auxiliary/Build/vcvars64.bat\" >nul 2>&1 && "
   otherwise → "call \"" + vcvars_path(vs) + "\" >nul 2>&1 && "
 
-fn posix_prefix() -> Text
-  intent "POSIX 的前缀：bash -lc 拿登录 shell 的 PATH（命令里没有单引号）。"
-  example posix_prefix() => "bash -lc '"
-  otherwise → "bash -lc '"
-
-fn posix_step(command: Text) -> Text
-  intent "POSIX 的一步：把命令交给 bash -lc 并关上单引号。"
-  example posix_step("ninja -C build") => "bash -lc 'ninja -C build'"
-  otherwise → posix_prefix() + command + "'"
+fn wrap_step(windows: Bool, prefix: Text, command: Text) -> Text
+  intent "Windows 用 vcvars 前缀；POSIX 把整条命令放进 bash -lc 的成对单引号（命令里没有单引号）。"
+  example wrap_step(false, "", "cmake -S cpp") => "bash -lc 'cmake -S cpp'"
+  example wrap_step(false, "", "ninja -C build") => "bash -lc 'ninja -C build'"
+  example wrap_step(true, "call vcvars64.bat && ", "ninja -C build") => "call vcvars64.bat && ninja -C build"
+  when windows → prefix + command
+  otherwise → "bash -lc '" + command + "'"
 
 fn configure_command(cmake: Text, source: Text, build: Text, llvm_dir: Text) -> Text
   intent "配置那一步：和 build.cmd 同一条（Ninja、Release、LLVM_DIR）。-S/-B 显式写。"
@@ -307,12 +305,12 @@ fn step_output(out: Console, step: Text, command: Text, output: ProcessOutput) -
   otherwise → Err(BuildError.Step(step, command, output.code, brief(output.stderr)))
 
 fn configure_and_build(proc: Process, env: Env, fs: Fs, out: Console, root: Text, dry: Bool,
-                       extra: List<Text>, prefix: Text, llvm: Text) -> Result<Unit, BuildError>
+                       extra: List<Text>, windows: Bool, prefix: Text, llvm: Text) -> Result<Unit, BuildError>
   intent "两条命令拼好后一步一步跑：配置失败就不进编译（和 build.cmd 的 errorlevel 检查一致）。"
   let build = build_dir(env, root)
   let source = combine(root, "cpp")
-  let configure = prefix + configure_command("cmake", source, build, llvm_cmake_dir(llvm, fs))
-  let compile = prefix + build_command("ninja", build, extra)
+  let configure = wrap_step(windows, prefix, configure_command("cmake", source, build, llvm_cmake_dir(llvm, fs)))
+  let compile = wrap_step(windows, prefix, build_command("ninja", build, extra))
   otherwise → match run_step(proc, out, dry, "cmake", configure)
     Result.Err(e) → Err(e)
     Result.Ok(_) → run_step(proc, out, dry, "ninja", compile)
@@ -336,7 +334,7 @@ fn windows_llvm(proc: Process, env: Env, fs: Fs, out: Console, root: Text, dry: 
   intent "找 LLVM，然后配置 + 编译。"
   otherwise → match find_llvm(proc, env, fs, root)
     Result.Err(e) → Err(e)
-    Result.Ok(llvm) → configure_and_build(proc, env, fs, out, root, dry, extra, prefix, llvm)
+    Result.Ok(llvm) → configure_and_build(proc, env, fs, out, root, dry, extra, true, prefix, llvm)
 
 fn build_windows(proc: Process, env: Env, fs: Fs, out: Console, root: Text, dry: Bool,
                  extra: List<Text>) -> Result<Unit, BuildError>
@@ -351,7 +349,7 @@ fn build_posix(proc: Process, env: Env, fs: Fs, out: Console, root: Text, dry: B
   otherwise → match find_llvm(proc, env, fs, root)
     Result.Err(e) → Err(e)
     Result.Ok(llvm) → configure_and_build(proc, env, fs, out, root, dry, extra,
-                                          posix_prefix(), llvm)
+                                          false, "", llvm)
 
 fn build(proc: Process, env: Env, fs: Fs, out: Console, root: Text, dry: Bool,
          extra: List<Text>) -> Result<Unit, BuildError>
