@@ -1,5 +1,8 @@
 # Standalone mature TLS provider; no Perl/NASM or separate user installation.
 include(FetchContent)
+if(POLICY CMP0135)
+  cmake_policy(SET CMP0135 NEW)
+endif()
 enable_language(C)
 if(NOT DEFINED THESIS_SERVICE_ARCHIVE_DIR)
   set(THESIS_SERVICE_ARCHIVE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../.scratch/service-deps/archives"
