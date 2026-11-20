@@ -24,6 +24,20 @@ struct ServerOptions {
 
 struct ServerStats {
   uint64_t accepted = 0, active = 0, peak_active = 0, requests = 0, errors = 0;
+  // 服务端自测延迟，按 2 的幂分桶，`*_us` 是所在桶的上界：
+  //   work    —— 请求完整可用 → 响应字节备好（解析 + handler + 序列化）；
+  //   latency —— 请求首个字节 → 响应全部字节交给内核（多了等写出的时间，
+  //              连接多、压测端收得慢时这段是客户端背压）。
+  // 用途是把「服务端花了多少」和「压测端排队/串行收发花了多少」分开——端到端
+  // p99 里这两者混在一起，看不出该优化哪里。错误分支与 100-continue 不计入。
+  uint64_t work_samples = 0;
+  uint64_t work_mean_us = 0;
+  uint64_t work_p50_us = 0;
+  uint64_t work_p99_us = 0;
+  uint64_t latency_samples = 0;
+  uint64_t latency_mean_us = 0;
+  uint64_t latency_p50_us = 0;
+  uint64_t latency_p99_us = 0;
 };
 
 // Handler 在多个任务中并发调用。由调用方提供线程安全的处理器；不要在处理器内

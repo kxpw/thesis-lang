@@ -206,14 +206,18 @@ void loadSuite(int clients, int rounds) {
   require(running.server.stats().active == static_cast<unsigned>(clients), "all requested HTTP connections active simultaneously");
   std::vector<int64_t> elapsed(static_cast<size_t>(clients)), samples;
   samples.reserve(static_cast<size_t>(clients) * rounds);
+  double sendSeconds = 0, recvSeconds = 0;
   const auto start = Clock::now();
   for (int r = 0; r < rounds; ++r) {
     std::vector<Clock::time_point> sent;
     sent.reserve(clients);
+    const auto roundStart = Clock::now();
     for (auto &client : connections) {
       sent.push_back(Clock::now());
       require(client->send(health), "send load-test request");
     }
+    const auto sendEnd = Clock::now();
+    sendSeconds += std::chrono::duration<double>(sendEnd - roundStart).count();
     // Observe sockets as they become readable; do not charge an early response for
     // draining all earlier socket indices serially.
     std::vector<WSAPOLLFD> poll;
@@ -230,15 +234,108 @@ void loadSuite(int clients, int rounds) {
         --left;
       }
     }
+    recvSeconds += std::chrono::duration<double>(Clock::now() - sendEnd).count();
     samples.insert(samples.end(), elapsed.begin(), elapsed.end());
   }
   const auto seconds = std::chrono::duration<double>(Clock::now() - start).count();
   std::sort(samples.begin(), samples.end());
   const auto peak = running.server.stats().peak_active;
-  std::printf("HTTP/1.1 established=%d requests=%zu peak=%llu throughput=%.0f/s p50=%lldus p99=%lldus\n",
-              clients, samples.size(), static_cast<unsigned long long>(peak), samples.size()/seconds,
-              static_cast<long long>(samples[(samples.size() - 1) / 2]),
-              static_cast<long long>(samples[(samples.size() - 1) * 99 / 100]));
+  const auto stats = running.server.stats();
+  std::printf(
+      "HTTP/1.1 established=%d requests=%zu peak=%llu throughput=%.0f/s p50=%lldus p99=%lldus\n",
+      clients, samples.size(), static_cast<unsigned long long>(peak), samples.size() / seconds,
+      static_cast<long long>(samples[(samples.size() - 1) / 2]),
+      static_cast<long long>(samples[(samples.size() - 1) * 99 / 100]));
+  // 端到端 p99 里混着压测端自己的串行发送/收包，所以同时给出服务端口径。
+  std::printf(
+      "  server-side work: samples=%llu mean=%lluus p50<=%lluus p99<=%lluus | latency(+write) "
+      "mean=%lluus p50<=%lluus p99<=%lluus | client phases: send=%.0fms recv=%.0fms of %.0fms\n",
+      static_cast<unsigned long long>(stats.work_samples),
+      static_cast<unsigned long long>(stats.work_mean_us),
+      static_cast<unsigned long long>(stats.work_p50_us),
+      static_cast<unsigned long long>(stats.work_p99_us),
+      static_cast<unsigned long long>(stats.latency_mean_us),
+      static_cast<unsigned long long>(stats.latency_p50_us),
+      static_cast<unsigned long long>(stats.latency_p99_us), sendSeconds * 1000.0,
+      recvSeconds * 1000.0, seconds * 1000.0);
+  connections.clear();
+  running.stop();
+}
+
+// 稳态往返：10 000 条连接全开，但在飞请求数有上界（默认 64）。这样测到的是
+// 「发出去 → 收到」的往返，不含「一万个请求一起灌进去以后排队」那段 ——
+// batch 模式（loadSuite）测的是吞吐与突发，不是单请求延迟。
+void pacedSuite(int clients, int requests) {
+  ServerOptions opt;
+  opt.port = 0;
+  opt.max_connections = static_cast<unsigned>(clients);
+  opt.max_requests_per_connection = static_cast<unsigned>(requests / clients + 8);
+  opt.idle_timeout = 30000ms;
+  RunningServer running(opt);
+  const int port = running.server.port();
+  std::vector<std::unique_ptr<Client>> connections;
+  connections.reserve(clients);
+  for (int i = 0; i < clients; ++i) {
+    connections.emplace_back(new Client(port));
+    require(connections.back()->socket != INVALID_SOCKET, "establish paced client");
+  }
+  const auto until = Clock::now() + 10s;
+  while (running.server.stats().active != static_cast<unsigned>(clients) && Clock::now() < until)
+    std::this_thread::sleep_for(1ms);
+  require(running.server.stats().active == static_cast<unsigned>(clients),
+          "all paced connections active simultaneously");
+
+  constexpr int kOutstanding = 64;
+  std::vector<int64_t> samples;
+  samples.reserve(static_cast<size_t>(requests));
+  int cursor = 0;
+  const auto start = Clock::now();
+  while (static_cast<int>(samples.size()) < requests) {
+    const int batch = std::min(kOutstanding, requests - static_cast<int>(samples.size()));
+    std::vector<int> indices;
+    std::vector<Clock::time_point> sent;
+    indices.reserve(static_cast<size_t>(batch));
+    sent.reserve(static_cast<size_t>(batch));
+    for (int i = 0; i < batch; ++i) {
+      const int index = cursor % clients;
+      ++cursor;
+      sent.push_back(Clock::now());
+      require(connections[index]->send(health), "send paced request");
+      indices.push_back(index);
+    }
+    std::vector<WSAPOLLFD> poll;
+    poll.reserve(static_cast<size_t>(batch));
+    for (int i = 0; i < batch; ++i)
+      poll.push_back({connections[indices[i]]->socket, POLLRDNORM, 0});
+    int left = batch;
+    while (left != 0) {
+      require(::WSAPoll(poll.data(), static_cast<ULONG>(poll.size()), 6000) > 0,
+              "paced reply readiness");
+      for (int i = 0; i < batch; ++i) {
+        if (poll[i].events == 0 || poll[i].revents == 0) continue;
+        const auto reply = connections[indices[i]]->receive();
+        require(reply.status == 200 && reply.body == "ok\n", "correct paced reply");
+        samples.push_back(
+            std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - sent[i]).count());
+        poll[i].events = 0;
+        --left;
+      }
+    }
+  }
+  const auto seconds = std::chrono::duration<double>(Clock::now() - start).count();
+  std::sort(samples.begin(), samples.end());
+  const auto stats = running.server.stats();
+  std::printf(
+      "HTTP/1.1 paced connections=%d requests=%zu outstanding<=%d throughput=%.0f/s p50=%lldus "
+      "p99=%lldus\n",
+      clients, samples.size(), kOutstanding, samples.size() / seconds,
+      static_cast<long long>(samples[(samples.size() - 1) / 2]),
+      static_cast<long long>(samples[(samples.size() - 1) * 99 / 100]));
+  std::printf("  server-side work: samples=%llu mean=%lluus p50<=%lluus p99<=%lluus\n",
+              static_cast<unsigned long long>(stats.work_samples),
+              static_cast<unsigned long long>(stats.work_mean_us),
+              static_cast<unsigned long long>(stats.work_p50_us),
+              static_cast<unsigned long long>(stats.work_p99_us));
   connections.clear();
   running.stop();
 }
@@ -251,7 +348,12 @@ int main(int argc, char **argv) {
   _putenv_s("THESIS_SCHED", "mn");
   _putenv_s("THESIS_WORKERS", argc == 1 ? "1" : "4");
   if (argc == 1) protocolSuite();
-  else {
+  else if (std::strcmp(argv[1], "paced") == 0) {
+    const int clients = argc > 2 ? std::atoi(argv[2]) : 10000;
+    const int requests = argc > 3 ? std::atoi(argv[3]) : 100000;
+    if (clients < 1 || clients > 10000 || requests < 1) return 2;
+    pacedSuite(clients, requests);
+  } else {
     const int clients = std::atoi(argv[1]);
     const int rounds = argc == 3 ? std::atoi(argv[2]) : 4;
     if (argc > 3 || clients < 1 || clients > 10000 || rounds < 1 || rounds > 100) return 2;

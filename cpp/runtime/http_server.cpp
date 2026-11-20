@@ -48,8 +48,50 @@ struct Server::State {
   bool started = false;
   std::atomic<bool> failed{false};
   std::atomic<uint64_t> accepted{0}, active{0}, peak{0}, requests{0}, errors{0};
+  // 两套直方图，bucket i 覆盖 [2^i, 2^(i+1)) 微秒：
+  //   work    —— 解析到响应字节备好（纯服务端工作）；
+  //   latency —— 再加上写出全部字节的等待。连接多、压测端收得慢时，后者包含
+  //              客户端背压，不是服务端成本，所以两个数要分开看。
+  static constexpr unsigned kLatencyBuckets = 40;
+  std::atomic<uint64_t> work[kLatencyBuckets] = {};
+  std::atomic<uint64_t> workSamples{0};
+  std::atomic<uint64_t> workTotal{0};
+  std::atomic<uint64_t> latency[kLatencyBuckets] = {};
+  std::atomic<uint64_t> latencySamples{0};
+  std::atomic<uint64_t> latencyTotal{0};
 
   State(ServerOptions opts, Handler callback) : options(std::move(opts)), handler(std::move(callback)) {}
+
+  static unsigned bucketFor(int64_t micros) noexcept {
+    if (micros < 0) micros = 0;
+    unsigned bucket = 0;
+    while (bucket + 1 < kLatencyBuckets && (int64_t{1} << bucket) <= micros) ++bucket;
+    return bucket;
+  }
+
+  static void record(std::atomic<uint64_t> *buckets, std::atomic<uint64_t> &samples,
+                     std::atomic<uint64_t> &total, int64_t micros) noexcept {
+    buckets[bucketFor(micros)].fetch_add(1, std::memory_order_relaxed);
+    samples.fetch_add(1, std::memory_order_relaxed);
+    total.fetch_add(static_cast<uint64_t>(micros < 0 ? 0 : micros), std::memory_order_relaxed);
+  }
+
+  void recordWork(int64_t micros) noexcept { record(work, workSamples, workTotal, micros); }
+  void recordLatency(int64_t micros) noexcept { record(latency, latencySamples, latencyTotal, micros); }
+
+  /// 桶上界（微秒）；没有样本时返回 0 —— 宁可报「没有」也不报假的小值。
+  static uint64_t percentileOf(const std::atomic<uint64_t> *buckets, uint64_t total,
+                               double q) noexcept {
+    if (total == 0) return 0;
+    uint64_t want = static_cast<uint64_t>(q * static_cast<double>(total));
+    if (want >= total) want = total - 1;
+    uint64_t seen = 0;
+    for (unsigned i = 0; i < kLatencyBuckets; ++i) {
+      seen += buckets[i].load(std::memory_order_relaxed);
+      if (seen > want) return uint64_t{1} << std::min(i + 1, kLatencyBuckets - 1);
+    }
+    return 0;
+  }
 
   void stop() noexcept {
     std::lock_guard<std::mutex> lock(lifecycle);
@@ -70,6 +112,7 @@ struct Server::State {
       if (stopping.load(std::memory_order_acquire)) return;
       auto deadline = Clock::now() + options.idle_timeout;
       bool received = false;
+      Clock::time_point requestStart{};
       for (;;) {
         if (remaining.empty()) {
           const auto read = net::recv(connection, buffer.data(), buffer.size(), deadline);
@@ -87,6 +130,7 @@ struct Server::State {
         if (!received) {
           if (stopping.load(std::memory_order_acquire)) return;
           received = true;
+          requestStart = Clock::now();
           deadline = Clock::now() + options.request_timeout;
         }
         if (Clock::now() >= deadline) { sendError(connection, 408); return; }
@@ -103,6 +147,7 @@ struct Server::State {
         }
         if (parsed.event == ParseEvent::error) { sendError(connection, parsed.status); return; }
         const auto request = parser.take_request();
+        const auto workStart = Clock::now();
         requests.fetch_add(1, std::memory_order_relaxed);
         bool keep = false;
         std::string wire;
@@ -128,7 +173,9 @@ struct Server::State {
                   Clock::now() + options.write_timeout);
           return;
         }
+        recordWork(std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - workStart).count());
         if (!sendAll(connection, wire, Clock::now() + options.write_timeout) || !keep) return;
+        recordLatency(std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - requestStart).count());
         break;
       }
     }
@@ -231,7 +278,21 @@ bool Server::serve() {
 
 void Server::stop() noexcept { state_->stop(); }
 ServerStats Server::stats() const noexcept {
-  return {state_->accepted.load(), state_->active.load(), state_->peak.load(),
-          state_->requests.load(), state_->errors.load()};
+  ServerStats out{};
+  out.accepted = state_->accepted.load();
+  out.active = state_->active.load();
+  out.peak_active = state_->peak.load();
+  out.requests = state_->requests.load();
+  out.errors = state_->errors.load();
+  out.latency_samples = state_->latencySamples.load();
+  if (out.latency_samples != 0)
+    out.latency_mean_us = state_->latencyTotal.load() / out.latency_samples;
+    out.work_samples = state_->workSamples.load();
+  if (out.work_samples != 0) out.work_mean_us = state_->workTotal.load() / out.work_samples;
+  out.work_p50_us = State::percentileOf(state_->work, out.work_samples, 0.50);
+  out.work_p99_us = State::percentileOf(state_->work, out.work_samples, 0.99);
+  out.latency_p50_us = State::percentileOf(state_->latency, out.latency_samples, 0.50);
+  out.latency_p99_us = State::percentileOf(state_->latency, out.latency_samples, 0.99);
+  return out;
 }
 }

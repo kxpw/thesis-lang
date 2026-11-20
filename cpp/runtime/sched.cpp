@@ -120,9 +120,13 @@ StackConfig stackConfig() {
   // 只有显式写 0 才关：没设、或者设成别的，都用虚拟栈预算。
   if (env != nullptr && std::strcmp(env, "0") == 0)
     return StackConfig{0, 0, 768 * 1024};  // 系统默认栈（1 MiB 预留），预算留 768 KiB
-  // 256 KiB 预留 / 8 KiB 初始提交：设计 §3.1 的初始参数。十万任务 = 25.6 GiB
-  // 虚拟地址，只记账不占 RSS。
-  return StackConfig{8 * 1024, 256 * 1024, 192 * 1024};
+  // 256 KiB 预留 / 4 KiB 初始提交。十万任务 = 25.6 GiB 虚拟地址，只记账不占 RSS。
+  //
+  // 初始提交从 8 KiB 降到 4 KiB：Windows 每个 Fiber 栈**固定**多提交 12 KiB
+  // `PAGE_GUARD`（VirtualQuery 实测，见 specs/verifications/PHASE-6.3-B.md），
+  // 所以 4 KiB 是操作系统肯给的最小值，再往下写也按 4 KiB 提交。栈按需增长，
+  // 预留 256 KiB 不变，`budget` 也就仍然按 192 KiB 校验。
+  return StackConfig{4 * 1024, 256 * 1024, 192 * 1024};
 }
 
 int configuredWorkers() {
