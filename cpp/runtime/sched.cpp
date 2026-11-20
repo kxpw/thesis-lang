@@ -1136,6 +1136,11 @@ bool cancelled() noexcept {
   return task != nullptr && task->cancelled.load(std::memory_order_acquire);
 }
 
+const std::atomic<bool> *cancellationToken() noexcept {
+  const auto *task = sched_detail::currentTask();
+  return task == nullptr ? nullptr : &task->cancelled;
+}
+
 void destroy(ThesisTaskBlock *task) noexcept {
   if (task == nullptr) return;
   cancel(task);

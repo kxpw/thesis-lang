@@ -123,12 +123,24 @@ void deadlines() {
 
 void receiveTask(void *context, void *result) {
   void *handle = *static_cast<void **>(context);
+  const auto *token = thesis_task_cancel_token();
+  if (!token) { *static_cast<int64_t *>(result) = 0; return; }
+  std::atomic<bool> finished{false}, observed{false};
+  std::thread observer([&] {
+    while (!finished.load(std::memory_order_acquire) && !token->load(std::memory_order_acquire))
+      std::this_thread::yield();
+    observed.store(token->load(std::memory_order_acquire), std::memory_order_release);
+  });
   int64_t error = -1;
   void *bytes = thesis_net_recv_raw(nullptr, handle, 64, &error);
   if (bytes) thesis_release(bytes);
-  *static_cast<int64_t *>(result) = bytes == nullptr && error == 9 ? 1 : 0;
+  finished.store(true, std::memory_order_release);
+  observer.join(); // the token is not allowed to outlive this entry
+  *static_cast<int64_t *>(result) = bytes == nullptr && error == 9 && observed.load() ? 1 : 0;
 }
-void computeTask(void *, void *result) { *static_cast<int64_t *>(result) = 42; }
+void computeTask(void *, void *result) {
+  *static_cast<int64_t *>(result) = thesis_task_cancel_token() ? 42 : -1;
+}
 
 void cancellationAndParking() {
   const auto baseline = thesis_net_live_handles();
@@ -165,6 +177,7 @@ void cancellationAndParking() {
 }
 
 int main() {
+  check(thesis_task_cancel_token() == nullptr, "native caller has no task cancellation token");
   churn();
   closeReceiving();
   deadlines();

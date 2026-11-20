@@ -21,6 +21,7 @@
 #pragma once
 
 #include <cstdint>
+#include <atomic>
 
 extern "C" {
 
@@ -62,6 +63,11 @@ void thesis_task_cancel(void *handle) noexcept;
 /// 当前线程正在跑的任务是否已被取消。不在任务线程里时返回 0。
 /// 通道的 send / recv 用它把取消变成 `false` / `None`。
 int64_t thesis_task_cancelled() noexcept;
+
+/// Borrow the current task's cancellation flag, or null outside a task.
+/// Native synchronous adapters may observe it from another thread, but must
+/// stop and join every observer before their current task entry returns.
+const std::atomic<bool> *thesis_task_cancel_token() noexcept;
 
 /// 销毁句柄：必要时等待任务结束，调用 `drop` 释放缓存结果，再释放结果槽和句柄。
 /// 空句柄是 no-op。

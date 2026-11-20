@@ -130,6 +130,9 @@ void *join(ThesisTaskBlock *task) noexcept;
 bool joinUntil(ThesisTaskBlock *task, void *clock, int64_t deadline) noexcept;
 void cancel(ThesisTaskBlock *task) noexcept;
 bool cancelled() noexcept;
+/// Borrow the current task's cancellation flag for synchronous native adapters.
+/// Null outside a task; observers must finish before the current task returns.
+const std::atomic<bool> *cancellationToken() noexcept;
 
 /// 请求取消并等结束，调 `drop` 释放结果、释放控制块。空指针是 no-op。
 void destroy(ThesisTaskBlock *task) noexcept;

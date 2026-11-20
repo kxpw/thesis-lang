@@ -34,6 +34,13 @@ blocking backend remains a compatibility mode. DNS and computation without a
 cancellation checkpoint are separate blocking boundaries, not covered by an I/O
 deadline guarantee.
 
+`thesis_task_cancel_token()` lets a synchronous native service borrow its caller's
+task cancellation flag, including the thread backend. It returns null outside a
+task. An observer may read that atomic flag from another thread, but must stop
+and join before the current task entry returns. This supports shutting down a
+service which is otherwise joining its own children without introducing implicit
+task cancellation inheritance or exposing a language value.
+
 The internal `thesis_net_set_deadline_ms(handle, ms)` starts a total positive
 millisecond budget now, or clears it when ms <= 0. `thesis_net_connect_timeout_raw`
 starts its positive budget at entry; DNS is synchronous, but an exhausted budget

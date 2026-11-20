@@ -55,6 +55,10 @@ extern "C" int64_t thesis_task_cancelled() noexcept {
   return thesis::sched::cancelled() ? 1 : 0;
 }
 
+extern "C" const std::atomic<bool> *thesis_task_cancel_token() noexcept {
+  return thesis::sched::cancellationToken();
+}
+
 extern "C" void thesis_task_destroy(void *handle) noexcept {
   if (!handle) return;
   thesis::sched::destroy(static_cast<ThesisTaskBlock *>(handle));
