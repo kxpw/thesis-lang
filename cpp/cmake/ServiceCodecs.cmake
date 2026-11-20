@@ -1,5 +1,9 @@
 # Reviewed upstream release archives; never use a moving branch in a release.
 include(FetchContent)
+if(POLICY CMP0135)
+  # Provider updates must invalidate objects even if archive timestamps are old.
+  cmake_policy(SET CMP0135 NEW)
+endif()
 enable_language(C)
 set(THESIS_SERVICE_ARCHIVE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../.scratch/service-deps/archives"
   CACHE PATH "Optional cache of SHA-256-verified upstream service archives")
