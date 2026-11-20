@@ -121,7 +121,9 @@ async def benchmark(args: argparse.Namespace) -> dict:
     url = urlsplit(args.url)
     secure = url.scheme == "https"
     port = url.port or (443 if secure else 80)
-    context = ssl.create_default_context() if secure else None
+    context = ssl.create_default_context(
+        cafile=str(args.ca_file) if args.ca_file else None
+    ) if secure else None
     if context is not None:
         context.set_alpn_protocols(["http/1.1"])
     target = url.path or "/"
@@ -231,6 +233,7 @@ def main() -> int:
     parser.add_argument("--timeout", type=float, default=10)
     parser.add_argument("--max-body-bytes", type=int, default=32 * 1024 * 1024)
     parser.add_argument("--expected-status", type=int, default=200)
+    parser.add_argument("--ca-file", type=Path, help="Test CA bundle; certificate verification stays enabled")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     try:
@@ -242,6 +245,8 @@ def main() -> int:
             raise ValueError("the service must have a nonzero port")
         if "\r" in args.url or "\n" in args.url:
             raise ValueError("URL must not contain CR or LF")
+        if args.ca_file and url.scheme != "https":
+            raise ValueError("--ca-file requires an https URL")
         if min(args.connections, args.requests, args.timeout, args.max_body_bytes) <= 0:
             raise ValueError("connections, requests, timeout and body bound must be positive")
         if not math.isfinite(args.timeout):
