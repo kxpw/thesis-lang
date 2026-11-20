@@ -58,8 +58,11 @@ jobs:
           if errorlevel 1 exit /b 1
           ctest --test-dir cpp/build --output-on-failure
           if errorlevel 1 exit /b 1
-          cpp\build\bin\thesis.exe test examples
+          pushd cpp
           if errorlevel 1 exit /b 1
+          build\bin\thesis.exe test ..\examples
+          if errorlevel 1 exit /b 1
+          popd
       - name: Check source file size limits
         shell: pwsh
         run: |
