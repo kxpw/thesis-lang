@@ -19,6 +19,12 @@
 // 把栈预算退回系统默认值，用作对照与逃生。Fiber 按 worker **池化复用**：
 // 十万次创建销毁不能十万次 VirtualAlloc。
 
+#if defined(__APPLE__) && !defined(_XOPEN_SOURCE)
+// macOS hides the ucontext routines unless an X/Open feature level is requested;
+// the scheduler's POSIX fiber backend needs swapcontext/makecontext.
+#define _XOPEN_SOURCE 700
+#endif
+
 #include "sched.h"
 
 #include <algorithm>

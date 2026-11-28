@@ -136,23 +136,36 @@ jobs:
           set -eu
           cpp/build/bin/thesis run tools/build.ths --dry-run
 
-      - name: tools/build.ths configures and builds a clean tree
+      - name: tools/build.ths configures and builds a clean tree (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        env:
+          LLVM_ROOT: ${{ runner.temp }}\llvm
+          THESIS_BUILD_DIR: cpp/build-automation
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VS_INSTALL=%%i"
+          if not defined VS_INSTALL exit /b 1
+          call "%VS_INSTALL%\VC\Auxiliary\Build\vcvars64.bat"
+          if errorlevel 1 exit /b 1
+          set "PATH=%LLVM_ROOT%\bin;%PATH%"
+          cpp\build\bin\thesis.exe run tools\build.ths
+          if errorlevel 1 exit /b 1
+          ctest --test-dir cpp/build-automation --output-on-failure
+          if errorlevel 1 exit /b 1
+
+      - name: tools/build.ths configures and builds a clean tree (POSIX)
+        if: runner.os != 'Windows'
         shell: bash
         env:
           LLVM_ROOT: ${{ runner.temp }}/llvm
           THESIS_BUILD_DIR: cpp/build-automation
         run: |
           set -eu
-          exe=cpp/build/bin/thesis
-          [ -x "$exe" ] || exe=cpp/build/bin/thesis.exe
-          "$exe" run tools/build.ths
+          cpp/build/bin/thesis run tools/build.ths
           ctest --test-dir cpp/build-automation --output-on-failure
 
       - name: Check source file size limits
         shell: bash
         run: |
-          set -eu
-          for f in cpp/src/thesis/*.cpp cpp/src/thesis/*.h; do
-            lines=$(wc -l < "$f")
-            if [ "$lines" -gt 1000 ]; then echo "source file exceeds 1000 lines: $f"; exit 1; fi
-          done
+          if command -v python3 >/dev/null 2>&1; then py=python3; else py=python; fi
+          "$py" .github/check-source-size.py
