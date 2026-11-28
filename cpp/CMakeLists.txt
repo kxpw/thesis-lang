@@ -198,14 +198,8 @@ llvm_map_components_to_libnames(llvm_libs
   option mc mcparser
   # `run` 的常驻 JIT:orcjit = ExecutionEngine + ORC + RuntimeDyld + JITLink。
   # 代码生成那部分和上面共用,所以这里只是多一个执行面,不是第二套后端。
-  executionengine orcjit native bitreader bitwriter
-  x86desc x86info x86codegen x86asmparser
-  aarch64desc aarch64info aarch64codegen aarch64asmparser aarch64utils
-  armdesc arminfo armcodegen armasmparser armutils
-  bpfdesc bpfinfo bpfcodegen bpfasmparser
-  riscvdesc riscvinfo riscvcodegen riscvasmparser
-  webassemblydesc webassemblyinfo webassemblycodegen webassemblyasmparser webassemblyutils
-  nvptxdesc nvptxinfo nvptxcodegen)
+  # `native` 是宿主目标后端；项目没有 --target / 交叉编译，不需要别的后端。
+  executionengine orcjit native bitreader bitwriter)
 # `codegen.cpp` 只初始化本机目标（`InitializeNativeTarget`），项目没有
 # `--target` / 交叉编译；因此非 Windows 平台不必把 LLVM 的全部后端都链进来。
 # `LLVMSupport.a` 仍然引用真 zlib 的符号，链接顺序必须排在 LLVM 静态库之后。
