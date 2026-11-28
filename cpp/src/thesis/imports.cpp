@@ -471,13 +471,24 @@ struct Loader {
         [](const Decl &d) { return d.isPublic; });
     Names own, visible = packageEntry ? packages : Names{}, exports;
     Aliases aliases;
+    size_t debugIndex = 0;
     for (auto &d : self.program.decls) {
       if (d.kind == Decl::Import) continue;
       const std::string name = d.name();
       const bool exported = d.kind != Decl::Implementation && (!explicitExports || d.isPublic);
       // ponytail: keep package-entry exports' legacy LLVM names; local imports use canonical IDs.
       const Symbol s{packageEntry && exported ? name : prefix + name, d.kind, moduleId};
+#if defined(__APPLE__)
+      if (debugIndex < 3)
+        std::fprintf(stderr, "DEBUG bind i=%zu kind=%d name=[%s] before=%zu\n",
+                     debugIndex, static_cast<int>(d.kind), name.c_str(), visible.size());
+#endif
       bind(visible, name, s, d.line(), file.string());
+#if defined(__APPLE__)
+      if (debugIndex < 3)
+        std::fprintf(stderr, "DEBUG after bind i=%zu size=%zu\n", debugIndex, visible.size());
+#endif
+      ++debugIndex;
       own.emplace(name, s);
       if (executableEntry && d.kind == Decl::Fn && name == "main") program.entryFunction = s.name;
       if (exported) exports.emplace(name, s);
