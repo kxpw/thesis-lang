@@ -206,29 +206,11 @@ llvm_map_components_to_libnames(llvm_libs
   riscvdesc riscvinfo riscvcodegen riscvasmparser
   webassemblydesc webassemblyinfo webassemblycodegen webassemblyasmparser webassemblyutils
   nvptxdesc nvptxinfo nvptxcodegen)
-# `codegen.cpp` 初始化的是 `InitializeAllTarget*`，它按名字引用**每一个**目标后端
-# 的注册函数；上面的组件表只列了本地 JIT/AOT 真正会用的那几个，所以非 Windows
-# 平台链接时要把其余后端补进来才能解析这些符号。LLVM 的压缩符号另外需要真 zlib。
-# （Windows 的现有链接配置不需要这段；两边的差异未深究，这里只保证 POSIX 能链。）
+# `codegen.cpp` 只初始化本机目标（`InitializeNativeTarget`），项目没有
+# `--target` / 交叉编译；因此非 Windows 平台不必把 LLVM 的全部后端都链进来。
+# `LLVMSupport.a` 仍然引用真 zlib 的符号，链接顺序必须排在 LLVM 静态库之后。
 if(NOT WIN32)
-  llvm_map_components_to_libnames(llvm_other_targets
-    amdgpuasmparser amdgpucodegen amdgpudesc amdgpuinfo amdgpuutils
-    avrasmparser avrcodegen avrdesc avrinfo
-    hexagonasmparser hexagoncodegen hexagondesc hexagoninfo
-    lanaiasmparser lanaicodegen lanaidesc lanaiinfo
-    loongarchasmparser loongarchcodegen loongarchdesc loongarchinfo
-    mipsasmparser mipscodegen mipsdesc mipsinfo
-    msp430asmparser msp430codegen msp430desc msp430info
-    powerpcasmparser powerpccodegen powerpcdesc powerpcinfo
-    sparcasmparser sparccodegen sparcdesc sparcinfo
-    spirvcodegen spirvdesc spirvinfo
-    systemzasmparser systemzcodegen systemzdesc systemzinfo
-    veasmparser vecodegen vedesc veinfo
-    xcorecodegen xcoredesc xcoreinfo)
   find_package(ZLIB REQUIRED)
-  list(APPEND llvm_libs ${llvm_other_targets})
-  # zlib 必须排在 LLVM 静态库**之后**：`LLVMSupport.a` 引用 zlib 的符号，
-  # 单趟 GNU ld 只会解析排在引用者后面的库。
   list(APPEND llvm_libs ZLIB::ZLIB)
 endif()
 target_link_libraries(thesis_lib PUBLIC ${llvm_libs})

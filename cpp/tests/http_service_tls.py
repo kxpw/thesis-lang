@@ -63,6 +63,9 @@ fn main(net: Net, disk: Fs, out: Console) -> Unit
             context = ssl.create_default_context(cafile=str(fixtures / "service-ca.pem"))
             context.minimum_version = ssl.TLSVersion.TLSv1_2
             context.set_alpn_protocols(["http/1.1"])
+            # The connect loop above uses a 0.2 s timeout for fast retries; the
+            # TLS handshake needs a normal budget or slow CI machines fail it.
+            connection.settimeout(10)
             with context.wrap_socket(connection, server_hostname="localhost", suppress_ragged_eofs=False) as secured:
                 secured.settimeout(6)
                 assert secured.selected_alpn_protocol() == "http/1.1"

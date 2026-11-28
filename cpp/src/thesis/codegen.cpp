@@ -26,11 +26,11 @@ namespace thesis {
 void ensureTargetsInitialized() {
   static std::once_flag once;
   std::call_once(once, [] {
-    llvm::InitializeAllTargetInfos();
-    llvm::InitializeAllTargets();
-    llvm::InitializeAllTargetMCs();
-    llvm::InitializeAllAsmParsers();
-    llvm::InitializeAllAsmPrinters();
+    // 只初始化本机目标：项目没有 --target / 交叉编译，AOT 与 JIT 都只产出
+    // 宿主代码。这样非 Windows 平台不必把 LLVM 的全部后端链进来。
+    llvm::InitializeNativeTarget();
+    llvm::InitializeNativeTargetAsmParser();
+    llvm::InitializeNativeTargetAsmPrinter();
   });
 }
 
