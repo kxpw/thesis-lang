@@ -6,6 +6,7 @@
 #include <clocale>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <string>
@@ -72,8 +73,15 @@ void test_float_runtime() {
        "00000000000000000.1"}) {
     const char *end = spelling + std::strlen(spelling);
     double expected = 0;
+#if defined(__APPLE__)
+    // Apple libc++ 17 has no floating-point from_chars; strtod is the oracle.
+    char *referenceEnd = nullptr;
+    expected = std::strtod(spelling, &referenceEnd);
+    assert(referenceEnd == end);
+#else
     const auto reference = std::from_chars(spelling, end, expected);
     assert(reference.ec == std::errc{} && reference.ptr == end);
+#endif
     assert(thesis_text_parse_float(Text(spelling), &out) == 1 && bits(out) == bits(expected));
   }
   // A foreign caller may have changed the rounding direction. Inexact short

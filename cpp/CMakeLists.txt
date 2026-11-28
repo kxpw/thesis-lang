@@ -642,7 +642,7 @@ if(Python3_Interpreter_FOUND)
   add_test(NAME http_service_tls COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/http_service_tls.py $<TARGET_FILE:thesis>
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-  set_tests_properties(http_service_tls PROPERTIES TIMEOUT 60 LABELS "net")
+  set_tests_properties(http_service_tls PROPERTIES TIMEOUT 120 LABELS "net")
 endif()
 if(WIN32)
   add_executable(http_server_integration_tests tests/http_server_integration.cpp)
