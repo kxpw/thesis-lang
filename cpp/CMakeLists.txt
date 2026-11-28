@@ -5,15 +5,15 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # LLVM 23 macOS archives are bitcode; Xcode 16's libLTO (17) cannot parse them.
-# Link with lld from the same LLVM package. Use its absolute path so a login
-# shell resetting PATH cannot make `-fuse-ld=lld` fail.
+# Keep Apple's classic linker but point it at LLVM 23's libLTO so it can read
+# the archives. Using lld here produced a binary whose libc++ containers were
+# corrupted, so the system linker + matching LTO library is the safer pair.
 if(APPLE)
   if(DEFINED ENV{LLVM_ROOT})
-    set(_thesis_lld "$ENV{LLVM_ROOT}/bin/ld64.lld")
+    set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-ld_classic -Wl,-lto_library,$ENV{LLVM_ROOT}/lib/libLTO.dylib")
   else()
-    set(_thesis_lld "lld")
+    set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-ld_classic")
   endif()
-  set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -fuse-ld=${_thesis_lld}")
 endif()
 
 # LLVM 21+ 的官方 Windows 预编译包是静态库,导出 LLVMConfig.cmake。

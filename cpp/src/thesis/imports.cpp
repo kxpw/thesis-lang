@@ -4,7 +4,6 @@
 #include "thesis/service_builtins.h"
 
 #include <algorithm>
-#include <cstdio>
 #include <fstream>
 #include <map>
 #include <set>
@@ -163,9 +162,6 @@ struct Resolver {
         code == DiagCode::UnknownType ? "不认识的类型 " : "没有定义的名字 ";
     if (removedCollectionBuiltin(name))
       throw error(code, prefix + name, line, file).withHint("1.8只留下List、Map、Set；使用 map_new/set_new 和 map_has/set_has");
-#if defined(__APPLE__)
-    std::fprintf(stderr, "DEBUG miss name=[%s] names=%zu file=%s\n", name.c_str(), names.size(), file.c_str());
-#endif
     throw error(code, prefix + name, line, file);
   }
 
@@ -471,33 +467,17 @@ struct Loader {
         [](const Decl &d) { return d.isPublic; });
     Names own, visible = packageEntry ? packages : Names{}, exports;
     Aliases aliases;
-    size_t debugIndex = 0;
     for (auto &d : self.program.decls) {
       if (d.kind == Decl::Import) continue;
       const std::string name = d.name();
       const bool exported = d.kind != Decl::Implementation && (!explicitExports || d.isPublic);
       // ponytail: keep package-entry exports' legacy LLVM names; local imports use canonical IDs.
       const Symbol s{packageEntry && exported ? name : prefix + name, d.kind, moduleId};
-#if defined(__APPLE__)
-      if (debugIndex < 3)
-        std::fprintf(stderr, "DEBUG bind i=%zu kind=%d name=[%s] before=%zu\n",
-                     debugIndex, static_cast<int>(d.kind), name.c_str(), visible.size());
-#endif
       bind(visible, name, s, d.line(), file.string());
-#if defined(__APPLE__)
-      if (debugIndex < 3)
-        std::fprintf(stderr, "DEBUG after bind i=%zu size=%zu\n", debugIndex, visible.size());
-#endif
-      ++debugIndex;
       own.emplace(name, s);
       if (executableEntry && d.kind == Decl::Fn && name == "main") program.entryFunction = s.name;
       if (exported) exports.emplace(name, s);
     }
-#if defined(__APPLE__)
-    std::fprintf(stderr, "DEBUG loader decls=%zu visible=%zu first=[%s]\n",
-                 self.program.decls.size(), visible.size(),
-                 self.program.decls.empty() ? "" : self.program.decls.front().name().c_str());
-#endif
     for (const auto &d : self.program.decls) {
       if (d.kind != Decl::Import) continue;
       const auto &im = d.im;
