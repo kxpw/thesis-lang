@@ -132,6 +132,11 @@ jobs:
           cpp/build/bin/thesis check /tmp/combine.ths --error-format=short || true
           printf 'enum E\n  A\n\nfn combine(a: Int) -> Int\n  intent "x"\n  example combine(1) => 1\n  otherwise → a\n' > /tmp/enumcombine.ths
           cpp/build/bin/thesis check /tmp/enumcombine.ths --error-format=short || true
+          printf 'fn alpha(a: Int) -> Int\n  intent "x"\n  example alpha(1) => 1\n  otherwise → a\n' > /tmp/alpha.ths
+          cpp/build/bin/thesis check /tmp/alpha.ths --error-format=short || true
+          printf 'fn combine(a: Int) -> Int\n  intent "x"\n  otherwise → a\n\nfn main() -> Int\n  intent "x"\n  otherwise → combine(1)\n' > /tmp/callcombine.ths
+          cpp/build/bin/thesis check /tmp/callcombine.ths --error-format=short || true
+          cpp/build/bin/thesis ast /tmp/combine.ths 2>&1 | head -80 || true
           cpp/build/bin/thesis ast tools/build.ths 2>&1 | head -120 || true
 
       # ---- 第 2 步：用刚编出来的 thesis 跑 tools/build.ths（7.6 的验收）----
