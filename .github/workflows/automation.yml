@@ -105,7 +105,7 @@ jobs:
           for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VS_INSTALL=%%i"
           call "%VS_INSTALL%\VC\Auxiliary\Build\vcvars64.bat"
           cmake -S cpp -B cpp/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl -DLLVM_DIR=%RUNNER_TEMP%\llvm\lib\cmake\llvm
-          cmake --build cpp/build --parallel 2
+          cmake --build cpp/build --parallel 2 --target thesis
 
       - name: Bootstrap the compiler (POSIX)
         if: runner.os != 'Windows'
@@ -120,7 +120,19 @@ jobs:
           fi
           cmake -S cpp -B cpp/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DLLVM_DIR="$RUNNER_TEMP/llvm/lib/cmake/llvm"
-          cmake --build cpp/build --parallel 2
+          cmake --build cpp/build --parallel 2 --target thesis
+
+      - name: Diagnose build.ths parsing (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -u
+          cpp/build/bin/thesis check tools/build.ths --error-format=short || true
+          printf 'fn combine(a: Int) -> Int\n  intent "x"\n  example combine(1) => 1\n  otherwise → a\n' > /tmp/combine.ths
+          cpp/build/bin/thesis check /tmp/combine.ths --error-format=short || true
+          printf 'enum E\n  A\n\nfn combine(a: Int) -> Int\n  intent "x"\n  example combine(1) => 1\n  otherwise → a\n' > /tmp/enumcombine.ths
+          cpp/build/bin/thesis check /tmp/enumcombine.ths --error-format=short || true
+          cpp/build/bin/thesis ast tools/build.ths 2>&1 | head -120 || true
 
       # ---- 第 2 步：用刚编出来的 thesis 跑 tools/build.ths（7.6 的验收）----
       - name: tools/build.ths --dry-run (Windows)
