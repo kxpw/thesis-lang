@@ -461,7 +461,9 @@ std::string selfIdentity() {
     if (!ec) out += ";exe:" + std::to_string(size);
     ec.clear();
     const auto stamp = std::filesystem::last_write_time(self, ec);
-    if (!ec) out += ":" + std::to_string(stamp.time_since_epoch().count());
+    if (!ec)
+      out += ":" + std::to_string(
+                       static_cast<long long>(stamp.time_since_epoch().count()));
     ec.clear();
   }
   return out;
