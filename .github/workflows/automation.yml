@@ -115,36 +115,9 @@ jobs:
           LLVM_ROOT: ${{ runner.temp }}/llvm
         run: |
           set -eu
-          if [ "${RUNNER_OS}" = "macOS" ]; then
-            lipo -info "$RUNNER_TEMP/llvm/lib/libLLVMSupport.a" || true
-            export PATH="$RUNNER_TEMP/llvm/bin:$PATH"
-            # The frontend's std::map insert is miscompiled at -O3 on this
-            # toolchain/OS pair; unoptimized CI build is a temporary mitigation.
-            export CXXFLAGS="-O0"
-          fi
           cmake -S cpp -B cpp/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DLLVM_DIR="$RUNNER_TEMP/llvm/lib/cmake/llvm"
           cmake --build cpp/build --parallel 2 --target thesis
-
-      - name: Diagnose build.ths parsing (macOS)
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          set -u
-          cpp/build/bin/thesis check tools/build.ths --error-format=short || true
-          printf 'fn combine(a: Int) -> Int\n  intent "x"\n  example combine(1) => 1\n  otherwise → a\n' > /tmp/combine.ths
-          cpp/build/bin/thesis check /tmp/combine.ths --error-format=short || true
-          printf 'enum E\n  A\n\nfn combine(a: Int) -> Int\n  intent "x"\n  example combine(1) => 1\n  otherwise → a\n' > /tmp/enumcombine.ths
-          cpp/build/bin/thesis check /tmp/enumcombine.ths --error-format=short || true
-          printf 'fn alpha(a: Int) -> Int\n  intent "x"\n  example alpha(1) => 1\n  otherwise → a\n' > /tmp/alpha.ths
-          cpp/build/bin/thesis check /tmp/alpha.ths --error-format=short || true
-          printf 'fn combine(a: Int) -> Int\n  intent "x"\n  otherwise → a\n\nfn main() -> Int\n  intent "x"\n  otherwise → combine(1)\n' > /tmp/callcombine.ths
-          cpp/build/bin/thesis check /tmp/callcombine.ths --error-format=short || true
-          cpp/build/bin/thesis tokens /tmp/combine.ths 2>&1 | head -40 || true
-          printf 'fn zzz(a: Int) -> Int\n  intent "x"\n  otherwise → a\n' > /tmp/noexample.ths
-          cpp/build/bin/thesis ast /tmp/noexample.ths 2>&1 | head -80 || true
-          cpp/build/bin/thesis ast /tmp/combine.ths 2>&1 | head -80 || true
-          cpp/build/bin/thesis ast tools/build.ths 2>&1 | head -120 || true
 
       # ---- 第 2 步：用刚编出来的 thesis 跑 tools/build.ths（7.6 的验收）----
       - name: tools/build.ths --dry-run (Windows)
@@ -191,10 +164,6 @@ jobs:
           THESIS_BUILD_DIR: cpp/build-automation
         run: |
           set -eu
-          if [ "${RUNNER_OS}" = "macOS" ]; then
-            export PATH="$RUNNER_TEMP/llvm/bin:$PATH"
-            export CXXFLAGS="-O0"
-          fi
           cpp/build/bin/thesis run tools/build.ths
           ctest --test-dir cpp/build-automation --output-on-failure
 
