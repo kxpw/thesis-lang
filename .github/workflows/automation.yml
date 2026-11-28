@@ -137,6 +137,9 @@ jobs:
           cpp/build/bin/thesis check /tmp/alpha.ths --error-format=short || true
           printf 'fn combine(a: Int) -> Int\n  intent "x"\n  otherwise → a\n\nfn main() -> Int\n  intent "x"\n  otherwise → combine(1)\n' > /tmp/callcombine.ths
           cpp/build/bin/thesis check /tmp/callcombine.ths --error-format=short || true
+          cpp/build/bin/thesis tokens /tmp/combine.ths 2>&1 | head -40 || true
+          printf 'fn zzz(a: Int) -> Int\n  intent "x"\n  otherwise → a\n' > /tmp/noexample.ths
+          cpp/build/bin/thesis ast /tmp/noexample.ths 2>&1 | head -80 || true
           cpp/build/bin/thesis ast /tmp/combine.ths 2>&1 | head -80 || true
           cpp/build/bin/thesis ast tools/build.ths 2>&1 | head -120 || true
 
