@@ -12,6 +12,7 @@
 //
 // 写的时候一定要 flush：编辑器在等回应，缓冲住就是死锁。
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 

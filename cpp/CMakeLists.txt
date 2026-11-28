@@ -1,17 +1,20 @@
 cmake_minimum_required(VERSION 3.20)
-
-# Apple's system clang links LLVM 23 archives through an older libLTO that cannot
-# parse their bitcode. Use the matching LLVM toolchain when LLVM_ROOT is known;
-# `tools/build.ths` and the CI bootstrap both export it.
-if(APPLE AND DEFINED ENV{LLVM_ROOT} AND EXISTS "$ENV{LLVM_ROOT}/bin/clang++")
-  set(CMAKE_C_COMPILER "$ENV{LLVM_ROOT}/bin/clang" CACHE FILEPATH "")
-  set(CMAKE_CXX_COMPILER "$ENV{LLVM_ROOT}/bin/clang++" CACHE FILEPATH "")
-endif()
-
 project(thesis LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+# LLVM 23 macOS archives are bitcode; Xcode 16's libLTO (17) cannot parse them.
+# Link with lld from the same LLVM package. Use its absolute path so a login
+# shell resetting PATH cannot make `-fuse-ld=lld` fail.
+if(APPLE)
+  if(DEFINED ENV{LLVM_ROOT})
+    set(_thesis_lld "$ENV{LLVM_ROOT}/bin/ld64.lld")
+  else()
+    set(_thesis_lld "lld")
+  endif()
+  set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -fuse-ld=${_thesis_lld}")
+endif()
 
 # LLVM 21+ 的官方 Windows 预编译包是静态库,导出 LLVMConfig.cmake。
 # 两种指定方式:-DLLVM_DIR=<pkg>/lib/cmake/llvm,或 LLVM_ROOT 环境变量。
