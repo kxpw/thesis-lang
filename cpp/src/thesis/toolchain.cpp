@@ -1,6 +1,7 @@
 #include "thesis/toolchain.h"
 #include "thesis/debug_info.h"
 
+#include <cerrno>
 #include <csignal>
 #include <cstdlib>
 #include <cstdio>
