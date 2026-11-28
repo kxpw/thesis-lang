@@ -1,8 +1,6 @@
 #include "thesis/types_internal.h"
 #include "thesis/parser.h"
 
-#include <cstdio>
-
 namespace thesis {
 
 using namespace types_detail;
@@ -167,9 +165,6 @@ Typed inferTypes(Program &program, bool requireExhaustive, const ConstraintCheck
     typed.fnRet.insert({i, sig.ret});
     typed.fnParams.insert({i, sig.params});
   }
-#if defined(__APPLE__)
-  std::fprintf(stderr, "DEBUG types.cpp decls=%zu fnSig=%zu\n", program.decls.size(), impl.fnSig.size());
-#endif
 
   // 3.5 顶层 `const`:按声明顺序推,后面的常量看得见前面的。
   //

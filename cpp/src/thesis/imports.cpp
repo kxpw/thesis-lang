@@ -553,11 +553,22 @@ struct Loader {
 };
 }  // namespace
 
+namespace {
+/// 入口文件可能以相对路径出现，而 entries 已经做过 canonical 化；直接比较
+/// path 在 macOS 上会把入口当成普通模块（前缀会改写函数名）。
+bool sameFile(const fs::path &a, const fs::path &b) {
+  std::error_code ec;
+  if (fs::equivalent(a, b, ec) && !ec) return true;
+  ec.clear();
+  return fs::weakly_canonical(a, ec) == fs::weakly_canonical(b, ec) && !ec;
+}
+}  // namespace
+
 Compiled loadImports(const std::vector<fs::path> &entries, const fs::path &entry,
                      const fs::path &root) {
   Loader loader;
   for (const auto &file : entries) {
-    Names exports = loader.expandImports(file, true, file == entry);
+    Names exports = loader.expandImports(file, true, sameFile(file, entry));
     for (const auto &s : exports) bind(loader.packages, s.first, s.second, 1, file.string());
   }
   Compiled result;

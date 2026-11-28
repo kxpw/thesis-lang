@@ -3,8 +3,6 @@
 #include "thesis/numeric_builtins.h"
 #include "thesis/service_builtins.h"
 
-#include <cstdio>
-
 namespace thesis::types_detail {
 
 namespace {
@@ -1401,9 +1399,6 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
     if (!specialized) throw impl.genericErr(DiagCode::ArgTypeMismatch, "函数 " + name + " 不是泛型的，不能写类型实参", e.line,
                                             "去掉 ::<…>；或者把这个函数声明成泛型函数");
   }
-#if defined(__APPLE__)
-  std::fprintf(stderr, "DEBUG lookup %s decls=%zu fnSig=%zu\n", callee.text.c_str(), impl.program.decls.size(), impl.fnSig.size());
-#endif
   auto fn = impl.fnSig.find(callee.text);
   if (fn == impl.fnSig.end()) {
     throw impl.err(DiagCode::UnknownFunction, "没有定义的函数 " + name, e.line);

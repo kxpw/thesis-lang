@@ -52,6 +52,7 @@ jobs:
       # Keep TLS contract tests independent of public endpoints in CI.
       THESIS_TLS_ONLINE: '0'
       VSLANG: 1033
+      THESIS_CACHE: 'off'
       THESIS_CONCURRENCY_B_PERF_GATE: 'OFF'
     steps:
       - uses: actions/checkout@v4
