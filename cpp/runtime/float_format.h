@@ -8,6 +8,13 @@
 #include <string>
 #include <system_error>
 
+#if defined(__APPLE__)
+#include <cerrno>
+#include <cstdlib>
+#include <locale.h>
+#include <xlocale.h>
+#endif
+
 #if defined(_M_X64) && !defined(_M_ARM64EC)
 #include <xmmintrin.h>
 #endif
@@ -77,11 +84,30 @@ inline bool parseFloat(const char *begin, const char *end, double &out) {
       return true;
     }
   }
+#if defined(__APPLE__)
+  // Xcode 16's libc++ implements integral from_chars but not the floating-point
+  // overload. strtod_l with the C locale keeps parsing locale-independent and
+  // preserves the full binary64 range. Reject the leading whitespace that
+  // from_chars would also reject.
+  if (*begin == ' ' || *begin == '\t' || *begin == '\n' || *begin == '\r' ||
+      *begin == '\f' || *begin == '\v')
+    return false;
+  const std::string text(begin, end);
+  static locale_t cLocale = newlocale(LC_NUMERIC_MASK, "C", nullptr);
+  if (cLocale == nullptr) return false;
+  errno = 0;
+  char *parsedEnd = nullptr;
+  const double value = strtod_l(text.c_str(), &parsedEnd, cLocale);
+  if (parsedEnd != text.c_str() + text.size() || errno == ERANGE) return false;
+  out = value;
+  return true;
+#else
   double parsed = 0.0;
   const auto result = std::from_chars(begin, end, parsed, std::chars_format::general);
   if (result.ec != std::errc{} || result.ptr != end) return false;
   out = parsed;
   return true;
+#endif
 }
 
 // Source literals must retain a decimal point so reformatting never turns a
