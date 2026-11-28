@@ -30,15 +30,29 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # 资产名必须是 llvmorg-23.1.5 上**真实存在**的那三个（新命名，和
+        # `.github/workflows/cli-release.yml` 同一套）。旧的
+        # `clang+llvm-23.1.5-x86_64-linux-gnu-ubuntu-24.04.tar.xz` /
+        # `clang+llvm-23.1.5-arm64-apple-darwin.tar.xz` 在这个 release 上已经
+        # 不存在（实测 404），照着写只会让 workflow 在下载那一步就红。
+        # sha256 抄自 cli-release.yml（那边已经在解压前校验同一批资产），
+        # 这里同样在解压前校验：资产名对了但内容不对，也要在「下载」这一步就停。
         include:
           - os: windows-2025
             llvm_archive: clang+llvm-23.1.5-x86_64-pc-windows-msvc.tar.xz
+            llvm_sha256: 62fdada7f6fa2b73856486dfbbdba3d2c1882991621615bcb55c60207611c6d4
           - os: ubuntu-24.04
-            llvm_archive: clang+llvm-23.1.5-x86_64-linux-gnu-ubuntu-24.04.tar.xz
+            llvm_archive: LLVM-23.1.5-Linux-X64.tar.xz
+            llvm_sha256: f72edb0b36580ece7f52e23858f00c18fad4e87395ea7ad05d7e55c39f8fc78a
           - os: macos-15
-            llvm_archive: clang+llvm-23.1.5-arm64-apple-darwin.tar.xz
+            llvm_archive: LLVM-23.1.5-macOS-ARM64.tar.xz
+            llvm_sha256: aba592b4a15e8f90c634c5367b51ec8418b8bcd2829865db331a17dc9418dcff
     env:
       LLVM_VERSION: 23.1.5
+      # Keep TLS contract tests independent of public endpoints in CI.
+      THESIS_TLS_ONLINE: '0'
+      VSLANG: 1033
+      THESIS_CONCURRENCY_B_PERF_GATE: 'OFF'
     steps:
       - uses: actions/checkout@v4
 
@@ -49,14 +63,35 @@ jobs:
           path: ${{ runner.temp }}/llvm
           key: llvm-${{ matrix.os }}-${{ env.LLVM_VERSION }}-${{ matrix.llvm_archive }}
 
+      # 下载 -> 校验 -> 解压 -> 断言安装布局，和 cli-release.yml 同一条路子。
+      #
+      # * 先落盘再解压（不再 `curl | tar`）：资产名写错时 `curl -f` 的 404 是
+      #   这条 pipeline 的失败，不会被 tar 的报错盖住、也不会留下半个解压目录。
+      # * `--strip-components=1` 对这三个包都成立：包内顶层目录只有一个
+      #   （`LLVM-23.1.5-Linux-X64/`、`LLVM-23.1.5-macOS-ARM64/`），
+      #   剥掉它之后 `$RUNNER_TEMP/llvm` 就是安装根。
+      # * 最后一行断言 `lib/cmake/llvm/LLVMConfig.cmake` 在：下一步的
+      #   `-DLLVM_DIR` 就是这个路径，布局一变就在下载这一步红，而不是等 cmake。
       - name: Download LLVM
         if: steps.llvm-cache.outputs.cache-hit != 'true'
         shell: bash
+        env:
+          LLVM_ARCHIVE: ${{ matrix.llvm_archive }}
+          LLVM_SHA256: ${{ matrix.llvm_sha256 }}
         run: |
-          set -eu
-          url="https://github.com/llvm/llvm-project/releases/download/llvmorg-$LLVM_VERSION/${{ matrix.llvm_archive }}"
+          set -euo pipefail
+          url="https://github.com/llvm/llvm-project/releases/download/llvmorg-$LLVM_VERSION/$LLVM_ARCHIVE"
+          curl -fsSL --retry 2 "$url" -o llvm.tar.xz
+          if command -v sha256sum >/dev/null; then
+            actual=$(sha256sum < llvm.tar.xz)
+          else
+            actual=$(shasum -a 256 < llvm.tar.xz)
+          fi
+          test "${actual%% *}" = "$LLVM_SHA256"
           mkdir -p "$RUNNER_TEMP/llvm"
-          curl -fsSL "$url" | tar -xJ -C "$RUNNER_TEMP/llvm" --strip-components=1
+          tar -xJf llvm.tar.xz -C "$RUNNER_TEMP/llvm" --strip-components=1
+          rm llvm.tar.xz
+          test -f "$RUNNER_TEMP/llvm/lib/cmake/llvm/LLVMConfig.cmake"
 
       # ---- 第 1 步：平台自己的工具链编出 thesis（这一步和 7.6 无关）----
       - name: Bootstrap the compiler (Windows)
@@ -84,6 +119,7 @@ jobs:
         env:
           LLVM_ROOT: ${{ runner.temp }}\llvm
         run: |
+          chcp 65001 >nul
           cpp\build\bin\thesis.exe run tools\build.ths --dry-run
           if errorlevel 1 exit /b 1
 

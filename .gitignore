@@ -68,3 +68,7 @@ specs/archive/evidence-*/
 
 # 7.6：用 tools/build.ths 试跑时用的构建目录（和 cpp/build/ 同类）
 cpp/build-automation/
+
+# 本地 agent / CI 排障产物：不进版本库
+.qoder/
+.ci-tmp/

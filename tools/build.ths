@@ -169,19 +169,24 @@ fn vcvars_path(vs: Text) -> Text
   otherwise → combine(vs, "VC/Auxiliary/Build/vcvars64.bat")
 
 fn msvc_prefix(vs: Text) -> Text
-  intent "Windows 每一步的前缀：先 call 一次 vcvars，再跑真正的命令。"
-  example msvc_prefix("C:/VS") => "call \"C:/VS/VC/Auxiliary/Build/vcvars64.bat\" >nul 2>&1 && "
-  otherwise → "call \"" + vcvars_path(vs) + "\" >nul 2>&1 && "
+  intent "Windows 每一步的前缀：先切 UTF-8 码页、call 一次 vcvars，再跑真正的命令。"
+  example msvc_prefix("C:/VS") => "chcp 65001 >nul && call \"C:/VS/VC/Auxiliary/Build/vcvars64.bat\" >nul 2>&1 && "
+  otherwise → "chcp 65001 >nul && call \"" + vcvars_path(vs) + "\" >nul 2>&1 && "
 
 fn posix_prefix() -> Text
   intent "POSIX 的前缀：bash -lc 拿登录 shell 的 PATH（命令里没有单引号）。"
   example posix_prefix() => "bash -lc '"
   otherwise → "bash -lc '"
 
+fn posix_suffix() -> Text
+  intent "POSIX 的收尾：关上 `posix_prefix()` 打开的那一个单引号。"
+  example posix_suffix() => "'"
+  otherwise → "'"
+
 fn posix_step(command: Text) -> Text
   intent "POSIX 的一步：把命令交给 bash -lc 并关上单引号。"
   example posix_step("ninja -C build") => "bash -lc 'ninja -C build'"
-  otherwise → posix_prefix() + command + "'"
+  otherwise → posix_prefix() + command + posix_suffix()
 
 fn configure_command(cmake: Text, source: Text, build: Text, llvm_dir: Text) -> Text
   intent "配置那一步：和 build.cmd 同一条（Ninja、Release、LLVM_DIR）。-S/-B 显式写。"
@@ -304,15 +309,22 @@ fn step_result(proc: Process, out: Console, step: Text, command: Text) -> Result
 fn step_output(out: Console, step: Text, command: Text, output: ProcessOutput) -> Result<Unit, BuildError>
   intent "退出码 0 就报一声「过了」；非零把这一步、命令行、退出码和 stderr 一起带回。"
   when output.code == 0 → Ok(println(out, "[" + step + "] ok"))
+  otherwise → report_failed_step(out, step, command, output)
+
+fn report_failed_step(out: Console, step: Text, command: Text, output: ProcessOutput) -> Result<Unit, BuildError>
+  intent "失败时保留完整日志：Ninja 等工具会把编译器错误写到 stdout。"
+  println(out, output.stdout)
+  println(out, output.stderr)
   otherwise → Err(BuildError.Step(step, command, output.code, brief(output.stderr)))
 
 fn configure_and_build(proc: Process, env: Env, fs: Fs, out: Console, root: Text, dry: Bool,
-                       extra: List<Text>, prefix: Text, llvm: Text) -> Result<Unit, BuildError>
-  intent "两条命令拼好后一步一步跑：配置失败就不进编译（和 build.cmd 的 errorlevel 检查一致）。"
+                       extra: List<Text>, prefix: Text, suffix: Text,
+                       llvm: Text) -> Result<Unit, BuildError>
+  intent "两条命令拼好后一步一步跑：配置失败就不进编译（和 build.cmd 的 errorlevel 检查一致）。prefix/suffix 是包住命令的那一对 shell 包装：POSIX 是 `bash -lc '<命令>'`，**收尾的单引号必须真的加上**（少了它 sh 报 Unterminated quoted string，一步都跑不起来）；Windows 的 msvc_prefix 自带 `&& `，suffix 就是空串。"
   let build = build_dir(env, root)
   let source = combine(root, "cpp")
-  let configure = prefix + configure_command("cmake", source, build, llvm_cmake_dir(llvm, fs))
-  let compile = prefix + build_command("ninja", build, extra)
+  let configure = prefix + configure_command("cmake", source, build, llvm_cmake_dir(llvm, fs)) + suffix
+  let compile = prefix + build_command("ninja", build, extra) + suffix
   otherwise → match run_step(proc, out, dry, "cmake", configure)
     Result.Err(e) → Err(e)
     Result.Ok(_) → run_step(proc, out, dry, "ninja", compile)
@@ -336,7 +348,7 @@ fn windows_llvm(proc: Process, env: Env, fs: Fs, out: Console, root: Text, dry: 
   intent "找 LLVM，然后配置 + 编译。"
   otherwise → match find_llvm(proc, env, fs, root)
     Result.Err(e) → Err(e)
-    Result.Ok(llvm) → configure_and_build(proc, env, fs, out, root, dry, extra, prefix, llvm)
+    Result.Ok(llvm) → configure_and_build(proc, env, fs, out, root, dry, extra, prefix, "", llvm)
 
 fn build_windows(proc: Process, env: Env, fs: Fs, out: Console, root: Text, dry: Bool,
                  extra: List<Text>) -> Result<Unit, BuildError>
@@ -351,7 +363,7 @@ fn build_posix(proc: Process, env: Env, fs: Fs, out: Console, root: Text, dry: B
   otherwise → match find_llvm(proc, env, fs, root)
     Result.Err(e) → Err(e)
     Result.Ok(llvm) → configure_and_build(proc, env, fs, out, root, dry, extra,
-                                          posix_prefix(), llvm)
+                                          posix_prefix(), posix_suffix(), llvm)
 
 fn build(proc: Process, env: Env, fs: Fs, out: Console, root: Text, dry: Bool,
          extra: List<Text>) -> Result<Unit, BuildError>
