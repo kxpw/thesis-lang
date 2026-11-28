@@ -1,14 +1,17 @@
 cmake_minimum_required(VERSION 3.20)
+
+# Apple's system clang links LLVM 23 archives through an older libLTO that cannot
+# parse their bitcode. Use the matching LLVM toolchain when LLVM_ROOT is known;
+# `tools/build.ths` and the CI bootstrap both export it.
+if(APPLE AND DEFINED ENV{LLVM_ROOT} AND EXISTS "$ENV{LLVM_ROOT}/bin/clang++")
+  set(CMAKE_C_COMPILER "$ENV{LLVM_ROOT}/bin/clang" CACHE FILEPATH "")
+  set(CMAKE_CXX_COMPILER "$ENV{LLVM_ROOT}/bin/clang++" CACHE FILEPATH "")
+endif()
+
 project(thesis LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-
-# Xcode 16's new linker can fail silently on the large static LLVM link; the
-# classic linker handles it and prints actionable errors.
-if(APPLE)
-  set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-ld_classic")
-endif()
 
 # LLVM 21+ 的官方 Windows 预编译包是静态库,导出 LLVMConfig.cmake。
 # 两种指定方式:-DLLVM_DIR=<pkg>/lib/cmake/llvm,或 LLVM_ROOT 环境变量。
@@ -204,8 +207,10 @@ llvm_map_components_to_libnames(llvm_libs
   option mc mcparser
   # `run` 的常驻 JIT:orcjit = ExecutionEngine + ORC + RuntimeDyld + JITLink。
   # 代码生成那部分和上面共用,所以这里只是多一个执行面,不是第二套后端。
-  # `native` 是宿主目标后端；项目没有 --target / 交叉编译，不需要别的后端。
-  executionengine orcjit native bitreader bitwriter)
+  # 只列宿主可能用到的两个目标后端；`native` 在部分 LLVM 包里展开不完整。
+  executionengine orcjit bitreader bitwriter
+  x86desc x86info x86codegen x86asmparser
+  aarch64desc aarch64info aarch64codegen aarch64asmparser aarch64utils)
 # `codegen.cpp` 只初始化本机目标（`InitializeNativeTarget`），项目没有
 # `--target` / 交叉编译；因此非 Windows 平台不必把 LLVM 的全部后端都链进来。
 # `LLVMSupport.a` 仍然引用真 zlib 的符号，链接顺序必须排在 LLVM 静态库之后。

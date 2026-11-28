@@ -110,6 +110,8 @@ jobs:
       - name: Bootstrap the compiler (POSIX)
         if: runner.os != 'Windows'
         shell: bash
+        env:
+          LLVM_ROOT: ${{ runner.temp }}/llvm
         run: |
           set -eu
           if [ "${RUNNER_OS}" = "macOS" ]; then
