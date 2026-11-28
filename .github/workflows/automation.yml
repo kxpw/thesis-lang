@@ -88,10 +88,14 @@ jobs:
             actual=$(shasum -a 256 < llvm.tar.xz)
           fi
           test "${actual%% *}" = "$LLVM_SHA256"
-          mkdir -p "$RUNNER_TEMP/llvm"
-          tar -xJf llvm.tar.xz -C "$RUNNER_TEMP/llvm" --strip-components=1
+          llvm_root="$RUNNER_TEMP/llvm"
+          if command -v cygpath >/dev/null 2>&1; then
+            llvm_root="$(cygpath -u "$RUNNER_TEMP")/llvm"
+          fi
+          mkdir -p "$llvm_root"
+          tar -xJf llvm.tar.xz -C "$llvm_root" --strip-components=1
           rm llvm.tar.xz
-          test -f "$RUNNER_TEMP/llvm/lib/cmake/llvm/LLVMConfig.cmake"
+          test -f "$llvm_root/lib/cmake/llvm/LLVMConfig.cmake"
 
       # ---- 第 1 步：平台自己的工具链编出 thesis（这一步和 7.6 无关）----
       - name: Bootstrap the compiler (Windows)
@@ -100,7 +104,7 @@ jobs:
         run: |
           for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VS_INSTALL=%%i"
           call "%VS_INSTALL%\VC\Auxiliary\Build\vcvars64.bat"
-          cmake -S cpp -B cpp/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DLLVM_DIR=%RUNNER_TEMP%\llvm\lib\cmake\llvm
+          cmake -S cpp -B cpp/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl -DLLVM_DIR=%RUNNER_TEMP%\llvm\lib\cmake\llvm
           cmake --build cpp/build --parallel 2
 
       - name: Bootstrap the compiler (POSIX)

@@ -60,10 +60,21 @@ inline std::string stageExamples(const std::filesystem::path &source_dir,
   std::error_code ec;
   std::filesystem::remove_all(staged, ec);
   std::filesystem::create_directories(staged, ec);
-  for (const auto &entry : std::filesystem::directory_iterator(source_dir, ec)) {
+  for (const auto &entry : std::filesystem::recursive_directory_iterator(source_dir, ec)) {
     if (ec) break;
-    if (!entry.is_regular_file(ec) || entry.path().extension() != ".ths") continue;
-    copyWithRewrite(entry.path(), staged / entry.path().filename());
+    if (!entry.is_regular_file(ec)) continue;
+    const auto relative = std::filesystem::relative(entry.path(), source_dir, ec);
+    if (ec) break;
+    const auto destination = staged / relative;
+    std::filesystem::create_directories(destination.parent_path(), ec);
+    if (ec) break;
+    if (entry.path().extension() == ".ths") {
+      copyWithRewrite(entry.path(), destination);
+    } else {
+      std::filesystem::copy_file(entry.path(), destination,
+                                 std::filesystem::copy_options::overwrite_existing, ec);
+      if (ec) break;
+    }
   }
   return staged.generic_string();
 #endif

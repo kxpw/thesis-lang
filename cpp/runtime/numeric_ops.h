@@ -125,7 +125,8 @@ inline bool divU128ByU64(uint64_t hi, uint64_t lo, uint64_t divisor,
   // 商能装进 64 位的充要条件是 `hi < divisor`；否则 128/64 的商至少 2^64。
   // 这条判据之后，MSVC 的 `_udiv128` / GCC 的 `__int128` 都是一条硬件除法，
   // 而 old 逐位长除法要 128 次迭代 —— Decimal 的乘除每一步都走这里。
-#if defined(_MSC_VER) && defined(_M_X64)
+  // clang-cl 定义了 `_MSC_VER` 但没有 `_udiv128`，不能进这一支。
+#if defined(_MSC_VER) && defined(_M_X64) && !defined(__clang__)
   if (hi < divisor) {
     unsigned __int64 rem = 0;
     quotient = static_cast<uint64_t>(_udiv128(
