@@ -118,6 +118,9 @@ jobs:
           if [ "${RUNNER_OS}" = "macOS" ]; then
             lipo -info "$RUNNER_TEMP/llvm/lib/libLLVMSupport.a" || true
             export PATH="$RUNNER_TEMP/llvm/bin:$PATH"
+            # The frontend's std::map insert is miscompiled at -O3 on this
+            # toolchain/OS pair; unoptimized CI build is a temporary mitigation.
+            export CXXFLAGS="-O0"
           fi
           cmake -S cpp -B cpp/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DLLVM_DIR="$RUNNER_TEMP/llvm/lib/cmake/llvm"
@@ -190,6 +193,7 @@ jobs:
           set -eu
           if [ "${RUNNER_OS}" = "macOS" ]; then
             export PATH="$RUNNER_TEMP/llvm/bin:$PATH"
+            export CXXFLAGS="-O0"
           fi
           cpp/build/bin/thesis run tools/build.ths
           ctest --test-dir cpp/build-automation --output-on-failure
