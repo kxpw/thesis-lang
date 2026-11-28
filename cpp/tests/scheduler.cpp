@@ -285,6 +285,10 @@ void singleWorkerFairnessSuite() {
 }  // namespace
 
 int main(int argc, char **argv) {
+  if (thesis::sched::threadBackend()) {
+    std::printf("thread backend: M:N scheduler tests skipped\n");
+    return 0;
+  }
   const bool stress = argc > 1 && std::strcmp(argv[1], "--stress") == 0;
   // 必须在第一次 spawn 之前设置：Scheduler 惰性启动，THESIS_WORKERS 只读一次。
 #ifdef _WIN32

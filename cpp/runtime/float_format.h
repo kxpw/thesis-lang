@@ -93,6 +93,10 @@ inline bool parseFloat(const char *begin, const char *end, double &out) {
       *begin == '\f' || *begin == '\v')
     return false;
   const std::string text(begin, end);
+  // strtod accepts C99 hex floats; from_chars general does not. Keep the
+  // language's decimal-only literal grammar.
+  if (text.size() >= 2 && text[0] == '0' && (text[1] == 'x' || text[1] == 'X'))
+    return false;
   static locale_t cLocale = newlocale(LC_NUMERIC_MASK, "C", nullptr);
   if (cLocale == nullptr) return false;
   errno = 0;

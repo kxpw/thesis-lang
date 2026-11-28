@@ -24,6 +24,10 @@ void work(void *context, void *result) {
 }
 
 int main(int argc, char **argv) {
+  if (thesis::sched::threadBackend()) {
+    std::printf("thread backend: M:N scheduler scale test skipped\n");
+    return 0;
+  }
   if (argc != 2) return 2;
   char *end = nullptr;
   const long workers = std::strtol(argv[1], &end, 10);
