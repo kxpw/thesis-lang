@@ -53,8 +53,8 @@ ThesisError error(DiagCode code, const std::string &message, size_t line,
   return ThesisError(message).withCode(code).at(line, 1).withFile(file);
 }
 
-void bind(Names &names, const std::string &name, const Symbol &symbol, size_t line,
-          const std::string &file) {
+void bindName(Names &names, const std::string &name, const Symbol &symbol, size_t line,
+              const std::string &file) {
   auto it = names.find(name);
   if (it != names.end() && it->second.module != symbol.module)
     throw error(DiagCode::DuplicateName, "名字 " + name + " 重复定义", line, file);
@@ -63,7 +63,7 @@ void bind(Names &names, const std::string &name, const Symbol &symbol, size_t li
 
 /// 把导入的名字并进顶层表。
 ///
-/// 和 `bind` 分开是因为修法不同:本文件里写了两遍同一个名字(T0301)要改名字;
+/// 和 `bindName` 分开是因为修法不同:本文件里写了两遍同一个名字(T0301)要改名字;
 /// 导入带来的冲突(T0442)要加 `as` 别名或者用导入列表挑名字,本文件那一份
 /// 往往是对的。两个文件各有一个 `half` 时,调用点分不清说的是哪一个 —— 那正是
 /// T0442 说明里描述的场景,所以这里报它而不是笼统的「重复定义」。
@@ -473,7 +473,7 @@ struct Loader {
       const bool exported = d.kind != Decl::Implementation && (!explicitExports || d.isPublic);
       // ponytail: keep package-entry exports' legacy LLVM names; local imports use canonical IDs.
       const Symbol s{packageEntry && exported ? name : prefix + name, d.kind, moduleId};
-      bind(visible, name, s, d.line(), file.string());
+      bindName(visible, name, s, d.line(), file.string());
       own.emplace(name, s);
       if (executableEntry && d.kind == Decl::Fn && name == "main") program.entryFunction = s.name;
       if (exported) exports.emplace(name, s);
@@ -519,7 +519,7 @@ struct Loader {
                 .withHint("给 import 加 `as 别名`，或者用导入列表只拿需要的名字");
           bindImported(visible, s.first, s.second, im.line, file.string());
           // Legacy modules retain their transitive, unqualified exports.
-          if (!explicitExports) bind(exports, s.first, s.second, im.line, file.string());
+          if (!explicitExports) bindName(exports, s.first, s.second, im.line, file.string());
         }
       }
     }
@@ -569,7 +569,7 @@ Compiled loadImports(const std::vector<fs::path> &entries, const fs::path &entry
   Loader loader;
   for (const auto &file : entries) {
     Names exports = loader.expandImports(file, true, sameFile(file, entry));
-    for (const auto &s : exports) bind(loader.packages, s.first, s.second, 1, file.string());
+    for (const auto &s : exports) bindName(loader.packages, s.first, s.second, 1, file.string());
   }
   Compiled result;
   result.file = entry.string();
