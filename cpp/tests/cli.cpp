@@ -1068,9 +1068,16 @@ void package_and_import_boundaries_are_enforced() {
     const Run built = run({"build", app.string()});
     if (built.code != 0) report("package build: " + built.stderrText);
     // ROADMAP 6.6：`--static` 只改链接参数，产物必须仍然产出并照常可执行。
+#ifdef __APPLE__
+    // macOS has no static libSystem; the documented answer is a clear refusal.
+    const Run staticBuilt = run({"build", "--static", app.string()});
+    if (staticBuilt.code == 0 || !contains(staticBuilt.stderrText, "macOS"))
+      report("package build --static: " + staticBuilt.stdoutText + staticBuilt.stderrText);
+#else
     const Run staticBuilt = run({"build", "--static", app.string()});
     if (staticBuilt.code != 0 || !contains(staticBuilt.stdoutText, "静态 CRT"))
       report("package build --static: " + staticBuilt.stdoutText + staticBuilt.stderrText);
+#endif
   }
   put(app / "src/main.ths", "import lib\n" + source);
   put(app / "src/lib.ths", source);

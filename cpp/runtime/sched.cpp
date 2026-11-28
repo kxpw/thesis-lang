@@ -1062,7 +1062,13 @@ using thesis::sched_detail::Scheduler;
 bool threadBackend() noexcept {
   static const bool useThreads = [] {
     const char *env = std::getenv("THESIS_SCHED");
-    return env != nullptr && std::strcmp(env, "thread") == 0;
+    if (env != nullptr && std::strcmp(env, "thread") == 0) return true;
+#if defined(__APPLE__) && defined(__aarch64__)
+    // Apple's ucontext routines are not usable for fiber switching on arm64;
+    // the one-to-one thread backend preserves spawn/join semantics.
+    return true;
+#endif
+    return false;
   }();
   return useThreads;
 }

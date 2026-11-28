@@ -98,7 +98,11 @@ inline bool parseFloat(const char *begin, const char *end, double &out) {
   errno = 0;
   char *parsedEnd = nullptr;
   const double value = strtod_l(text.c_str(), &parsedEnd, cLocale);
-  if (parsedEnd != text.c_str() + text.size() || errno == ERANGE) return false;
+  if (parsedEnd != text.c_str() + text.size()) return false;
+  // strtod sets ERANGE for both overflow and subnormal underflow. A subnormal
+  // (5e-324) is a valid binary64 value; only overflow and underflow-to-zero
+  // are outside the language's finite range.
+  if (errno == ERANGE && (value == 0.0 || std::isinf(value))) return false;
   out = value;
   return true;
 #else
