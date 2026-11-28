@@ -24,6 +24,7 @@ jobs:
       THESIS_TLS_ONLINE: '0'
       VSLANG: 1033
       THESIS_CACHE: 'off'
+      THESIS_CPU: generic
       THESIS_CONCURRENCY_B_PERF_GATE: ${{ inputs.concurrency_b_perf == true && 'ON' || 'OFF' }}
     steps:
       - uses: actions/checkout@v4

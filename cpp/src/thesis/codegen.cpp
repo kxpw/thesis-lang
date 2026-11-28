@@ -86,8 +86,11 @@ void emitObjectFile(llvm::Module &module, const std::string &objPath) {
   }
 
   llvm::TargetOptions options;
+  std::string cpu = llvm::sys::getHostCPUName().str();
+  if (const char *override = std::getenv("THESIS_CPU"); override != nullptr && *override != '\0')
+    cpu = override;
   std::unique_ptr<llvm::TargetMachine> machine(desc->createTargetMachine(
-      triple, llvm::sys::getHostCPUName().str(), std::string(), options, llvm::Reloc::PIC_));
+      triple, cpu, std::string(), options, llvm::Reloc::PIC_));
   if (machine == nullptr) {
     throw ThesisError("无法为 " + triple.str() + " 创建代码生成器");
   }
