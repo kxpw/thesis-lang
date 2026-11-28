@@ -16,6 +16,11 @@ struct ThesisValueType {
   // Borrows one value copy and enumerates each owned RC edge exactly once.
   // retain/release glue derives from this traversal; visit never changes refs.
   void (*visit)(const void *value, ThesisVisitFn visitor, void *context);
+  // Borrows value. Values that compare equal must return the same hash; nothing
+  // else is required of it, the table mixes the result before using it. The
+  // compiler emits it for every Map key and Set element type. Null is accepted
+  // (descriptors that predate this field): the table then probes linearly.
+  uint64_t (*hash)(const void *value);
 };
 
 extern "C" {

@@ -39,7 +39,7 @@ long long Variants::intern(const std::string &enumName, const std::string &varia
 
 /* ---------- 合并与相容 ---------- */
 
-std::optional<Ty> thesis::mergeResultBranches(const Ty &a, const Ty &b) {
+std::optional<Ty> mergeResultBranches(const Ty &a, const Ty &b) {
   if (a == b) return a;
   const bool aInt = a.kind == Ty::Int, bInt = b.kind == Ty::Int;
   const bool aVar = a.kind == Ty::Variant, bVar = b.kind == Ty::Variant;
@@ -52,7 +52,7 @@ std::optional<Ty> thesis::mergeResultBranches(const Ty &a, const Ty &b) {
   return std::nullopt;
 }
 
-bool thesis::tyMatches(const Ty &a, const Ty &b) {
+bool tyMatches(const Ty &a, const Ty &b) {
   if (a == b) return true;
   if (a.kind == Ty::Variant && b.kind == Ty::Variant) return a.enumName == b.enumName;
   if (a.kind == Ty::Payload && b.kind == Ty::Payload) {
@@ -68,7 +68,7 @@ bool thesis::tyMatches(const Ty &a, const Ty &b) {
   return false;
 }
 
-bool thesis::resultTagOf(const Expr &e, bool &isOk) {
+bool resultTagOf(const Expr &e, bool &isOk) {
   if (e.kind != ExprKind::Call || e.resultTag == 0) return false;
   isOk = e.resultTag > 0;
   return true;
@@ -76,7 +76,7 @@ bool thesis::resultTagOf(const Expr &e, bool &isOk) {
 
 /// 推断入口。顺序有讲究:枚举编号 → 变体形状 → 函数签名 → 函数体,
 /// 因为后面的每一步都会引用前面那一步建好的表。
-Typed thesis::inferTypes(Program &program, bool requireExhaustive, const ConstraintCheck &constraints,
+Typed inferTypes(Program &program, bool requireExhaustive, const ConstraintCheck &constraints,
                         const Source *src) {
   Impl impl(program, requireExhaustive);
   impl.src = src;

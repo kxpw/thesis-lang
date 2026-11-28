@@ -92,7 +92,7 @@ llvm::Value *Emitter::emitNumericBuiltin(const Expr &e, const std::string &name)
     builder_.SetInsertPoint(failed);
     builder_.CreateCall(mod_.getFunction("thesis_trap"),
         {rawStringConstant("decimal_unwrap 收到了 None"),
-         rawStringConstant(program_.file),
+         rawStringConstant(embeddedFile()),
          llvm::ConstantInt::get(llvm::Type::getInt64Ty(ctx_), static_cast<long long>(currentLine_)),
          rawStringConstant(currentFunction_.empty() ? std::string("main") : currentFunction_)});
     builder_.CreateUnreachable();
@@ -133,7 +133,7 @@ llvm::Value *Emitter::emitNumericBuiltin(const Expr &e, const std::string &name)
     builder_.SetInsertPoint(failed);
     builder_.CreateCall(mod_.getFunction("thesis_trap"),
         {rawStringConstant("bigint_unwrap 收到了 None"),
-         rawStringConstant(program_.file),
+         rawStringConstant(embeddedFile()),
          llvm::ConstantInt::get(llvm::Type::getInt64Ty(ctx_), static_cast<long long>(currentLine_)),
          rawStringConstant(currentFunction_.empty() ? std::string("main") : currentFunction_)});
     builder_.CreateUnreachable();
@@ -141,7 +141,35 @@ llvm::Value *Emitter::emitNumericBuiltin(const Expr &e, const std::string &name)
     return builder_.CreateCall(mod_.getFunction("thesis_retain"), {value}, "bigint.unwrap.owned");
   }
   if (name == "bigint_compare") {
-    return call("thesis_bigint_compare", i64_, {ptr_, ptr_}, {argument(0), argument(1)}, "bigint.cmp");
+    // The first operand must survive evaluation of the second. The last
+    // operand is borrowed only for this read (including the runtime fallback).
+    auto *left = argument(0);
+    auto *right = emitValue(e.argAt(1)).ir;
+    // Canonical sign/magnitude representation: signed limb count orders
+    // values exactly, except when both have the same sign and limb count.
+    auto rank = [&](llvm::Value *p) {
+      auto *count = builder_.CreateLoad(i64_, p);
+      auto *sign = builder_.CreateLoad(i64_, builder_.CreateGEP(i64_, p, builder_.getInt64(1)));
+      return builder_.CreateSelect(builder_.CreateICmpSLT(sign, builder_.getInt64(0)),
+                                   builder_.CreateNeg(count), count);
+    };
+    auto *a = rank(left);
+    auto *b = rank(right);
+    auto *headerOrder = builder_.CreateSelect(builder_.CreateICmpSLT(a, b),
+                                               builder_.getInt64(-1), builder_.getInt64(1));
+    auto *entry = builder_.GetInsertBlock();
+    auto *fn = entry->getParent();
+    auto *limbs = llvm::BasicBlock::Create(ctx_, "bigint.cmp.limbs", fn);
+    auto *done = llvm::BasicBlock::Create(ctx_, "bigint.cmp.done", fn);
+    builder_.CreateCondBr(builder_.CreateICmpEQ(a, b), limbs, done);
+    builder_.SetInsertPoint(limbs);
+    auto *fullOrder = call("thesis_bigint_compare", i64_, {ptr_, ptr_}, {left, right}, "bigint.cmp");
+    builder_.CreateBr(done);
+    builder_.SetInsertPoint(done);
+    auto *result = builder_.CreatePHI(i64_, 2);
+    result->addIncoming(headerOrder, entry);
+    result->addIncoming(fullOrder, limbs);
+    return result;
   }
   if (name == "bigint_to_int") {
     auto *out = createEntryAlloca(i64_, "bigint.int.out");
@@ -208,29 +236,61 @@ llvm::Value *Emitter::emitNumericBuiltin(const Expr &e, const std::string &name)
                 {argument(0), heap, stride}, "floatarray.to.list");
   }
   if (name == "floatarray_get") {
-    // `Option<Float>`：`{ i8 present, double }`。
-    auto *out = createEntryAlloca(doubleTy_, "floatarray.get.out");
-    builder_.CreateStore(llvm::ConstantFP::get(doubleTy_, 0.0), out);
-    auto *ok = call("thesis_floatarray_get", i64_, {ptr_, i64_, ptr_},
-                    {argument(0), argument(1), out}, "floatarray.get");
+    // `Option<Float>`：`{ i8 present, double }`。布局和 `list_get` 的标量快路径
+    // 一样已知（`[i64 count][i64 capacity][double items]`）。`floatarray_new`
+    // 保证空数组也有一格（capacity=1），所以这里可以「夹紧下标 + 无条件加载 +
+    // select 成 None」，不需要分支/phi。负下标按无符号比较自然落在界外。
+    auto *array = emitValue(e.argAt(0)).ir;
+    auto *index = argument(1);
+    auto *count = listCount(array);
+    auto *inRange = builder_.CreateICmpULT(index, count, "fa.get.inrange");
+    auto *slot = builder_.CreateSelect(inRange, index, llvm::ConstantInt::get(i64_, 0),
+                                       "fa.get.clamp");
+    auto *safe = builder_.CreateLoad(
+        doubleTy_, builder_.CreateGEP(doubleTy_, listData(array), slot), "fa.get.safe");
+    auto *value = builder_.CreateSelect(inRange, safe, llvm::ConstantFP::get(doubleTy_, 0.0),
+                                        "fa.get.value");
     llvm::Value *result = llvm::Constant::getNullValue(llvmType(e.ty));
-    result = builder_.CreateInsertValue(
-        result, builder_.CreateZExt(builder_.CreateICmpNE(ok, llvm::ConstantInt::get(i64_, 0)), i8_), 0);
-    return builder_.CreateInsertValue(result, builder_.CreateLoad(doubleTy_, out), 1);
+    result = builder_.CreateInsertValue(result, builder_.CreateZExt(inRange, i8_), 0);
+    return builder_.CreateInsertValue(result, value, 1);
   }
   if (name == "floatarray_set") {
-    // 和 `list_set` 完全是同一条路：运行期的 `_take` 原语**消费**调用方那一份
-    // 引用（唯一就原地改并返回同一个指针，共享就拷贝 + 释放）。所以这里必须用
-    // `takeUpdateSource` 把所有权移进调用，并 `noteReleaseEffect()` —— 否则
-    // 发射器还会再释放一次，活对象计数降到 0 以下，`thesis_drain` 报
-    // 「unbalanced memory statistics」。这个 bug 在 while 循环里累加地改数组时
-    // 第一次就会踩到，而单独的 example 看不出来。
     auto source = emitValue(e.argAt(0));
+    // Like list_set, evaluate the other arguments before transferring the
+    // source owner: both expressions may still read the original binding.
+    auto *index = argument(1);
+    auto *item = argument(2);
     auto *owned = takeUpdateSource(e, source);
+    // 唯一持有者 + 下标在界内：直接 store，不回运行期。
+    // 共享或越界才调 `thesis_floatarray_set_take`（它负责拷贝 / 原样返回）。
+    auto *count = listCount(owned);
+    auto *inRange = builder_.CreateICmpULT(index, count, "fa.set.inrange");
+    // refs 在载荷前 8 字节的 ThesisHeader 里，偏移 0、类型 int32。
+    // `thesis_unique` 的全部定义就是 `refs == 1`；这里内联掉那次调用。
+    auto *header = builder_.CreateGEP(i8_, owned, llvm::ConstantInt::get(i64_, -8));
+    auto *refs = builder_.CreateLoad(i32_, header, "fa.set.refs");
+    auto *unique = builder_.CreateICmpEQ(refs, llvm::ConstantInt::get(i32_, 1));
+    auto *fast = builder_.CreateAnd(inRange, unique, "fa.set.fast");
+    auto *fn = builder_.GetInsertBlock()->getParent();
+    auto *direct = llvm::BasicBlock::Create(ctx_, "fa.set.direct", fn);
+    auto *copy = llvm::BasicBlock::Create(ctx_, "fa.set.copy", fn);
+    auto *done = llvm::BasicBlock::Create(ctx_, "fa.set.done", fn);
+    builder_.CreateCondBr(fast, direct, copy);
+    builder_.SetInsertPoint(direct);
+    builder_.CreateStore(item, builder_.CreateGEP(doubleTy_, listData(owned), index));
+    auto *directEnd = builder_.GetInsertBlock();
+    builder_.CreateBr(done);
+    builder_.SetInsertPoint(copy);
     auto *updated = call("thesis_floatarray_set_take", ptr_, {ptr_, i64_, doubleTy_},
-                         {owned, argument(1), argument(2)}, "floatarray.set");
+                         {owned, index, item}, "floatarray.set");
+    auto *copyEnd = builder_.GetInsertBlock();
+    builder_.CreateBr(done);
+    builder_.SetInsertPoint(done);
+    auto *result = builder_.CreatePHI(ptr_, 2, "fa.set.result");
+    result->addIncoming(owned, directEnd);
+    result->addIncoming(updated, copyEnd);
     noteReleaseEffect();
-    return updated;
+    return result;
   }
   if (name == "floatarray_slice") {
     return call("thesis_floatarray_slice", ptr_, {ptr_, i64_, i64_},

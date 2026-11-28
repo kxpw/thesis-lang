@@ -1,0 +1,25 @@
+---
+title: "true"
+description: 表示真的布尔字面量。
+---
+
+## 用法
+
+`true` 的类型为 `Bool`，可直接作为函数结果、实参或条件。
+
+## 示例
+
+```thesis
+fn enabled() -> Bool
+  intent "返回启用状态。"
+  example enabled() => true
+  otherwise → true
+```
+
+## 注意事项
+
+不要用数字代替布尔值；例如 `1` 的类型是 `Int`。
+
+**另请参阅：** [`false`](/docs/keywords/false) · [`not`](/docs/keywords/not) · [`and`](/docs/keywords/and) · [关键字索引](/docs/keywords)
+
+来源：[语言规范](https://github.com/kxpw/thesis-lang/blob/main/LANGUAGE.md) · [保留字表](https://github.com/kxpw/thesis-lang/blob/main/specs/reserved-words.md)

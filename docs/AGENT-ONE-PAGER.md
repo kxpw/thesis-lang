@@ -5,7 +5,7 @@
 - thesis 是静态类型、编译到 LLVM 的语言；源文件后缀 `.ths`，注释用 `#`。
 - 每个函数必须写一行自然语言 `intent`（非空），以及至少一条 `example 调用 => 期望值`；example 就是规格，`thesis test` 直接执行它们。
 - 错误是值：没有异常，也没有 `?`；会失败就把返回类型写成 `Result<T, E>`，`E` 必须是具名 `enum`，用 `match` 逐支拆开。
-- 碰外部世界的函数在签名里带能力参数（`Console`、`Fs`、`Env`、`Clock`；`Net`/`Process` 名字已占、未实现）；没有能力形参的函数由编译器保证是纯的，example 一定可重放。
+- 碰外部世界的函数在签名里带能力参数（`Console`、`Fs`、`Env`、`Clock`、`Net`、`Process`，以及调 C 库的 `Foreign`；`Net` 是阻塞 IPv4 TCP，`Process` 起子进程）；没有能力形参的函数由编译器保证是纯的，example 一定可重放。
 - 签名必须写全；函数体是一张「条件 → 结果」的表，最后一条 `otherwise` 收尾。
 
 ## 1. 最小完整程序
@@ -165,7 +165,7 @@ fn main(out: Console) -> Unit
   otherwise → println(out, "ready")
 ```
 
-- 六种能力：`Console`、`Fs`、`Env`、`Clock`、`Net`、`Process`（后两种未实现）。
+- 七种能力：`Console`、`Fs`、`Env`、`Clock`、`Net`、`Process`、`Foreign`（都已可用；网络是阻塞 IPv4 TCP，子进程跑完一次性读回，`Foreign` 是 `extern fn` 的授权）。
 - 能力只能从形参来、再往下传；捕获进闭包、放进集合或枚举字段、当返回值都是编译错误。
 - 纯函数里调 `println`/`fs_read`/`env_get` 这类内建是编译错误。假能力：`fake_console()`、`fake_fs()`、`fake_fs_file(fs, 路径, 内容)`、`fake_env()`、`fake_clock(时刻)`。
 - `main` 的形参只能是能力，或至多一个 `args: List<Text>`（不含程序名）；返回 `Unit` 或 `Result<Unit, E>`。退出码：`Unit`/`Ok` 是 0，`Err` 是 1，陷阱是 70。

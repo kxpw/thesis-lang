@@ -762,12 +762,12 @@ $ thesis run tool.ths
 [设计稿](specs/single-file-script-design.md)。这一版**不做** shebang 执行、
 多文件脚本、版本求解。
 
-### 3.5.11 派生：`enum T derive Eq, Show`（6.4）
+### 3.5.11 派生：`enum T derive Eq, Show, Json`（6.4）
 
 枚举声明行的末尾可以写 `derive`，让编译器按结构把实现写出来：
 
 ```thesis
-enum Point derive Eq, Show
+enum Point derive Eq, Show, Json
   Make(x: Int, y: Int)
 
 fn same(a: Point, b: Point) -> Bool
@@ -775,23 +775,40 @@ fn same(a: Point, b: Point) -> Bool
   example same(Point.Make(1, 2), Point.Make(1, 2)) => true
   example same(Point.Make(1, 2), Point.Make(1, 3)) => false
   otherwise → Eq.equal(a, b)
+
+fn point_json(p: Point) -> Text
+  intent "派生 Json 编码：变体名是键，字段按声明顺序、无空格。"
+  example point_json(Point.Make(1, 2)) => "\{\"Make\":\{\"x\":1,\"y\":2\}\}"
+  otherwise → Json.encode(p)
+
+fn point_from_json(t: Text) -> Result<Point, JsonDecodeError>
+  intent "派生 Json 解码：变体键、字段名和字段类型都要严格匹配。"
+  example point_from_json("\{ \"Make\": \{ \"x\": 1, \"y\": 2 \} \}") => Ok(Point.Make(1, 2))
+  otherwise → json_decode::<Point>(t)
 ```
 
-- **语法位置**：`enum 名字 [类型参数] derive Eq, Show`，整句在同一行；`derive`
+- **语法位置**：`enum 名字 [类型参数] derive Eq, Show, Json`，整句在同一行；`derive`
   列表按书写顺序、大小写敏感。块里只列变体，写在那儿会报 `T0478`。
-- **只有编译器内建的固定几样**：`Eq`（结构相等）、`Show`（显示文本）。没有
-  自定义派生，也没有字段级配置。`Json` 的解码还没做，今天写 `derive Json`
-  在 `check` 阶段就被拒绝，不留运行期什么都不做的假派生。
+- **只有编译器内建的固定几样**：`Eq`（结构相等）、`Show`（显示文本）、`Json`
+  （JSON 编解码）。没有自定义派生，也没有字段级配置。`Json` 生成普通 trait 方法
+  `Json.encode(self) -> Text`；解码没有接收者，走内建
+  `json_decode::<T>(text) -> Result<T, JsonDecodeError>`。两者都只支持**非泛型具名枚举**；
+  任意 JSON 值（`Json.Null` / `Json.Object` 这类）仍由
+  [examples/json.ths](examples/json.ths) 的用户级库处理。
 - **生成的是普通 trait 实现**：编译器补上 `trait Eq { fn equal(self: Self,
-  other: Self) -> Bool }` 与对应 `impl`，`Show` 同理（`show(self: Self) ->
-  Text`）。分发规则和手写 `impl` 完全一样，是静态分发；`fn f<T: Eq>` 这种
-  约束也认派生出来的实现。手写同名 `trait Eq` / `Show` 与派生冲突（保留名）。
+  other: Self) -> Bool }` 与对应 `impl`，`Show` / `Json` 同理（`show(self: Self) ->
+  Text`、`encode(self: Self) -> Text`）。分发规则和手写 `impl` 完全一样，是静态分发；
+  `fn f<T: Eq>` 这种约束也认派生出来的实现。手写同名 `trait Eq` / `Show` / `Json`
+  与派生冲突（保留名）。
 - **语义借用现成路径**：`Eq.equal` 走 `==` 用的同一个结构相等 helper；
-  `Show.show` 走 `example` 报告用的同一个渲染器，所以结果和报告里的值逐字相同。
+  `Show.show` 走 `example` 报告用的同一个渲染器，所以结果和报告里的值逐字相同；
+  `Json.encode` 的格式固定（不输出空格、按声明顺序），编码结果是确定的，可以写进
+  `example`。解码失败是 `Result.Err(JsonDecodeError.…)`，不是陷阱。
 - **前提**：只能派生非泛型枚举；每个变体的每个字段都要满足该派生——`Eq`
-  要求字段可比较（闭包、`FloatArray` 不行），`Show` 要求字段可显示（能力不行）。
-  递归枚举可以派生，自引用字段按结构递归比较/打印。违反时是 `T0478`，诊断
-  点名 `变体.字段 -> 原因` 并给改法。
+  要求字段可比较（闭包、`FloatArray` 不行），`Show` 要求字段可显示（能力不行），
+  `Json` 要求字段可编码（`FloatArray`、闭包、能力不行）。递归枚举可以派生，
+  自引用字段按结构递归比较/打印/编码。违反时是 `T0478`，诊断点名
+  `变体.字段 -> 原因` 并给改法。
 
 ### 3.5.12 还没做
 
@@ -1036,16 +1053,17 @@ otherwise → total
 4. **模块系统的下一步**：已有 `pub` 可见性、选择导入与 alias 命名空间。独立 `namespace` 声明和向上路径（`../`）仍未开放。
 5. **性能模型**：已决定——**不做 GC，也不引进所有权/生命周期，回收用引用计数**。
    理由：语言里没有、也不打算有引用（`&`），所以没有别名，计数就是权威；被记账的只有
-   `Text`、列表缓冲、闭包 env、集合对象四种值，签名一个字不改。已知边界：自环图会泄漏
-   （`graph_connect(g, 1, 1)`）。完整论证、否决「纯值语义」的证据、落地顺序见 [memory-design.md](memory-design.md)。
-   现状：结构体里已经能放 `Text`（裸指针），列表和集合由运行时保有至进程退出时释放。
-   **但这不是当前的 bug，是一个被有意推迟的到期项**：所有样例都是短命进程，泄漏上界是「一次运行的分配总量」；
-   真正会咬人的两个触发点是**自举**（在一个进程里反复编译）和**集合嵌套**（§0.5.4 / §3.5.1）。
-6. 列表支持 `len`、安全下标 `list_get`、不可变追加 `list_append`，以及 `for item in items` 遍历；新增 Map、Set、栈、队列、双端队列、链表、有序搜索树和有向图。API、类型限制与内存生命周期见 [集合 API](cpp/docs/collections.md)。
-   加下标就要回答越界怎么表示（`Result`？陷阱？），那是签名层的决定。
-   `for i in 0..len(xs)` 现在能写 —— 循环和 `len` 都已经能用；
-   缺的是「一个列表有多长」这个值。
-7. **循环还缺什么**：`for` 只能数整数区间，不能直接遍历列表（`for x in xs`）；
+   `Text`、列表缓冲、闭包 env、集合对象四种值，签名一个字不改。已知边界：1.8 的值语义让集合
+   不能包含自己，语言层没有别名环（早先「自环图会泄漏（`graph_connect(g, 1, 1)`）」的例子随 1.8
+   删除 `Graph` 一起作废）；运行时没有环检测，但 1.4 的按类型释放已覆盖 `Text`、列表、聚合字段、
+   闭包环境与临时值。完整论证、否决「纯值语义」的证据、落地顺序见 [memory-design.md](memory-design.md)。
+   现状：`Text`、列表缓冲、闭包环境、集合对象都由引用计数在最后一个持有者处释放（1.4 / 1.8）。
+   **仍有被有意推迟的到期项**，它们不是当前的 bug：真正会咬人的触发点是**自举**（在一个进程里反复编译）
+   和**集合嵌套**（§0.5.4 / §3.5.1）。
+6. 列表支持 `len`、安全下标 `list_get`、不可变追加 `list_append`，以及 `for item in items` 遍历；集合只保留 `Map`、`Set` 两种——1.8 已删除栈、队列、双端队列、链表、有序搜索树和有向图。API、类型限制与内存生命周期见 [集合 API](cpp/docs/collections.md)。
+   越界的表示已经定下：`list_get` 返回 `Option<T>`（1.9 去哨兵），不是 `Result`、也不是陷阱。
+   `for i in 0..len(xs)` 能写，`for k, v in m` 也能遍历 `Map`。
+7. **循环还缺什么**：`for x in xs` 已经能直接遍历列表（规则见 §5.3），不再只能数整数区间；
    `break` 不带值，所以「找到就返回」要绕一下，先 `let` 存住再在 `otherwise` 里读；
    没有 `loop`（无条件循环），因为「条件永远为真」通常说明该换个写法。
 7. **`intent` 的语言**：允许任意自然语言，但工具链（拼写、翻译、检索）怎么处理多语言？

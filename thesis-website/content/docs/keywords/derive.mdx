@@ -1,0 +1,30 @@
+---
+title: derive
+description: "为非泛型枚举生成结构相等和文本显示实现。"
+---
+
+## 用法与示例
+
+把 `derive` 写在 `enum` 声明行末尾。多个名字用逗号分隔，区分大小写；变体仍写在下面的缩进块里。`Eq.equal` 按变体和字段比较，`Show.show` 返回该值的显示文本。
+
+下面是枚举与函数片段，没有 `main`，不是独立可执行程序。
+
+```thesis
+enum Point derive Eq, Show
+  Make(x: Int, y: Int)
+
+fn point_text(p: Point) -> Text
+  intent "用派生实现显示坐标。"
+  example point_text(Point.Make(1, 2)) => "Point.Make(1, 2)"
+  otherwise → Show.show(p)
+```
+
+## 注意事项
+
+目前只支持内建的 `Eq` 和 `Show`，不支持 `Json`、自定义派生或字段级配置。`Eq` 要求每个字段可比较，`Show` 要求每个字段可显示；递归枚举按结构处理，泛型枚举不可派生。派生的实现可以满足 `T: Eq` 这类泛型约束；不要同时手写与派生冲突的同名 trait。
+
+## 另请参阅
+
+- [`trait`](/docs/keywords/trait)、[`impl`](/docs/keywords/impl)
+- [仓库源码：枚举派生示例](https://github.com/kxpw/thesis-lang/blob/main/examples/derive.ths)
+- [返回关键词索引](/docs/keywords)

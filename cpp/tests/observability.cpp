@@ -110,13 +110,21 @@ const char *kErrChain =
 
 const char *kBadJson = "fn broken( -> Int\n  otherwise → 1\n";
 
+/// 运行期帧里显示的源路径。
+///
+/// 产物里嵌的是**相对项目根**的源路径（单文件脚本没有项目根，退回文件名）——
+/// 这是「同一份源码在不同目录 / 不同 checkout 路径下链接出逐字节相同的产物」
+/// 的前提。编译期诊断（`check` 那一层）仍然用调用者给的完整路径，不受影响。
+std::string shownFile(const std::string &file) { return fs::path(file).filename().string(); }
+
 void expectTrapChain(const std::string &exe, const std::string &file) {
   ++cases;
   ProcResult raw = captureProcess(exe, {"run", file});
   const ProcResult r{normalize(raw.stdoutText), normalize(raw.stderrText), raw.code};
+  const std::string shown = shownFile(file);
   if (r.code != 70) { fail("陷阱链：退出码应为 70", r); return; }
   if (!starts(r.stderrText, "thesis: 除以零\n")) { fail("陷阱链：首行不对", r); return; }
-  if (!contains(r.stderrText, "  位置 " + file + ":3，函数 inner")) {
+  if (!contains(r.stderrText, "  位置 " + shown + ":3，函数 inner")) {
     fail("陷阱链：位置行应指向缺陷那一层", r);
     return;
   }
@@ -130,7 +138,7 @@ void expectTrapChain(const std::string &exe, const std::string &file) {
     return;
   }
   // 至少有一帧带 middle 的调用点行号（文件:行 + 函数名都要有）。
-  if (!contains(r.stderrText, file + ":7，函数 middle")) {
+  if (!contains(r.stderrText, shown + ":7，函数 middle")) {
     fail("陷阱链：middle 的帧没有带上调用点行号", r);
     return;
   }
@@ -140,6 +148,7 @@ void expectErrChain(const std::string &exe, const std::string &file) {
   ++cases;
   ProcResult raw = captureProcess(exe, {"run", file});
   const ProcResult r{normalize(raw.stdoutText), normalize(raw.stderrText), raw.code};
+  const std::string shown = shownFile(file);
   // 退出码仍必须是 1：加调用链不能把 Err 抬成陷阱（70）。
   if (r.code != 1) { fail("Err 链：退出码应为 1", r); return; }
   if (!starts(r.stderrText, "Boom.Bad(1)\n")) {
@@ -152,7 +161,7 @@ void expectErrChain(const std::string &exe, const std::string &file) {
     return;
   }
   if (frameLines(r.stderrText) < 3) { fail("Err 链：帧少于三层", r); return; }
-  if (!contains(r.stderrText, file + ":6，函数 inner")) {
+  if (!contains(r.stderrText, shown + ":6，函数 inner")) {
     fail("Err 链：最内层帧应指向构造 Err 的那一行", r);
   }
 }

@@ -255,9 +255,16 @@ void safeTriple() {
     void *small = thesis_empty_list();
     small = thesis_list_append_take(small, THESIS_FIRST_DYNAMIC_HEAP, sizeof(int64_t), &value);
     require(thesis_is_unique(small) == 1, "第一次追加后唯一");
+    const int64_t capacityBefore = static_cast<const ThesisListPayload *>(small)->capacity;
     void *grown =
         thesis_list_append_take(small, THESIS_FIRST_DYNAMIC_HEAP, sizeof(int64_t), &value);
-    require(grown != small, "容量不足时换了新缓冲");
+    // 增长走 `thesis_realloc_uniquely_owned`：glibc 的 realloc 在能就地扩展时
+    // **原地返回同一个地址**（Windows 那边会换块），所以「指针变了」不是增长的
+    // 定义，也不是任何语义要求。能钉的是：容量不够时容量真的变大、长度对、
+    // 依旧唯一；旧缓冲是否被正确消费由后面「回到基线」的那条 live 计数兜底。
+    const auto *payload = static_cast<const ThesisListPayload *>(grown);
+    require(payload->capacity > capacityBefore, "容量不足时扩了容量");
+    require(payload->count == 2, "unique-grow 之后长度是 2");
     require(thesis_is_unique(grown) == 1, "unique-grow 之后只有一个所有者");
     thesis_release(grown);
   }
@@ -272,6 +279,75 @@ void safeTriple() {
     thesis_release(nullptr);
     require(thesis_live_objects() == objects, "释放空槽不改变 live 计数");
   }
+}
+
+void floatArraySelfUpdate() {
+  label = "FloatArray while 自更新";
+  ++cases;
+  const char *source = R"ths(enum UpdateError
+  WrongValues
+
+fn main() -> Result<Unit, UpdateError>
+  intent "独占数组连续原地写；下标和值都能读取赋值前的数组。"
+  let xs = floatarray_new(400, 0.0)
+  let i = 0
+  while i < len(xs)
+    xs = floatarray_set(xs, len(xs) - 400 + i, float_from_int(len(xs) - 398))
+    i = i + 1
+  xs = floatarray_set(xs, len(xs), 99.0)
+  otherwise → when floatarray_sum(xs) == 800.0 → Ok(()) otherwise → Err(UpdateError.WrongValues)
+)ths";
+  const auto objects = thesis_live_objects();
+  const auto bytes = thesis_live_bytes();
+  auto before = thesis_total_allocations();
+  require(runProgram(source, nullptr) == 0, "自更新及越界写结果正确");
+  require(thesis_total_allocations() - before == 1, "400 次独占写不分配，只分配初始数组");
+  require(thesis_live_objects() == objects && thesis_live_bytes() == bytes, "独占写后回到堆基线");
+
+  label = "FloatArray 共享快照";
+  ++cases;
+  const char *shared = R"ths(enum UpdateError
+  WrongValues
+
+fn main() -> Result<Unit, UpdateError>
+  intent "自更新保留共享快照，分离后后续写入不再拷贝。"
+  let xs = floatarray_new(2, 1.0)
+  let snapshot = xs
+  xs = floatarray_set(xs, 0, 4.0)
+  xs = floatarray_set(xs, 1, 5.0)
+  otherwise → when floatarray_sum(snapshot) == 2.0 and floatarray_sum(xs) == 9.0 → Ok(()) otherwise → Err(UpdateError.WrongValues)
+)ths";
+  before = thesis_total_allocations();
+  require(runProgram(shared, nullptr) == 0, "共享快照保持原值");
+  require(thesis_total_allocations() - before == 2, "只分配初始数组和一份写时副本");
+  require(thesis_live_objects() == objects && thesis_live_bytes() == bytes, "共享写后回到堆基线");
+}
+
+void listAppendSnapshot() {
+  label = "List append with spare capacity and a shared snapshot";
+  ++cases;
+  const char *source = R"ths(enum UpdateError
+  WrongValues
+
+fn main() -> Result<Unit, UpdateError>
+  intent "追加从空列表开始，填充后保留共享快照，再经历分离、原地写与扩容。"
+  let xs: List<Int> = []
+  xs = list_append(xs, 1)
+  xs = list_append(xs, 2)
+  xs = list_append(xs, 3)
+  let snapshot = xs
+  xs = list_append(xs, len(xs) + 1)
+  xs = list_append(xs, len(xs) + 1)
+  xs = list_append(xs, len(xs) + 1)
+  otherwise → when snapshot == [1, 2, 3] and xs == [1, 2, 3, 4, 5, 6] → Ok(()) otherwise → Err(UpdateError.WrongValues)
+)ths";
+  const auto objects = thesis_live_objects();
+  const auto bytes = thesis_live_bytes();
+  int64_t copies = -1;
+  require(runProgram(source, &copies) == 0, "snapshot and appended values are correct");
+  require(copies == 1, "only the shared append detaches");
+  require(thesis_live_objects() == objects && thesis_live_bytes() == bytes,
+          "all list buffers are released");
 }
 
 void jitTests() {
@@ -319,6 +395,8 @@ int main() {
     claimTable();
     safeTriple();
     jitTests();
+    listAppendSnapshot();
+    floatArraySelfUpdate();
   } catch (const thesis::ThesisError &error) {
     require(false, "unexpected ThesisError: " + error.message);
   } catch (const std::exception &error) {

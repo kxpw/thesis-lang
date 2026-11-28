@@ -1,0 +1,49 @@
+---
+title: 用 Result 处理错误
+description: 用 Result 和具名错误枚举表示失败，再用 match 显式处理成功与失败。
+---
+
+## 用返回值做错误处理
+
+可能失败的函数用 `Result<T, E>` 表明两种结果：`Ok(value)` 包含类型为 `T` 的成功值，`Err(error)` 包含类型为 `E` 的错误值。错误类型必须是具名枚举，不能直接用 `Text`。调用方可以针对具体变体处理失败，而不用解析错误消息。
+
+把下面的完整示例保存为 `safe-div.ths`。除数为零时，函数返回 `DivideByZero`；其余情况再判断是否有负数。两个条件都成立时，第一条 `when` 优先。
+
+```thesis title="safe-div.ths"
+enum DivError
+  DivideByZero
+  Negative
+
+fn safe_div(a: Int, b: Int) -> Result<Int, DivError>
+  intent "整数除法；零和负数各是一种失败，不抛异常。"
+  example safe_div(6, 3) => Ok(2)
+  example safe_div(1, 0) => Err(DivError.DivideByZero)
+  example safe_div(1, (-2)) => Err(DivError.Negative)
+  when b == 0 → Err(DivError.DivideByZero)
+  when a < 0 or b < 0 → Err(DivError.Negative)
+  otherwise → Ok(a / b)
+```
+
+在保存 `safe-div.ths` 的目录中，用已按[构建指南](/docs/start/install)配置的 PowerShell 运行以下命令，应有三个例子通过：
+
+```powershell
+thesis test safe-div.ths
+```
+
+## 在调用处拆开 Result
+
+不能把 `Result<Int, DivError>` 当成 `Int`。用 [`match`](/docs/keywords/match) 从成功分支取出整数，并明确决定失败时怎么办。下面是函数体内的绑定片段，依赖上面的 `safe_div`，不能单独运行：
+
+```text
+let value = match safe_div(6, 3)
+  Result.Ok(number) → number
+  Result.Err(_) → 0
+```
+
+这里选择在失败时使用默认值 `0`。如果调用方也返回相同错误类型的 `Result`，可以写 `Result.Err(error) → Err(error)`，把错误传给上一层。Thesis 没有异常或 `?` 运算符，不会替调用方隐式传播错误。
+
+如果只需要表达「可能没有值」，用 `Option<T>`；它表示有值或无值，不携带失败原因。
+
+下一步：[常用 CLI 命令](/docs/tooling/cli)，了解何时检查、测试或构建程序。
+
+内容来源：[语言规范 §4](https://github.com/kxpw/thesis-lang/blob/main/LANGUAGE.md)、[入门指南 §5](https://github.com/kxpw/thesis-lang/blob/main/docs/tutorial.md)。

@@ -93,6 +93,14 @@ llvm::Value *Emitter::emitTextOp(const Expr &e, const std::string &name) {
         {textArg(0), atSlot}, "text.from.codepoint");
     return emitTextErrorResult(e, payload, atSlot, "codepoint");
   }
+  if (name == "text_from_bytes_range") {
+    auto *atSlot = createEntryAlloca(i64_, "text.from.bytes.range.at");
+    llvm::Value *payload = builder_.CreateCall(
+        runtimeFn("thesis_text_from_bytes_range",
+                  llvm::FunctionType::get(ptr_, {ptr_, i64_, i64_, ptr_}, false)),
+        {textArg(0), textArg(1), textArg(2), atSlot}, "text.from.bytes.range");
+    return emitTextErrorResult(e, payload, atSlot, "text.bytes.range");
+  }
   if (name == "text_from_bytes") {
     auto *atSlot = createEntryAlloca(i64_, "text.from.bytes.at");
     builder_.CreateStore(llvm::ConstantInt::get(i64_, -1), atSlot);
@@ -104,8 +112,8 @@ llvm::Value *Emitter::emitTextOp(const Expr &e, const std::string &name) {
   bug("没有实现的文本内建 " + name);
 }
 
-/// `Result<Text, TextError.InvalidUtf8(at)>` 的组装。两个入口（`text_from_bytes`
-/// 与 `text_from_codepoint`）共用：失败时运行期给 null 并把位置写进槽。
+/// `Result<Text, TextError.InvalidUtf8(at)>` 的组装。
+/// 转换失败时运行期给 null 并把位置写进槽。
 llvm::Value *Emitter::emitTextErrorResult(const Expr &e, llvm::Value *payload,
                                           llvm::Value *atSlot, const std::string &label) {
   llvm::Function *fn = builder_.GetInsertBlock()->getParent();

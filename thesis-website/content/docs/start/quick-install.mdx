@@ -1,0 +1,48 @@
+---
+title: 一键安装
+description: 用一条命令安装预编译的 Thesis CLI，适用于 Windows、macOS 和 Linux。
+---
+
+一键安装从 [GitHub Releases](https://github.com/kxpw/thesis-lang/releases) 下载适合当前平台的预编译 CLI，并在安装前核对 SHA-256。使用 `thesis check` 和普通的 `thesis run` 不需要从源码编译。
+
+> 以下命令将在首个包含预编译文件的 GitHub Release 发布后可用。发布前请使用[从源码构建](/docs/start/install)。
+
+| 系统 | 首批构建目标 |
+| --- | --- |
+| Windows | x64，PowerShell（需要 `curl.exe`） |
+| macOS | Apple 芯片（arm64） |
+| Linux | Ubuntu 24.04（x64、arm64）；未验证其他发行版 |
+
+## macOS 和 Linux
+
+在终端运行：
+
+```bash
+curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL https://github.com/kxpw/thesis-lang/releases/latest/download/install.sh | sh
+```
+
+安装位置是 `~/.local/bin/thesis`。如果终端找不到 `thesis`，将该目录加入当前会话的 `PATH`：
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+## Windows
+
+在 PowerShell 中运行：
+
+```powershell
+Invoke-RestMethod 'https://github.com/kxpw/thesis-lang/releases/latest/download/install.ps1' -ErrorAction Stop | Invoke-Expression
+```
+
+安装位置是 `%LOCALAPPDATA%\Thesis\bin\thesis.exe`，脚本只在当前 PowerShell 会话更新 `PATH`。要在新终端中直接运行 `thesis`，请将安装目录加入用户 `PATH`。如果 Windows 报告缺少 `VCRUNTIME` 或 `MSVCP` DLL，请安装 [Microsoft Visual C++ x64 运行库](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist)。
+
+上面的命令会直接执行脚本。请仅从可信站点运行，或先下载并检查 [`install.sh`](/install.sh) 和 [`install.ps1`](/install.ps1)。
+
+## 验证安装
+
+```text
+thesis --help
+```
+
+看到 CLI 帮助后，可以[运行第一个程序](/docs/start/first-program)。这批安装包仅提供 CLI：`thesis test`、`thesis build` 和需要链接的程序请使用源码构建版及其本地工具链。

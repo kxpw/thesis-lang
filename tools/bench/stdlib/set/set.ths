@@ -1,0 +1,179 @@
+# Set<Int> built-ins. The runner prepends the bench_tick/sb_finish/sb_reset/sb_read Foreign decls.
+const N = 16384
+const R = 16
+
+const NEW_EMPTY = 0
+const NEW_SINGLE = 1
+const ADD = 2
+const ADD_DUP = 3
+const HAS_HIT = 4
+const HAS_MISS = 5
+const REMOVE_HIT = 6
+const REMOVE_MISS = 7
+const ITER = 8
+const EQUAL = 9
+
+fn sum_set(s: Set<Int>) -> Int
+  intent "Sum every element of a set for a checksum."
+  example sum_set(set_new(7)) => 7
+  let total = 0
+  for x in s
+    total = total + x
+  otherwise → total
+
+fn empty_set() -> Set<Int>
+  intent "Construct an empty Int set."
+  otherwise → set_new()
+
+fn build_set(n: Int) -> Set<Int>
+  intent "Build the set of 0 through n-1 by adding in order."
+  example build_set(1) => set_new(0)
+  let s: Set<Int> = set_new()
+  let i = 0
+  while i < n
+    s = set_add(s, i)
+    i = i + 1
+  otherwise → s
+
+fn run_new_empty(ffi: Foreign, out: Console) -> Unit
+  intent "Measure constructing empty sets and reading their length."
+  let total = 0
+  let start = bench_tick(ffi)
+  let i = 0
+  while i < N * R
+    let s = empty_set()
+    total = total + len(s)
+    i = i + 1
+  bench_finish(ffi, start, NEW_EMPTY)
+  otherwise → bench_print(ffi, out, "set_new_empty", NEW_EMPTY, total)
+
+fn run_new_single(ffi: Foreign, out: Console) -> Unit
+  intent "Measure constructing one-element sets and reading their length."
+  let total = 0
+  let start = bench_tick(ffi)
+  let i = 0
+  while i < N * R
+    let s: Set<Int> = set_new(i % N)
+    total = total + len(s)
+    i = i + 1
+  bench_finish(ffi, start, NEW_SINGLE)
+  otherwise → bench_print(ffi, out, "set_new_single", NEW_SINGLE, total)
+
+fn run_add(ffi: Foreign, out: Console) -> Unit
+  intent "Measure building the large set once per pass."
+  let total = 0
+  for batch in 0..R
+    let start = bench_tick(ffi)
+    let s = empty_set()
+    let i = 0
+    while i < N
+      s = set_add(s, i)
+      i = i + 1
+    bench_finish(ffi, start, ADD)
+    total = total + sum_set(s)
+  otherwise → bench_print(ffi, out, "set_add", ADD, total)
+
+fn run_add_dup(ffi: Foreign, out: Console) -> Unit
+  intent "Measure adding every key twice; duplicates do not grow the set."
+  let total = 0
+  for batch in 0..R
+    let start = bench_tick(ffi)
+    let s = empty_set()
+    let i = 0
+    while i < N
+      s = set_add(s, i)
+      i = i + 1
+    let j = 0
+    while j < N
+      s = set_add(s, j)
+      j = j + 1
+    bench_finish(ffi, start, ADD_DUP)
+    total = total + len(s)
+  otherwise → bench_print(ffi, out, "set_add_dup", ADD_DUP, total)
+
+fn run_has_hit(ffi: Foreign, out: Console) -> Unit
+  intent "Measure membership for keys that are all present."
+  let s = build_set(N)
+  let total = 0
+  let start = bench_tick(ffi)
+  let i = 0
+  while i < N * R
+    total = total + (when set_has(s, i % N) → 1 otherwise → 0)
+    i = i + 1
+  bench_finish(ffi, start, HAS_HIT)
+  otherwise → bench_print(ffi, out, "set_has_hit", HAS_HIT, total)
+
+fn run_has_miss(ffi: Foreign, out: Console) -> Unit
+  intent "Measure membership for keys that are all absent."
+  let s = build_set(N)
+  let total = 0
+  let start = bench_tick(ffi)
+  let i = 0
+  while i < N * R
+    total = total + (when set_has(s, N + i) → 1 otherwise → 0)
+    i = i + 1
+  bench_finish(ffi, start, HAS_MISS)
+  otherwise → bench_print(ffi, out, "set_has_miss", HAS_MISS, total)
+
+fn run_remove_hit(ffi: Foreign, out: Console) -> Unit
+  intent "Measure removing every element of a freshly built set."
+  let total = 0
+  for batch in 0..R
+    let s = build_set(N)
+    let start = bench_tick(ffi)
+    let i = 0
+    while i < N
+      s = set_remove(s, i)
+      i = i + 1
+    bench_finish(ffi, start, REMOVE_HIT)
+    total = total + len(s)
+  otherwise → bench_print(ffi, out, "set_remove_hit", REMOVE_HIT, total)
+
+fn run_remove_miss(ffi: Foreign, out: Console) -> Unit
+  intent "Measure removing absent keys; the set never shrinks."
+  let s = build_set(N)
+  let total = 0
+  let start = bench_tick(ffi)
+  let i = 0
+  while i < N * R
+    s = set_remove(s, N + i)
+    i = i + 1
+  bench_finish(ffi, start, REMOVE_MISS)
+  total = len(s)
+  otherwise → bench_print(ffi, out, "set_remove_miss", REMOVE_MISS, total)
+
+fn run_iter(ffi: Foreign, out: Console) -> Unit
+  intent "Measure full traversals of the large set."
+  let s = build_set(N)
+  let total = 0
+  let start = bench_tick(ffi)
+  for batch in 0..R
+    for x in s
+      total = total + x
+  bench_finish(ffi, start, ITER)
+  otherwise → bench_print(ffi, out, "set_iter", ITER, total)
+
+fn run_equal(ffi: Foreign, out: Console) -> Unit
+  intent "Measure equality of two separately built equal sets."
+  let a = build_set(N)
+  let b = build_set(N)
+  let total = 0
+  let start = bench_tick(ffi)
+  for batch in 0..R
+    total = total + (when a == b → 1 otherwise → 0)
+  bench_finish(ffi, start, EQUAL)
+  otherwise → bench_print(ffi, out, "set_equal", EQUAL, total)
+
+fn main(ffi: Foreign, out: Console) -> Unit
+  intent "Run every Set case once and print its timing and checksum."
+  bench_reset(ffi)
+  run_new_empty(ffi, out)
+  run_new_single(ffi, out)
+  run_add(ffi, out)
+  run_add_dup(ffi, out)
+  run_has_hit(ffi, out)
+  run_has_miss(ffi, out)
+  run_remove_hit(ffi, out)
+  run_remove_miss(ffi, out)
+  run_iter(ffi, out)
+  otherwise → run_equal(ffi, out)

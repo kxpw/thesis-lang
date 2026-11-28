@@ -1,0 +1,26 @@
+---
+title: "or"
+description: 布尔或：至少一边为真时，结果为真。
+---
+
+## 用法
+
+用 `左条件 or 右条件` 表示满足任一条件即可。
+
+## 示例
+
+```thesis
+fn can_enter(member: Bool, invited: Bool) -> Bool
+  intent "会员或受邀者可以进入。"
+  example can_enter(false, true) => true
+  example can_enter(false, false) => false
+  otherwise → member or invited
+```
+
+## 注意事项
+
+两侧都必须是 `Bool`；`||` 和 `or` 是同义拼写。两侧同时为真也返回 `true`。
+
+**另请参阅：** [`and`](/docs/keywords/and) · [`not`](/docs/keywords/not) · [`when`](/docs/keywords/when) · [关键字索引](/docs/keywords)
+
+来源：[语言规范](https://github.com/kxpw/thesis-lang/blob/main/LANGUAGE.md) · [保留字表](https://github.com/kxpw/thesis-lang/blob/main/specs/reserved-words.md)

@@ -1,0 +1,27 @@
+---
+title: "let"
+description: 声明可重新赋值的局部绑定。
+---
+
+## 用法
+
+在选择分支之前用 `let` 保存中间值；后续赋值直接写 `名字 = 新值`。
+
+## 示例
+
+```thesis
+fn bump(n: Int) -> Int
+  intent "将局部计数加一。"
+  example bump(2) => 3
+  let total = n
+  total = total + 1
+  otherwise → total
+```
+
+## 注意事项
+
+重新赋值不能改变绑定的类型。只需要绑定一次时，用 `const`。
+
+**另请参阅：** [`const`](/docs/keywords/const) · [`fn`](/docs/keywords/fn) · [关键字索引](/docs/keywords)
+
+来源：[语言规范](https://github.com/kxpw/thesis-lang/blob/main/LANGUAGE.md) · [保留字表](https://github.com/kxpw/thesis-lang/blob/main/specs/reserved-words.md)

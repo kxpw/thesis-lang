@@ -93,6 +93,7 @@ example char_text(text_bytes("x"), 9) => "?"
 ```text
 example text_range(text_bytes("ab"), 0, 2) => Ok("ab")
 example text_range(text_bytes("ab"), 0, 9) => Ok("ab")
+example text_range(text_bytes("é"), 1, 2) => Err(JsonError.BadEscape(1))
 ```
 
 ## fn json_parse(source: Text) -> Result<Json, JsonError>
@@ -147,91 +148,70 @@ example begin_value(text_bytes("true"), 0, 0) => Ok(Step.At(Json.Boolean(true), 
 example begin_value(text_bytes(""), 0, 0) => Err(JsonError.UnexpectedEnd)
 ```
 
-## fn literal_end(src: Bytes, at: Int, word: Text) -> Int
+## fn parse_literal(src: Bytes, at: Int, first: Int) -> Result<Step, JsonError>
 
-整词字面量的结束位置；词不匹配给 -1。
-
-```text
-example literal_end(text_bytes("true"), 0, "true") => 4
-example literal_end(text_bytes("tru"), 0, "true") => (-1)
-```
-
-## fn parse_literal(src: Bytes, at: Int, word: Text, value: Json) -> Result<Step, JsonError>
-
-true / false / null：整词比对，不许截断（`tru` 不算 true）。
+首字节已匹配；直接比较 true / false / null 的 ASCII 后缀，不创建临时文本。
 
 ```text
-example parse_literal(text_bytes("true"), 0, "true", Json.Boolean(true)) => Ok(Step.At(Json.Boolean(true), 4))
-example parse_literal(text_bytes("tru"), 0, "true", Json.Boolean(true)) => Err(JsonError.UnexpectedChar(0, "t"))
-```
-
-## fn number_int_end(src: Bytes, at: Int) -> Int
-
-整数部分之后的第一个下标。
-
-```text
-example number_int_end(text_bytes("12"), 0) => 2
-example number_int_end(text_bytes("-7"), 0) => 2
-example number_int_end(text_bytes("-"), 0) => 1
-```
-
-## fn digits_end(src: Bytes, at: Int) -> Int
-
-从 at 开始连续数字的结束位置。
-
-```text
-example digits_end(text_bytes("25x"), 0) => 2
-example digits_end(text_bytes("x"), 0) => 0
-```
-
-## fn leading_zero(src: Bytes, at: Int) -> Bool
-
-JSON 数字不允许前导零：`01`、`-01` 都非法，单独的 `0` 合法。
-
-```text
-example leading_zero(text_bytes("01"), 0) => true
-example leading_zero(text_bytes("0"), 0) => false
-example leading_zero(text_bytes("0.5"), 0) => false
+example parse_literal(text_bytes("true"), 0, 116) => Ok(Step.At(Json.Boolean(true), 4))
+example parse_literal(text_bytes("tru"), 0, 116) => Err(JsonError.UnexpectedChar(0, "t"))
+example parse_literal(text_bytes(" false"), 1, 102) => Ok(Step.At(Json.Boolean(false), 6))
+example parse_literal(text_bytes("nulé"), 0, 110) => Err(JsonError.UnexpectedChar(0, "n"))
 ```
 
 ## fn parse_number(src: Bytes, at: Int) -> Result<Step, JsonError>
 
-解析一个 JSON 数字：可选负号、整数、可选小数、可选指数。
+解析一个 JSON 数字；扫描整数和小数的同时累计短数字。
 
 ```text
 example parse_number(text_bytes("1"), 0) => Ok(Step.At(Json.Number(1.0), 1))
+example parse_number(text_bytes("0.1"), 0) => Ok(Step.At(Json.Number(0.1), 3))
+example parse_number(text_bytes("0.1234567890123]"), 0) => Ok(Step.At(Json.Number(0.1234567890123), 15))
+example parse_number(text_bytes("-0.1234567890123]"), 0) => Ok(Step.At(Json.Number((-0.1234567890123)), 16))
+example parse_number(text_bytes("999999999999999"), 0) => Ok(Step.At(Json.Number(9.99999999999999e+14), 15))
+example parse_number(text_bytes("9007199254740993"), 0) => Ok(Step.At(Json.Number(9.007199254740992e+15), 16))
+example parse_number(text_bytes("0.00000000000000000000000000000000001"), 0) => Ok(Step.At(Json.Number(1.0e-35), 37))
+example parse_number(text_bytes("123456789012345678901234567890,"), 0) => Ok(Step.At(Json.Number(1.2345678901234568e+29), 30))
 example parse_number(text_bytes("-2.5e3"), 0) => Ok(Step.At(Json.Number((-2500.0)), 6))
+example parse_number(text_bytes("12E+002,"), 0) => Ok(Step.At(Json.Number(1200.0), 7))
+example parse_number(text_bytes("1e-300"), 0) => Ok(Step.At(Json.Number(1.0e-300), 6))
+example parse_number(text_bytes("1e999"), 0) => Err(JsonError.BadNumber(0))
+example parse_number(text_bytes("1e-999"), 0) => Err(JsonError.BadNumber(0))
+example parse_number(text_bytes("-"), 0) => Err(JsonError.BadNumber(0))
+example parse_number(text_bytes("-.5"), 0) => Ok(Step.At(Json.Number((-0.5)), 3))
+example parse_number(text_bytes("-inf"), 0) => Err(JsonError.BadNumber(0))
 example parse_number(text_bytes("1."), 0) => Err(JsonError.BadNumber(0))
 example parse_number(text_bytes("1e"), 0) => Err(JsonError.BadNumber(0))
-example parse_number(text_bytes("-"), 0) => Err(JsonError.BadNumber(0))
-```
-
-## fn number_fraction(src: Bytes, at: Int, start: Int) -> Result<Step, JsonError>
-
-可选的小数部分；有小数点就必须至少一位数字。
-
-```text
-example number_fraction(text_bytes("1"), 1, 0) => Ok(Step.At(Json.Number(1.0), 1))
-example number_fraction(text_bytes("1."), 1, 0) => Err(JsonError.BadNumber(0))
+example parse_number(text_bytes("中01"), 3) => Err(JsonError.BadNumber(3))
+example parse_number(text_bytes("中-01"), 3) => Err(JsonError.BadNumber(3))
+example parse_number(text_bytes("中1E+"), 3) => Err(JsonError.BadNumber(3))
+example parse_number(text_bytes("中1-2"), 3) => Err(JsonError.BadNumber(3))
+example parse_number(text_bytes("中-1.25]"), 3) => Ok(Step.At(Json.Number((-1.25)), 8))
 ```
 
 ## fn number_exponent(src: Bytes, at: Int, start: Int) -> Result<Step, JsonError>
 
-可选的指数部分；有 `e` 就必须至少一位数字。
+指数的可选正负号和至少一位数字；验证后交给 Float 解析器。
+
+## fn short_number(digits: Int, divisor: Int, negative: Bool, end: Int) -> Result<Step, JsonError>
+
+用一次除法将两个可精确表示的整数转换为 Float；最后取负，保留负零。
+
+## fn number_spelling(source: Text) -> Text
+
+检查 Float 的打印形式，让测试能区分正零和负零。
 
 ```text
-example number_exponent(text_bytes("1"), 1, 0) => Ok(Step.At(Json.Number(1.0), 1))
-example number_exponent(text_bytes("1e"), 1, 0) => Err(JsonError.BadNumber(0))
+example number_spelling("0") => "0"
+example number_spelling("-0") => "-0"
+example number_spelling("-0.0") => "-0"
+example number_spelling("-0.00000000000000000000") => "-0"
+example number_spelling("-0e+10") => "-0"
 ```
 
-## fn number_build(src: Bytes, start: Int, end: Int) -> Result<Step, JsonError>
+## fn number_fallback(src: Bytes, start: Int, end: Int) -> Result<Step, JsonError>
 
-把扫描到的数字文本转成 Float；转不了是 BadNumber。
-
-```text
-example number_build(text_bytes("1"), 0, 1) => Ok(Step.At(Json.Number(1.0), 1))
-example number_build(text_bytes("x"), 0, 1) => Err(JsonError.BadNumber(0))
-```
+Use the full Float parser for exponents, long literals, and other spellings.
 
 ## fn string_end(src: Bytes, at: Int) -> Int
 
@@ -259,24 +239,45 @@ example next_backslash(text_bytes("ab"), 0, 2) => (-1)
 example parse_string(text_bytes("\"a\""), 0) => Ok(Step.At(Json.String("a"), 3))
 example parse_string(text_bytes("\"a"), 0) => Err(JsonError.UnexpectedEnd)
 example parse_string(text_bytes("\"a\\nb\""), 0) => Ok(Step.At(Json.String("a\nb"), 6))
+example parse_string(text_bytes("\"你好\""), 0) => Ok(Step.At(Json.String("你好"), 8))
+example parse_string(text_bytes("\"a\\q\""), 0) => Err(JsonError.BadEscape(2))
+example parse_string(text_bytes("\"a\\q"), 0) => Err(JsonError.UnexpectedEnd)
+example parse_string(text_bytes("\"中\\n\\t\\u00e9😀\""), 0) => Ok(Step.At(Json.String("中\n\té😀"), 19))
+example parse_string(text_bytes("\"\\\\\\\"\\/\""), 0) => Ok(Step.At(Json.String("\\\"/"), 8))
+example parse_string(text_bytes("\"中\\n\\q\""), 0) => Err(JsonError.BadEscape(6))
+example parse_string(text_bytes("\"\\u12\""), 0) => Err(JsonError.BadEscape(1))
+example parse_string(text_bytes("\"\\u12"), 0) => Err(JsonError.UnexpectedEnd)
+example parse_string(text_bytes("\"\\n\\uD83D\\uDE00\""), 0) => Err(JsonError.BadEscape(3))
 ```
 
-## fn string_body(src: Bytes, from: Int, at: Int, to: Int, next: Int) -> Result<Step, JsonError>
+## fn string_special(src: Bytes, at: Int) -> Int
 
-把引号之间那段解出来，然后包成字符串值。
+Scan until the first quote, backslash, or end of input.
+
+## fn string_after_escape(src: Bytes, from: Int, first: Int) -> Result<Step, JsonError>
+
+Locate the closing quote after the first escape and decode starting at that escape.
+
+## fn decode_string(src: Bytes, from: Int, first: Int, close: Int) -> Result<Text, JsonError>
+
+顺序追加普通段和转义字符，避免递归拼接不断变长的尾部。
 
 ```text
-example string_body(text_bytes("\"ab\""), 1, 1, 3, 4) => Ok(Step.At(Json.String("ab"), 4))
+example decode_string(text_bytes("中\\q\""), 1, 3, 5) => Err(JsonError.BadEscape(3))
+example decode_string(text_bytes("中\\n\""), 1, 3, 5) => Err(JsonError.BadEscape(1))
 ```
 
-## fn unescape(src: Bytes, from: Int, at: Int, to: Int) -> Result<Text, JsonError>
+## fn finish_decoded_string(src: Bytes, start: Int, close: Int, out: Text) -> Result<Text, JsonError>
 
-普通段直达；遇到反斜杠就交给 escape_at，剩下的递归。
+追加闭引号之前的最后一段普通文本。
 
-```text
-example unescape(text_bytes("ab"), 0, 0, 2) => Ok("ab")
-example unescape(text_bytes("a\\nb"), 0, 0, 4) => Ok("a\nb")
-```
+## fn escaped_chunk(src: Bytes, from: Int, at: Int, kind: Int, close: Int) -> Result<Text, JsonError>
+
+先检查当前转义，再检查它前面的普通段，保留错误优先级。
+
+## fn prepend_escape_prefix(src: Bytes, from: Int, at: Int, piece: Text) -> Result<Text, JsonError>
+
+连续转义之间没有普通文本时，不创建空字节切片。
 
 ## fn escape_piece(kind: Int) -> Text
 
@@ -299,22 +300,17 @@ example cp_of_escape(116) => 9
 example cp_of_escape(117) => (-1)
 ```
 
-## fn escape_at(src: Bytes, from: Int, at: Int, to: Int) -> Result<Text, JsonError>
+## fn escaped_piece(src: Bytes, at: Int, kind: Int, close: Int) -> Result<Text, JsonError>
 
-解一个转义：两字节的六种走一条路，`\uXXXX` 走另一条。
-
-```text
-example escape_at(text_bytes("a\\nb"), 0, 1, 4) => Ok("a\nb")
-example escape_at(text_bytes("a\\qb"), 0, 1, 4) => Err(JsonError.BadEscape(1))
-```
-
-## fn escape_tail(src: Bytes, from: Int, at: Int, width: Int, piece: Text, to: Int) -> Result<Text, JsonError>
-
-普通段 + 这一段转义出来的字符 + 剩下的递归。
+解一个转义；失败时报告反斜杠的字节位置。
 
 ```text
-example escape_tail(text_bytes("a\\nb"), 0, 1, 2, "\n", 4) => Ok("a\nb")
+example escaped_piece(text_bytes("\\q"), 0, 113, 2) => Err(JsonError.BadEscape(0))
 ```
+
+## fn simple_escape(at: Int, piece: Text) -> Result<Text, JsonError>
+
+两字节转义的结果非空；空文本用来标记非法转义。
 
 ## fn hex4(src: Bytes, at: Int) -> Int
 
@@ -326,13 +322,13 @@ example hex4(text_bytes("ZZZZ"), 0) => (-1)
 example hex4(text_bytes("00"), 0) => (-1)
 ```
 
-## fn unicode_tail(src: Bytes, from: Int, at: Int, to: Int) -> Result<Text, JsonError>
+## fn unicode_piece(src: Bytes, at: Int, close: Int) -> Result<Text, JsonError>
 
-解 `\uXXXX`；合法码点走 escape_tail，非法是 BadEscape。
+解 `\uXXXX`；坏十六进制或代理码点仍是 BadEscape。
 
 ```text
-example unicode_tail(text_bytes("\\u0041"), 0, 0, 6) => Ok("A")
-example unicode_tail(text_bytes("\\uD800"), 0, 0, 6) => Err(JsonError.BadEscape(0))
+example unicode_piece(text_bytes("\\u0041"), 0, 6) => Ok("A")
+example unicode_piece(text_bytes("\\uD800"), 0, 6) => Err(JsonError.BadEscape(0))
 ```
 
 ## fn parse_array(src: Bytes, at: Int, depth: Int) -> Result<Step, JsonError>
@@ -343,6 +339,8 @@ example unicode_tail(text_bytes("\\uD800"), 0, 0, 6) => Err(JsonError.BadEscape(
 example parse_array(text_bytes("[]"), 0, 0) => Ok(Step.At(Json.Array([]), 2))
 example parse_array(text_bytes("[1,2]"), 0, 0) => Ok(Step.At(Json.Array([Json.Number(1.0), Json.Number(2.0)]), 5))
 example parse_array(text_bytes("[1,]"), 0, 0) => Err(JsonError.UnexpectedChar(3, "]"))
+example parse_array(text_bytes("[1, \t]"), 0, 0) => Err(JsonError.UnexpectedChar(5, "]"))
+example parse_array(text_bytes("[ 1, \t2 ]"), 0, 0) => Ok(Step.At(Json.Array([Json.Number(1.0), Json.Number(2.0)]), 9))
 ```
 
 ## fn array_items(src: Bytes, at: Int, depth: Int, acc: List<Json>) -> Result<Step, JsonError>
@@ -439,30 +437,39 @@ example render(Json.String("a")) => "\"a\""
 
 ## fn quoted(value: Text) -> Text
 
-加引号并转义反斜杠与引号；换行、制表、回车写成两字节转义。
+只替换实际出现的转义字符；先转义反斜杠，不重扫后续新增的反斜杠。
 
 ```text
 example quoted("") => "\"\""
 example quoted("hi") => "\"hi\""
 example quoted("a\"b") => "\"a\\\"b\""
+example quoted("中\\\n\t
+") => "\"中\\\\\\n\\t\\r\""
 ```
 
-## fn render_array(items: List<Json>, at: Int, out: Text) -> Text
+## fn render_array(items: List<Json>) -> Text
 
-逐项打印，逗号分隔。累加走 `out = out + …`，所以是摊销线性的。
+直接遍历列表，逗号分隔；把每项追加到可增长的文本。
 
 ```text
-example render_array([], 0, "[") => "[]"
-example render_array([Json.Null], 0, "[") => "[null]"
+example render_array([]) => "[]"
+example render_array([Json.Null]) => "[null]"
 ```
 
-## fn render_object(keys: List<Text>, fields: Map<Text, Json>, at: Int, out: Text) -> Text
+## fn render_object(fields: Map<Text, Json>) -> Text
 
-按键的插入顺序打印成员。
+直接按插入顺序遍历键和值，不另建键列表。
 
 ```text
-example render_object([], map_new(), 0, "{") => "{}"
-example render_object([], map_new(), 0, "") => "}"
+example render_object(map_new()) => "{}"
+```
+
+## fn rendering_preserves_order(source: Text, expected: Text) -> Bool
+
+打印对象时保留键的插入顺序，不按字母排序。
+
+```text
+example rendering_preserves_order("{\"z\":null, \"a\":true}", "{\"z\":null,\"a\":true}") => true
 ```
 
 ## fn round_trip(source: Text) -> Bool

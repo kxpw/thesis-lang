@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "../runtime/memory.h"
@@ -34,8 +35,8 @@ void check(bool condition, const char *what) {
 
 const uint32_t kTextListHeap = THESIS_FIRST_DYNAMIC_HEAP + 1;
 
-void *textOf(const char *raw) {
-  return thesis_text_from_utf8(raw, static_cast<int64_t>(std::strlen(raw)));
+void *textOf(std::string_view raw) {
+  return thesis_text_from_utf8(raw.data(), static_cast<int64_t>(raw.size()));
 }
 std::string asString(const void *text) {
   return std::string(thesis_text_data(text), static_cast<size_t>(thesis_text_byte_length(text)));
@@ -68,7 +69,7 @@ struct Found {
   int64_t at = -1;
 };
 
-Found findRaw(const char *pattern, const char *text) {
+Found findRaw(std::string_view pattern, std::string_view text) {
   Found found;
   void *p = textOf(pattern);
   void *t = textOf(text);
@@ -239,6 +240,30 @@ void testUtf8Indices() {
   }
 }
 
+void testInputAndCapturePaths() {
+  const Found nul = findRaw(std::string_view("(\0.)", 4), std::string_view("x\0y", 3));
+  check(nul.status == 1 && nul.start == 1 && nul.end == 3 &&
+            nul.groups == std::vector<std::string>{std::string("\0y", 2)},
+        "ASCII input and pattern preserve embedded NUL");
+
+  const Found bad = findRaw("(�)", "x\xc0\x80!");
+  check(bad.status == 1 && bad.start == 1 && bad.end == 2 &&
+            bad.groups == std::vector<std::string>{"\xc0\x80"},
+        "overlong sequence is one replacement codepoint and retains its captured bytes");
+
+  const Found branch = findRaw("(a(b)c)|(a(b))", "ab!");
+  check(branch.status == 1 && branch.groups == std::vector<std::string>{"", "", "ab", "b"},
+        "failed higher-priority branch cannot overwrite sibling captures");
+
+  Owner pat(textOf("(界+)"));
+  Owner hay(textOf("🙂界界!"));
+  int64_t start = -1, end = -1;
+  check(thesis_regex_find_raw(pat.payload, hay.payload, &start, &end, nullptr, kTextListHeap,
+                             nullptr) == 1 && start == 1 && end == 3,
+        "find without capture output returns greedy codepoint span");
+  check(replaceRaw("", "🙂界", "-") == "-🙂-界-", "empty match advances one Unicode codepoint");
+}
+
 void testInvalidPatterns() {
   struct Case {
     const char *pattern;
@@ -247,6 +272,7 @@ void testInvalidPatterns() {
   };
   const Case cases[] = {
       {"(", 0, "unterminated group points at the paren"},
+      {"🙂界(", 2, "invalid pattern after multibyte prefix uses codepoint offset"},
       {")", 0, "stray close paren"},
       {"a)", 1, "stray close paren after an atom"},
       {"*", 0, "quantifier without atom"},
@@ -325,6 +351,7 @@ int main() {
   testFind();
   testGroups();
   testUtf8Indices();
+  testInputAndCapturePaths();
   testInvalidPatterns();
   testReplace();
   testRedos();

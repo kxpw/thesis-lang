@@ -8,6 +8,7 @@
 #include <limits>
 
 #include "../../runtime/memory.h"
+#include "../../runtime/json.h"
 #include "../../runtime/text_ops.h"
 #include "../../runtime/list_ops.h"
 #include "../../runtime/bytes.h"
@@ -212,6 +213,7 @@ llvm::orc::SymbolMap runtimeSymbols(llvm::orc::ExecutionSession &es,
   add("thesis_text_chars", reinterpret_cast<void *>(&thesis_text_chars));
   add("thesis_text_bytes", reinterpret_cast<void *>(&thesis_text_bytes));
   add("thesis_text_from_bytes", reinterpret_cast<void *>(&thesis_text_from_bytes));
+  add("thesis_text_from_bytes_range", reinterpret_cast<void *>(&thesis_text_from_bytes_range));
   add("thesis_text_append_take", reinterpret_cast<void *>(&thesis_text_append_take));
   add("thesis_text_capacity", reinterpret_cast<void *>(&thesis_text_capacity));
   // `Bytes` 上的按字节访问（ROADMAP 2.6）。
@@ -229,6 +231,7 @@ llvm::orc::SymbolMap runtimeSymbols(llvm::orc::ExecutionSession &es,
   add("thesis_list_has", reinterpret_cast<void *>(&thesis_list_has));
   add("thesis_list_sort", reinterpret_cast<void *>(&thesis_list_sort));
   add("thesis_list_sort_by", reinterpret_cast<void *>(&thesis_list_sort_by));
+  add("thesis_list_sort_by_key", reinterpret_cast<void *>(&thesis_list_sort_by_key));
   add("thesis_map_keys", reinterpret_cast<void *>(&thesis_map_keys));
   add("thesis_map_values", reinterpret_cast<void *>(&thesis_map_values));
   // 数值原语（ROADMAP 7.4）：`Decimal`（值进出，两个机器字）、`BigInt` 与
@@ -380,7 +383,7 @@ llvm::orc::SymbolMap runtimeSymbols(llvm::orc::ExecutionSession &es,
   add("thesis_regex_replace_raw", reinterpret_cast<void *>(&thesis_regex_replace_raw));
   // thesis_type_info is defined by IR for AOT. Native runtime calls in this host
   // resolve through runtime_types_host.cpp; never absolute-register its name.
-  add("thesis_collection_new_typed", reinterpret_cast<void *>(&thesis_collection_new_typed));
+  add("thesis_collection_singleton_typed", reinterpret_cast<void *>(&thesis_collection_singleton_typed));
   add("thesis_collection_update_take", reinterpret_cast<void *>(&thesis_collection_update_take));
   add("thesis_collection_has", reinterpret_cast<void *>(&thesis_collection_has));
   add("thesis_collection_read_copy", reinterpret_cast<void *>(&thesis_collection_read_copy));
@@ -427,7 +430,14 @@ llvm::orc::SymbolMap runtimeSymbols(llvm::orc::ExecutionSession &es,
   add("thesis_print_value_stderr", reinterpret_cast<void *>(&thesis_print_value_stderr));
   add("thesis_collection_size", reinterpret_cast<void *>(&thesis_collection_size));
   add("thesis_collection_equal", reinterpret_cast<void *>(&thesis_collection_equal));
-  add("thesis_collection_new_typed", reinterpret_cast<void *>(&thesis_collection_new_typed));
+  // 哈希索引：遍历用的游标，以及编译器生成的键哈希要调的四个原语
+  // （`emit_hash.cpp`）。漏一条就是「AOT 能跑、`thesis run` 不能」。
+  add("thesis_collection_next_copy", reinterpret_cast<void *>(&thesis_collection_next_copy));
+  add("thesis_collection_hash", reinterpret_cast<void *>(&thesis_collection_hash));
+  add("thesis_text_hash", reinterpret_cast<void *>(&thesis_text_hash));
+  add("thesis_bytes_hash", reinterpret_cast<void *>(&thesis_bytes_hash));
+  add("thesis_bigint_hash", reinterpret_cast<void *>(&thesis_bigint_hash));
+  add("thesis_collection_singleton_typed", reinterpret_cast<void *>(&thesis_collection_singleton_typed));
   add("thesis_collection_update_take", reinterpret_cast<void *>(&thesis_collection_update_take));
   add("thesis_collection_has", reinterpret_cast<void *>(&thesis_collection_has));
   add("thesis_collection_read_copy", reinterpret_cast<void *>(&thesis_collection_read_copy));
@@ -438,6 +448,27 @@ llvm::orc::SymbolMap runtimeSymbols(llvm::orc::ExecutionSession &es,
   add("thesis_list_append_take", reinterpret_cast<void *>(&thesis_list_append_take));
   add("thesis_list_set_take", reinterpret_cast<void *>(&thesis_list_set_take));
   add("thesis_format_raw", reinterpret_cast<void *>(&thesis_format_raw));
+  // P0-3 派生：`derive Json` 的编码原语（`runtime/json.cpp`）。
+  add("thesis_json_sink_raw", reinterpret_cast<void *>(&thesis_json_sink_raw));
+  add("thesis_json_sink_int", reinterpret_cast<void *>(&thesis_json_sink_int));
+  add("thesis_json_sink_bool", reinterpret_cast<void *>(&thesis_json_sink_bool));
+  add("thesis_json_sink_double", reinterpret_cast<void *>(&thesis_json_sink_double));
+  add("thesis_json_sink_text", reinterpret_cast<void *>(&thesis_json_sink_text));
+  // P0-3 派生：`json_decode::<T>(text)` 的解析与节点访问（`runtime/json.cpp`）。
+  add("thesis_json_node_parse", reinterpret_cast<void *>(&thesis_json_node_parse));
+  add("thesis_json_node_free", reinterpret_cast<void *>(&thesis_json_node_free));
+  add("thesis_json_node_kind", reinterpret_cast<void *>(&thesis_json_node_kind));
+  add("thesis_json_node_int", reinterpret_cast<void *>(&thesis_json_node_int));
+  add("thesis_json_node_bool", reinterpret_cast<void *>(&thesis_json_node_bool));
+  add("thesis_json_node_double", reinterpret_cast<void *>(&thesis_json_node_double));
+  add("thesis_json_node_text_dup", reinterpret_cast<void *>(&thesis_json_node_text_dup));
+  add("thesis_json_node_array_len", reinterpret_cast<void *>(&thesis_json_node_array_len));
+  add("thesis_json_node_array_at", reinterpret_cast<void *>(&thesis_json_node_array_at));
+  add("thesis_json_node_object_get", reinterpret_cast<void *>(&thesis_json_node_object_get));
+  add("thesis_json_node_variant_tag", reinterpret_cast<void *>(&thesis_json_node_variant_tag));
+  add("thesis_json_node_unknown_key", reinterpret_cast<void *>(&thesis_json_node_unknown_key));
+  add("thesis_json_node_first_key", reinterpret_cast<void *>(&thesis_json_node_first_key));
+  add("thesis_json_last_error_text", reinterpret_cast<void *>(&thesis_json_last_error_text));
   // 6.4 派生：`derive Show` 的 Text sink。
   add("thesis_format_sink_new", reinterpret_cast<void *>(&thesis_format_sink_new));
   add("thesis_format_sink_finish", reinterpret_cast<void *>(&thesis_format_sink_finish));

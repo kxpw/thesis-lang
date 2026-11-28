@@ -1,0 +1,227 @@
+enum Shape
+  Dot
+  Line(length: Int)
+  Label(text: Text, tags: List<Text>)
+
+enum Fault
+  Missing
+  Bad(code: Int)
+
+fn many_keys(n: Int) -> Int
+  intent "写入 n 个键、覆盖一半、删掉三分之一，再把剩下的值加起来。"
+  example many_keys(0) => 0
+  example many_keys(9) => 41
+  example many_keys(1000) => 499001
+  let m: Map<Int, Int> = map_new()
+  let i = 0
+  while i < n
+    m = map_put(m, i, i)
+    i = i + 1
+  i = 0
+  while i < n
+    m = map_put(m, i, i * 2)
+    i = i + 2
+  i = 0
+  while i < n
+    m = map_remove(m, i)
+    i = i + 3
+  let total = 0
+  for key, value in m
+    total = total + value
+  otherwise → total + len(m) * 0
+
+fn order_after_removal() -> List<Int>
+  intent "删除不改变剩下的键的遍历顺序；删掉再加回来的键排到最后。"
+  example order_after_removal() => [1, 3, 4, 6, 7, 9, 10, 0]
+  let s: Set<Int> = set_new()
+  let i = 0
+  while i < 11
+    s = set_add(s, i)
+    i = i + 1
+  s = set_remove(s, 0)
+  s = set_remove(s, 2)
+  s = set_remove(s, 5)
+  s = set_remove(s, 8)
+  s = set_add(s, 0)
+  s = set_add(s, 4)
+  let out: List<Int> = []
+  for value in s
+    out = list_append(out, value)
+  otherwise → out
+
+fn projections() -> Bool
+  intent "map_keys / map_values 与遍历同一个顺序，删除过键也一样。"
+  example projections() => true
+  let m: Map<Text, Int> = map_new()
+  let i = 0
+  while i < 20
+    m = map_put(m, "k" + text_from_int(i), i)
+    i = i + 1
+  m = map_remove(m, "k0")
+  m = map_remove(m, "k7")
+  m = map_put(m, "k7", 70)
+  otherwise → (len(map_keys(m)) == 19 and list_get(map_keys(m), 0) == Some("k1")
+    and list_get(map_keys(m), 18) == Some("k7") and list_get(map_values(m), 18) == Some(70)
+    and list_get(map_values(m), 5) == Some(6))
+
+fn text_keys(n: Int) -> Int
+  intent "文本键按内容查找：现拼出来的键和存进去的键不是同一个对象。"
+  example text_keys(3) => 3
+  example text_keys(500) => 124750
+  let m: Map<Text, Int> = map_new()
+  let i = 0
+  while i < n
+    m = map_put(m, "name-" + text_from_int(i), i)
+    i = i + 1
+  let total = 0
+  i = 0
+  while i < n
+    let hit = match map_get(m, "name-" + text_from_int(i))
+      Option.Some(value) → value
+      Option.None → -1000000
+    total = total + hit
+    i = i + 1
+  otherwise → total + (when map_has(m, "name-") → 1000000 otherwise → 0)
+
+fn list_keys() -> Int
+  intent "List 作键：内容相同就是同一个键，顺序不同不是。"
+  example list_keys() => 302
+  let m: Map<List<Int>, Int> = map_new()
+  let i = 0
+  while i < 40
+    m = map_put(m, [i, i + 1], i)
+    i = i + 1
+  m = map_put(m, [3, 4], 300)
+  let swapped = match map_get(m, [4, 3])
+    Option.Some(value) → value
+    Option.None → 2
+  let found = match map_get(m, [3, 4])
+    Option.Some(value) → value
+    Option.None → -1
+  otherwise → found + swapped + (len(m) - 40)
+
+fn enum_keys() -> Int
+  intent "枚举作键：变体和字段都相同才是同一个键。"
+  example enum_keys() => 1234
+  let m: Map<Shape, Int> = map_new()
+  m = map_put(m, Shape.Dot, 1000)
+  m = map_put(m, Shape.Line(2), 200)
+  m = map_put(m, Shape.Line(3), 30)
+  m = map_put(m, Shape.Label("a", ["x", "y"]), 4)
+  m = map_put(m, Shape.Label("a", ["x"]), 50000)
+  m = map_remove(m, Shape.Label("a", ["x"]))
+  let i = 10
+  while i < 40
+    m = map_put(m, Shape.Line(i), 0)
+    i = i + 1
+  let total = 0
+  for shape, value in m
+    total = total + value
+  let label = match map_get(m, Shape.Label("a", ["x", "y"]))
+    Option.Some(value) → value
+    Option.None → 0
+  otherwise → total + label - 4 + (when map_has(m, Shape.Line(4)) → 9000 otherwise → 0)
+
+fn wrapped_keys() -> Int
+  intent "Option、Result、Bool 作键。"
+  example wrapped_keys() => 31
+  let options: Set<Option<Text>> = set_new()
+  options = set_add(options, Some("a"))
+  options = set_add(options, None)
+  options = set_add(options, Some("a"))
+  options = set_add(options, Some("b"))
+  let results: Map<Result<Int, Fault>, Int> = map_new()
+  results = map_put(results, Ok(1), 1)
+  results = map_put(results, Err(Fault.Missing), 2)
+  results = map_put(results, Err(Fault.Bad(1)), 4)
+  results = map_put(results, Ok(1), 8)
+  let i = 2
+  while i < 30
+    results = map_put(results, Ok(i), 0)
+    results = map_put(results, Err(Fault.Bad(i)), 0)
+    i = i + 1
+  let bad = match map_get(results, Err(Fault.Bad(1)))
+    Option.Some(value) → value
+    Option.None → 0
+  let ok = match map_get(results, Ok(1))
+    Option.Some(value) → value
+    Option.None → 0
+  let flags: Map<Bool, Int> = map_new()
+  flags = map_put(flags, true, 16)
+  flags = map_put(flags, false, 0)
+  let flag = match map_get(flags, true)
+    Option.Some(value) → value
+    Option.None → 0
+  otherwise → len(options) + bad + ok + flag
+
+fn nested_keys() -> Bool
+  intent "集合作键：两个内容相同、插入顺序不同的 Set 是同一个键。"
+  example nested_keys() => true
+  let forward: Set<Int> = set_new()
+  let backward: Set<Int> = set_new()
+  let i = 0
+  while i < 30
+    forward = set_add(forward, i)
+    backward = set_add(backward, 29 - i)
+    i = i + 1
+  let other = set_add(forward, 99)
+  let groups: Set<Set<Int>> = set_new()
+  groups = set_add(groups, forward)
+  groups = set_add(groups, backward)
+  groups = set_add(groups, other)
+  let i2 = 0
+  while i2 < 20
+    let single: Set<Int> = set_new(i2)
+    groups = set_add(groups, single)
+    i2 = i2 + 1
+  otherwise → (len(groups) == 22 and set_has(groups, backward) and set_has(groups, other)
+    and forward == backward and not (forward == other))
+
+fn numeric_keys() -> Int
+  intent "Bytes、BigInt 作键，按值查找。"
+  example numeric_keys() => 7
+  let blobs: Map<Bytes, Int> = map_new()
+  blobs = map_put(blobs, text_bytes("ab"), 1)
+  blobs = map_put(blobs, text_bytes("abc"), 2)
+  blobs = map_put(blobs, text_bytes("ab"), 4)
+  let blob = match map_get(blobs, text_bytes("a" + "b"))
+    Option.Some(value) → value
+    Option.None → 0
+  let bigs: Set<BigInt> = set_new()
+  bigs = set_add(bigs, bigint_from_int(7))
+  bigs = set_add(bigs, bigint_from_int(7))
+  bigs = set_add(bigs, bigint_from_int(-7))
+  let i = 0
+  while i < 20
+    bigs = set_add(bigs, bigint_from_int(1000 + i))
+    i = i + 1
+  otherwise → blob + len(blobs) + (when set_has(bigs, bigint_from_int(-7)) and len(bigs) == 22 → 1 otherwise → 0)
+
+fn snapshot_loop() -> Int
+  intent "遍历的是进入循环那一刻的值：循环体里删键、加键不影响这一次遍历。"
+  example snapshot_loop() => 190
+  let m: Map<Int, Int> = map_new()
+  let i = 0
+  while i < 20
+    m = map_put(m, i, i)
+    i = i + 1
+  let seen = 0
+  for key, value in m
+    seen = seen + value
+    m = map_remove(m, key)
+    m = map_put(m, key + 100, 0)
+  otherwise → seen + (len(m) - 20)
+
+fn alias_keeps_value() -> Bool
+  intent "别名各有各的值：大表上改一个名字，另一个名字的内容不变。"
+  example alias_keeps_value() => true
+  let a: Map<Int, Int> = map_new()
+  let i = 0
+  while i < 100
+    a = map_put(a, i, i)
+    i = i + 1
+  let b = a
+  b = map_put(b, 5, 500)
+  b = map_remove(b, 6)
+  otherwise → (map_get(a, 5) == Some(5) and map_get(a, 6) == Some(6) and map_get(b, 5) == Some(500)
+    and map_get(b, 6) == None and len(a) == 100 and len(b) == 99 and not (a == b))

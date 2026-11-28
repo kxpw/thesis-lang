@@ -1,0 +1,26 @@
+---
+title: "and"
+description: 布尔与：两边都为真时，结果才为真。
+---
+
+## 用法
+
+用 `左条件 and 右条件` 合并两个必须同时成立的条件。
+
+## 示例
+
+```thesis
+fn adult_discount(age: Int, member: Bool) -> Bool
+  intent "仅成年会员可以享受折扣。"
+  example adult_discount(20, true) => true
+  example adult_discount(17, true) => false
+  otherwise → age >= 18 and member
+```
+
+## 注意事项
+
+两侧都必须是 `Bool`；`&&` 和 `and` 是同义拼写。
+
+**另请参阅：** [`or`](/docs/keywords/or) · [`not`](/docs/keywords/not) · [`when`](/docs/keywords/when) · [关键字索引](/docs/keywords)
+
+来源：[语言规范](https://github.com/kxpw/thesis-lang/blob/main/LANGUAGE.md) · [保留字表](https://github.com/kxpw/thesis-lang/blob/main/specs/reserved-words.md)

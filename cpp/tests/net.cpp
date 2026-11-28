@@ -366,9 +366,23 @@ void failures_are_classified() {
   const int64_t deadPort = probeLoopbackPort();
   check(deadPort > 0, "探到一个临时端口");
   if (deadPort > 0) {
-    code = kSuccess;
-    void *conn = thesis_net_connect_raw(nullptr, host, deadPort, &code);
-    check(conn == nullptr, "连一个没人监听的端口失败");
+    // 「关掉监听」到「真的连不上」之间有一段**内核**窗口：监听 socket 的回收
+    // 不是同步的（WSL2 内核 6.18 实测：立刻连会握手成功、随后被 RST，约 50 ms
+    // 之后才是 RST）。那是内核时序，不是运行期语义 —— Windows 上第一次就拒。
+    // 所以允许重试：连上了就放掉、等 10 ms 再连，直到被拒。被拒之后仍然用
+    // 同一个 connect 的失败结果来断言原因码，分类语义和原来一模一样。
+    bool refused = false;
+    for (int attempt = 0; attempt < 200 && !refused; ++attempt) {
+      code = kSuccess;
+      void *conn = thesis_net_connect_raw(nullptr, host, deadPort, &code);
+      if (conn == nullptr) {
+        refused = true;
+        break;
+      }
+      thesis_net_close_raw(nullptr, conn);
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    check(refused, "连一个没人监听的端口失败");
     checkCode(code, kConnectFailed, "连不上报 ConnectFailed");
   }
 

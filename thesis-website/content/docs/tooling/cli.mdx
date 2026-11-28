@@ -1,0 +1,29 @@
+---
+title: 常用 CLI 命令
+description: 区分 thesis check、thesis run、thesis test 和 thesis build，了解何时需要 clang。
+---
+
+## 按任务选命令
+
+以下前三条命令在 [hello.ths](/docs/start/first-program) 所在目录运行，最后一条在含 `thesis.toml` 和程序入口的包根目录运行。使用[构建指南](/docs/start/install)配置好的 PowerShell 会话。
+
+| 命令 | 用途 | 是否需要 clang |
+| --- | --- | --- |
+| `thesis check hello.ths` | 检查语法、规则和类型，不执行程序或示例。 | 不需要 |
+| `thesis run hello.ths` | 执行程序入口 `main`，适合修改后立即运行。 | 普通脚本默认进程内 JIT，不需要；走 AOT 时需要。 |
+| `thesis test hello.ths` | 执行源码中的 `example`，比较实际值和期望值；测试失败时返回非零退出码。 | 需要 |
+| `thesis build .` | 构建当前包，生成可分发的本机可执行文件。 | 需要 |
+
+`thesis test` 也接受目录。要批量执行仓库示例，从仓库根目录运行：
+
+```powershell
+thesis test examples/
+```
+
+## 何时需要配置 clang
+
+`thesis run --aot hello.ths` 会先链接再运行；含 `extern fn` 的程序也会自动走这条路径。需要保留包的可执行文件时用 `thesis build .`。如果 `test`、`build` 或 AOT 运行提示找不到 `clang`，将包含 `clang.exe` 的 LLVM `bin` 目录放进 `PATH`，或将 `THESIS_LLVM_BIN` 指向该目录。`LLVM_ROOT` 是从源码构建 Thesis 本身用的，不替代这一步。
+
+下一步：[运行第一个程序](/docs/start/first-program)，对同一个文件依次执行 `check`、`run` 和 `test`。
+
+内容来源：[C++ 工具链说明](https://github.com/kxpw/thesis-lang/blob/main/cpp/README.md)、[入门指南](https://github.com/kxpw/thesis-lang/blob/main/docs/tutorial.md)、[当前 CLI 实现](https://github.com/kxpw/thesis-lang/blob/main/cpp/src/thesis/cli.cpp)。

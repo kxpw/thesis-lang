@@ -13,6 +13,7 @@
 #include <cassert>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <limits>
 #include <string>
 
@@ -64,6 +65,17 @@ void testDecimal() {
   thesis_decimal_mul(&value, &three, &product);
   Owner productText(thesis_text_from_decimal(&product));
   assert(std::string(thesis_text_data(productText)) == "59.9700");
+
+  // Both sides of the 32-bit magnitude cutoff. Compare raw scaled words
+  // so the expected values do not depend on the formatter or parser.
+  for (const int64_t scaled : {int64_t{4294967295}, int64_t{4294967296}}) {
+    ThesisDecimal left{-scaled, -1}, right{3, 0};
+    thesis_decimal_mul(&left, &right, &left);
+    assert(left.lo == -(scaled * 3 / 10000) && left.hi == -1);
+  }
+  ThesisDecimal tiny{-1, -1};
+  thesis_decimal_mul(&tiny, &tiny, &tiny);
+  assert(tiny.lo == 0 && tiny.hi == 0);
 
   // 0.1 + 0.2 == 0.3 精确成立。
   ThesisDecimal tenth{}, fifth{}, third{};
@@ -141,6 +153,17 @@ void testDecimal() {
   assert(thesis_decimal_parse(trailingDot, &rejected) == 1);
   Owner leadingDot(thesis_text_from_utf8(".5", 2));
   assert(thesis_decimal_parse(leadingDot, &rejected) == 1);
+
+  // Short unchecked accumulation and the wider parser meet at 14 bytes.
+  for (const char *digits : {"99999999999999", "+99999999999999", "99999999999999.0000"}) {
+    Text text(digits);
+    assert(thesis_decimal_parse(text, &value) == 1);
+    assert(value.lo == 999999999999990000LL && value.hi == 0);
+  }
+  Text maxDecimal("-100000000000000.0000"), tooLarge("100000000000000.0001");
+  assert(thesis_decimal_parse(maxDecimal, &value));
+  assert(!thesis_decimal_parse(tooLarge, &value));
+  assert(value.lo == -1000000000000000000LL && value.hi == -1);
 
   // 显示：没有负零。
   Owner negativeZero(thesis_text_from_utf8("-0.00", 5));
@@ -236,6 +259,54 @@ void testBigInt() {
   }
   baseline.check("BigInt equality");
 
+  // Ordered across zero, sign, limb counts, and a low-limb tie breaker.
+  {
+    const int64_t ordered[] = {std::numeric_limits<int64_t>::min(), -4294967297LL,
+        -4294967296LL, -4294967295LL, -1, 0, 1, 4294967295LL, 4294967296LL,
+        4294967297LL, std::numeric_limits<int64_t>::max()};
+    for (auto x : ordered) {
+      Owner a(thesis_bigint_from_int(x));
+      int64_t result;
+      assert(thesis_bigint_to_int(a, &result) && result == x);
+      for (auto y : ordered) {
+        Owner b(thesis_bigint_from_int(y));
+        assert(thesis_bigint_compare(a, b) == ((x > y) - (x < y)));
+      }
+    }
+  }
+  baseline.check("BigInt limb boundaries");
+
+  // Chunk alignment, zero interior chunks, two full limbs, and heap scratch.
+  for (const std::string &digits : {std::string("0"), std::string("18446744073709551615"),
+           std::string("18446744073709551616"), std::string("1") + std::string(721, '0') + "1"}) {
+    const auto input = "-000" + digits;
+    Owner text(thesis_text_from_utf8(input.data(), static_cast<int64_t>(input.size())));
+    Owner value(thesis_bigint_from_text(text));
+    assert(value.get());
+    Owner alias(thesis_retain(value));
+    Owner positive(thesis_bigint_negate(value));
+    Owner printed(thesis_text_from_bigint(positive));
+    assert(digits == thesis_text_data(printed));
+    std::string negative;
+    thesis_format_bigint(&negative, alias);
+    assert(negative == (digits == "0" ? digits : "-" + digits));
+  }
+  baseline.check("BigInt chunk conversion and negate ownership");
+
+  {
+    Owner a(thesis_bigint_from_int(-4294967295LL)), b(thesis_bigint_from_int(-1));
+    Owner sum(thesis_bigint_add(a, b)), zero(thesis_bigint_sub(a, a));
+    Owner product(thesis_bigint_mul(a, a));
+    assert(thesis_bigint_compare(zero, b) == 1);
+    int64_t result = 0, flag = -1;
+    assert(thesis_bigint_to_int(sum, &result) && result == -4294967296LL);
+    Owner quotient(thesis_bigint_div(product, a, &flag));
+    assert(!flag && thesis_bigint_compare(quotient, a) == 0);
+    Owner remainder(thesis_bigint_rem(product, a, &flag));
+    assert(!flag && thesis_bigint_compare(remainder, zero) == 0);
+  }
+  baseline.check("BigInt small arithmetic");
+
   // 非法文本。
   {
     Owner bad(thesis_text_from_utf8("12x", 3));
@@ -256,7 +327,9 @@ void testFloatArray() {
     assert(thesis_floatarray_len(array) == 3);
     double item = 0.0;
     assert(thesis_floatarray_get(array, 0, &item) == 1 && item == 1.5);
-    assert(thesis_floatarray_get(array, 3, &item) == 0, "out-of-range read returns None");
+    // 越界读返回 None（`assert` 只有单参数形式：MSVC 会忽略多余的字符串参数，
+    // clang/GCC 直接报错，所以说明写在注释里）。
+    assert(thesis_floatarray_get(array, 3, &item) == 0);
     assert(thesis_floatarray_get(array, -1, &item) == 0);
     assert(thesis_floatarray_sum(array) == 4.5);
     assert(thesis_floatarray_mean(array) == 1.5);
@@ -268,7 +341,8 @@ void testFloatArray() {
     Owner array(thesis_floatarray_new(0, 0.0));
     assert(thesis_floatarray_len(array) == 0);
     assert(thesis_floatarray_sum(array) == 0.0);
-    assert(thesis_floatarray_mean(array) == 0.0, "empty mean is zero, like Float mean");
+    // 空数组均值是 0，和 Float 的均值一致。
+    assert(thesis_floatarray_mean(array) == 0.0);
   }
   baseline.check("FloatArray empty");
 
@@ -283,14 +357,16 @@ void testFloatArray() {
   {
     void *array = thesis_floatarray_new(3, 0.0);
     void *again = thesis_floatarray_set_take(array, 1, 7.0);
-    assert(again == array, "unique owner is updated in place");
+    // 唯一持有者：就地更新，不换缓冲区。
+    assert(again == array);
     double item = 0.0;
     assert(thesis_floatarray_get(array, 1, &item) == 1 && item == 7.0);
     // 制造共享：多持有一份引用，再 set。
     void *shared = thesis_retain(array);
     assert(shared == array);
     void *copy = thesis_floatarray_set_take(array, 2, 9.0);
-    assert(copy != array, "shared value is copied before writing");
+    // 共享：写之前先拷贝，原值不动。
+    assert(copy != array);
     assert(thesis_floatarray_get(copy, 1, &item) == 1 && item == 7.0);
     assert(thesis_floatarray_get(copy, 2, &item) == 1 && item == 9.0);
     // 原来的那份没有看到 9.0 —— 这就是值语义。
@@ -323,11 +399,24 @@ void testFloatArray() {
   }
   baseline.check("FloatArray slice");
 
-  // Bytes 视图（拷贝版，见 numeric.cpp 的注释）：字节数 = 元素数 * 8。
+  // Bytes 视图：零拷贝，字节数 = 元素数 * 8，数据就是元素区；视图 retain
+  // 数组，所以数组的 Owner 先释放之后视图仍然可读。
   {
-    Owner array(thesis_floatarray_new(4, 0.0));
-    Owner view(thesis_floatarray_bytes_view(array));
+    Owner view;
+    {
+      Owner array(thesis_floatarray_new(4, 0.0));
+      thesis_floatarray_set_take(array, 0, 1.0);
+      thesis_floatarray_set_take(array, 1, 2.0);
+      thesis_floatarray_set_take(array, 2, 3.0);
+      thesis_floatarray_set_take(array, 3, 4.0);
+      view = Owner(thesis_floatarray_bytes_view(array));
+    }
     assert(thesis_bytes_length(view) == 4 * static_cast<int64_t>(sizeof(double)));
+    const double expected[4] = {1.0, 2.0, 3.0, 4.0};
+    assert(std::memcmp(thesis_bytes_data(view), expected, sizeof(expected)) == 0);
+    Owner copy(thesis_bytes_from_raw(thesis_bytes_data(view),
+                                     thesis_bytes_length(view)));
+    assert(thesis_bytes_equal(view, copy) == 1);
   }
   baseline.check("FloatArray bytes view");
 

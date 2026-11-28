@@ -1,6 +1,7 @@
 #include "thesis/codegen.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <mutex>
 #include <string>
 
@@ -31,6 +32,12 @@ void ensureTargetsInitialized() {
     llvm::InitializeAllAsmParsers();
     llvm::InitializeAllAsmPrinters();
   });
+}
+
+bool debugInfoEnabled() {
+  // 每次现读：同一个进程里 `thesis test` 可能跑多份文件，测试要能临时开关。
+  const char *value = std::getenv("THESIS_DEBUG_INFO");
+  return value != nullptr && *value != '\0' && std::string(value) != "0";
 }
 
 std::string moduleToIR(llvm::Module &module) {
@@ -98,7 +105,12 @@ void emitObjectFile(llvm::Module &module, const std::string &objPath) {
     pb.registerFunctionAnalyses(fam);
     pb.registerLoopAnalyses(lam);
     pb.crossRegisterProxies(lam, fam, cgsccam, mam);
-    llvm::ModulePassManager mpm = pb.buildPerModuleDefaultPipeline(llvm::OptimizationLevel::O2);
+    // P0-4：调试构建不走优化。O2 会把用户函数全部内联进编译器生成的
+    // `@main`，而 `@main` 自己没有 `DISubprogram` —— 于是 CodeView 里一个
+    // 行号段都没有，断点落不下去。`THESIS_DEBUG_INFO` 的语义就是 `-g -O0`。
+    const llvm::OptimizationLevel level =
+        debugInfoEnabled() ? llvm::OptimizationLevel::O0 : llvm::OptimizationLevel::O2;
+    llvm::ModulePassManager mpm = pb.buildPerModuleDefaultPipeline(level);
     mpm.run(module, mam);
   }
 

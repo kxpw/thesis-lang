@@ -14,8 +14,7 @@
 #    `Text`。
 # 2. **游标靠返回值往下传。** 语言没有可变全局状态，也没有早返回；所以每一步
 #    「吃掉多少字节」都通过 `Step.At(值, 下一个下标)` 往上传，分支只负责选下一步
-#    调哪个函数。字符串转义用「先找下一个反斜杠」的循环 + 一层递归，所以总代价
-#    是线性的。
+#    调哪个函数。字符串转义先定位闭引号，再从左到右追加解码结果，避免重复复制长尾。
 enum Json
   Null
   Boolean(value: Bool)
@@ -100,7 +99,8 @@ fn text_range(src: Bytes, from: Int, to: Int) -> Result<Text, JsonError>
   intent "把一段字节解成文本；不是合法 UTF-8 就是 BadEscape。"
   example text_range(text_bytes("ab"), 0, 2) => Ok("ab")
   example text_range(text_bytes("ab"), 0, 9) => Ok("ab")
-  otherwise → match text_from_bytes(bytes_slice(src, from, to))
+  example text_range(text_bytes("é"), 1, 2) => Err(JsonError.BadEscape(1))
+  otherwise → match text_from_bytes_range(src, from, to)
     Result.Ok(part) → Ok(part)
     Result.Err(cause) → Err(JsonError.BadEscape(from))
 
@@ -146,98 +146,124 @@ fn begin_value(src: Bytes, at: Int, depth: Int) -> Result<Step, JsonError>
   intent "看首字节决定是哪种值。"
   example begin_value(text_bytes("true"), 0, 0) => Ok(Step.At(Json.Boolean(true), 4))
   example begin_value(text_bytes(""), 0, 0) => Err(JsonError.UnexpectedEnd)
-  when byte_at(src, at) == 123    → parse_object(src, at, depth + 1)
-  when byte_at(src, at) == 91     → parse_array(src, at, depth + 1)
-  when byte_at(src, at) == 34     → parse_string(src, at)
-  when byte_at(src, at) == 116    → parse_literal(src, at, "true", Json.Boolean(true))
-  when byte_at(src, at) == 102    → parse_literal(src, at, "false", Json.Boolean(false))
-  when byte_at(src, at) == 110    → parse_literal(src, at, "null", Json.Null)
-  when byte_at(src, at) == 45     → parse_number(src, at)
-  when is_digit(byte_at(src, at)) → parse_number(src, at)
-  when byte_at(src, at) == -1     → Err(JsonError.UnexpectedEnd)
-  otherwise                       → Err(JsonError.UnexpectedChar(at, char_text(src, at)))
+  let b = byte_at(src, at)
+  when b == 123                         → parse_object(src, at, depth + 1)
+  when b == 91                          → parse_array(src, at, depth + 1)
+  when b == 34                          → parse_string(src, at)
+  when b == 116 or b == 102 or b == 110 → parse_literal(src, at, b)
+  when b == 45 or is_digit(b)           → parse_number(src, at)
+  when b == -1                          → Err(JsonError.UnexpectedEnd)
+  otherwise                             → Err(JsonError.UnexpectedChar(at, char_text(src, at)))
 
-fn literal_end(src: Bytes, at: Int, word: Text) -> Int
-  intent "整词字面量的结束位置；词不匹配给 -1。"
-  example literal_end(text_bytes("true"), 0, "true") => 4
-  example literal_end(text_bytes("tru"), 0, "true") => -1
-  otherwise → match text_from_bytes(bytes_slice(src, at, at + text_len(word)))
-    Result.Ok(found) → when found == word → at + text_len(word) otherwise → -1
-    Result.Err(cause) → -1
-
-fn parse_literal(src: Bytes, at: Int, word: Text, value: Json) -> Result<Step, JsonError>
-  intent "true / false / null：整词比对，不许截断（`tru` 不算 true）。"
-  example parse_literal(text_bytes("true"), 0, "true", Json.Boolean(true)) => Ok(Step.At(Json.Boolean(true), 4))
-  example parse_literal(text_bytes("tru"), 0, "true", Json.Boolean(true)) => Err(JsonError.UnexpectedChar(0, "t"))
-  let end = literal_end(src, at, word)
-  when end == -1 → Err(JsonError.UnexpectedChar(at, char_text(src, at)))
-  otherwise      → Ok(Step.At(value, end))
+fn parse_literal(src: Bytes, at: Int, first: Int) -> Result<Step, JsonError>
+  intent "首字节已匹配；直接比较 true / false / null 的 ASCII 后缀，不创建临时文本。"
+  example parse_literal(text_bytes("true"), 0, 116) => Ok(Step.At(Json.Boolean(true), 4))
+  example parse_literal(text_bytes("tru"), 0, 116) => Err(JsonError.UnexpectedChar(0, "t"))
+  example parse_literal(text_bytes(" false"), 1, 102) => Ok(Step.At(Json.Boolean(false), 6))
+  example parse_literal(text_bytes("nulé"), 0, 110) => Err(JsonError.UnexpectedChar(0, "n"))
+  let b1 = byte_at(src, at + 1)
+  let b2 = byte_at(src, at + 2)
+  let b3 = byte_at(src, at + 3)
+  when first == 116 and b1 == 114 and b2 == 117 and b3 == 101                                → Ok(Step.At(Json.Boolean(true), at + 4))
+  when first == 110 and b1 == 117 and b2 == 108 and b3 == 108                                → Ok(Step.At(Json.Null, at + 4))
+  when first == 102 and b1 == 97 and b2 == 108 and b3 == 115 and byte_at(src, at + 4) == 101 → Ok(Step.At(Json.Boolean(false), at + 5))
+  otherwise                                                                                  → Err(JsonError.UnexpectedChar(at, char_text(src, at)))
 
 # ---------- 数字 ----------
 
-fn number_int_end(src: Bytes, at: Int) -> Int
-  intent "整数部分之后的第一个下标。"
-  example number_int_end(text_bytes("12"), 0) => 2
-  example number_int_end(text_bytes("-7"), 0) => 2
-  example number_int_end(text_bytes("-"), 0) => 1
-  let start = when byte_at(src, at) == 45 → at + 1 otherwise → at
-  let i = start
-  while is_digit(byte_at(src, i))
-    i = i + 1
-  otherwise → i
-
-fn digits_end(src: Bytes, at: Int) -> Int
-  intent "从 at 开始连续数字的结束位置。"
-  example digits_end(text_bytes("25x"), 0) => 2
-  example digits_end(text_bytes("x"), 0) => 0
-  let i = at
-  while is_digit(byte_at(src, i))
-    i = i + 1
-  otherwise → i
-
-fn leading_zero(src: Bytes, at: Int) -> Bool
-  intent "JSON 数字不允许前导零：`01`、`-01` 都非法，单独的 `0` 合法。"
-  example leading_zero(text_bytes("01"), 0) => true
-  example leading_zero(text_bytes("0"), 0) => false
-  example leading_zero(text_bytes("0.5"), 0) => false
-  otherwise → byte_at(src, at) == 48 and is_digit(byte_at(src, at + 1))
-
 fn parse_number(src: Bytes, at: Int) -> Result<Step, JsonError>
-  intent "解析一个 JSON 数字：可选负号、整数、可选小数、可选指数。"
+  intent "解析一个 JSON 数字；扫描整数和小数的同时累计短数字。"
   example parse_number(text_bytes("1"), 0) => Ok(Step.At(Json.Number(1.0), 1))
+  example parse_number(text_bytes("0.1"), 0) => Ok(Step.At(Json.Number(0.1), 3))
+  example parse_number(text_bytes("0.1234567890123]"), 0) => Ok(Step.At(Json.Number(0.1234567890123), 15))
+  example parse_number(text_bytes("-0.1234567890123]"), 0) => Ok(Step.At(Json.Number(-0.1234567890123), 16))
+  example parse_number(text_bytes("999999999999999"), 0) => Ok(Step.At(Json.Number(999999999999999.0), 15))
+  example parse_number(text_bytes("9007199254740993"), 0) => Ok(Step.At(Json.Number(9007199254740992.0), 16))
+  example parse_number(text_bytes("0.00000000000000000000000000000000001"), 0) => Ok(Step.At(Json.Number(1.0e-35), 37))
+  example parse_number(text_bytes("123456789012345678901234567890,"), 0) => Ok(Step.At(Json.Number(1.2345678901234568e29), 30))
   example parse_number(text_bytes("-2.5e3"), 0) => Ok(Step.At(Json.Number(-2500.0), 6))
+  example parse_number(text_bytes("12E+002,"), 0) => Ok(Step.At(Json.Number(1200.0), 7))
+  example parse_number(text_bytes("1e-300"), 0) => Ok(Step.At(Json.Number(1.0e-300), 6))
+  example parse_number(text_bytes("1e999"), 0) => Err(JsonError.BadNumber(0))
+  example parse_number(text_bytes("1e-999"), 0) => Err(JsonError.BadNumber(0))
+  example parse_number(text_bytes("-"), 0) => Err(JsonError.BadNumber(0))
+  example parse_number(text_bytes("-.5"), 0) => Ok(Step.At(Json.Number(-0.5), 3))
+  example parse_number(text_bytes("-inf"), 0) => Err(JsonError.BadNumber(0))
   example parse_number(text_bytes("1."), 0) => Err(JsonError.BadNumber(0))
   example parse_number(text_bytes("1e"), 0) => Err(JsonError.BadNumber(0))
-  example parse_number(text_bytes("-"), 0) => Err(JsonError.BadNumber(0))
-  let start = when byte_at(src, at) == 45 → at + 1 otherwise → at
-  when leading_zero(src, start) → Err(JsonError.BadNumber(at))
-  otherwise                     → number_fraction(src, number_int_end(src, at), at)
-
-fn number_fraction(src: Bytes, at: Int, start: Int) -> Result<Step, JsonError>
-  intent "可选的小数部分；有小数点就必须至少一位数字。"
-  example number_fraction(text_bytes("1"), 1, 0) => Ok(Step.At(Json.Number(1.0), 1))
-  example number_fraction(text_bytes("1."), 1, 0) => Err(JsonError.BadNumber(0))
-  let dot = byte_at(src, at) == 46
-  let from = when dot → at + 1 otherwise → at
-  let end = digits_end(src, from)
-  when dot and end == from → Err(JsonError.BadNumber(start))
-  otherwise                → number_exponent(src, end, start)
+  example parse_number(text_bytes("中01"), 3) => Err(JsonError.BadNumber(3))
+  example parse_number(text_bytes("中-01"), 3) => Err(JsonError.BadNumber(3))
+  example parse_number(text_bytes("中1E+"), 3) => Err(JsonError.BadNumber(3))
+  example parse_number(text_bytes("中1-2"), 3) => Err(JsonError.BadNumber(3))
+  example parse_number(text_bytes("中-1.25]"), 3) => Ok(Step.At(Json.Number(-1.25), 8))
+  let initial = byte_at(src, at)
+  let negative = initial == 45
+  let integer = when negative → at + 1 otherwise → at
+  let first = when negative → byte_at(src, integer) otherwise → initial
+  # 旧浮点回退允许 `-.5`：让小数分支读取这个点，但不走短路径。
+  let missingInteger = negative and first == 46
+  let i = when missingInteger → integer otherwise → integer + 1
+  let b = when missingInteger → first otherwise → byte_at(src, i)
+  let digits = when missingInteger → 0 otherwise → first - 48
+  # 短路径仍限于 15 个字节（含符号和小数点），整数累积不会溢出。
+  # 超过上限后继续扫描，但不再累积。
+  while is_digit(first) and first != 48 and is_digit(b)
+    digits = when i - at < 15 → digits * 10 + b - 48 otherwise → digits
+    i = i + 1
+    b = byte_at(src, i)
+  let dot = b == 46
+  let fraction = when dot → i + 1 otherwise → i
+  let leadingZero = first == 48 and is_digit(b)
+  i = fraction
+  b = when dot → byte_at(src, i) otherwise → b
+  let divisor = 1
+  while dot and is_digit(b)
+    let short = i - at < 15
+    digits = when short → digits * 10 + b - 48 otherwise → digits
+    divisor = when short → divisor * 10 otherwise → divisor
+    i = i + 1
+    b = byte_at(src, i)
+  when leadingZero or (dot and i == fraction)            → Err(JsonError.BadNumber(at))
+  when not is_digit(first) and (not negative or not dot) → Err(JsonError.BadNumber(at))
+  when b == 101 or b == 69                               → number_exponent(src, i + 1, at)
+  # 保留尾随符号的报错位置，以及旧回退路径对 `-.5` 的接受行为。
+  when b == 43 or b == 45                 → Err(JsonError.BadNumber(at))
+  when not is_digit(first) or i - at > 15 → number_fallback(src, at, i)
+  otherwise                               → short_number(digits, divisor, negative, i)
 
 fn number_exponent(src: Bytes, at: Int, start: Int) -> Result<Step, JsonError>
-  intent "可选的指数部分；有 `e` 就必须至少一位数字。"
-  example number_exponent(text_bytes("1"), 1, 0) => Ok(Step.At(Json.Number(1.0), 1))
-  example number_exponent(text_bytes("1e"), 1, 0) => Err(JsonError.BadNumber(0))
-  let has = byte_at(src, at) == 101 or byte_at(src, at) == 69
-  let afterE = when has → at + 1 otherwise → at
-  let signAt = when byte_at(src, afterE) == 43 or byte_at(src, afterE) == 45 → afterE + 1 otherwise → afterE
-  let end = digits_end(src, signAt)
-  when has and end == signAt → Err(JsonError.BadNumber(start))
-  otherwise                  → number_build(src, start, end)
+  intent "指数的可选正负号和至少一位数字；验证后交给 Float 解析器。"
+  let first = byte_at(src, at)
+  let signed = first == 43 or first == 45
+  let from = when signed → at + 1 otherwise → at
+  let i = from
+  let b = when signed → byte_at(src, i) otherwise → first
+  while is_digit(b)
+    i = i + 1
+    b = byte_at(src, i)
+  when i == from → Err(JsonError.BadNumber(start))
+  otherwise      → number_fallback(src, start, i)
 
-fn number_build(src: Bytes, start: Int, end: Int) -> Result<Step, JsonError>
-  intent "把扫描到的数字文本转成 Float；转不了是 BadNumber。"
-  example number_build(text_bytes("1"), 0, 1) => Ok(Step.At(Json.Number(1.0), 1))
-  example number_build(text_bytes("x"), 0, 1) => Err(JsonError.BadNumber(0))
+fn short_number(digits: Int, divisor: Int, negative: Bool, end: Int) -> Result<Step, JsonError>
+  intent "用一次除法将两个可精确表示的整数转换为 Float；最后取负，保留负零。"
+  let magnitude = float_from_int(digits) / float_from_int(divisor)
+  otherwise → Ok(Step.At(Json.Number(when negative → -magnitude otherwise → magnitude), end))
+
+fn number_spelling(source: Text) -> Text
+  intent "检查 Float 的打印形式，让测试能区分正零和负零。"
+  example number_spelling("0") => "0"
+  example number_spelling("-0") => "-0"
+  example number_spelling("-0.0") => "-0"
+  example number_spelling("-0.00000000000000000000") => "-0"
+  example number_spelling("-0e+10") => "-0"
+  otherwise → match parse_number(text_bytes(source), 0)
+    Result.Ok(hit) → match hit.value
+      Json.Number(value) → text_from_float(value)
+      otherwise → ""
+    Result.Err(_) → ""
+
+fn number_fallback(src: Bytes, start: Int, end: Int) -> Result<Step, JsonError>
+  intent "Use the full Float parser for exponents, long literals, and other spellings."
   otherwise → match text_from_bytes(bytes_slice(src, start, end))
     Result.Err(cause) → Err(JsonError.BadNumber(start))
     Result.Ok(spelling) → match text_to_float(spelling)
@@ -250,16 +276,13 @@ fn string_end(src: Bytes, at: Int) -> Int
   intent "找闭引号，跳过被反斜杠转义的引号；没找到给 -1。"
   example string_end(text_bytes("a\""), 0) => 1
   example string_end(text_bytes("abc"), 0) => -1
-  let n = len(src)
   let i = at
-  let escaped = false
-  let end = -1
-  while end == -1 and i < n
-    let b = byte_at(src, i)
-    end = when not escaped and b == 34 → i otherwise → -1
-    escaped = b == 92 and not escaped
-    i = i + 1
-  otherwise → end
+  let b = byte_at(src, i)
+  while b != 34 and b != -1
+    i = i + (when b == 92 → 2 otherwise → 1)
+    b = byte_at(src, i)
+  when b == 34 → i
+  otherwise    → -1
 
 fn next_backslash(src: Bytes, at: Int, to: Int) -> Int
   intent "找下一个反斜杠；没有给 -1。这是让转义解析保持线性的那个循环。"
@@ -278,24 +301,87 @@ fn parse_string(src: Bytes, at: Int) -> Result<Step, JsonError>
   example parse_string(text_bytes("\"a\""), 0) => Ok(Step.At(Json.String("a"), 3))
   example parse_string(text_bytes("\"a"), 0) => Err(JsonError.UnexpectedEnd)
   example parse_string(text_bytes("\"a\\nb\""), 0) => Ok(Step.At(Json.String("a\nb"), 6))
-  let close = string_end(src, at + 1)
-  when close == -1 → Err(JsonError.UnexpectedEnd)
-  otherwise        → string_body(src, at + 1, at + 1, close, close + 1)
-
-fn string_body(src: Bytes, from: Int, at: Int, to: Int, next: Int) -> Result<Step, JsonError>
-  intent "把引号之间那段解出来，然后包成字符串值。"
-  example string_body(text_bytes("\"ab\""), 1, 1, 3, 4) => Ok(Step.At(Json.String("ab"), 4))
-  otherwise → match unescape(src, from, at, to)
+  example parse_string(text_bytes("\"你好\""), 0) => Ok(Step.At(Json.String("你好"), 8))
+  example parse_string(text_bytes("\"a\\q\""), 0) => Err(JsonError.BadEscape(2))
+  example parse_string(text_bytes("\"a\\q"), 0) => Err(JsonError.UnexpectedEnd)
+  example parse_string(text_bytes("\"中\\n\\t\\u00e9😀\""), 0) => Ok(Step.At(Json.String("中\n\té😀"), 19))
+  example parse_string(text_bytes("\"\\\\\\\"\\/\""), 0) => Ok(Step.At(Json.String("\\\"/"), 8))
+  example parse_string(text_bytes("\"中\\n\\q\""), 0) => Err(JsonError.BadEscape(6))
+  example parse_string(text_bytes("\"\\u12\""), 0) => Err(JsonError.BadEscape(1))
+  example parse_string(text_bytes("\"\\u12"), 0) => Err(JsonError.UnexpectedEnd)
+  example parse_string(text_bytes("\"\\n\\uD83D\\uDE00\""), 0) => Err(JsonError.BadEscape(3))
+  let start = at + 1
+  let first = string_special(src, start)
+  let kind = byte_at(src, first)
+  when kind == -1 → Err(JsonError.UnexpectedEnd)
+  when kind == 34 → match text_range(src, start, first)
     Result.Err(cause) → Err(cause)
-    Result.Ok(value) → Ok(Step.At(Json.String(value), next))
+    Result.Ok(value) → Ok(Step.At(Json.String(value), first + 1))
+  otherwise → string_after_escape(src, start, first)
 
-fn unescape(src: Bytes, from: Int, at: Int, to: Int) -> Result<Text, JsonError>
-  intent "普通段直达；遇到反斜杠就交给 escape_at，剩下的递归。"
-  example unescape(text_bytes("ab"), 0, 0, 2) => Ok("ab")
-  example unescape(text_bytes("a\\nb"), 0, 0, 4) => Ok("a\nb")
-  let found = next_backslash(src, at, to)
-  when found == -1 → text_range(src, from, to)
-  otherwise        → escape_at(src, from, found, to)
+fn string_special(src: Bytes, at: Int) -> Int
+  intent "Scan until the first quote, backslash, or end of input."
+  let i = at
+  let b = byte_at(src, i)
+  while b != 34 and b != 92 and b != -1
+    i = i + 1
+    b = byte_at(src, i)
+  otherwise → i
+
+fn string_after_escape(src: Bytes, from: Int, first: Int) -> Result<Step, JsonError>
+  intent "Locate the closing quote after the first escape and decode starting at that escape."
+  let close = string_end(src, first + 2)
+  when close == -1 → Err(JsonError.UnexpectedEnd)
+  otherwise        → match decode_string(src, from, first, close)
+    Result.Err(cause) → Err(cause)
+    Result.Ok(value) → Ok(Step.At(Json.String(value), close + 1))
+
+fn decode_string(src: Bytes, from: Int, first: Int, close: Int) -> Result<Text, JsonError>
+  intent "顺序追加普通段和转义字符，避免递归拼接不断变长的尾部。"
+  example decode_string(text_bytes("中\\q\""), 1, 3, 5) => Err(JsonError.BadEscape(3))
+  example decode_string(text_bytes("中\\n\""), 1, 3, 5) => Err(JsonError.BadEscape(1))
+  let out = ""
+  let start = from
+  let slash = first
+  let status: Result<Text, JsonError> = Ok("")
+  let good = true
+  while slash != -1 and good
+    let kind = byte_at(src, slash + 1)
+    let width = when kind == 117 → 6 otherwise → 2
+    status = escaped_chunk(src, start, slash, kind, close)
+    let valid = match status
+      Result.Err(_) → false
+      Result.Ok(_) → true
+    good = valid
+    let chunk = match status
+      Result.Err(_) → ""
+      Result.Ok(value) → value
+    out = out + chunk
+    start = slash + width
+    slash = next_backslash(src, start, close)
+  otherwise → match status
+    Result.Err(cause) → Err(cause)
+    Result.Ok(_) → finish_decoded_string(src, start, close, out)
+
+fn finish_decoded_string(src: Bytes, start: Int, close: Int, out: Text) -> Result<Text, JsonError>
+  intent "追加闭引号之前的最后一段普通文本。"
+  when start == close → Ok(out)
+  otherwise           → match text_range(src, start, close)
+    Result.Err(cause) → Err(cause)
+    Result.Ok(tail) → Ok(out + tail)
+
+fn escaped_chunk(src: Bytes, from: Int, at: Int, kind: Int, close: Int) -> Result<Text, JsonError>
+  intent "先检查当前转义，再检查它前面的普通段，保留错误优先级。"
+  otherwise → match escaped_piece(src, at, kind, close)
+    Result.Err(cause) → Err(cause)
+    Result.Ok(piece) → prepend_escape_prefix(src, from, at, piece)
+
+fn prepend_escape_prefix(src: Bytes, from: Int, at: Int, piece: Text) -> Result<Text, JsonError>
+  intent "连续转义之间没有普通文本时，不创建空字节切片。"
+  when from == at → Ok(piece)
+  otherwise       → match text_range(src, from, at)
+    Result.Err(cause) → Err(cause)
+    Result.Ok(prefix) → Ok(prefix + piece)
 
 fn escape_piece(kind: Int) -> Text
   intent "六种两字节转义各自的那个字符；`\\uXXXX` 另有路径，用 0 表示「不是这些」。"
@@ -303,7 +389,13 @@ fn escape_piece(kind: Int) -> Text
   example escape_piece(116) => "\t"
   example escape_piece(34) => "\""
   example escape_piece(117) => ""
-  otherwise → match text_from_codepoint(cp_of_escape(kind))
+  when kind == 34   → "\""
+  when kind == 92   → "\\"
+  when kind == 47   → "/"
+  when kind == 110  → "\n"
+  when kind == 114  → "\r"
+  when kind == 116  → "\t"
+  otherwise         → match text_from_codepoint(cp_of_escape(kind))
     Result.Ok(one) → one
     Result.Err(cause) → ""
 
@@ -322,24 +414,17 @@ fn cp_of_escape(kind: Int) -> Int
   when kind == 116 → 9
   otherwise        → -1
 
-fn escape_at(src: Bytes, from: Int, at: Int, to: Int) -> Result<Text, JsonError>
-  intent "解一个转义：两字节的六种走一条路，`\\uXXXX` 走另一条。"
-  example escape_at(text_bytes("a\\nb"), 0, 1, 4) => Ok("a\nb")
-  example escape_at(text_bytes("a\\qb"), 0, 1, 4) => Err(JsonError.BadEscape(1))
-  when byte_at(src, at + 1) == 117              → unicode_tail(src, from, at, to)
-  when byte_at(src, at + 1) == -1               → Err(JsonError.UnexpectedEnd)
-  when cp_of_escape(byte_at(src, at + 1)) == -1 → Err(JsonError.BadEscape(at))
-  otherwise                                     → escape_tail(src, from, at, 2, escape_piece(byte_at(src, at + 1)), to)
+fn escaped_piece(src: Bytes, at: Int, kind: Int, close: Int) -> Result<Text, JsonError>
+  intent "解一个转义；失败时报告反斜杠的字节位置。"
+  example escaped_piece(text_bytes("\\q"), 0, 113, 2) => Err(JsonError.BadEscape(0))
+  when kind == 117 → unicode_piece(src, at, close)
+  when kind == -1  → Err(JsonError.UnexpectedEnd)
+  otherwise        → simple_escape(at, escape_piece(kind))
 
-fn escape_tail(src: Bytes, from: Int, at: Int, width: Int, piece: Text, to: Int) -> Result<Text, JsonError>
-  intent "普通段 + 这一段转义出来的字符 + 剩下的递归。"
-  example escape_tail(text_bytes("a\\nb"), 0, 1, 2, "\n", 4) => Ok("a\nb")
-  let head = text_range(src, from, at)
-  otherwise → match head
-    Result.Err(cause) → Err(cause)
-    Result.Ok(prefix) → match unescape(src, at + width, at + width, to)
-      Result.Err(cause) → Err(cause)
-      Result.Ok(tail) → Ok(prefix + piece + tail)
+fn simple_escape(at: Int, piece: Text) -> Result<Text, JsonError>
+  intent "两字节转义的结果非空；空文本用来标记非法转义。"
+  when piece == "" → Err(JsonError.BadEscape(at))
+  otherwise        → Ok(piece)
 
 fn hex4(src: Bytes, at: Int) -> Int
   intent "四位十六进制的值；越界或非十六进制给 -1。"
@@ -352,15 +437,15 @@ fn hex4(src: Bytes, at: Int) -> Int
   when not is_hex(byte_at(src, at + 3)) → -1
   otherwise                             → hex_value(byte_at(src, at)) * 4096 + hex_value(byte_at(src, at + 1)) * 256 + hex_value(byte_at(src, at + 2)) * 16 + hex_value(byte_at(src, at + 3))
 
-fn unicode_tail(src: Bytes, from: Int, at: Int, to: Int) -> Result<Text, JsonError>
-  intent "解 `\\uXXXX`；合法码点走 escape_tail，非法是 BadEscape。"
-  example unicode_tail(text_bytes("\\u0041"), 0, 0, 6) => Ok("A")
-  example unicode_tail(text_bytes("\\uD800"), 0, 0, 6) => Err(JsonError.BadEscape(0))
-  let cp = hex4(src, at + 2)
+fn unicode_piece(src: Bytes, at: Int, close: Int) -> Result<Text, JsonError>
+  intent "解 `\\uXXXX`；坏十六进制或代理码点仍是 BadEscape。"
+  example unicode_piece(text_bytes("\\u0041"), 0, 6) => Ok("A")
+  example unicode_piece(text_bytes("\\uD800"), 0, 6) => Err(JsonError.BadEscape(0))
+  let cp = when at + 6 <= close → hex4(src, at + 2) otherwise → -1
   when cp == -1 → Err(JsonError.BadEscape(at))
   otherwise     → match text_from_codepoint(cp)
     Result.Err(cause) → Err(JsonError.BadEscape(at))
-    Result.Ok(one) → escape_tail(src, from, at, 6, one, to)
+    Result.Ok(one) → Ok(one)
 
 # ---------- 数组 ----------
 
@@ -369,6 +454,8 @@ fn parse_array(src: Bytes, at: Int, depth: Int) -> Result<Step, JsonError>
   example parse_array(text_bytes("[]"), 0, 0) => Ok(Step.At(Json.Array([]), 2))
   example parse_array(text_bytes("[1,2]"), 0, 0) => Ok(Step.At(Json.Array([Json.Number(1.0), Json.Number(2.0)]), 5))
   example parse_array(text_bytes("[1,]"), 0, 0) => Err(JsonError.UnexpectedChar(3, "]"))
+  example parse_array(text_bytes("[1, \t]"), 0, 0) => Err(JsonError.UnexpectedChar(5, "]"))
+  example parse_array(text_bytes("[ 1, \t2 ]"), 0, 0) => Ok(Step.At(Json.Array([Json.Number(1.0), Json.Number(2.0)]), 9))
   let i = skip_space(src, at + 1)
   when byte_at(src, i) == 93 → Ok(Step.At(Json.Array([]), i + 1))
   otherwise                  → array_items(src, i, depth, [])
@@ -378,17 +465,17 @@ fn array_items(src: Bytes, at: Int, depth: Int, acc: List<Json>) -> Result<Step,
   example array_items(text_bytes("1"), 0, 0, []) => Err(JsonError.UnexpectedEnd)
   otherwise → match parse_value(src, at, depth)
     Result.Err(cause) → Err(cause)
-    Result.Ok(hit) → match hit
-      Step.At(value, next) → array_separator(src, skip_space(src, next), depth, value, acc)
+    Result.Ok(hit) → array_separator(src, skip_space(src, hit.next), depth, hit.value, acc)
 
 fn array_separator(src: Bytes, at: Int, depth: Int, value: Json, acc: List<Json>) -> Result<Step, JsonError>
   intent "元素之后：逗号继续，闭方括号收尾。"
   example array_separator(text_bytes("]"), 0, 0, Json.Null, []) => Ok(Step.At(Json.Array([Json.Null]), 1))
   example array_separator(text_bytes(",1]"), 0, 0, Json.Null, []) => Ok(Step.At(Json.Array([Json.Null, Json.Number(1.0)]), 3))
   let kept: List<Json> = list_append(acc, value)
-  when byte_at(src, at) == 44 → array_items(src, skip_space(src, at + 1), depth, kept)
-  when byte_at(src, at) == 93 → Ok(Step.At(Json.Array(kept), at + 1))
-  when byte_at(src, at) == -1 → Err(JsonError.UnexpectedEnd)
+  let marker = byte_at(src, at)
+  when marker == 44           → array_items(src, at + 1, depth, kept)
+  when marker == 93           → Ok(Step.At(Json.Array(kept), at + 1))
+  when marker == -1           → Err(JsonError.UnexpectedEnd)
   otherwise                   → Err(JsonError.UnexpectedChar(at, char_text(src, at)))
 
 # ---------- 对象 ----------
@@ -402,11 +489,12 @@ fn parse_object(src: Bytes, at: Int, depth: Int) -> Result<Step, JsonError>
 fn object_member(src: Bytes, at: Int, depth: Int, fields: Map<Text, Json>) -> Result<Step, JsonError>
   intent "对象的键必须带引号。"
   example object_member(text_bytes("x"), 0, 0, map_new()) => Err(JsonError.UnexpectedChar(0, "x"))
-  when byte_at(src, at) == 34 → match parse_string(src, at)
+  let marker = byte_at(src, at)
+  when marker == 34 → match parse_string(src, at)
     Result.Err(cause) → Err(cause)
     Result.Ok(hit) → match hit
       Step.At(keyValue, next) → object_key_text(src, skip_space(src, next), depth, fields, keyValue)
-  when byte_at(src, at) == -1 → Err(JsonError.UnexpectedEnd)
+  when marker == -1           → Err(JsonError.UnexpectedEnd)
   otherwise                   → Err(JsonError.UnexpectedChar(at, char_text(src, at)))
 
 fn object_has_a(source: Text) -> Bool
@@ -430,8 +518,9 @@ fn object_colon(src: Bytes, at: Int, depth: Int, fields: Map<Text, Json>, key: T
   intent "键之后必须是冒号。"
   example object_colon(text_bytes(":"), 0, 0, map_new(), "k") => Err(JsonError.UnexpectedEnd)
   example object_colon(text_bytes("x"), 0, 0, map_new(), "k") => Err(JsonError.UnexpectedChar(0, "x"))
-  when byte_at(src, at) == 58 → object_value(src, skip_space(src, at + 1), depth, fields, key)
-  when byte_at(src, at) == -1 → Err(JsonError.UnexpectedEnd)
+  let marker = byte_at(src, at)
+  when marker == 58           → object_value(src, at + 1, depth, fields, key)
+  when marker == -1           → Err(JsonError.UnexpectedEnd)
   otherwise                   → Err(JsonError.UnexpectedChar(at, char_text(src, at)))
 
 fn object_value(src: Bytes, at: Int, depth: Int, fields: Map<Text, Json>, key: Text) -> Result<Step, JsonError>
@@ -446,9 +535,10 @@ fn object_separator(src: Bytes, at: Int, depth: Int, fields: Map<Text, Json>, ke
   intent "成员之后：逗号继续，闭花括号收尾。"
   example object_separator(text_bytes("x"), 0, 0, map_new(), "k", Json.Null) => Err(JsonError.UnexpectedChar(0, "x"))
   let kept: Map<Text, Json> = map_put(fields, key, value)
-  when byte_at(src, at) == 44  → object_member(src, skip_space(src, at + 1), depth, kept)
-  when byte_at(src, at) == 125 → Ok(Step.At(Json.Object(kept), at + 1))
-  when byte_at(src, at) == -1  → Err(JsonError.UnexpectedEnd)
+  let marker = byte_at(src, at)
+  when marker == 44            → object_member(src, skip_space(src, at + 1), depth, kept)
+  when marker == 125           → Ok(Step.At(Json.Object(kept), at + 1))
+  when marker == -1            → Err(JsonError.UnexpectedEnd)
   otherwise                    → Err(JsonError.UnexpectedChar(at, char_text(src, at)))
 
 # ---------- 打印 ----------
@@ -471,52 +561,51 @@ fn render(value: Json) -> Text
     Json.Boolean(flag) → when flag → "true" otherwise → "false"
     Json.Number(n) → text_from_float(n)
     Json.String(s) → quoted(s)
-    Json.Array(items) → render_array(items, 0, "[")
-    Json.Object(fields) → render_object(map_keys(fields), fields, 0, "\{")
+    Json.Array(items) → render_array(items)
+    Json.Object(fields) → render_object(fields)
 
 fn quoted(value: Text) -> Text
-  intent "加引号并转义反斜杠与引号；换行、制表、回车写成两字节转义。"
+  intent "只替换实际出现的转义字符；先转义反斜杠，不重扫后续新增的反斜杠。"
   example quoted("") => "\"\""
   example quoted("hi") => "\"hi\""
   example quoted("a\"b") => "\"a\\\"b\""
-  let out = text_replace(value, "\\", "\\\\")
-  out = text_replace(out, "\"", "\\\"")
-  out = text_replace(out, "\n", "\\n")
-  out = text_replace(out, "\t", "\\t")
-  otherwise → "\"" + text_replace(out, "\r", "\\r") + "\""
+  example quoted("中\\\n\t\r") => "\"中\\\\\\n\\t\\r\""
+  let escaped_slash = when text_contains(value, "\\") → text_replace(value, "\\", "\\\\") otherwise → value
+  let escaped_quote = when text_contains(value, "\"") → text_replace(escaped_slash, "\"", "\\\"") otherwise → escaped_slash
+  let escaped_lf = when text_contains(value, "\n") → text_replace(escaped_quote, "\n", "\\n") otherwise → escaped_quote
+  let escaped_tab = when text_contains(value, "\t") → text_replace(escaped_lf, "\t", "\\t") otherwise → escaped_lf
+  let escaped_cr = when text_contains(value, "\r") → text_replace(escaped_tab, "\r", "\\r") otherwise → escaped_tab
+  otherwise → "\"" + escaped_cr + "\""
 
-fn render_array(items: List<Json>, at: Int, out: Text) -> Text
-  intent "逐项打印，逗号分隔。累加走 `out = out + …`，所以是摊销线性的。"
-  example render_array([], 0, "[") => "[]"
-  example render_array([Json.Null], 0, "[") => "[null]"
-  let i = at
-  let text = out
-  while i < len(items)
-    let piece = match list_get(items, i)
-      Option.Some(item) → render(item)
-      Option.None → ""
-    let sep = when i == 0 → "" otherwise → ","
-    text = text + sep + piece
-    i = i + 1
-  otherwise → text + "]"
+fn render_array(items: List<Json>) -> Text
+  intent "直接遍历列表，逗号分隔；把每项追加到可增长的文本。"
+  example render_array([]) => "[]"
+  example render_array([Json.Null]) => "[null]"
+  let text = "["
+  let sep = ""
+  for item in items
+    text = text + sep + render(item)
+    sep = ","
+  text = text + "]"
+  otherwise → text
 
-fn render_object(keys: List<Text>, fields: Map<Text, Json>, at: Int, out: Text) -> Text
-  intent "按键的插入顺序打印成员。"
-  example render_object([], map_new(), 0, "\{") => "\{\}"
-  example render_object([], map_new(), 0, "") => "\}"
-  let i = at
-  let text = out
-  while i < len(keys)
-    let key = match list_get(keys, i)
-      Option.Some(k) → k
-      Option.None → ""
-    let value = match map_get(fields, key)
-      Option.Some(v) → render(v)
-      Option.None → "null"
-    let sep = when i == 0 → "" otherwise → ","
-    text = text + sep + quoted(key) + ":" + value
-    i = i + 1
-  otherwise → text + "\}"
+fn render_object(fields: Map<Text, Json>) -> Text
+  intent "直接按插入顺序遍历键和值，不另建键列表。"
+  example render_object(map_new()) => "\{\}"
+  let text = "\{"
+  let sep = ""
+  for key, value in fields
+    text = text + sep + quoted(key) + ":" + render(value)
+    sep = ","
+  text = text + "\}"
+  otherwise → text
+
+fn rendering_preserves_order(source: Text, expected: Text) -> Bool
+  intent "打印对象时保留键的插入顺序，不按字母排序。"
+  example rendering_preserves_order("\{\"z\":null, \"a\":true\}", "\{\"z\":null,\"a\":true\}") => true
+  otherwise → match json_parse(source)
+    Result.Ok(value) → json_text(value) == expected
+    Result.Err(_) → false
 
 
 # ---------- 往返与边界（ROADMAP-DETAIL §2.6 的标准②③）----------

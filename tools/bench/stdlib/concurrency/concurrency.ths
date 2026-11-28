@@ -1,0 +1,98 @@
+# Concurrency: spawn/join task overhead and a sharded parallel sum.
+# The runner prepends the bench_reset/bench_tick/bench_finish/bench_read decls.
+#
+# `spawn` is only legal as the initializer of a function-body `let`, so each
+# round's TASKS=8 tasks are written out explicitly in a per-round helper; the
+# rounds themselves stay in a loop. Same tasks, same segment bounds, same
+# addition order as concurrency.rs / concurrency.go / concurrency.py.
+
+const TASKS = 8
+const R_SPAWN = 32
+const R_SUM = 8
+const WORK = 1000000
+const SEG = 125000
+
+const SPAWN_JOIN = 0
+const PARALLEL_SUM = 1
+
+fn bump(x: Int) -> Int
+  intent "The whole computation of one spawn_join task: add one."
+  example bump(0) => 1
+  otherwise → x + 1
+
+fn spawn_round(base: Int) -> Int
+  intent "One round: spawn eight tasks that each add one, then join them in order and add the results."
+  example spawn_round(0) => 36
+  let t0 = spawn bump(base + 0)
+  let t1 = spawn bump(base + 1)
+  let t2 = spawn bump(base + 2)
+  let t3 = spawn bump(base + 3)
+  let t4 = spawn bump(base + 4)
+  let t5 = spawn bump(base + 5)
+  let t6 = spawn bump(base + 6)
+  let t7 = spawn bump(base + 7)
+  otherwise → join(t0) + join(t1) + join(t2) + join(t3) + join(t4) + join(t5) + join(t6) + join(t7)
+
+fn seg_sum(xs: List<Int>) -> Int
+  intent "The whole computation of one parallel_sum task: add up one segment."
+  example seg_sum([1, 2, 3]) => 6
+  let total = 0
+  for x in xs
+    total = total + x
+  otherwise → total
+
+fn sum_round(s0: List<Int>, s1: List<Int>, s2: List<Int>, s3: List<Int>, s4: List<Int>, s5: List<Int>, s6: List<Int>, s7: List<Int>) -> Int
+  intent "One round: spawn eight tasks that each add up one segment, then join them in order and add the results."
+  example sum_round([1], [2], [3], [4], [5], [6], [7], [8]) => 36
+  let t0 = spawn seg_sum(s0)
+  let t1 = spawn seg_sum(s1)
+  let t2 = spawn seg_sum(s2)
+  let t3 = spawn seg_sum(s3)
+  let t4 = spawn seg_sum(s4)
+  let t5 = spawn seg_sum(s5)
+  let t6 = spawn seg_sum(s6)
+  let t7 = spawn seg_sum(s7)
+  otherwise → join(t0) + join(t1) + join(t2) + join(t3) + join(t4) + join(t5) + join(t6) + join(t7)
+
+fn sequential(n: Int) -> List<Int>
+  intent "Build [0, 1, ... n-1] by appending."
+  example sequential(3) => [0, 1, 2]
+  let xs: List<Int> = []
+  for i in 0..n
+    xs = list_append(xs, i)
+  otherwise → xs
+
+fn run_spawn_join(ffi: Foreign, out: Console) -> Unit
+  intent "Time R_SPAWN rounds of spawn x TASKS + join + sum."
+  let total = 0
+  for r in 0..R_SPAWN
+    let start = bench_tick(ffi)
+    let part = spawn_round(r * TASKS)
+    bench_finish(ffi, start, SPAWN_JOIN)
+    total = total + part
+  otherwise → bench_print(ffi, out, "spawn_join", SPAWN_JOIN, total)
+
+fn run_parallel_sum(ffi: Foreign, out: Console) -> Unit
+  intent "Time R_SUM rounds of a sharded sum over WORK Ints; the input and its segments are built outside the interval."
+  let xs = sequential(WORK)
+  let s0 = list_slice(xs, 0, SEG)
+  let s1 = list_slice(xs, SEG, 2 * SEG)
+  let s2 = list_slice(xs, 2 * SEG, 3 * SEG)
+  let s3 = list_slice(xs, 3 * SEG, 4 * SEG)
+  let s4 = list_slice(xs, 4 * SEG, 5 * SEG)
+  let s5 = list_slice(xs, 5 * SEG, 6 * SEG)
+  let s6 = list_slice(xs, 6 * SEG, 7 * SEG)
+  let s7 = list_slice(xs, 7 * SEG, WORK)
+  let total = 0
+  for r in 0..R_SUM
+    let start = bench_tick(ffi)
+    let part = sum_round(s0, s1, s2, s3, s4, s5, s6, s7)
+    bench_finish(ffi, start, PARALLEL_SUM)
+    total = total + part
+  otherwise → bench_print(ffi, out, "parallel_sum", PARALLEL_SUM, total)
+
+fn main(ffi: Foreign, out: Console) -> Unit
+  intent "Run both concurrency cases once and print their timings and checksums."
+  bench_reset(ffi)
+  run_spawn_join(ffi, out)
+  otherwise → run_parallel_sum(ffi, out)

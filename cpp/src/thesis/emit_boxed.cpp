@@ -13,22 +13,29 @@ llvm::Value *Emitter::emitBoxedBuiltin(const Expr &e, const std::string &name) {
   auto number = [&](int64_t n) { return llvm::ConstantInt::get(i64_, n); };
   auto *null = llvm::Constant::getNullValue(ptr_);
   if (creating) {
-    std::vector<EmitValue> samples;
-    for (size_t i = 0; i < e.argCount(); ++i) samples.push_back(emitArgument(e.argAt(i)));
-    llvm::Value *handle = builder_.CreateCall(mod_.getFunction("thesis_collection_new_typed"),
-        {collectionDescriptor(collection)}, "collection.new");
-    if (builtin->action == 'n' && !samples.empty()) {
-      llvm::Value *value = null;
-      if (map) value = valueAddress(samples.at(1), "collection.value");
-      handle = builder_.CreateCall(mod_.getFunction("thesis_collection_update_take"),
-          {handle, number(0), valueAddress(samples.at(0), "collection.key"), value}, "collection.seed");
-    }
-    return handle;
+    if (e.argCount() == 0) return emptyCollection(collection);
+    // Preserve argument evaluation order and pin the key if the mapped value
+    // might move its owner. The runtime acquires its own references.
+    const auto key = map && !e.argAt(1).children.empty() ? emitArgument(e.argAt(0)) : emitValue(e.argAt(0));
+    auto *keyAt = valueAddress(key, "collection.key");
+    llvm::Value *value = null;
+    if (map) value = valueAddress(emitValue(e.argAt(1)), "collection.value");
+    return builder_.CreateCall(mod_.getFunction("thesis_collection_singleton_typed"),
+        {collectionDescriptor(collection), keyAt, value}, "collection.singleton");
   }
   // The first argument remains borrowed until every other argument is evaluated.
   // In a direct self-update assignment its local slot can then transfer its owner.
   auto source = emitValue(e.argAt(0));
-  auto key = emitArgument(e.argAt(1)); auto *keyAt = valueAddress(key, "collection.key");
+  // 一个被借用的实参要不要先钉住（retain 一份，语句结束再 release）：只有在它
+  // 之后还要求值的实参可能把它的所有者交出去时才需要 —— 那只会发生在调用里
+  // （最后使用转移，`handOverArgument`）。它后面没有实参，或者后面的实参都是
+  // 叶子（名字、字面量，里面不可能有调用）时，这次运行期调用期间它一直有效，
+  // 运行期要留下它会自己取一份引用。`map_get(m, name)`、`map_put(m, name, i)`
+  // 这类最常见的写法因此不再每次多做一对计数。
+  bool laterCalls = false;
+  for (size_t i = 2; i < e.argCount(); ++i) laterCalls = laterCalls || !e.argAt(i).children.empty();
+  auto key = laterCalls ? emitArgument(e.argAt(1)) : emitValue(e.argAt(1));
+  auto *keyAt = valueAddress(key, "collection.key");
   if (builtin->action == 'q') {
     auto *present = builder_.CreateCall(mod_.getFunction("thesis_collection_has"), {source.ir, keyAt});
     return builder_.CreateICmpNE(present, number(0));
@@ -57,7 +64,7 @@ llvm::Value *Emitter::emitBoxedBuiltin(const Expr &e, const std::string &name) {
     return phi;
   }
   llvm::Value *value = null;
-  if (map && builtin->op != 2) value = valueAddress(emitArgument(e.argAt(2)), "collection.value");
+  if (map && builtin->op != 2) value = valueAddress(emitValue(e.argAt(2)), "collection.value");
   auto *owned = takeUpdateSource(e, source);
   auto *updated = builder_.CreateCall(mod_.getFunction("thesis_collection_update_take"),
       {owned, number(builtin->op), keyAt, value}, "collection.updated");

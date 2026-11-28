@@ -90,6 +90,8 @@ void *thesis_text_from_bigint(const void *value) noexcept;
 void thesis_format_bigint(void *sink, const void *value) noexcept;
 int64_t thesis_bigint_compare(const void *a, const void *b) noexcept;
 int64_t thesis_bigint_equal(const void *a, const void *b) noexcept;
+/// 表示规范唯一，所以对符号和 limb 序列求值就和 `thesis_bigint_equal` 一致。
+uint64_t thesis_bigint_hash(const void *value) noexcept;
 void *thesis_bigint_add(const void *a, const void *b) noexcept;
 void *thesis_bigint_sub(const void *a, const void *b) noexcept;
 void *thesis_bigint_mul(const void *a, const void *b) noexcept;

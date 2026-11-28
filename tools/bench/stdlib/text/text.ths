@@ -1,0 +1,349 @@
+# Text built-ins. The runner prepends the bench_tick/bench_finish/bench_reset/
+# bench_read Foreign declarations and the bench_print helper.
+const N = 16384
+const R = 16
+const LOOKUPS = 32768
+const PAIRS = 16384
+const CHUNK = 64
+
+const LEN = 0
+const SLICE = 1
+const CONTAINS = 2
+const FROM_INT = 3
+const TO_INT = 4
+const LINES = 5
+const SPLIT = 6
+const JOIN = 7
+const TRIM = 8
+const STARTS_WITH = 9
+const ENDS_WITH = 10
+const FIND = 11
+const REPLACE = 12
+const UPPER = 13
+const LOWER = 14
+const CHARS = 15
+
+const PRESENT_NEEDLE = "needle"
+const ABSENT_NEEDLE = "absent"
+const PREFIX_HIT = "abcdefghij"
+const PREFIX_MISS = "abcdefghik"
+const SUFFIX_HIT = "efghijabcd"
+const SUFFIX_MISS = "efghijabce"
+const TRIMMED = "  abcdefghij \t"
+
+# ---------- fixtures, rebuilt with the same definitions as cases.py ----------
+
+fn repeat_unit(unit: Text, count: Int) -> Text
+  intent "Repeat a unit; the caller slices the result to the exact length."
+  example repeat_unit("ab", 2) => "abab"
+  let out = ""
+  for i in 0..count
+    out = out + unit
+  otherwise → out
+
+fn blob_text() -> Text
+  intent "a你b好 repeated and truncated to N codepoints."
+  otherwise → text_slice(repeat_unit("a你b好", N / 4), 0, N)
+
+fn ascii_text() -> Text
+  intent "abcdefghij repeated and truncated to N codepoints."
+  otherwise → text_slice(repeat_unit("abcdefghij", (N + 9) / 10), 0, N)
+
+fn mixed_text() -> Text
+  intent "Mixed-case ASCII repeated and truncated to N codepoints."
+  otherwise → text_slice(repeat_unit("aBcDeFgHiJ", (N + 9) / 10), 0, N)
+
+fn needle_blob_text() -> Text
+  intent "Ninety x's, a needle, five y's, repeated and truncated to N codepoints."
+  otherwise → text_slice(repeat_unit(repeat_unit("x", 90) + "needle" + "yyyyy", (N + 100) / 101), 0, N)
+
+fn lines_text(blob: Text) -> Text
+  intent "BLOB with a newline after every CHUNK codepoints, final line terminated."
+  let out = ""
+  let i = 0
+  while i < N
+    out = out + text_slice(blob, i, i + CHUNK) + "\n"
+    i = i + CHUNK
+  otherwise → out
+
+fn fields_text(blob: Text) -> Text
+  intent "The same chunking separated by commas: non-final chunks drop one codepoint."
+  let parts: List<Text> = []
+  let i = 0
+  while i + CHUNK < N
+    parts = list_append(parts, text_slice(blob, i, i + CHUNK - 1))
+    i = i + CHUNK
+  parts = list_append(parts, text_slice(blob, i, N))
+  otherwise → text_join(parts, ",")
+
+fn make_nums() -> List<Int>
+  intent "NUMS[i] = i * 7919 - 5000000."
+  let xs: List<Int> = []
+  for i in 0..N
+    xs = list_append(xs, i * 7919 - 5000000)
+  otherwise → xs
+
+fn make_sources(nums: List<Int>) -> List<Text>
+  intent "The decimal text of every NUMS entry, built outside the timed interval."
+  let xs: List<Text> = []
+  for value in nums
+    xs = list_append(xs, text_from_int(value))
+  otherwise → xs
+
+fn int_at(xs: List<Int>, at: Int) -> Int
+  intent "List read folded to a sentinel."
+  example int_at([7], 0) => 7
+  example int_at([7], 3) => 0
+  otherwise → match list_get(xs, at)
+    Option.Some(value) → value
+    Option.None → 0
+
+# ---------- checksum helpers ----------
+
+fn byte_or(bytes: Bytes, at: Int) -> Int
+  intent "Byte read folded to -1; only used on offsets inside the buffer."
+  example byte_or(text_bytes("AB"), 1) => 66
+  example byte_or(text_bytes("A"), 9) => -1
+  otherwise → match bytes_at(bytes, at)
+    Option.Some(value) → value
+    Option.None → -1
+
+fn utf8_value(b0: Int, b1: Int, b2: Int, b3: Int) -> Int
+  intent "Decode one UTF-8 sequence given its leading byte and up to three tails."
+  example utf8_value(97, -1, -1, -1) => 97
+  example utf8_value(228, 189, 160, -1) => 20320
+  when b0 < 128 → b0
+  when b0 < 224 → (b0 % 32) * 64 + (b1 % 64)
+  when b0 < 240 → (b0 % 16) * 4096 + (b1 % 64) * 64 + (b2 % 64)
+  otherwise → (b0 % 8) * 262144 + (b1 % 64) * 4096 + (b2 % 64) * 64 + (b3 % 64)
+
+fn utf8_step(b0: Int) -> Int
+  intent "Byte length of the sequence that starts with b0."
+  example utf8_step(97) => 1
+  example utf8_step(228) => 3
+  when b0 < 128 → 1
+  when b0 < 224 → 2
+  when b0 < 240 → 3
+  otherwise → 4
+
+fn codepoint_sum(text: Text) -> Int
+  intent "Sum of the codepoints of a text, decoded from its UTF-8 bytes."
+  example codepoint_sum("a你") => 97 + 20320
+  let bytes = text_bytes(text)
+  let size = len(bytes)
+  let total = 0
+  let i = 0
+  while i < size
+    let b0 = byte_or(bytes, i)
+    total = total + utf8_value(b0, byte_or(bytes, i + 1), byte_or(bytes, i + 2), byte_or(bytes, i + 3))
+    i = i + utf8_step(b0)
+  otherwise → total
+
+fn digit_sum(text: Text) -> Int
+  intent "Sum of the ASCII decimal digit values in a text."
+  example digit_sum("-12") => 3
+  let bytes = text_bytes(text)
+  let size = len(bytes)
+  let total = 0
+  let i = 0
+  while i < size
+    let b = byte_or(bytes, i)
+    total = total + (when b >= 48 and b <= 57 → b - 48 otherwise → 0)
+    i = i + 1
+  otherwise → total
+
+fn found_at(text: Text, needle: Text) -> Int
+  intent "First codepoint position, or 0 when missing (checksum convention)."
+  example found_at("hello", "ll") => 2
+  example found_at("hello", "z") => 0
+  otherwise → match text_find(text, needle)
+    Option.Some(at) → at
+    Option.None → 0
+
+# ---------- cases ----------
+
+fn run_len(ffi: Foreign, out: Console, blob: Text) -> Unit
+  intent "Measure text_len on the large mixed-script text."
+  let total = 0
+  let start = bench_tick(ffi)
+  for batch in 0..R
+    total = total + text_len(blob)
+  bench_finish(ffi, start, LEN)
+  otherwise → bench_print(ffi, out, "text_len", LEN, total)
+
+fn run_slice(ffi: Foreign, out: Console, blob: Text) -> Unit
+  intent "Measure a half-length codepoint slice."
+  let part = ""
+  let start = bench_tick(ffi)
+  for batch in 0..R
+    part = text_slice(blob, N / 4, (3 * N) / 4)
+  bench_finish(ffi, start, SLICE)
+  otherwise → bench_print(ffi, out, "text_slice", SLICE, codepoint_sum(part) * R)
+
+fn run_contains(ffi: Foreign, out: Console, needle_blob: Text) -> Unit
+  intent "Measure substring probes that alternate hits and misses."
+  let total = 0
+  let start = bench_tick(ffi)
+  for i in 0..PAIRS
+    total = total + (when text_contains(needle_blob, PRESENT_NEEDLE) → 1 otherwise → 0)
+    total = total + (when text_contains(needle_blob, ABSENT_NEEDLE) → 1 otherwise → 0)
+  bench_finish(ffi, start, CONTAINS)
+  otherwise → bench_print(ffi, out, "text_contains", CONTAINS, total)
+
+fn run_from_int(ffi: Foreign, out: Console, nums: List<Int>) -> Unit
+  intent "Measure formatting every NUMS entry; digit-sum the outputs afterwards."
+  let outs: List<Text> = []
+  let start = bench_tick(ffi)
+  for i in 0..N
+    outs = list_append(outs, text_from_int(int_at(nums, i)))
+  bench_finish(ffi, start, FROM_INT)
+  let total = 0
+  for text in outs
+    total = total + digit_sum(text)
+  otherwise → bench_print(ffi, out, "text_from_int", FROM_INT, total)
+
+fn run_to_int(ffi: Foreign, out: Console, sources: List<Text>) -> Unit
+  intent "Measure strict parsing of the preformatted NUMS entries."
+  let total = 0
+  let start = bench_tick(ffi)
+  for text in sources
+    let value = match text_to_int(text)
+      Option.Some(parsed) → parsed
+      Option.None → 0
+    total = total + value
+  bench_finish(ffi, start, TO_INT)
+  otherwise → bench_print(ffi, out, "text_to_int", TO_INT, total)
+
+fn run_lines(ffi: Foreign, out: Console, fixture: Text) -> Unit
+  intent "Measure splitting the fixture into 256 lines."
+  let last: List<Text> = []
+  let start = bench_tick(ffi)
+  for batch in 0..R
+    last = text_lines(fixture)
+  bench_finish(ffi, start, LINES)
+  let total = 0
+  for line in last
+    total = total + text_len(line)
+  otherwise → bench_print(ffi, out, "text_lines", LINES, total * R)
+
+fn run_split(ffi: Foreign, out: Console, fixture: Text) -> Unit
+  intent "Measure splitting on a single comma."
+  let parts: List<Text> = []
+  let start = bench_tick(ffi)
+  for batch in 0..R
+    parts = text_split(fixture, ",")
+  bench_finish(ffi, start, SPLIT)
+  otherwise → bench_print(ffi, out, "text_split", SPLIT, len(parts) * R)
+
+fn run_join(ffi: Foreign, out: Console, fixture: Text) -> Unit
+  intent "Measure joining the already-split parts back with a comma."
+  let parts = text_split(fixture, ",")
+  let joined = ""
+  let start = bench_tick(ffi)
+  for batch in 0..R
+    joined = text_join(parts, ",")
+  bench_finish(ffi, start, JOIN)
+  otherwise → bench_print(ffi, out, "text_join", JOIN, text_len(joined) * R)
+
+fn run_trim(ffi: Foreign, out: Console) -> Unit
+  intent "Measure trimming two leading spaces and a trailing space-tab."
+  let last = ""
+  let start = bench_tick(ffi)
+  for batch in 0..N
+    last = text_trim(TRIMMED)
+  bench_finish(ffi, start, TRIM)
+  otherwise → bench_print(ffi, out, "text_trim", TRIM, text_len(last) * N)
+
+fn run_starts_with(ffi: Foreign, out: Console, ascii: Text) -> Unit
+  intent "Measure prefix probes that alternate hits and misses."
+  let total = 0
+  let start = bench_tick(ffi)
+  for i in 0..PAIRS
+    total = total + (when text_starts_with(ascii, PREFIX_HIT) → 1 otherwise → 0)
+    total = total + (when text_starts_with(ascii, PREFIX_MISS) → 1 otherwise → 0)
+  bench_finish(ffi, start, STARTS_WITH)
+  otherwise → bench_print(ffi, out, "text_starts_with", STARTS_WITH, total)
+
+fn run_ends_with(ffi: Foreign, out: Console, ascii: Text) -> Unit
+  intent "Measure suffix probes that alternate hits and misses."
+  let total = 0
+  let start = bench_tick(ffi)
+  for i in 0..PAIRS
+    total = total + (when text_ends_with(ascii, SUFFIX_HIT) → 1 otherwise → 0)
+    total = total + (when text_ends_with(ascii, SUFFIX_MISS) → 1 otherwise → 0)
+  bench_finish(ffi, start, ENDS_WITH)
+  otherwise → bench_print(ffi, out, "text_ends_with", ENDS_WITH, total)
+
+fn run_find(ffi: Foreign, out: Console, needle_blob: Text) -> Unit
+  intent "Measure first-occurrence probes that alternate hits and misses."
+  let total = 0
+  let start = bench_tick(ffi)
+  for i in 0..PAIRS
+    total = total + found_at(needle_blob, PRESENT_NEEDLE)
+    total = total + found_at(needle_blob, ABSENT_NEEDLE)
+  bench_finish(ffi, start, FIND)
+  otherwise → bench_print(ffi, out, "text_find", FIND, total)
+
+fn run_replace(ffi: Foreign, out: Console, ascii: Text) -> Unit
+  intent "Measure replacing every abc with XYZ."
+  let last = ""
+  let start = bench_tick(ffi)
+  for batch in 0..R
+    last = text_replace(ascii, "abc", "XYZ")
+  bench_finish(ffi, start, REPLACE)
+  otherwise → bench_print(ffi, out, "text_replace", REPLACE, text_len(last) * R)
+
+fn run_upper(ffi: Foreign, out: Console, mixed: Text) -> Unit
+  intent "Measure upper-casing the mixed-case ASCII text."
+  let last = ""
+  let start = bench_tick(ffi)
+  for batch in 0..R
+    last = text_upper(mixed)
+  bench_finish(ffi, start, UPPER)
+  otherwise → bench_print(ffi, out, "text_upper", UPPER, codepoint_sum(last) * R)
+
+fn run_lower(ffi: Foreign, out: Console, mixed: Text) -> Unit
+  intent "Measure lower-casing the mixed-case ASCII text."
+  let last = ""
+  let start = bench_tick(ffi)
+  for batch in 0..R
+    last = text_lower(mixed)
+  bench_finish(ffi, start, LOWER)
+  otherwise → bench_print(ffi, out, "text_lower", LOWER, codepoint_sum(last) * R)
+
+fn run_chars(ffi: Foreign, out: Console, blob: Text) -> Unit
+  intent "Measure allocating one Text per codepoint."
+  let chars: List<Text> = []
+  let start = bench_tick(ffi)
+  for batch in 0..R
+    chars = text_chars(blob)
+  bench_finish(ffi, start, CHARS)
+  otherwise → bench_print(ffi, out, "text_chars", CHARS, len(chars) * R)
+
+fn main(ffi: Foreign, out: Console) -> Unit
+  intent "Run every Text case once and print its timing and checksum."
+  bench_reset(ffi)
+  let blob = blob_text()
+  let ascii = ascii_text()
+  let mixed = mixed_text()
+  let needle_blob = needle_blob_text()
+  let lines_fixture = lines_text(blob)
+  let fields_fixture = fields_text(blob)
+  let nums = make_nums()
+  let sources = make_sources(nums)
+  run_len(ffi, out, blob)
+  run_slice(ffi, out, blob)
+  run_contains(ffi, out, needle_blob)
+  run_from_int(ffi, out, nums)
+  run_to_int(ffi, out, sources)
+  run_lines(ffi, out, lines_fixture)
+  run_split(ffi, out, fields_fixture)
+  run_join(ffi, out, fields_fixture)
+  run_trim(ffi, out)
+  run_starts_with(ffi, out, ascii)
+  run_ends_with(ffi, out, ascii)
+  run_find(ffi, out, needle_blob)
+  run_replace(ffi, out, ascii)
+  run_upper(ffi, out, mixed)
+  run_lower(ffi, out, mixed)
+  otherwise → run_chars(ffi, out, blob)

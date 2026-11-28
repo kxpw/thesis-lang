@@ -1,0 +1,52 @@
+---
+title: 运行第一个程序
+description: 创建 hello.ths，用 thesis check 检查、用 thesis run 打印问候，再用 thesis test 执行示例。
+---
+
+在[一键安装](/docs/start/quick-install)或[手动从源码构建](/docs/start/install)之后，切换到一个用来练习的目录。下面的命令都在这个目录运行，假设 `thesis` 已加入 `PATH`。
+
+## 保存 hello.ths
+
+新建 UTF-8 文件 `hello.ths`，复制以下完整程序。不需要项目清单。
+
+```thesis title="hello.ths"
+fn main(out: Console) -> Unit
+  intent "在控制台打印一行问候。"
+  example main(fake_console()) => ()
+  otherwise → println(out, "hello, thesis")
+```
+
+`main` 是程序入口。`out: Console` 声明打印所需的能力；正常运行时，Thesis 会把实际控制台传给 `main`。`otherwise` 右边的表达式是函数的结果，这里的 `println` 返回 `Unit`。
+
+## 检查并运行
+
+先检查语法和类型，再运行 `main`：
+
+```powershell
+thesis check hello.ths
+thesis run hello.ths
+```
+
+`check` 应报告一个文件通过。`run` 的输出是：
+
+```text
+hello, thesis
+```
+
+## 执行文件内的示例
+
+如果你使用的是预编译 CLI，可以先跳过这一节：当前的 `thesis test` 需要[源码构建版](/docs/start/install)和能够运行的 `clang`（由 `THESIS_LLVM_BIN` 或 `PATH` 指定）。
+
+```powershell
+thesis test hello.ths
+```
+
+`example` 用 `fake_console()` 代替实际控制台，并检查返回值是否为 `()`。它不检查终端上打印的文字。测试输出的末行应为：
+
+```text
+1 个例子通过
+```
+
+下一步：[理解意图与示例](/docs/language/functions)，或[查阅 CLI](/docs/tooling/cli)。
+
+内容来源：[入门指南 §2、§9](https://github.com/kxpw/thesis-lang/blob/main/docs/tutorial.md)、[语言规范](https://github.com/kxpw/thesis-lang/blob/main/LANGUAGE.md)。

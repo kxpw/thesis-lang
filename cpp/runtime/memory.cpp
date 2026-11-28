@@ -30,6 +30,7 @@
 extern const ThesisHeapTypeInfo thesis_text_heap_type;
 extern const ThesisHeapTypeInfo thesis_textbuf_heap_type;
 extern const ThesisHeapTypeInfo thesis_bytes_heap_type;
+extern const ThesisHeapTypeInfo thesis_bytes_view_heap_type;
 extern const ThesisHeapTypeInfo thesis_collection_heap_type;
 extern const ThesisHeapTypeInfo thesis_bigint_heap_type;
 extern const ThesisHeapTypeInfo thesis_floatarray_heap_type;
@@ -79,12 +80,24 @@ constexpr int32_t kSharedPinned = std::numeric_limits<int32_t>::min();
 using thesis::memory::ReleaseEntry;
 using thesis::memory::ReleaseQueue;
 
-struct MemoryState {
-  int64_t live_objects = 0;
-  uint64_t live_bytes = 0;
-  uint64_t total_allocations = 0;
+// 热计数器：**POD** 的 thread_local。MSVC 对这种类型直接发 __declspec(thread)
+// 的 TEB 访问（每条 ~0.1ns）；只要结构里出现带非平凡构造/析构的成员
+// （std::ofstream、std::vector），整个 thread_local 就变成动态 TLS，每次按名字
+// 访问都要先过一遍初始化守卫（实测 ~2.5ns）。一次 `thesis_alloc`+释放要读写计数器
+// 十几次，那点守卫就是几十纳秒 —— 比 malloc 本身还贵。所以：计数器单独放 POD，
+// 带析构的成员全部下沉到下面的 `MemoryState`，按名字访问它们的地方都在冷路径上。
+struct MemoryCounters {
+  int64_t live_objects;
+  uint64_t live_bytes;
+  uint64_t total_allocations;
   // 本线程执行过的原子计数操作（共享对象加/减）。单线程程序必须保持 0。
-  int64_t atomic_ops = 0;
+  int64_t atomic_ops;
+  // 本线程的小对象池是否已经拿到「退出时清空」的守卫。
+  int64_t pool_flusher_ready;
+};
+thread_local MemoryCounters counters{};
+
+struct MemoryState {
   ReleaseQueue standalone_queue;
   bool profile_checked = false;
   bool profiling = false;
@@ -92,16 +105,100 @@ struct MemoryState {
 };
 thread_local MemoryState state;
 thread_local ReleaseQueue *activeQueue = nullptr;
+// `state` 有析构函数，按名字访问要先过一遍线程局部的初始化检查。释放队列是每条
+// 可能释放对象的语句都要看一眼的东西（`thesis_drain`），所以把它的地址另存在
+// 一个不需要初始化的线程局部指针里，第一次用到时填上。
+thread_local ReleaseQueue *standaloneQueue = nullptr;
 
 ReleaseQueue &releaseQueue() noexcept {
-  return activeQueue != nullptr ? *activeQueue : state.standalone_queue;
+  if (ReleaseQueue *queue = activeQueue) return *queue;
+  if (ReleaseQueue *queue = standaloneQueue) return *queue;
+  return *(standaloneQueue = &state.standalone_queue);
+}
+
+// ---- 小对象池 ----
+//
+// 实测：一次 `std::malloc`+`std::free` 在这台机器上 ~80ns/对（每次 40ns 上下），
+// 而同样大小的块在空闲链表里进出只要 ~3ns。托管对象绝大多数是几十到几百字节、
+// 反复出现同尺寸、且活得短（集合、闭包环境、短 Text、小 List），正好是池的
+// 形状。回收时照旧先把 `live_bytes` 记完账（账目语义一点没变），所以
+// `--leak-check`、`THESIS_MEMORY_LIMIT`、`thesis_live_bytes()` 看到的数字与
+// 不池化时完全一致。
+//
+// 桶按**精确块字节数**直接索引（含 8 字节头）：每个桶里的块尺寸完全相同，所以
+// 取块是 O(1) 的（旧实现按 16 字节分桶 + 桶内线性扫描；同一个桶里混着多种尺寸
+// 时，一次未命中要扫完整个桶，树的构造成本会被扫描吃掉）。块的前 8 字节就是
+// 空闲链表的 next：`thesis_alloc` 会重写头部，`release` 归还时头部已经没用。
+//
+// 缓存总量按**字节预算**封顶（不是按块数）：一棵 2^14 叶的递归树有 32766 个
+// 48 字节盒，正好 1.5 MiB，预算取 2 MiB 就能整棵复用；同时任何线程最多多留
+// 2 MiB 空闲块，不会把「分配器保留空闲页是允许的」变成泄漏。
+constexpr uint64_t kPoolMaxBytes = 256;
+constexpr uint64_t kPoolBuckets = kPoolMaxBytes + 1;
+constexpr uint32_t kPoolPerBucket = 65536;
+constexpr uint64_t kPoolBudgetBytes = 2 * 1024 * 1024;
+
+struct PoolBucket {
+  void *head;
+  uint32_t count;
+};
+thread_local PoolBucket buckets[kPoolBuckets];
+thread_local uint64_t pooledBytes;
+
+inline int poolBucket(uint64_t bytes) noexcept {
+  return bytes >= sizeof(void *) && bytes <= kPoolMaxBytes ? static_cast<int>(bytes) : -1;
+}
+
+// 线程退出时把本线程缓着的块还回 CRT。池是 POD、没有析构，所以另立一个有
+// 析构的对象；它只在第一次往池里放块时被触一次（`pool_flusher_ready` 守卫）。
+struct PoolFlusher {
+  ~PoolFlusher() {
+    for (uint64_t b = 0; b < kPoolBuckets; ++b) {
+      while (buckets[b].head != nullptr) {
+        void *block = buckets[b].head;
+        buckets[b].head = *static_cast<void **>(block);
+        std::free(block);
+      }
+      buckets[b].count = 0;
+    }
+    pooledBytes = 0;
+  }
+};
+thread_local PoolFlusher poolFlusher;
+
+inline void *takePooled(uint64_t bytes) noexcept {
+  const int bucket = poolBucket(bytes);
+  if (bucket < 0) return nullptr;
+  void *block = buckets[bucket].head;
+  if (block == nullptr) return nullptr;
+  buckets[bucket].head = *static_cast<void **>(block);
+  --buckets[bucket].count;
+  pooledBytes -= bytes;
+  return block;
+}
+
+inline void givePooled(void *block, uint64_t bytes) noexcept {
+  const int bucket = poolBucket(bytes);
+  if (bucket < 0 || pooledBytes + bytes > kPoolBudgetBytes ||
+      buckets[bucket].count >= kPoolPerBucket) {
+    std::free(block);
+    return;
+  }
+  if (!counters.pool_flusher_ready) {
+    counters.pool_flusher_ready = 1;
+    (void)&poolFlusher;  // 触发构造，线程退出时才有得析构清理
+  }
+  *static_cast<void **>(block) = buckets[bucket].head;
+  buckets[bucket].head = block;
+  ++buckets[bucket].count;
+  pooledBytes += bytes;
 }
 
 int64_t totalLiveObjects() noexcept {
-  return state.live_objects + sharedObjects.load(std::memory_order_relaxed);
+  return counters.live_objects + sharedObjects.load(std::memory_order_relaxed);
 }
 uint64_t totalLiveBytes() noexcept {
-  return state.live_bytes + sharedBytes.load(std::memory_order_relaxed);
+  return counters.live_bytes + sharedBytes.load(std::memory_order_relaxed);
 }
 
 ThesisHeader *header(void *payload) noexcept {
@@ -120,9 +217,9 @@ const ThesisHeapTypeInfo &type(uint32_t id) noexcept {
 
 int64_t rssBytes() noexcept {
 #ifdef _WIN32
-  PROCESS_MEMORY_COUNTERS counters{};
-  if (!K32GetProcessMemoryInfo(GetCurrentProcess(), &counters, sizeof(counters))) return -1;
-  const auto bytes = static_cast<uint64_t>(counters.WorkingSetSize);
+  PROCESS_MEMORY_COUNTERS memory{};
+  if (!K32GetProcessMemoryInfo(GetCurrentProcess(), &memory, sizeof(memory))) return -1;
+  const auto bytes = static_cast<uint64_t>(memory.WorkingSetSize);
   return bytes <= static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) ?
       static_cast<int64_t>(bytes) : -1;
 #elif defined(__linux__)
@@ -165,9 +262,9 @@ void initializeProfile() noexcept {
 }
 
 void sampleProfile() noexcept {
-  if (!state.profiling || state.total_allocations % 10000 != 0) return;
+  if (!state.profiling || counters.total_allocations % 10000 != 0) return;
   try {
-    state.profile << state.total_allocations << ',' << totalLiveObjects() << ','
+    state.profile << counters.total_allocations << ',' << totalLiveObjects() << ','
                   << totalLiveBytes() << ',' << rssBytes() << '\n';
     state.profile.flush();
     if (!state.profile) fail("cannot write memory profile sample");
@@ -203,16 +300,16 @@ uint64_t releaseEntryAtQueueBack(ReleaseQueue &queue) noexcept {
   const uint64_t bytes = payload_bytes + sizeof(ThesisHeader);
   if (info.visit) info.visit(payload, releaseChild, nullptr);
   if (info.drop) info.drop(payload);
-  std::free(h);
+  givePooled(h, bytes);
   if (entry.shared) {
     // 共享对象的账在进程级；这里可能在任意线程上执行（§5.5）。
     if (sharedObjects.fetch_sub(1, std::memory_order_relaxed) <= 0 ||
         sharedBytes.fetch_sub(bytes, std::memory_order_relaxed) < bytes)
       fail("unbalanced shared memory statistics");
   } else {
-    if (state.live_objects <= 0 || state.live_bytes < bytes) fail("unbalanced memory statistics");
-    --state.live_objects;
-    state.live_bytes -= bytes;
+    if (counters.live_objects <= 0 || counters.live_bytes < bytes) fail("unbalanced memory statistics");
+    --counters.live_objects;
+    counters.live_bytes -= bytes;
   }
   return bytes;
 }
@@ -265,6 +362,7 @@ extern "C" const ThesisHeapTypeInfo *thesis_builtin_type_info(uint32_t id) noexc
     // 是每一种新类型的必经登记点。
     case THESIS_HEAP_BIGINT: return &thesis_bigint_heap_type;
     case THESIS_HEAP_FLOATARRAY: return &thesis_floatarray_heap_type;
+    case THESIS_HEAP_BYTESVIEW: return &thesis_bytes_view_heap_type;
     default: return nullptr;
   }
 }
@@ -287,18 +385,20 @@ extern "C" void *thesis_alloc(uint32_t heap_type, uint64_t payload_bytes) noexce
   if (!payload_bytes || payload_bytes > std::numeric_limits<size_t>::max() - sizeof(ThesisHeader) ||
       (info.fixed_size && payload_bytes != info.fixed_size)) fail("invalid managed allocation size");
   const uint64_t bytes = payload_bytes + sizeof(ThesisHeader);
-  if (state.live_objects == std::numeric_limits<int64_t>::max() ||
-      state.live_bytes > std::numeric_limits<uint64_t>::max() - bytes ||
-      state.total_allocations == std::numeric_limits<uint64_t>::max()) fail("memory statistics overflow");
+  if (counters.live_objects == std::numeric_limits<int64_t>::max() ||
+      counters.live_bytes > std::numeric_limits<uint64_t>::max() - bytes ||
+      counters.total_allocations == std::numeric_limits<uint64_t>::max()) fail("memory statistics overflow");
   if (const uint64_t limit = memoryLimit(); limit != 0 && totalLiveBytes() + bytes > limit)
     thesis_trap("内存耗尽", nullptr, 0, nullptr);
-  auto *storage = static_cast<ThesisHeader *>(std::malloc(static_cast<size_t>(bytes)));
-  if (!storage) fail("out of memory");
+  void *block = takePooled(bytes);
+  if (block == nullptr) block = std::malloc(static_cast<size_t>(bytes));
+  if (!block) fail("out of memory");
+  auto *storage = static_cast<ThesisHeader *>(block);
   storage->refs = 1;
   storage->type_index = heap_type;
-  ++state.live_objects;
-  state.live_bytes += bytes;
-  ++state.total_allocations;
+  ++counters.live_objects;
+  counters.live_bytes += bytes;
+  ++counters.total_allocations;
   sampleProfile();
   return storage + 1;
 }
@@ -310,7 +410,7 @@ extern "C" void *thesis_retain(void *payload) noexcept {
     // 共享：计数 = -refs。加一就是 refs 再减一；跌到 INT32_MIN 就粘成
     // 共享永久，宁可泄漏一个对象，不可回绕。
     if (h->refs == kSharedPinned) return payload;
-    ++state.atomic_ops;
+    ++counters.atomic_ops;
     atomicAdd(&h->refs, -1);
     return payload;
   }
@@ -321,9 +421,33 @@ extern "C" void *thesis_retain(void *payload) noexcept {
 }
 
 extern "C" int64_t thesis_is_unique(const void *payload) noexcept {
-  if (!payload) return 0;
-  // 唯一性判断只有一处定义：refs == 1。共享对象是负数（§5.4），永久是 0。
-  return header(payload)->refs == 1;
+  // 判据本身在 memory.h 的 `thesis_unique`，这里只是它的 C ABI 入口。
+  return thesis_unique(payload);
+}
+
+extern "C" void *thesis_realloc_uniquely_owned(void *payload, uint64_t payload_bytes) noexcept {
+  if (!payload) return nullptr;
+  auto *h = header(payload);
+  if (h->refs != 1) return nullptr;  // 共享/永久：调用方必须走新分配
+  if (payload_bytes > std::numeric_limits<size_t>::max() - sizeof(ThesisHeader)) return nullptr;
+  auto &info = type(h->type_index);
+  if (info.fixed_size) return nullptr;  // 定长对象谈不上改尺寸
+  const uint64_t old_bytes = info.size(payload) + sizeof(ThesisHeader);
+  const uint64_t new_bytes = payload_bytes + sizeof(ThesisHeader);
+  if (const uint64_t limit = memoryLimit(); limit != 0 && new_bytes > old_bytes) {
+    const uint64_t after = totalLiveBytes() + (new_bytes - old_bytes);
+    if (after > limit) return nullptr;  // 让调用方走将报 OOM 的普通路径
+  }
+  // 池按**精确字节数**认块（见 MemoryPool 注释），这里按 `new_bytes` 真分。
+  auto *resized = static_cast<ThesisHeader *>(std::realloc(h, static_cast<size_t>(new_bytes)));
+  if (!resized) return nullptr;
+  // 计数用**改之前**的 size 记账；两个 size 都不能回绕。
+  if (new_bytes >= old_bytes) counters.live_bytes += new_bytes - old_bytes;
+  else {
+    if (counters.live_bytes < old_bytes - new_bytes) fail("unbalanced memory statistics on resize");
+    counters.live_bytes -= old_bytes - new_bytes;
+  }
+  return resized + 1;
 }
 
 extern "C" void thesis_release(void *payload) noexcept {
@@ -333,7 +457,7 @@ extern "C" void thesis_release(void *payload) noexcept {
   const bool shared = h->refs < 0;
   if (shared) {
     // 共享：减一就是 refs 加一；只有最后一个持有者把对象入队。
-    ++state.atomic_ops;
+    ++counters.atomic_ops;
     const int32_t previous = atomicAddRelease(&h->refs, 1);
     if (previous != -1) return;
     acquireFence();
@@ -358,7 +482,12 @@ extern "C" int64_t thesis_release_queue_length() noexcept {
 }
 
 extern "C" void thesis_drain() noexcept {
-  if (releaseQueue().draining) return;
+  // 编译器在每条可能释放对象的语句后面都发一次排空，而队列绝大多数时候是空的
+  // （归零的对象在 `thesis_release` 里已经做过一批）。空队列在这里就返回：
+  // 只读两个不需要初始化的线程局部指针。本线程从没用过独立队列时
+  // `standaloneQueue` 还是空指针，那也说明没有东西在排队。
+  const ReleaseQueue *queue = activeQueue != nullptr ? activeQueue : standaloneQueue;
+  if (queue == nullptr || queue->draining || queue->entries.empty()) return;
   // 排空：反复做一批直到空。作用域出口、`--leak-check` 和泄漏基线依赖这个
   // 语义（观测不到释放时机，但这些门要在量之前把队列清干净）。
   while (thesis_drain_step(0, 0)) {}
@@ -366,10 +495,10 @@ extern "C" void thesis_drain() noexcept {
 
 extern "C" int64_t thesis_live_objects() noexcept { return totalLiveObjects(); }
 extern "C" uint64_t thesis_live_bytes() noexcept { return totalLiveBytes(); }
-extern "C" int64_t thesis_atomic_refcount_ops() noexcept { return state.atomic_ops; }
-extern "C" void thesis_reset_atomic_refcount_ops() noexcept { state.atomic_ops = 0; }
-extern "C" int64_t thesis_thread_live_objects() noexcept { return state.live_objects; }
-extern "C" uint64_t thesis_thread_live_bytes() noexcept { return state.live_bytes; }
+extern "C" int64_t thesis_atomic_refcount_ops() noexcept { return counters.atomic_ops; }
+extern "C" void thesis_reset_atomic_refcount_ops() noexcept { counters.atomic_ops = 0; }
+extern "C" int64_t thesis_thread_live_objects() noexcept { return counters.live_objects; }
+extern "C" uint64_t thesis_thread_live_bytes() noexcept { return counters.live_bytes; }
 extern "C" void thesis_memory_profile_disable_thread() noexcept { state.profile_checked = true; }
 extern "C" int64_t thesis_shared_live_objects() noexcept {
   return sharedObjects.load(std::memory_order_relaxed);
@@ -406,9 +535,9 @@ extern "C" void thesis_share(void *payload) noexcept {
       fail("invalid payload size during share");
     const uint64_t bytes = payload_bytes + sizeof(ThesisHeader);
     // 账先挪到进程级，再把计数取负；之后这个对象的加减都走原子路径。
-    if (state.live_objects <= 0 || state.live_bytes < bytes) fail("unbalanced memory statistics on share");
-    --state.live_objects;
-    state.live_bytes -= bytes;
+    if (counters.live_objects <= 0 || counters.live_bytes < bytes) fail("unbalanced memory statistics on share");
+    --counters.live_objects;
+    counters.live_bytes -= bytes;
     sharedObjects.fetch_add(1, std::memory_order_relaxed);
     sharedBytes.fetch_add(bytes, std::memory_order_relaxed);
     h->refs = -h->refs;
@@ -417,7 +546,7 @@ extern "C" void thesis_share(void *payload) noexcept {
 }
 // 从进程启动到现在已经分配过多少次（含释放）。测试用它把「每次拼接都要新分配
 // 一份」这种 O(n²) 的行为钉死：摊销追加一轮循环只动常数次分配。
-extern "C" uint64_t thesis_total_allocations() noexcept { return state.total_allocations; }
+extern "C" uint64_t thesis_total_allocations() noexcept { return counters.total_allocations; }
 
 extern "C" void *thesis_empty_list() noexcept {
   return const_cast<ThesisListPayload *>(&emptyList.payload);

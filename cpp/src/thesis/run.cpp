@@ -51,6 +51,7 @@ Compiled compileFrontend(const std::string &source, const std::string &file) {
   Parser parser(std::move(forParser), src);
   c.program = parser.parseProgram();
   c.program.file = file;
+  c.program.emitFile = file;
 
   Checked checked = check(c.program, src);
   c.warnings = std::move(checked.warnings);
@@ -427,6 +428,9 @@ std::string linkFingerprint() {
 #ifdef THESIS_COLLECTIONS_RUNTIME
   s += THESIS_COLLECTIONS_RUNTIME;
 #endif
+  // P0-4：开/关调试信息是两种不同的产物，缓存键必须分开，否则 `THESIS_DEBUG_INFO=1`
+  // 会命中之前那份没有 `.debug_line` 的旧 exe。
+  s += debugInfoEnabled() ? ";dbg:1" : ";dbg:0";
   return s;
 }
 
@@ -476,6 +480,9 @@ std::string platformTag() {
 }  // namespace
 
 bool cacheEnabled() {
+  // P0-4：调试构建一律不走缓存。产物多一个 PDB，缓存只记 exe，命中时会得到
+  // 「有 exe、没有 PDB」的半份产物；链接一次比留这个坑便宜。
+  if (debugInfoEnabled()) return false;
   const char *value = std::getenv("THESIS_CACHE");
   return !(value != nullptr && std::string(value) == "off");
 }

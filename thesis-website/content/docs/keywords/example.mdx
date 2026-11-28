@@ -1,0 +1,26 @@
+---
+title: "example"
+description: 把一次函数调用和它的预期结果写成测试。
+---
+
+## 用法
+
+在函数体中把 `example` 放在 `intent` 之后、实现之前。`=>` 左边是调用，右边是预期值。
+
+## 示例
+
+```thesis
+fn inc(n: Int) -> Int
+  intent "将输入加一。"
+  example inc(0) => 1
+  example inc(-1) => 0
+  otherwise → n + 1
+```
+
+## 注意事项
+
+将示例保存到 `inc.ths` 后，运行 `thesis test inc.ths` 可执行这两个测试。
+
+**另请参阅：** [`fn`](/docs/keywords/fn) · [`intent`](/docs/keywords/intent) · [关键字索引](/docs/keywords)
+
+来源：[语言规范](https://github.com/kxpw/thesis-lang/blob/main/LANGUAGE.md) · [保留字表](https://github.com/kxpw/thesis-lang/blob/main/specs/reserved-words.md)

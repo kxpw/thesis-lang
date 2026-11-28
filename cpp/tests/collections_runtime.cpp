@@ -26,6 +26,7 @@ using runtime_test::Owner;
 
 void test_value_collections_runtime();
 void test_collection_cow_contract();
+void test_collection_hash_index();
 void test_list_append_contract();
 void test_float_runtime();
 
@@ -127,6 +128,60 @@ void valueSemantics() {
   }
 }
 
+void singletonSetRemovalOwnership() {
+  // Removing the only member through one name must leave the other name's
+  // key alive. The probe is equal by content, but is a different Text object.
+  auto desc = setDesc(&texts);
+  desc.key_kind = THESIS_KEY_TEXT;
+  Text key("member"), probe("member");
+  void *keySlot = key.get(), *probeSlot = probe.get();
+  const auto before = thesis_total_allocations();
+  Owner set(thesis_collection_singleton_typed(&desc, &keySlot, nullptr));
+  assert(thesis_total_allocations() == before + 1 && header(key).refs == 2);
+  Owner alias(thesis_retain(set.get()));
+  thesis_collection_reset_copy_stats();
+  set = Owner(thesis_collection_update_take(set.take(), 2, &probeSlot, nullptr));
+  assert(thesis_collection_copy_count() == 1 && thesis_collection_size(set) == 0);
+  assert(thesis_collection_size(alias) == 1 && thesis_collection_has(alias, &probeSlot));
+  assert(header(key).refs == 2 && header(probe).refs == 1);
+  alias = Owner();
+  thesis_drain();
+  assert(header(key).refs == 1);
+}
+
+void reserveCompactionAfterIndexMiss() {
+  // Force a single probe chain and fill the entry array. Deleting half
+  // leaves tombstones until the next append reserves space; reserve then
+  // rebuilds a smaller index (64 -> 32 entries) or drops it (16 -> 8).
+  const ThesisValueType colliding{sizeof(int64_t), intEqual, nullptr, nullptr, nullptr, nullptr,
+                                 [](const void *) -> uint64_t { return 7; }};
+  auto desc = mapDesc(&colliding, &integers);
+  for (const int64_t full : {16, 64}) {
+    const int64_t dead = full / 2;
+    Owner map(thesis_collection_new_typed(&desc));
+    auto put = [&](int64_t key, int64_t value) {
+      map = Owner(thesis_collection_update_take(map.take(), 0, &key, &value));
+    };
+    for (int64_t i = 0; i < full; ++i) put(i, i * 2);
+    for (int64_t i = 0; i < dead; ++i)
+      map = Owner(thesis_collection_update_take(map.take(), 2, &i, nullptr));
+    // A replacement must probe past tombstones without moving the live key.
+    put(dead, -1);
+    put(0, 42);  // Reinsert at the end, using the new index rather than its old slot.
+    assert(thesis_collection_size(map) == full + 1 - dead);
+    int64_t cursor = 0;
+    for (int64_t i = dead; i <= full; ++i) {
+      int64_t key = -1, value = -1;
+      thesis_collection_next_copy(map, &cursor, &key, &value);
+      assert(key == (i == full ? 0 : i));
+      assert(value == (i == full ? 42 : (i == dead ? -1 : i * 2)));
+      int64_t out = 0;
+      assert(thesis_collection_read_copy(map, &key, &out) && out == value);
+    }
+    for (int64_t i = 1; i < dead; ++i) assert(!thesis_collection_has(map, &i));
+  }
+}
+
 void textOperations() {
   Text joined(thesis_concat(Text("ab"), Text("cd")));
   assert(std::strcmp(joined.data(), "abcd") == 0 && thesis_text_byte_length(joined) == 4);
@@ -198,6 +253,9 @@ int main(int argc, char **argv) {
   }
   test_value_collections_runtime();
   test_collection_cow_contract();
+  test_collection_hash_index();
+  singletonSetRemovalOwnership();
+  reserveCompactionAfterIndexMiss();
   test_list_append_contract();
   test_float_runtime();
   // ROADMAP 2.4：文本算法的运行期契约（含 10 万次追加只常数次分配）。

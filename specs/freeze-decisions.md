@@ -95,10 +95,11 @@ JSON 编解码），不开放自定义」；[LANGUAGE.md](../LANGUAGE.md) §3.5.
 `ROADMAP.md` §10 第 3 条的倾向也是「不解决的话每个库都要手写编解码」——固定集合正好
 覆盖这三个高频场景。
 
-**现状**：**已定 + 大部分已实现**（6.4）。`enum T derive Eq, Show` 由编译器校验并合成
-`trait Eq` / `Show` 的 `impl`；`Eq` 与 `==` 走同一个结构相等 helper，`Show` 与 `example`
-报告走同一个渲染器。`Json` 只完成了语义设计（编码 + 解码返回 `Result`），实现未落地：
-写 `derive Json` 在 `check` 阶段报 `T0478`，不留运行期什么都不做的假派生。详见
+**现状**：**已定 + 已实现**（6.4）。`enum T derive Eq, Show, Json` 由编译器校验并合成
+`trait Eq` / `Show` / `Json` 的 `impl`；`Eq` 与 `==` 走同一个结构相等 helper，`Show` 与 `example`
+报告走同一个渲染器，`Json.encode` 出确定字节，解码走内建
+`json_decode::<T>(text) -> Result<T, JsonDecodeError>`（2026-11-28）。只支持非泛型具名枚举；
+任意 JSON 值仍由 [examples/json.ths](../examples/json.ths) 的用户级库处理。详见
 [derive-design.md](derive-design.md) 与 [verifications/PHASE-6.4.md](verifications/PHASE-6.4.md)。
 
 **什么会重开它**：出现**三个以上**的库各自手写同一种编解码，而它不是相等 / 打印 / JSON

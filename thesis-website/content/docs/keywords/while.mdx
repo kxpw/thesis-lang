@@ -1,0 +1,28 @@
+---
+title: "while"
+description: 在条件为真时重复执行循环体。
+---
+
+## 用法
+
+进入每一轮之前检查 `while` 后的条件；条件一开始就是 `false` 时，不执行循环体。
+
+## 示例
+
+```thesis
+fn countdown(n: Int) -> Int
+  intent "向下数到零。"
+  example countdown(3) => 0
+  let remaining = n
+  while remaining > 0
+    remaining = remaining - 1
+  otherwise → remaining
+```
+
+## 注意事项
+
+条件必须是 `Bool`。`while` 是语句，不能作为分支结果。
+
+**另请参阅：** [`for`](/docs/keywords/for) · [`break`](/docs/keywords/break) · [`continue`](/docs/keywords/continue) · [关键字索引](/docs/keywords)
+
+来源：[语言规范](https://github.com/kxpw/thesis-lang/blob/main/LANGUAGE.md) · [保留字表](https://github.com/kxpw/thesis-lang/blob/main/specs/reserved-words.md)

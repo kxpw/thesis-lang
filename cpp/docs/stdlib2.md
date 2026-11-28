@@ -6,10 +6,10 @@
 
 | 模块 | 状态 |
 |---|---|
-| 子进程（`Process`） | **可用**，`run_process(proc, command)` |
-| 时间（`Clock`） | **可用**，`now_seconds` / `now_millis` / `sleep_seconds` / `format_time` |
-| HTTP 客户端 | **可用（HTTP/1.1 + `https`）**：`http_get` / `http_post`，一次请求一个连接，响应上限 8 MiB。`https` 走 Windows SChannel，证书校验默认开启（握手/证书失败是 `HttpError.Tls`，不假装成功）。**边界**：只有 Windows 有 TLS 实现；无 keep-alive、连接池、HTTP/2、重定向、gzip。详见 `docs/stdlib/builtins.md` 与 `examples/http-client.ths` |
-| 正则 | **未实现**（本机没有正则库）。设计稿 §5 有接口与接入计划 |
+| 子进程（`Process`） | **可用**，`run_process(proc, command)`；跑完一次性读回，边界见 §4 |
+| 时间（`Clock`） | **可用**，`now_seconds` / `now_millis` / `sleep_seconds` / `format_time`；没有文本解析与时区参数，边界见 §4 |
+| HTTP 客户端 | **可用（HTTP/1.1，`http` 与 `https`）**：`http_get` / `http_post`；单次响应上限 8 MiB、总截止 30 秒；进程内有界 keep-alive 连接池（空闲上限 32，只复用「完整、自界定」的响应；GET 在复用连接上失败且还没收到响应时重试一次）；`chunked` 响应会解码。`https` 在 Windows 走 SChannel、在 POSIX 走运行期内置的 Mbed TLS 引擎，证书/主机名校验默认开启（握手/证书失败是 `HttpError.Tls`，不假装成功）；服务端 TLS 见 `http_serve_tls` / `http_serve_tls_with_fs`。**边界**：不跟随重定向（3xx 原样返回）、不自动解压（gzip/zstd 响应体原样交回，可自己调 `gzip_decompress`）、无 HTTP/2、无代理、无 cookie 管理；POSIX 的 TLS 路径还没在本机实跑（靠 CI）。详见 [标准库参考](../../docs/stdlib/builtins.md) 与 [examples/http-client.ths](../../examples/http-client.ths) |
+| 正则 | **可用**：`regex_match` / `regex_find` / `regex_replace`，引擎是自带的 Thompson 构造 + Pike VM（最坏 O(n·m)，无回溯，不会 ReDoS）；下标按码点。支持的语法子集见 §4 |
 
 ## 1. 子进程
 
@@ -97,9 +97,7 @@ fn at(clock: Clock) -> Int
 
 ## 4. 已知不做
 
-- **正则**：见设计稿 §5 的接口与接入计划；本机没有正则库。
-- **TLS**：`https://` 认识但不支持，`http_get` / `http_post` 回报
-  `Err(HttpError.Tls(url, "TLS 未接入"))`。阻塞点是「`Net` 要不要拆成 `Net`/`Tls`」
-  与信任根放哪（specs/net-design.md §8）；明文 HTTP/1.1 本身已经可用了。
-- 流式读子进程输出（现在是跑完一次性读回）、给子进程喂 stdin、信号与超时。
-- 时区的显式指定（`format_time` 走本机时区；假 `Clock` 与它无关）。
+- **HTTP 的这几项**：跟随重定向、自动 gzip/zstd 解压、HTTP/2、代理、cookie 管理。3xx 原样返回；压缩体原样交回（用 `gzip_decompress` / `zstd_decompress` 自己解）；协议只有 HTTP/1.1。连接复用与 TLS 已经可用，见上表。
+- **子进程**：流式读输出（现在是跑完一次性读回）、给子进程喂 stdin、信号与超时。
+- **时区与时间解析**：`format_time` 走本机时区，没有「指定时区」参数，也没有把文本解析成时刻的内建（假 `Clock` 固定 UTC，与它无关）。
+- **正则的语法子集**：支持字面量、`.`（不含 `\n`）、字符类 `[abc]` / `[a-z]` / `[^…]`、转义 `\d \w \s \n \t \r \\` 与任意 ASCII 标点的转义、锚点 `^ $`（只匹配整个文本的首尾）、分组 `(…)`、选择 `|`、量词 `* + ?`、有界重复 `{m}` / `{m,}` / `{m,n}`（`m ≤ n ≤ 1000`）。**不支持**反向引用、lookaround / 非捕获组 / 命名组（任何 `(?`）、`\b` / `\B` 等边界断言、`\A` / `\z` / `\G`、`\uXXXX`、递归与条件组——一律报 `RegexError.InvalidPattern(pattern, at)`，`at` 是第一个看不懂的码点下标。`regex_replace` 的替换串里 `$0` 是整串、`$1`–`$9` 是捕获组、`$$` 是字面 `$`。

@@ -13,18 +13,20 @@ llvm::Module
     └─ build → 同上，产物是要分发的 exe
 ```
 
-没有手写 IR 文本，没有 `llc` 子进程。`run`、`test` 和 `build` 均用 `clang` 链接原生程序；常驻 JIT 宿主暂时禁用。
+没有手写 IR 文本，没有 `llc` 子进程。`run` 默认走**进程内 JIT**（7.1，不经链接器）；`test`、`build` 与 `run --aot` 用 `clang` 链接原生程序。常驻 JIT 宿主的 IPC 入口（`--jit-host`）仍然禁用。
 
 ```bash
 cd F:\thesis-lang\cpp
 
 build.cmd                              # 库 + thesis + 全部测试
-ctest --test-dir build                 # 11 个 CTest 测试目标
-./build/bin/thesis.exe test ../examples/   # 277 个例子通过
+ctest --test-dir build                 # 85 个 CTest 测试
+./build/bin/thesis.exe test ../examples/   # 1880 个例子通过
 ./build/bin/thesis.exe run  ../examples/main.ths
 ./build/bin/thesis.exe emit ../examples/greet.ths   # 打印 IR（不需要 LLVM）
 ./build/bin/thesis.exe codes                        # 诊断码表；explain T0101 看某一条
 ```
+
+调试信息默认关闭。设 `THESIS_DEBUG_INFO=1` 再跑 `build` / `test` / `run --aot`，发射器会给每个用户函数生成 `DISubprogram`、每条指令带 `.ths` 行号 `DILocation`；Windows 链接器同时写 PDB。`thesis emit` 也能直接看到这些 `!dbg`。非空且不是 `0` 即开；关闭时产物与以前逐字节相同。目前还没有 `-g` / `--debug` 命令行开关，lldb/VS 的断点验收也仍未做（4.6）。
 
 第三阶段能力与限制见[泛型](docs/generics.md)和[静态 trait 与约束](docs/traits.md)。
 泛型使用静态单态化，trait 使用静态分派；遍历用 `for`，1.9 删除了迭代器与组合子。
@@ -60,7 +62,7 @@ $env:THESIS_LLVM_BIN = "$env\LLVM_ROOT\bin"
 没有 LLVM 时：`check` / `emit` / `tokens` / `ast` 照常工作；`test` / `run` 报一条清楚的「找不到 clang」，
 把安装位置和 `THESIS_LLVM_BIN` 的用法都写在 hint 里，而不是崩。
 
-`thesis.exe` 静态链了 LLVM，约 65 MB。这是把代码生成器编进自己的代价，换来的是不用去猜 `llc` 的版本对不对。
+`thesis.exe` 静态链了 LLVM，约 68 MiB（2026-11-24 实测）。这是把代码生成器编进自己的代价，换来的是不用去猜 `llc` 的版本对不对。
 
 ---
 
@@ -68,9 +70,9 @@ $env:THESIS_LLVM_BIN = "$env\LLVM_ROOT\bin"
 
 ```
 cpp/
-├── CMakeLists.txt     thesis_lib + thesis + 11 个测试目标；LLVM 组件清单；占位 target
+├── CMakeLists.txt     thesis_lib + thesis + 测试目标；LLVM 组件清单；占位 target
 ├── build.cmd          vcvars64 → cmake -G Ninja → ninja
-├── fixtures/          28 个样本：合法的、编译错的
+├── fixtures/          254 个 `.ths` 夹具（phase0/1/4/6/7、packages、tls、tapes 子目录）：合法的、编译错的
 ├── src/
 │   ├── main.cpp       入口：把 mainCli 搬到 16 MB 栈的线程上
 │   ├── thesis/
@@ -106,13 +108,13 @@ cpp/
 │   │   └── ast_json.h/.cpp   AST → JSON.stringify(ast, null, 2) 的等价物
 │   └── compat/compression_stubs.cpp   官方包缺的 zlib/zstd 符号（见 §4）
 └── tests/
-    ├── unit.cpp       132 条：每个模块的内部契约
-    ├── cli.cpp         30 条：跑真可执行文件，断言退出码和输出
-    ├── golden.cpp     28 条诊断快照（文本 + 诊断码）+ 夹具清单一致性 + 刷新工具
-    ├── phase3.cpp    112 条 phase3 回归
-    ├── generics.cpp   65 条 泛型
-    ├── modules.cpp    69 条 模块回归
-    ├── formatter.cpp  13935 项 formatter 检查（33 个文件语料）
+    ├── unit.cpp       141 条：每个模块的内部契约
+    ├── cli.cpp        跑真可执行文件，断言退出码和输出
+    ├── golden.cpp     诊断快照（文本 + 诊断码）+ 夹具清单一致性 + 刷新工具
+    ├── phase3.cpp     phase3 回归
+    ├── generics.cpp   泛型
+    ├── modules.cpp    模块回归
+    ├── formatter.cpp  formatter 逐字节检查（examples 语料）
     ├── collections_runtime.cpp / value_collections_runtime.cpp / collection_semantics.cpp   集合、COW 契约、计数与结构显示
     ├── typed_examples.cpp    期望类型/常量、具名显示、输出隔离、长度协议及错误路径
     ├── memory.cpp / memory_jit.cpp    逐例leak、百万轮RSS、ABI与执行域17例
@@ -516,7 +518,7 @@ JSON 字符串里就没法解析了，所以 `mainCli` 只在 human 上套 `st.r
 - 表里每一项都必须真的对应一条诊断。加一条不存在的码比漏一条更糟：用户 `explain` 到的
   会是一段编译器从来不发的说明。
 - 加码不许动 `format()`。`unit.cpp` 里 `code_does_not_touch_the_human_rendering`
-  和 28 条快照一起守这一条。
+  和 111 条快照一起守这一条。
 
 `codes.cpp` 里另有一张**白名单** `codeQuotesIntent`：名单上的码会把出错函数自己的 `intent`
 原样渲染进人读诊断（多一段 `intent:` + 原文），JSON 也多 `intent` / `intent_line` 两个字段；
@@ -583,17 +585,15 @@ thesis explain T0101    # 某一条的说明和改法
   同一条路，漏一处只在链接期或 `run` 时才炸。运行期用和 `utf8.cpp` 相同的宽度判定，
   所以 `text_len("你好") == 2`；`text_contains` 返回 `bool` 而不是 `int64_t`，
   因为 `Bool` 在 IR 里是 `i1`，返 `i64` 会在 bitcast 上被校验器拦下。
-- **`Text` 是不变值**。`+` 每次都 `malloc` 一块新的、`memcpy` 两份再返回。
-  没有原地追加，所以循环里拼字符串是 O(n²)。
-  回收已在落地：`Text` 现在带 `refs|size` 头，字面量是 `refs == -1` 的永久块不计，
-  `let` 重赋值、作用域/循环退出、`break`/`continue`、`?` 早退和函数返回路径都会减一（第 2 步在工作区、未提交）。
-  但临时（非 `let`）`Text`、装在返回的 `Result`/`Option`/枚举里的 `Text`、闭包环境本身
-  仍然只涨不还，见 [../memory-design.md](../memory-design.md) §3.6。
-  （这条不是 GC 的问题：`Ty::Text` 仍然是一个裸 `ptr`，头在 payload 前面，`printf` / `strcmp` 那侧一个字节都没改。）
+- **`Text` 带引用计数，`s = s + x` 在唯一持有时原地追加**。`+` 的结果走可增长 `Text` 的所有权移交路径（2.4），
+  所以循环里追加是**摊销 O(1)**（10 万次追加新增分配 < 64 次）；字面量是 `refs == -1` 的永久块，不计。
+  1.4 起 `Text`、列表、聚合字段、闭包环境与临时值都由统一的按类型 visit / 迭代释放接管，
+  `test --leak-check` 逐例断言对象数与字节数回到基线。
+  （`Ty::Text` 仍然是一个裸 `ptr`，头在 payload 前面，`printf` / `strcmp` 那侧一个字节都没改。）
 - **集合是普通计数对象，赋值走写时复制**。`emitBind` 把构造给出的计数 1 交给槽，
   `x = map_put(x, …)` 这类更新把本地槽的所有权转移进运行时更新入口，结果再存回槽；
   唯一持有时原地修改，共享时分离一次。形参、捕获与 `const` 是只读。运行时的全局 `registry` 已在 1.8 删除。
-- **源码 formatter 已实现。** `source_format.cpp` 提供 `format` 与 `format --check`，规范缩进和字符串/注释外空白，保留 intent 原文且不写源文件；详见 [FORMATTER.md](FORMATTER.md)。`format.cpp` 继续负责诊断、example 比对和 JSON 转义。Option 与 `?` 的类型和打印限制见 [Option 文档](docs/option.md)。
+- **源码 formatter 已实现。** `source_format.cpp` 提供 `format` 与 `format --check`，规范缩进和字符串/注释外空白，保留 intent 原文且不写源文件；详见 [FORMATTER.md](FORMATTER.md)。`format.cpp` 继续负责诊断、example 比对和 JSON 转义。Option 的类型和打印限制见 [Option 文档](docs/option.md)；`?` 已在 2026-11-11 删除（[ROADMAP.md](../ROADMAP.md) §2.2），不再有早退写法。
 - **模块级 O2，别的一律不做。** 常量折叠、寄存器分配、内联都来自
   `buildPerModuleDefaultPipeline(OptimizationLevel::O2)`，发射器自己不做任何优化。
   过程间优化靠的是**链接性**而不是管线：`declareFn` 把用户函数发成 `internal`，
@@ -644,7 +644,7 @@ thesis explain T0101    # 某一条的说明和改法
 ## 10. 性能
 
 和 Rust 版比：少了一次 `llc` 冷启动、少了一次写 `.ll` 再读回来，IR 直接住在内存里。
-`run`、`test` 和 `build` 均通过 `clang` 链接；常驻 JIT 宿主入口已禁用。
+`test`、`build` 与 `run --aot` 通过 `clang` 链接；`run` 默认走进程内 JIT（7.1），常驻 JIT 宿主的 IPC 入口已禁用。
 `check` / `emit` / `tokens` / `ast` 连 LLVM 后端都不碰。
 
 ### 10.1 链接性这一组是实测的
@@ -665,7 +665,7 @@ thesis explain T0101    # 某一条的说明和改法
 
 ### 10.2 常驻 JIT 的历史测量（当前禁用）
 
-以下测量与设计说明记录早期实验路径，不代表当前 CLI 行为。当前 `run` 生成原生程序并继承 stdout/stderr；`--jit-host` 拒绝启动。重新启用前必须修复端点身份验证、运行时符号注册、两路输出和 Windows `/MT` flush，并通过完整回归。
+以下测量与设计说明记录**常驻宿主**那条历史路径，不代表当前 CLI 行为。7.1 之后 `run` 改走**进程内 JIT**（不需要宿主，见 §10.3）；`--jit-host` 这个宿主入口仍然拒绝启动。重新启用宿主前必须修复端点身份验证、运行时符号注册、两路输出和 Windows `/MT` flush，并通过完整回归。
 
 「编译」和「执行」拆开看，这个 40 函数样本：
 
@@ -709,7 +709,7 @@ thesis explain T0101    # 某一条的说明和改法
    之后它缓存的是控制台句柄，`StdioCapture` 再换 fd 也不管用——两边争同一个
    控制台，单次 `run` 会变成两分钟。
 
-没有 benchmark 套件，上面是手工测的一两个样本，够用来判断方向，不够当结论。
+启动耗时的固定验收在 `cpp/tests/bench/perf_budget.py`（2.9 的五条预算），横向对比在 5.3 的 8 组基准里；上面是手工测的一两个样本，够用来判断方向，不够当结论。
 
 ### Header dependency encoding on Windows
 

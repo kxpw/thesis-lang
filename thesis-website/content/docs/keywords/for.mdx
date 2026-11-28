@@ -1,0 +1,28 @@
+---
+title: "for"
+description: 按顺序遍历整数区间或列表。
+---
+
+## 用法
+
+写 `for 名字 in 范围` 或 `for 名字 in 列表`，用缩进标出循环体。
+
+## 示例
+
+```thesis
+fn sum_range(n: Int) -> Int
+  intent "累加从零到 n 前一个整数。"
+  example sum_range(4) => 6
+  let total = 0
+  for i in 0..n
+    total = total + i
+  otherwise → total
+```
+
+## 注意事项
+
+整数区间包含起点、不包含终点。循环变量在循环体内可用，不能重新赋值。
+
+**另请参阅：** [`in`](/docs/keywords/in) · [`while`](/docs/keywords/while) · [`break`](/docs/keywords/break) · [`continue`](/docs/keywords/continue) · [关键字索引](/docs/keywords)
+
+来源：[语言规范](https://github.com/kxpw/thesis-lang/blob/main/LANGUAGE.md) · [保留字表](https://github.com/kxpw/thesis-lang/blob/main/specs/reserved-words.md)

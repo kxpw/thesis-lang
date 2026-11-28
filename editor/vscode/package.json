@@ -113,7 +113,7 @@
   "scripts": {
     "check": "node tools/check-grammar.js",
     "test": "node tools/check-grammar.js",
-    "icon": "node tools/make-icon.js",
+    "icon": "node ../../tools/make-icons.js",
     "package": "vsce package --no-dependencies"
   },
   "devDependencies": {

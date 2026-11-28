@@ -1,0 +1,108 @@
+# Structural equality over List<Int> and Result<List<Int>, EqError>, where the
+# error type is a field-carrying enum. The runner prepends the bench_tick/
+# bench_finish/bench_reset/bench_read Foreign declarations and bench_print.
+
+const LIST_N = 512
+const CMP = 2500
+const ROUNDS = 4
+const SMALL_N = 64
+const VARIANTS = 6
+
+const HIT = 0
+const MISS = 1
+const RESULT = 2
+
+enum EqError
+  Missing
+  Detail(code: Int)
+
+# ---------- fixtures, rebuilt with the same definitions as cases.py ----------
+
+fn list_base(n: Int) -> List<Int>
+  intent "The shared List<Int> fixture: 1, 4, 7, ..."
+  example list_base(3) => [1, 4, 7]
+  let xs: List<Int> = []
+  for i in 0..n
+    xs = list_append(xs, i * 3 + 1)
+  otherwise → xs
+
+fn list_miss(n: Int) -> List<Int>
+  intent "list_base with its last element changed, so a scan fails only at the end."
+  example list_miss(3) => [1, 4, 8]
+  let xs = list_base(n)
+  let last = n - 1
+  otherwise → list_set(xs, last, last * 3 + 2)
+
+fn small_base(n: Int) -> List<Int>
+  intent "The 64-element Ok payload for the Result case: -100, -95, -90, ..."
+  example small_base(3) => [-100, -95, -90]
+  let xs: List<Int> = []
+  for i in 0..n
+    xs = list_append(xs, i * 5 - 100)
+  otherwise → xs
+
+fn small_changed(n: Int) -> List<Int>
+  intent "small_base with its last element changed."
+  example small_changed(3) => [-100, -95, -89]
+  let xs = small_base(n)
+  let last = n - 1
+  otherwise → list_set(xs, last, last * 5 - 99)
+
+# ---------- cases ----------
+
+fn run_hit(ffi: Foreign, out: Console) -> Unit
+  intent "Measure equal 512-element List<Int> comparisons; every scan reaches the end."
+  let a = list_base(LIST_N)
+  let b = list_base(LIST_N)
+  let total = 0
+  let start = bench_tick(ffi)
+  for batch in 0..ROUNDS
+    for i in 0..CMP
+      total = total + (when a == b → 1 otherwise → 0)
+  bench_finish(ffi, start, HIT)
+  otherwise → bench_print(ffi, out, "equal_list_hit", HIT, total)
+
+fn run_miss(ffi: Foreign, out: Console) -> Unit
+  intent "Measure unequal 512-element List<Int> comparisons; the mismatch is last."
+  let a = list_base(LIST_N)
+  let b = list_miss(LIST_N)
+  let total = 0
+  let start = bench_tick(ffi)
+  for batch in 0..ROUNDS
+    for i in 0..CMP
+      total = total + (when a == b → 1 otherwise → 0)
+  bench_finish(ffi, start, MISS)
+  otherwise → bench_print(ffi, out, "equal_list_miss", MISS, total)
+
+fn run_result(ffi: Foreign, out: Console) -> Unit
+  intent "Measure Result<List<Int>, EqError> comparisons; half the fixture pairs are equal."
+  let ok_a: Result<List<Int>, EqError> = Ok(small_base(SMALL_N))
+  let ok_b: Result<List<Int>, EqError> = Ok(small_base(SMALL_N))
+  let ok_changed: Result<List<Int>, EqError> = Ok(small_changed(SMALL_N))
+  let err_7a: Result<List<Int>, EqError> = Err(EqError.Detail(7))
+  let err_7b: Result<List<Int>, EqError> = Err(EqError.Detail(7))
+  let err_8: Result<List<Int>, EqError> = Err(EqError.Detail(8))
+  let missing_a: Result<List<Int>, EqError> = Err(EqError.Missing)
+  let missing_b: Result<List<Int>, EqError> = Err(EqError.Missing)
+  let total = 0
+  let start = bench_tick(ffi)
+  for batch in 0..ROUNDS
+    for i in 0..CMP
+      # The pair is chosen from the loop position, so no comparison folds to a
+      # constant and every equality branch of the type is exercised.
+      let k = i % VARIANTS
+      total = total + (when k == 0 → (when ok_a == ok_b → 1 otherwise → 0)
+        when k == 1 → (when ok_a == ok_changed → 1 otherwise → 0)
+        when k == 2 → (when err_7a == err_7b → 1 otherwise → 0)
+        when k == 3 → (when err_7a == err_8 → 1 otherwise → 0)
+        when k == 4 → (when missing_a == missing_b → 1 otherwise → 0)
+        otherwise → (when ok_a == err_7a → 1 otherwise → 0))
+  bench_finish(ffi, start, RESULT)
+  otherwise → bench_print(ffi, out, "equal_result", RESULT, total)
+
+fn main(ffi: Foreign, out: Console) -> Unit
+  intent "Run every equality case once and print its timing and checksum."
+  bench_reset(ffi)
+  run_hit(ffi, out)
+  run_miss(ffi, out)
+  otherwise → run_result(ffi, out)

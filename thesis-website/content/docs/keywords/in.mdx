@@ -1,0 +1,28 @@
+---
+title: "in"
+description: 在 for 循环中分隔循环变量与遍历对象。
+---
+
+## 用法
+
+`in` 左边写每一轮的变量名，右边写整数区间或列表。
+
+## 示例
+
+```thesis
+fn sum_items(items: List<Int>) -> Int
+  intent "把列表中的值依次相加。"
+  example sum_items([2, 3]) => 5
+  let total = 0
+  for item in items
+    total = total + item
+  otherwise → total
+```
+
+## 注意事项
+
+`in` 不是成员测试运算符，只在 `for` 语法中使用。
+
+**另请参阅：** [`for`](/docs/keywords/for) · [关键字索引](/docs/keywords)
+
+来源：[语言规范](https://github.com/kxpw/thesis-lang/blob/main/LANGUAGE.md) · [保留字表](https://github.com/kxpw/thesis-lang/blob/main/specs/reserved-words.md)

@@ -156,6 +156,35 @@ Decl makeIoErrorDecl() {
   return d;
 }
 
+/// `JsonDecodeError`：`json_decode` 的失败类型（P0-3，derive Json 的解码方向）。
+///
+/// 和 `IoError` / `RegexError` 同一套做法：合成声明注入，复用现成的枚举机制。
+/// 五支各自说清「读不出来的原因」——这是「错误是具名类型」的直接要求：
+/// 调用方要能对「缺字段」和「字段类型不对」分别处理。
+Decl makeJsonDecodeErrorDecl() {
+  Decl d;
+  d.kind = Decl::Enum;
+  d.en.name = "JsonDecodeError";
+  auto textField = [](const char *variant, const char *field) {
+    VariantDecl v;
+    v.name = variant;
+    Param p;
+    p.name = field;
+    p.ty.name = "Text";
+    v.params.push_back(std::move(p));
+    return v;
+  };
+  d.en.variants.push_back(textField("Syntax", "message"));
+  d.en.variants.push_back(textField("UnknownVariant", "name"));
+  VariantDecl missing;
+  missing.name = "MissingVariant";
+  d.en.variants.push_back(std::move(missing));
+  d.en.variants.push_back(textField("MissingField", "name"));
+  d.en.variants.push_back(textField("TypeMismatch", "name"));
+  d.en.variants.push_back(textField("UnknownField", "name"));
+  return d;
+}
+
 /// `TextError`：`text_from_bytes` 的失败类型（ROADMAP-DETAIL §2.4）。
 ///
 /// 和 `IoError` 同一套做法：合成一份声明注入，复用现成的枚举机制，不特判。
@@ -450,6 +479,9 @@ Decl makeFileStatDecl() {
 Program Parser::parseProgram() {
   Program program;
   program.file = src_.file;
+  // 默认「产物里嵌的路径 = 诊断用的路径」；`loadImports` 之后会把它换成相对
+  // 项目根的形式（见 `Program::emitFile`）。
+  program.emitFile = src_.file;
   skipNewlines();
   while (!at(TokenKind::Eof, nullptr)) {
     Decl d;
@@ -587,7 +619,7 @@ Program Parser::parseProgram() {
   bool needsTextError = false;
   for (const Token &t : toks_) {
     if (t.text() == "TextError" || t.text() == "text_from_bytes" ||
-        t.text() == "text_from_codepoint") {
+        t.text() == "text_from_bytes_range" || t.text() == "text_from_codepoint") {
       needsTextError = true;
       break;
     }
@@ -747,6 +779,22 @@ Program Parser::parseProgram() {
   };
   if (needsCompression) injectError("CompressionError", compressionErrorNames());
   if (needsCrypto) injectError("CryptoError", cryptoErrorNames());
+  // P0-3：`json_decode` 的失败类型。判据同上面几组：出现内建名或类型名才注入；
+  // 用户自己声明了 `JsonDecodeError` 就不覆盖他的类型。`derive Json` 只生成编码，
+  // 不需要这个枚举，所以触发词里没有 `derive`。
+  bool needsJsonError = false;
+  for (const Token &t : toks_)
+    if (t.text() == "json_decode" || t.text() == "JsonDecodeError") {
+      needsJsonError = true;
+      break;
+    }
+  bool hasJsonError = false;
+  for (const Decl &d : program.decls)
+    if (d.kind == Decl::Enum && d.en.name == "JsonDecodeError") {
+      hasJsonError = true;
+      break;
+    }
+  if (needsJsonError && !hasJsonError) program.decls.push_back(makeJsonDecodeErrorDecl());
   return program;
 }
 

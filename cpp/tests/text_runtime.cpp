@@ -137,6 +137,17 @@ void testTrim() {
   }
 }
 
+void testTrimRetainsBuffer() {
+  Owner suffix(textOf("!"));
+  void *source = thesis_text_append_take(textOf("π"), suffix.payload);
+  const uint64_t before = thesis_total_allocations();
+  Owner trimmed(thesis_text_trim(source));
+  check(before == thesis_total_allocations(), "unchanged trim avoids allocation");
+  Owner appended(thesis_text_append_take(source, suffix.payload));
+  check(asString(trimmed.payload) == "π!" && asString(appended.payload) == "π!!",
+        "unchanged trim owns a stable result across append");
+}
+
 void testPrefixSuffix() {
   Owner text(textOf("hello"));
   Owner he(textOf("he"));
@@ -260,6 +271,63 @@ void testChars() {
         "chars count equals text_len");
 }
 
+void testRawCharBoundaries() {
+  // from_utf8 also carries arbitrary raw bytes. Structurally complete overlong,
+  // surrogate and out-of-range sequences each occupy one element, unchanged.
+  const std::vector<std::string> pieces = {"\xC0\xAF", "\xED\xA0\x80", "\xF5\x80\x80\x80",
+      std::string(1, '\0'), "\xFF", "\xC3", "X", "\x80", "\xE4", "\xBD"};
+  for (int prefix = 0; prefix <= 65; ++prefix) {
+    std::vector<std::string> expected(prefix, "A");
+    expected.insert(expected.end(), pieces.begin(), pieces.end());
+    std::string raw;
+    for (const auto &piece : expected) raw += piece;
+    Owner text(textFrom(raw.data(), static_cast<int64_t>(raw.size())));
+    check(thesis_text_len(text.payload) == static_cast<int64_t>(expected.size()),
+          "raw length preserves structural boundaries across blocks");
+    Owner chars(thesis_text_chars(text.payload, kTextListHeap));
+    check(partsOf(chars.payload) == expected, "chars preserves exact raw bytes");
+  }
+}
+
+void testCodepointConstruction() {
+  {
+    Owner source(textFrom("A\0A", 3));
+    const auto before = thesis_total_allocations();
+    Owner chars(thesis_text_chars(source.payload, kTextListHeap));
+    Owner letter(thesis_text_from_codepoint('A', nullptr));
+    check(thesis_total_allocations() == before + 1, "ASCII chars allocate only the result list");
+    thesis_share(chars.payload);
+    Owner grown(thesis_text_append_take(thesis_retain(letter.payload), letter.payload));
+    check(asString(grown.payload) == "AA" && partsOf(chars.payload) ==
+              std::vector<std::string>({"A", std::string(1, '\0'), "A"}),
+          "shared ASCII chars survive append and retain NUL");
+  }
+  struct Case { int64_t cp; std::string bytes; };
+  const Case cases[] = {{0, std::string(1, '\0')}, {127, "\x7F"}, {128, "\xC2\x80"},
+      {0x7FF, "\xDF\xBF"}, {0x800, "\xE0\xA0\x80"}, {0xFFFF, "\xEF\xBF\xBF"},
+      {0x10000, "\xF0\x90\x80\x80"}, {0x10FFFF, "\xF4\x8F\xBF\xBF"}};
+  for (const auto &c : cases) {
+    int64_t at = 42;
+    Owner text(thesis_text_from_codepoint(c.cp, &at));
+    check(text.payload && at == -1 && asString(text.payload) == c.bytes, "codepoint UTF-8 bytes");
+  }
+  for (const auto cp : {-1, 0xD800, 0xDFFF, 0x110000}) {
+    int64_t at = 42;
+    Owner text(thesis_text_from_codepoint(cp, &at));
+    check(!text.payload && at == 0, "invalid codepoint rejected");
+  }
+}
+
+void testIntConstruction() {
+  struct Case { int64_t value; const char *digits; };
+  const Case cases[] = {{INT64_MIN, "-9223372036854775808"}, {INT64_MAX, "9223372036854775807"},
+                        {-1, "-1"}, {0, "0"}, {10, "10"}, {100, "100"}};
+  for (const auto &c : cases) {
+    Owner text(thesis_text_from_int(c.value));
+    check(asString(text.payload) == c.digits, "integer formatted in decimal");
+  }
+}
+
 void testBytes() {
   // 标准②：`text_from_bytes(text_bytes(s)) == Ok(s)`，含 NUL。
   struct Case { const char *raw; int64_t length; };
@@ -294,6 +362,32 @@ void testBytes() {
     thesis_release(out);
     thesis_release(raw);
   }
+}
+
+void testBytesRange() {
+  const char raw[] = "A\0b\xC3\xA9\xFF";
+  const int64_t n = sizeof(raw) - 1;
+  void *bytes = thesis_bytes_from_raw(raw, n);
+  for (int64_t begin = -1; begin <= n + 1; ++begin) {
+    for (int64_t end = -1; end <= n + 1; ++end) {
+      void *slice = thesis_bytes_slice(bytes, begin, end);
+      int64_t expectedAt = -2;
+      void *expected = thesis_text_from_bytes(slice, &expectedAt);
+      const uint64_t before = thesis_total_allocations();
+      int64_t actualAt = -3;
+      void *actual = thesis_text_from_bytes_range(bytes, begin, end, &actualAt);
+      check(thesis_total_allocations() - before == (actual ? 1u : 0u),
+            "range conversion allocates only the resulting Text");
+      check(actualAt == expectedAt && !!actual == !!expected,
+            "range conversion preserves clamping and relative error offset");
+      if (actual && expected)
+        check(asString(actual) == asString(expected), "range conversion preserves bytes including NUL");
+      thesis_release(actual);
+      thesis_release(expected);
+      thesis_release(slice);
+    }
+  }
+  thesis_release(bytes);
 }
 
 void testConcatKeepsNul() {
@@ -349,8 +443,7 @@ void testAppendShared() {
   check(asString(text) == "ab", "shared append leaves the original alone");
   thesis_release(grown);
   thesis_release(piece);
-  thesis_release(text);
-  thesis_release(text);
+  thesis_release(text);  // append_take 已消费另一份引用。
 }
 
 }  // namespace
@@ -359,9 +452,12 @@ int testTextRuntime() {
   struct Step { const char *name; void (*fn)(); };
   const Step steps[] = {
       {"split", testSplit}, {"join", testJoin}, {"roundtrip", testSplitJoinRoundTrip},
-      {"trim", testTrim}, {"prefix", testPrefixSuffix}, {"find", testFind},
+      {"trim", testTrim}, {"trim alias", testTrimRetainsBuffer},
+      {"prefix", testPrefixSuffix}, {"find", testFind},
       {"replace", testReplace}, {"case", testCase}, {"chars", testChars},
-      {"bytes", testBytes}, {"concat", testConcatKeepsNul},
+      {"raw chars", testRawCharBoundaries}, {"codepoint", testCodepointConstruction},
+      {"from int", testIntConstruction}, {"bytes", testBytes}, {"bytes range", testBytesRange},
+      {"concat", testConcatKeepsNul},
       {"append", testAppendIsAmortized}, {"shared", testAppendShared},
   };
   for (const Step &step : steps) {

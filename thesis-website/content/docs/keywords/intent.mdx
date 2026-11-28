@@ -1,0 +1,25 @@
+---
+title: "intent"
+description: 用自然语言说明函数要做什么。
+---
+
+## 用法
+
+将 `intent` 写在普通函数签名下面。可用普通字符串，也可用三引号写多行说明。
+
+## 示例
+
+```thesis
+fn identity(n: Int) -> Int
+  intent "原样返回输入。"
+  example identity(2) => 2
+  otherwise → n
+```
+
+## 注意事项
+
+`intent` 必须存在且非空；它描述目标，不会代替实现，也不会自动验证逻辑。
+
+**另请参阅：** [`fn`](/docs/keywords/fn) · [`example`](/docs/keywords/example) · [关键字索引](/docs/keywords)
+
+来源：[语言规范](https://github.com/kxpw/thesis-lang/blob/main/LANGUAGE.md) · [保留字表](https://github.com/kxpw/thesis-lang/blob/main/specs/reserved-words.md)

@@ -1,6 +1,6 @@
 # 派生：设计稿（工作包 6.4）
 
-状态：**Eq / Show 已实现（2026-11-19）；Json 只有语义设计，实现明确未落地**。
+状态：**Eq / Show / Json 已实现（Eq、Show 2026-11-19；Json 2026-11-28）**。
 理由写在这里，代码里只留结论；验收记录见
 [verifications/PHASE-6.4.md](verifications/PHASE-6.4.md)，冻结决定见
 [freeze-decisions.md](freeze-decisions.md) §3。
@@ -92,35 +92,33 @@ Show.show(Tree.Node(Tree.Leaf(1), Tree.Leaf(2))) => "Tree.Node(Tree.Leaf(1), Tre
 
 ---
 
-## 4. Json：语义设计，实现未落地
+## 4. Json：编码 + 解码已落地（2026-11-28）
 
-**当前行为**：写 `derive Json` 在 `check` 阶段直接报 `T0478`（「derive Json 还没有
-实现」），**不生成任何空实现**。理由：一个运行期什么都不做的假派生比编译错误更糟——
-它让「编解码已经接好了」成为一句谎话，错误会推迟到数据坏掉的时候才出现。
+**当前行为**：`enum T derive Json` 生成普通 trait `Json` 与 impl，方法是
+`encode(self: Self) -> Text`；解码走内建
+`json_decode::<T>(text) -> Result<T, JsonDecodeError>`。编码/解码都只支持
+**非泛型具名枚举**，失败走 `Err`，不 trap，也不生成空实现。
 
-下面是被冻结的**语义方向**，不是已实现的行为：
+落地后的语义：
 
-| 方向 | 设计 |
+| 方向 | 实现 |
 |---|---|
-| 编码 | `enum T derive Json` 生成「`T` → JSON 值」的编码：变体名成为对象的一个键，字段名成为该对象的键；`Unit` 变体编码成只有键的对象 |
-| 解码 | 生成「JSON 值 → `Result<T, JsonError>`」：变体键缺失、未知变体、字段缺失、字段类型不符都是 `Err`，不是 trap |
-| 基础类型 | `Int` / `Bool` / `Text` / `Float` / `Path` / `Bytes`（base64）/ `Decimal` 按 JSON 的标量编码；`Option` 的 `None` 编码成 `null`；`List` / `Map` 编码成数组 / 对象 |
-| 严格性 | 解码**默认严格**：未知字段、重复键、缺字段都拒绝。宽松模式要显式打开——「默认可预测」优先于「默认能读脏数据」 |
-| 前提 | 与 Eq / Show 同样的字段可达性检查；`FloatArray`、闭包、能力不能派生 Json |
+| 编码 | 变体名是对象唯一的键，字段名是该对象的键；无字段变体是 `{"Variant":{}}`；不输出空格、按声明顺序，所以同一值永远同一串字节 |
+| 解码 | 变体键缺失/未知、字段缺失/多余、字段类型不符都是 `JsonDecodeError` 的 `Err`；默认严格，没有运行时宽松开关 |
+| 支持的字段 | `Int` / `Bool` / `Float` / `Text` / `Option` / `List` / 嵌套的非泛型具名枚举；`Option.None` 编码成 `null` |
+| 拒绝的字段 | `Bytes`（base64 约定未定）、`Decimal` / `BigInt`（JSON 表示未定）、`Path`、`Map` / `Set`（这一版只编码 `List`）、`Result`（先 `match` 开）、`FloatArray`、闭包、能力——都在 enum 声明行报 `T0478`，message 说明原因 |
+| 前提 | 与 Eq / Show 同样的字段可达性检查；泛型枚举不派生（4.3 没有泛型 impl） |
 
-**为什么现在不做**：派生 Json 要生成「和 2.6 手写实现一致」的结果
-（`ROADMAP-DETAIL.md` §4.3 测试标准③），而 2.6 的 `Json` / `JsonError` 是
-[examples/json.ths](../examples/json.ths) 里的**用户级枚举**，编译器没有稳定的
-内建目标类型可以引用。先把这个类型提升为编译器/标准库承诺的类型（或者定义一份
-编译器和库都认的 JSON 数据形状），派生 Json 才有可验收的落点；在那之前实现，
-验收标准只能退化成「看起来像 JSON」。这是**设计决定，不是遗漏**。
+**有意不做的部分**（不是遗漏）：
 
-**重开实现的前置条件**（全部满足才动）：
+- 任意 JSON 值（`Null` / `Object` / `Array`）的通用表示仍由
+  [examples/json.ths](../examples/json.ths) 的用户级库提供；派生 Json 面向已知形状的记录/变体，
+  不替代通用 JSON 解析器。
+- 不做字段改名、跳过、默认值；不做 base64 / Decimal / Map 的编码，等这些表示在规格里定死再开。
+- 不做泛型枚举派生；它依赖泛型 impl，属于 4.3 之外的范围。
 
-1. 有一个编译器认识、且与 2.6 手写库形状一致的 JSON 数据目标（内建类型或标准库）；
-2. 编码/解码与手写实现的一致性测试可写（往返 + 与 `json_text` 逐字节对照）；
-3. 错误路径全部是值（`Result`），不引入 trap，也不生成空实现；
-4. 严格/宽松的选择在规格里写死，不靠运行时开关。
+**后续扩展的前置条件**：给 `Bytes` / `Decimal` / `Map` 等加入编码，要先把
+「同一个值只有一种 JSON 表示」写进规格并补往返测试；在那之前继续报 `T0478`。
 
 ---
 
@@ -142,7 +140,7 @@ Show.show(Tree.Node(Tree.Leaf(1), Tree.Leaf(2))) => "Tree.Node(Tree.Leaf(1), Tre
 ## 6. 诊断
 
 全部派生错误共用 **`T0478`（DeriveUnsupported）**：名字不认识、重复、泛型枚举、
-`Json` 未实现、字段不满足前提、把 `derive` 写进变体块、用户占用保留 trait 名。
+`Json` 字段不满足前提、把 `derive` 写进变体块、用户占用保留 trait 名。
 一条码的理由：读者要改的是同一件事（「这条派生不能生成」），细节交给 message 与
 hint 点名位置和改法。`T0475`–`T0477` 属于 6.1（资源逃逸相关），6.4 不复用。
 
@@ -153,4 +151,4 @@ hint 点名位置和改法。`T0475`–`T0477` 属于 6.1（资源逃逸相关�
 
 **什么会重开固定集合**：出现**三个以上**的库各自手写同一种编解码，而它不是
 相等 / 打印 / JSON 之一；或者内建派生无法表达某个必需语义。重开只允许「往固定
-集合里加一项」，不允许开放用户自定义。Json 的重开条件单独见 §4。
+集合里加一项」，不允许开放用户自定义。Json 的扩展条件见 §4。

@@ -63,6 +63,7 @@ Run the executable example with `thesis test ../examples/stdlib.ths` and the ful
 | `text_chars` | `(s: Text) -> List<Text>` | 每个码点一个 `Text`；`len(text_chars(s)) == text_len(s)` 恒成立 |
 | `text_bytes` | `(s: Text) -> Bytes` | 原样字节，可以含 NUL |
 | `text_from_bytes` | `(b: Bytes) -> Result<Text, TextError>` | 拒绝过度长编码、代理对、`> U+10FFFF`；`TextError.InvalidUtf8(at)` 带字节位置 |
+| `text_from_bytes_range` | `(b: Bytes, from: Int, to: Int) -> Result<Text, TextError>` | 等价于 `text_from_bytes(bytes_slice(b, from, to))`，但不分配中间切片；错误位置相对切片 |
 
 `TextError` 是预置枚举，和 `IoError` 一样按需注入：用户自己声明了同名枚举就用用户的。
 

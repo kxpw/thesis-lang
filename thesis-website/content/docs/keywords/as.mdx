@@ -1,0 +1,28 @@
+---
+title: as
+description: "为导入的模块指定本文件内的别名。"
+---
+
+## 用法与示例
+
+在 [`import`](/docs/keywords/import) 路径或选择列表后写 `as 别名`。带别名的导入不直接绑定未限定的名字；用 `别名.名字` 访问模块导出的声明，例如 `m.SCALE` 或 `m.Kind.One`。
+
+下面是依赖 `lib/math.ths` 的片段，假定该文件导出了 `gcd`；不是独立程序。
+
+```thesis
+import lib/math (gcd) as m
+
+fn reduced(a: Int, b: Int) -> Int
+  intent "求两个整数的最大公约数。"
+  otherwise → m.gcd(a, b)
+```
+
+## 注意事项
+
+选择列表在 `as` 之前。上例只开放 `m.gcd`，不会开放模块的其他名字，也不会把 `gcd` 直接引入本文件。不写选择列表时，别名下可访问模块的全部导出。`as` 不是类型转换运算符。
+
+## 另请参阅
+
+- [`import`](/docs/keywords/import)、[`pub`](/docs/keywords/pub)
+- [仓库源码：模块别名与选择导入测试](https://github.com/kxpw/thesis-lang/blob/main/cpp/tests/modules.cpp)
+- [返回关键词索引](/docs/keywords)

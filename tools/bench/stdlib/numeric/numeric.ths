@@ -1,0 +1,746 @@
+# Numeric built-ins: Decimal, BigInt, FloatArray and Float/Int conversions.
+# The runner prepends the bench_tick/bench_finish/bench_reset/bench_read Foreign
+# declarations and the bench_print helper.
+
+const N = 4096
+const R = 16
+const SCALE = 10000
+
+const DECIMAL_FROM_TEXT = 0
+const TEXT_FROM_DECIMAL = 1
+const DECIMAL_ADD = 2
+const DECIMAL_MUL = 3
+const DECIMAL_DIV = 4
+const DECIMAL_ROUND = 5
+const DECIMAL_COMPARE = 6
+const BIGINT_FROM_INT = 7
+const BIGINT_FROM_TEXT = 8
+const TEXT_FROM_BIGINT = 9
+const BIGINT_ADD = 10
+const BIGINT_MUL = 11
+const BIGINT_DIV = 12
+const BIGINT_REM = 13
+const BIGINT_NEGATE = 14
+const BIGINT_COMPARE = 15
+const FLOATARRAY_NEW = 16
+const FLOATARRAY_FROM_LIST = 17
+const FLOATARRAY_TO_LIST = 18
+const FLOATARRAY_GET = 19
+const FLOATARRAY_SET = 20
+const FLOATARRAY_SLICE = 21
+const FLOATARRAY_SUM = 22
+const FLOATARRAY_MEAN = 23
+const FLOATARRAY_BYTES_VIEW = 24
+const FLOAT_FROM_INT = 25
+const INT_FROM_FLOAT = 26
+const TEXT_FROM_FLOAT = 27
+const TEXT_TO_FLOAT = 28
+
+enum BigIntError
+  DivideByZero
+
+# ---- shared text helpers -----------------------------------------------------
+
+fn pad4(value: Int) -> Text
+  intent "Four decimal digits, zero padded."
+  example pad4(7) => "0007"
+  when value < 10 → "000" + text_from_int(value)
+  when value < 100 → "00" + text_from_int(value)
+  when value < 1000 → "0" + text_from_int(value)
+  otherwise → text_from_int(value)
+
+fn decimal_text_of(unscaled: Int) -> Text
+  intent "The canonical four-place text of an unscaled Decimal value."
+  example decimal_text_of(1234567) => "123.4567"
+  example decimal_text_of(-5000) => "-0.5000"
+  let magnitude = when unscaled < 0 → 0 - unscaled otherwise → unscaled
+  let sign = when unscaled < 0 → "-" otherwise → ""
+  otherwise → sign + text_from_int(magnitude / SCALE) + "." + pad4(magnitude % SCALE)
+
+fn byte_at(data: Bytes, index: Int) -> Int
+  intent "Read one byte, using 0 for an out-of-range index."
+  example byte_at(text_bytes("A"), 0) => 65
+  otherwise → match bytes_at(data, index)
+    Option.Some(value) → value
+    Option.None → 0
+
+fn digit_value_sum(text: Text) -> Int
+  intent "Sum the decimal digit values in the text, ignoring signs."
+  example digit_value_sum("-123") => 6
+  let data = text_bytes(text)
+  let total = 0
+  let index = 0
+  while index < len(data)
+    let code = byte_at(data, index)
+    total = total + (when code >= 48 and code <= 57 → code - 48 otherwise → 0)
+    index = index + 1
+  otherwise → total
+
+fn ascii_digit_sum(text: Text) -> Int
+  intent "Sum the ASCII codes of the decimal digits in the text."
+  example ascii_digit_sum("1") => 49
+  let data = text_bytes(text)
+  let total = 0
+  let index = 0
+  while index < len(data)
+    let code = byte_at(data, index)
+    total = total + (when code >= 48 and code <= 57 → code otherwise → 0)
+    index = index + 1
+  otherwise → total
+
+# ---- Decimal -----------------------------------------------------------------
+
+fn decimal_of(unscaled: Int) -> Decimal
+  intent "Build a Decimal from its unscaled four-place integer."
+  example decimal_of(15000) => decimal_unwrap(decimal_from_text("1.5"))
+  otherwise → decimal_unwrap(decimal_from_text(decimal_text_of(unscaled)))
+
+fn decimal_int_part(value: Decimal) -> Int
+  intent "Truncate a Decimal toward zero."
+  example decimal_int_part(decimal_unwrap(decimal_from_text("-3.9999"))) => -3
+  otherwise → match int_from_decimal(value)
+    Option.Some(number) → number
+    Option.None → 0
+
+fn decimal_value(value: Option<Decimal>) -> Decimal
+  intent "Some value or a zero Decimal."
+  example decimal_value(Some(decimal_unwrap(decimal_from_text("1.5")))) => decimal_unwrap(decimal_from_text("1.5"))
+  otherwise → match value
+    Option.Some(number) → number
+    Option.None → decimal_of(0)
+
+fn left_formula(index: Int) -> Int
+  intent "Unscaled left operand for the Decimal cases."
+  example left_formula(0) => -1000000000
+  otherwise → ((index * 7919) % 2000000001) - 1000000000
+
+fn right_formula(index: Int) -> Int
+  intent "Unscaled right operand for the Decimal cases."
+  example right_formula(0) => -1000000000
+  otherwise → ((index * 104729) % 2000000001) - 1000000000
+
+fn divisor_formula(index: Int) -> Int
+  intent "Unscaled nonzero divisor, always at least 1.0."
+  example divisor_formula(0) => 10000
+  otherwise → ((index * 104729) % 1000000) + 10000
+
+fn decimal_texts() -> List<Text>
+  intent "N canonical Decimal texts."
+  let texts: List<Text> = []
+  for index in 0..N
+    texts = list_append(texts, decimal_text_of(left_formula(index)))
+  otherwise → texts
+
+fn decimal_left() -> List<Decimal>
+  intent "N left operands."
+  let values: List<Decimal> = []
+  for index in 0..N
+    values = list_append(values, decimal_of(left_formula(index)))
+  otherwise → values
+
+fn decimal_right() -> List<Decimal>
+  intent "N right operands, parallel to decimal_left."
+  let values: List<Decimal> = []
+  for index in 0..N
+    values = list_append(values, decimal_of(right_formula(index)))
+  otherwise → values
+
+fn decimal_divisors() -> List<Decimal>
+  intent "N nonzero divisors, parallel to decimal_left."
+  let values: List<Decimal> = []
+  for index in 0..N
+    values = list_append(values, decimal_of(divisor_formula(index)))
+  otherwise → values
+
+fn run_decimal_from_text(ffi: Foreign, out: Console) -> Unit
+  intent "Parse N*R Decimal texts."
+  let texts = decimal_texts()
+  let parsed: List<Option<Decimal>> = []
+  let total = 0
+  for batch in 0..R
+    let start = bench_tick(ffi)
+    for text in texts
+      parsed = list_append(parsed, decimal_from_text(text))
+    bench_finish(ffi, start, DECIMAL_FROM_TEXT)
+  for item in parsed
+    total = total + decimal_int_part(decimal_value(item))
+  otherwise → bench_print(ffi, out, "decimal_from_text", DECIMAL_FROM_TEXT, total)
+
+fn run_text_from_decimal(ffi: Foreign, out: Console) -> Unit
+  intent "Format N*R Decimals with four fractional places."
+  let values = decimal_left()
+  let texts: List<Text> = []
+  let total = 0
+  for batch in 0..R
+    let start = bench_tick(ffi)
+    for value in values
+      texts = list_append(texts, text_from_decimal(value))
+    bench_finish(ffi, start, TEXT_FROM_DECIMAL)
+  for text in texts
+    total = total + ascii_digit_sum(text)
+  otherwise → bench_print(ffi, out, "text_from_decimal", TEXT_FROM_DECIMAL, total)
+
+fn run_decimal_add(ffi: Foreign, out: Console) -> Unit
+  intent "N*R exact Decimal additions."
+  let lefts = decimal_left()
+  let rights = decimal_right()
+  let results: List<Decimal> = []
+  let total = 0
+  for batch in 0..R
+    let start = bench_tick(ffi)
+    let index = 0
+    for left in lefts
+      let right = decimal_value(list_get(rights, index))
+      results = list_append(results, left + right)
+      index = index + 1
+    bench_finish(ffi, start, DECIMAL_ADD)
+  for value in results
+    total = total + decimal_int_part(value)
+  otherwise → bench_print(ffi, out, "decimal_add", DECIMAL_ADD, total)
+
+fn run_decimal_mul(ffi: Foreign, out: Console) -> Unit
+  intent "N*R Decimal multiplications truncated to four places."
+  let lefts = decimal_left()
+  let rights = decimal_right()
+  let results: List<Decimal> = []
+  let total = 0
+  for batch in 0..R
+    let start = bench_tick(ffi)
+    let index = 0
+    for left in lefts
+      let right = decimal_value(list_get(rights, index))
+      results = list_append(results, left * right)
+      index = index + 1
+    bench_finish(ffi, start, DECIMAL_MUL)
+  for value in results
+    total = total + decimal_int_part(value)
+  otherwise → bench_print(ffi, out, "decimal_mul", DECIMAL_MUL, total)
+
+fn run_decimal_div(ffi: Foreign, out: Console) -> Unit
+  intent "N*R Decimal divisions truncated toward zero."
+  let lefts = decimal_left()
+  let divisors = decimal_divisors()
+  let results: List<Decimal> = []
+  let total = 0
+  for batch in 0..R
+    let start = bench_tick(ffi)
+    let index = 0
+    for left in lefts
+      let right = decimal_value(list_get(divisors, index))
+      results = list_append(results, left / right)
+      index = index + 1
+    bench_finish(ffi, start, DECIMAL_DIV)
+  for value in results
+    total = total + decimal_int_part(value)
+  otherwise → bench_print(ffi, out, "decimal_div", DECIMAL_DIV, total)
+
+fn run_decimal_round(ffi: Foreign, out: Console) -> Unit
+  intent "N*R roundings with places in 0..4."
+  let values = decimal_left()
+  let results: List<Decimal> = []
+  let total = 0
+  for batch in 0..R
+    let start = bench_tick(ffi)
+    let places = 0
+    for value in values
+      results = list_append(results, decimal_round(value, places % 5))
+      places = places + 1
+    bench_finish(ffi, start, DECIMAL_ROUND)
+  for value in results
+    total = total + decimal_int_part(value)
+  otherwise → bench_print(ffi, out, "decimal_round", DECIMAL_ROUND, total)
+
+fn run_decimal_compare(ffi: Foreign, out: Console) -> Unit
+  intent "N*R exact Decimal comparisons; the checksum counts left < right."
+  let lefts = decimal_left()
+  let rights = decimal_right()
+  let total = 0
+  let start = bench_tick(ffi)
+  for batch in 0..R
+    let index = 0
+    for left in lefts
+      let right = decimal_value(list_get(rights, index))
+      total = total + (when left < right → 1 otherwise → 0)
+      index = index + 1
+  bench_finish(ffi, start, DECIMAL_COMPARE)
+  otherwise → bench_print(ffi, out, "decimal_compare", DECIMAL_COMPARE, total)
+
+# ---- BigInt ------------------------------------------------------------------
+
+fn bigint_base() -> BigInt
+  intent "10^24."
+  example bigint_base() => bigint_unwrap(bigint_from_text("1000000000000000000000000"))
+  otherwise → bigint_unwrap(bigint_from_text("1000000000000000000000000"))
+
+fn bigint_a(index: Int) -> BigInt
+  intent "25-digit left operand, under 10^30."
+  example bigint_a(0) => bigint_unwrap(bigint_from_text("1000000000000000000000000"))
+  otherwise → bigint_add(bigint_base(), bigint_from_int(index * 1234567890123))
+
+fn bigint_b(index: Int) -> BigInt
+  intent "13-digit right operand."
+  example bigint_b(0) => bigint_from_int(1000000000000)
+  otherwise → bigint_from_int(1000000000000 + index * 7919)
+
+fn bigint_values() -> List<BigInt>
+  intent "N left operands."
+  let values: List<BigInt> = []
+  for index in 0..N
+    values = list_append(values, bigint_a(index))
+  otherwise → values
+
+fn bigint_texts() -> List<Text>
+  intent "N left operands as shortest decimal text."
+  let texts: List<Text> = []
+  for value in bigint_values()
+    texts = list_append(texts, text_from_bigint(value))
+  otherwise → texts
+
+fn bigint_right() -> List<BigInt>
+  intent "N right operands, parallel to bigint_values."
+  let values: List<BigInt> = []
+  for index in 0..N
+    values = list_append(values, bigint_b(index))
+  otherwise → values
+
+fn bigint_values_or_zero(value: Option<BigInt>) -> BigInt
+  intent "Some value or zero."
+  example bigint_values_or_zero(Some(bigint_from_int(7))) => bigint_from_int(7)
+  otherwise → match value
+    Option.Some(number) → number
+    Option.None → bigint_from_int(0)
+
+fn bigint_int_or_zero(value: Option<Int>) -> Int
+  intent "Some Int or zero."
+  example bigint_int_or_zero(Some(7)) => 7
+  otherwise → match value
+    Option.Some(number) → number
+    Option.None → 0
+
+fn bigint_low(value: BigInt) -> Int
+  intent "The low nine decimal digits as an Int."
+  example bigint_low(bigint_from_int(1234567890)) => 234567890
+  otherwise → match bigint_rem(value, bigint_from_int(1000000000))
+    Result.Ok(rest) → bigint_int_or_zero(bigint_to_int(rest))
+    Result.Err(_) → 0
+
+fn run_bigint_from_int(ffi: Foreign, out: Console) -> Unit
+  intent "N*R Int to BigInt conversions and back."
+  let ints: List<Int> = []
+  for index in 0..N
+    ints = list_append(ints, index * 1000003 - 2000000000)
+  let total = 0
+  let converted: List<BigInt> = []
+  for batch in 0..R
+    let start = bench_tick(ffi)
+    for value in ints
+      converted = list_append(converted, bigint_from_int(value))
+    bench_finish(ffi, start, BIGINT_FROM_INT)
+  for value in converted
+    total = total + bigint_int_or_zero(bigint_to_int(value))
+  otherwise → bench_print(ffi, out, "bigint_from_int", BIGINT_FROM_INT, total)
+
+fn run_bigint_from_text(ffi: Foreign, out: Console) -> Unit
+  intent "N*R BigInt parses of decimal strings."
+  let texts = bigint_texts()
+  let parsed: List<Option<BigInt>> = []
+  let total = 0
+  for batch in 0..R
+    let start = bench_tick(ffi)
+    for text in texts
+      parsed = list_append(parsed, bigint_from_text(text))
+    bench_finish(ffi, start, BIGINT_FROM_TEXT)
+  for item in parsed
+    total = total + bigint_low(bigint_values_or_zero(item))
+  otherwise → bench_print(ffi, out, "bigint_from_text", BIGINT_FROM_TEXT, total)
+
+fn run_text_from_bigint(ffi: Foreign, out: Console) -> Unit
+  intent "N*R shortest decimal formats of BigInts."
+  let values = bigint_values()
+  let texts: List<Text> = []
+  let total = 0
+  for batch in 0..R
+    let start = bench_tick(ffi)
+    for value in values
+      texts = list_append(texts, text_from_bigint(value))
+    bench_finish(ffi, start, TEXT_FROM_BIGINT)
+  for text in texts
+    total = total + ascii_digit_sum(text)
+  otherwise → bench_print(ffi, out, "text_from_bigint", TEXT_FROM_BIGINT, total)
+
+fn run_bigint_add(ffi: Foreign, out: Console) -> Unit
+  intent "N*R exact BigInt additions."
+  let lefts = bigint_values()
+  let rights = bigint_right()
+  let results: List<BigInt> = []
+  let total = 0
+  for batch in 0..R
+    let start = bench_tick(ffi)
+    let index = 0
+    for left in lefts
+      let right = bigint_values_or_zero(list_get(rights, index))
+      results = list_append(results, bigint_add(left, right))
+      index = index + 1
+    bench_finish(ffi, start, BIGINT_ADD)
+  for value in results
+    total = total + digit_value_sum(text_from_bigint(value))
+  otherwise → bench_print(ffi, out, "bigint_add", BIGINT_ADD, total)
+
+fn run_bigint_mul(ffi: Foreign, out: Console) -> Unit
+  intent "N*R exact BigInt multiplications."
+  let lefts = bigint_values()
+  let rights = bigint_right()
+  let results: List<BigInt> = []
+  let total = 0
+  for batch in 0..R
+    let start = bench_tick(ffi)
+    let index = 0
+    for left in lefts
+      let right = bigint_values_or_zero(list_get(rights, index))
+      results = list_append(results, bigint_mul(left, right))
+      index = index + 1
+    bench_finish(ffi, start, BIGINT_MUL)
+  for value in results
+    total = total + digit_value_sum(text_from_bigint(value))
+  otherwise → bench_print(ffi, out, "bigint_mul", BIGINT_MUL, total)
+
+fn run_bigint_div(ffi: Foreign, out: Console) -> Unit
+  intent "N*R BigInt divisions; every divisor is nonzero."
+  let lefts = bigint_values()
+  let rights = bigint_right()
+  let results: List<Result<BigInt, BigIntError>> = []
+  let total = 0
+  for batch in 0..R
+    let start = bench_tick(ffi)
+    let index = 0
+    for left in lefts
+      let right = bigint_values_or_zero(list_get(rights, index))
+      results = list_append(results, bigint_div(left, right))
+      index = index + 1
+    bench_finish(ffi, start, BIGINT_DIV)
+  for item in results
+    let amount = match item
+      Result.Ok(value) → digit_value_sum(text_from_bigint(value))
+      Result.Err(_) → 0
+    total = total + amount
+  otherwise → bench_print(ffi, out, "bigint_div", BIGINT_DIV, total)
+
+fn run_bigint_rem(ffi: Foreign, out: Console) -> Unit
+  intent "N*R BigInt remainders; every divisor is nonzero."
+  let lefts = bigint_values()
+  let rights = bigint_right()
+  let results: List<Result<BigInt, BigIntError>> = []
+  let total = 0
+  for batch in 0..R
+    let start = bench_tick(ffi)
+    let index = 0
+    for left in lefts
+      let right = bigint_values_or_zero(list_get(rights, index))
+      results = list_append(results, bigint_rem(left, right))
+      index = index + 1
+    bench_finish(ffi, start, BIGINT_REM)
+  for item in results
+    let amount = match item
+      Result.Ok(value) → digit_value_sum(text_from_bigint(value))
+      Result.Err(_) → 0
+    total = total + amount
+  otherwise → bench_print(ffi, out, "bigint_rem", BIGINT_REM, total)
+
+fn run_bigint_negate(ffi: Foreign, out: Console) -> Unit
+  intent "N*R exact BigInt negations."
+  let values = bigint_values()
+  let results: List<BigInt> = []
+  let total = 0
+  for batch in 0..R
+    let start = bench_tick(ffi)
+    for value in values
+      results = list_append(results, bigint_negate(value))
+    bench_finish(ffi, start, BIGINT_NEGATE)
+  for value in results
+    total = total + digit_value_sum(text_from_bigint(value))
+  otherwise → bench_print(ffi, out, "bigint_negate", BIGINT_NEGATE, total)
+
+fn bigint_compare_lefts() -> List<BigInt>
+  intent "N left operands; even indices put the smaller value on the left."
+  let values: List<BigInt> = []
+  for index in 0..N
+    let chosen = when index % 2 == 0 → bigint_b(index) otherwise → bigint_a(index)
+    values = list_append(values, chosen)
+  otherwise → values
+
+fn bigint_compare_rights() -> List<BigInt>
+  intent "N right operands matching bigint_compare_lefts."
+  let values: List<BigInt> = []
+  for index in 0..N
+    let chosen = when index % 2 == 0 → bigint_a(index) otherwise → bigint_b(index)
+    values = list_append(values, chosen)
+  otherwise → values
+
+fn run_bigint_compare(ffi: Foreign, out: Console) -> Unit
+  intent "N*R comparisons; half are swapped so -1 is observed."
+  let lefts = bigint_compare_lefts()
+  let rights = bigint_compare_rights()
+  let total = 0
+  let start = bench_tick(ffi)
+  for batch in 0..R
+    let index = 0
+    for left in lefts
+      let right = bigint_values_or_zero(list_get(rights, index))
+      total = total + (when bigint_compare(left, right) == -1 → 1 otherwise → 0)
+      index = index + 1
+  bench_finish(ffi, start, BIGINT_COMPARE)
+  otherwise → bench_print(ffi, out, "bigint_compare", BIGINT_COMPARE, total)
+
+# ---- FloatArray --------------------------------------------------------------
+
+fn float_list() -> List<Float>
+  intent "N integer-valued Floats in 0..127."
+  let values: List<Float> = []
+  for index in 0..N
+    values = list_append(values, float_from_int(index % 128))
+  otherwise → values
+
+fn float_int(value: Float) -> Int
+  intent "Truncate a Float toward zero."
+  example float_int(3.75) => 3
+  otherwise → match int_from_float(value)
+    Option.Some(number) → number
+    Option.None → 0
+
+fn float_value(value: Option<Float>) -> Float
+  intent "Some Float or 0.0."
+  example float_value(Some(1.5)) => 1.5
+  otherwise → match value
+    Option.Some(number) → number
+    Option.None → 0.0
+
+fn float_list_int_sum(values: List<Float>) -> Int
+  intent "Sum the truncated element values."
+  example float_list_int_sum([1.5, 2.5]) => 3
+  let total = 0
+  for value in values
+    total = total + float_int(value)
+  otherwise → total
+
+fn float_literals() -> List<Text>
+  intent "N cycling decimal literals for text_to_float."
+  let values: List<Text> = []
+  for index in 0..N
+    values = list_append(values, float_literal(index % 8))
+  otherwise → values
+
+fn float_literal(index: Int) -> Text
+  intent "One of eight fixed parseable literals."
+  example float_literal(0) => "1.5"
+  when index == 1 → "-0.125"
+  when index == 2 → "3.75"
+  when index == 3 → "-2.25"
+  when index == 4 → "0.5"
+  when index == 5 → "123.875"
+  when index == 6 → "-10.625"
+  when index == 7 → "0.0625"
+  otherwise → "1.5"
+
+fn float_text_values() -> List<Float>
+  intent "N exact binary fractions that never format as integers."
+  let values: List<Float> = []
+  for index in 0..N
+    values = list_append(values, float_from_int(index % 8000) * 0.125 + 0.0625)
+  otherwise → values
+
+fn float_from_text(text: Text) -> Float
+  intent "Some parsed Float or 0.0."
+  example float_from_text("1.5") => 1.5
+  otherwise → match text_to_float(text)
+    Option.Some(number) → number
+    Option.None → 0.0
+
+fn run_floatarray_new(ffi: Foreign, out: Console) -> Unit
+  intent "R constructions of an N-element FloatArray."
+  let total = 0
+  for batch in 0..R
+    let start = bench_tick(ffi)
+    let values = floatarray_new(N, 1.5)
+    bench_finish(ffi, start, FLOATARRAY_NEW)
+    total = total + len(values)
+  otherwise → bench_print(ffi, out, "floatarray_new", FLOATARRAY_NEW, total)
+
+fn run_floatarray_from_list(ffi: Foreign, out: Console) -> Unit
+  intent "R conversions from List<Float>."
+  let source = float_list()
+  let total = 0
+  for batch in 0..R
+    let start = bench_tick(ffi)
+    let values = floatarray_from_list(source)
+    bench_finish(ffi, start, FLOATARRAY_FROM_LIST)
+    total = total + float_int(floatarray_sum(values))
+  otherwise → bench_print(ffi, out, "floatarray_from_list", FLOATARRAY_FROM_LIST, total)
+
+fn run_floatarray_to_list(ffi: Foreign, out: Console) -> Unit
+  intent "R conversions back to List<Float>."
+  let values = floatarray_from_list(float_list())
+  let total = 0
+  for batch in 0..R
+    let start = bench_tick(ffi)
+    let items = floatarray_to_list(values)
+    bench_finish(ffi, start, FLOATARRAY_TO_LIST)
+    total = total + float_list_int_sum(items)
+  otherwise → bench_print(ffi, out, "floatarray_to_list", FLOATARRAY_TO_LIST, total)
+
+fn run_floatarray_get(ffi: Foreign, out: Console) -> Unit
+  intent "N*R indexed reads."
+  let values = floatarray_from_list(float_list())
+  let total = 0.0
+  let start = bench_tick(ffi)
+  for batch in 0..R
+    for index in 0..N
+      total = total + float_value(floatarray_get(values, index))
+  bench_finish(ffi, start, FLOATARRAY_GET)
+  otherwise → bench_print(ffi, out, "floatarray_get", FLOATARRAY_GET, float_int(total))
+
+fn run_floatarray_set(ffi: Foreign, out: Console) -> Unit
+  intent "N*R writes with value semantics."
+  let values = floatarray_new(N, 0.0)
+  let start = bench_tick(ffi)
+  for batch in 0..R
+    for index in 0..N
+      values = floatarray_set(values, index, float_from_int(index % 64) + 0.25)
+  bench_finish(ffi, start, FLOATARRAY_SET)
+  otherwise → bench_print(ffi, out, "floatarray_set", FLOATARRAY_SET,
+                          float_int(floatarray_sum(values)))
+
+fn run_floatarray_slice(ffi: Foreign, out: Console) -> Unit
+  intent "R half-length slices."
+  let values = floatarray_from_list(float_list())
+  let total = 0
+  for batch in 0..R
+    let start = bench_tick(ffi)
+    let part = floatarray_slice(values, N / 4, (3 * N) / 4)
+    bench_finish(ffi, start, FLOATARRAY_SLICE)
+    total = total + float_int(floatarray_sum(part))
+  otherwise → bench_print(ffi, out, "floatarray_slice", FLOATARRAY_SLICE, total)
+
+fn run_floatarray_sum(ffi: Foreign, out: Console) -> Unit
+  intent "R sequential sums."
+  let values = floatarray_from_list(float_list())
+  let total = 0
+  for batch in 0..R
+    let start = bench_tick(ffi)
+    let summed = floatarray_sum(values)
+    bench_finish(ffi, start, FLOATARRAY_SUM)
+    total = total + float_int(summed)
+  otherwise → bench_print(ffi, out, "floatarray_sum", FLOATARRAY_SUM, total)
+
+fn run_floatarray_mean(ffi: Foreign, out: Console) -> Unit
+  intent "R means; the arrays are non-empty."
+  let values = floatarray_from_list(float_list())
+  let total = 0
+  for batch in 0..R
+    let start = bench_tick(ffi)
+    let mean = floatarray_mean(values)
+    bench_finish(ffi, start, FLOATARRAY_MEAN)
+    total = total + float_int(mean)
+  otherwise → bench_print(ffi, out, "floatarray_mean", FLOATARRAY_MEAN, total)
+
+fn run_floatarray_bytes_view(ffi: Foreign, out: Console) -> Unit
+  intent "R byte views; the length is elements times 8."
+  let values = floatarray_from_list(float_list())
+  let total = 0
+  for batch in 0..R
+    let start = bench_tick(ffi)
+    let view = floatarray_bytes_view(values)
+    bench_finish(ffi, start, FLOATARRAY_BYTES_VIEW)
+    total = total + len(view)
+  otherwise → bench_print(ffi, out, "floatarray_bytes_view", FLOATARRAY_BYTES_VIEW, total)
+
+# ---- Float / Int conversions -------------------------------------------------
+
+fn run_float_from_int(ffi: Foreign, out: Console) -> Unit
+  intent "N*R Int to Float conversions."
+  let ints: List<Int> = []
+  for index in 0..N
+    ints = list_append(ints, index * 12345 - 1000000)
+  let total = 0
+  let floats: List<Float> = []
+  for batch in 0..R
+    let start = bench_tick(ffi)
+    for value in ints
+      floats = list_append(floats, float_from_int(value))
+    bench_finish(ffi, start, FLOAT_FROM_INT)
+  for value in floats
+    total = total + float_int(value)
+  otherwise → bench_print(ffi, out, "float_from_int", FLOAT_FROM_INT, total)
+
+fn run_int_from_float(ffi: Foreign, out: Console) -> Unit
+  intent "N*R truncating Float to Int conversions."
+  let values: List<Float> = []
+  for index in 0..N
+    values = list_append(values, float_from_int(index) * 0.75 - 2048.0)
+  let total = 0
+  let start = bench_tick(ffi)
+  for batch in 0..R
+    for value in values
+      total = total + float_int(value)
+  bench_finish(ffi, start, INT_FROM_FLOAT)
+  otherwise → bench_print(ffi, out, "int_from_float", INT_FROM_FLOAT, total)
+
+fn run_text_from_float(ffi: Foreign, out: Console) -> Unit
+  intent "N*R shortest text formats of exact binary fractions."
+  let values = float_text_values()
+  let texts: List<Text> = []
+  let total = 0
+  for batch in 0..R
+    let start = bench_tick(ffi)
+    for value in values
+      texts = list_append(texts, text_from_float(value))
+    bench_finish(ffi, start, TEXT_FROM_FLOAT)
+  for text in texts
+    total = total + ascii_digit_sum(text)
+  otherwise → bench_print(ffi, out, "text_from_float", TEXT_FROM_FLOAT, total)
+
+fn run_text_to_float(ffi: Foreign, out: Console) -> Unit
+  intent "N*R parses of fixed decimal literals."
+  let texts = float_literals()
+  let values: List<Float> = []
+  let total = 0
+  for batch in 0..R
+    let start = bench_tick(ffi)
+    for text in texts
+      values = list_append(values, float_from_text(text))
+    bench_finish(ffi, start, TEXT_TO_FLOAT)
+  for value in values
+    total = total + float_int(value)
+  otherwise → bench_print(ffi, out, "text_to_float", TEXT_TO_FLOAT, total)
+
+fn main(ffi: Foreign, out: Console) -> Unit
+  intent "Run every numeric case once and print its timing and checksum."
+  bench_reset(ffi)
+  run_decimal_from_text(ffi, out)
+  run_text_from_decimal(ffi, out)
+  run_decimal_add(ffi, out)
+  run_decimal_mul(ffi, out)
+  run_decimal_div(ffi, out)
+  run_decimal_round(ffi, out)
+  run_decimal_compare(ffi, out)
+  run_bigint_from_int(ffi, out)
+  run_bigint_from_text(ffi, out)
+  run_text_from_bigint(ffi, out)
+  run_bigint_add(ffi, out)
+  run_bigint_mul(ffi, out)
+  run_bigint_div(ffi, out)
+  run_bigint_rem(ffi, out)
+  run_bigint_negate(ffi, out)
+  run_bigint_compare(ffi, out)
+  run_floatarray_new(ffi, out)
+  run_floatarray_from_list(ffi, out)
+  run_floatarray_to_list(ffi, out)
+  run_floatarray_get(ffi, out)
+  run_floatarray_set(ffi, out)
+  run_floatarray_slice(ffi, out)
+  run_floatarray_sum(ffi, out)
+  run_floatarray_mean(ffi, out)
+  run_floatarray_bytes_view(ffi, out)
+  run_float_from_int(ffi, out)
+  run_int_from_float(ffi, out)
+  run_text_from_float(ffi, out)
+  otherwise → run_text_to_float(ffi, out)

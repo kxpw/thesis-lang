@@ -2,11 +2,11 @@
 
 # 内建函数参考
 
-thesis 内建函数的唯一事实来源。由 tools/gen_stdlib_docs.py 生成 builtins.md；cpp/tests/stdlib_docs.cpp 核对编译器名单、本文件与生成页三者一致，并把每条 example 放进合成 .ths 里跑 check 与 test。
+thesis 内建函数的唯一事实来源。由 tools/gen_stdlib_docs.py 生成 builtins.md；cpp/tests/stdlib_docs.cpp 核对编译器名单、本文件与生成页三者一致，并把每条 example 放进合成 .ths 里跑 check 与 test。顶层 `prelude` 是给需要用户类型的条目（如 `json_decode`）准备的声明块。
 
 每条给出签名、能力、一句话说明，以及至少一条 `调用 => 期望`。例子里的 `=>` 右边是**跑出来的值**：`cpp/tests/stdlib_docs.cpp` 会把每条例子放进合成的 `.ths` 里过 `thesis check` 与 `thesis test`。能力函数用 `fake_*` 代替真实环境（`fake_console()` / `fake_fs()` / `fake_env()` / `fake_clock(0)` / `fake_process()` / `fake_net()`）。返回资源句柄（`Listener` / `Connection`）或 `Bytes` 的条目写成 `Ok(<Listener>)` / `Ok(<Bytes>)` 这种形状：它们没有可打印的字面量（`T0475`；`Bytes` 没有字面量语法），那一格只是它在类型上的样子，具体断言由条目的 `probe` 把 `Result` 折成可打印的值完成。
 
-共 128 条正文、29 个显式排除的名字。
+共 130 条正文、29 个显式排除的名字。
 
 ## println
 
@@ -937,6 +937,23 @@ len(text_bytes("你好")) => 6
 text_from_bytes(text_bytes("abc")) => Ok("abc")
 ```
 
+## text_from_bytes_range
+
+**签名**：`text_from_bytes_range(bytes: Bytes, from: Int, to: Int) -> Result<Text, TextError>`
+
+**能力**：无（纯函数）。
+
+**做什么**：把夹紧后的字节区间 `[from, to)` 解成 UTF-8 文本，不分配中间切片；InvalidUtf8(at) 的下标相对于该区间。
+
+**例子**：
+
+```text
+text_from_bytes_range(text_bytes("a你好z"), 1, 7) => Ok("你好")
+text_from_bytes_range(text_bytes("abc"), -1, 9) => Ok("abc")
+text_from_bytes_range(text_bytes("abc"), 2, 1) => Ok("")
+text_from_bytes_range(text_bytes("ab你"), 1, 4) => Err(TextError.InvalidUtf8(1))
+```
+
 ## bytes_at
 
 **签名**：`bytes_at(bytes: Bytes, index: Int) -> Option<Int>`
@@ -1696,6 +1713,22 @@ regex_find("a**", "aaa") => Err(RegexError.InvalidPattern("a**", 2))
 regex_replace("(\\w+)@(\\w+)", "bob@a", "$2:$1") => Ok("a:bob")
 regex_replace("[0-9]+", "a1b22", "<$0>") => Ok("a<1>b<22>")
 regex_replace("(", "x", "y") => Err(RegexError.InvalidPattern("(", 0))
+```
+
+## json_decode
+
+**签名**：`json_decode::<T>(text: Text) -> Result<T, JsonDecodeError>`
+
+**能力**：无（纯函数）。
+
+**做什么**：把 JSON 文本解成 `derive Json` 的具名枚举。变体键、字段名与字段类型都要严格匹配；失败是 `Err(JsonDecodeError.…)`，不是陷阱。示例假定 `enum Point derive Json` 且字段为 `x`、`y`。
+
+**例子的静态类型**：`Result<Point, JsonDecodeError>`
+
+**例子**：
+
+```text
+json_decode::<Point>("\{ \"Make\": \{ \"x\": 1, \"y\": 2 \} \}") => Ok(Point.Make(1, 2))
 ```
 
 ## http_serve

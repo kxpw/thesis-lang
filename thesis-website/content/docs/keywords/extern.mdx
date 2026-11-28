@@ -1,0 +1,31 @@
+---
+title: extern
+description: "声明由 C 库实现的外部函数，并显式要求调用授权。"
+---
+
+## 用法与示例
+
+`extern fn` 写在顶层，只声明签名，没有 `intent`、`example` 或函数体。签名后可另起缩进行写 [`library`](/docs/keywords/library) 和 [`symbol`](/docs/keywords/symbol)，各至多一次；两条都省略时不写缩进块。
+
+下面是仓库中 Windows C 运行库示例的片段。它没有 `main`，链接还依赖相应平台的库。
+
+```thesis
+extern fn strlen_len(ffi: Foreign, s: Text) -> Int
+  library "msvcrt"
+  symbol "strlen"
+
+fn length_of(ffi: Foreign, s: Text) -> Int
+  intent "调用 C 函数取得字符串的字节长度。"
+  otherwise → strlen_len(ffi, s)
+```
+
+## 注意事项
+
+- 第一个形参必须是 `Foreign`。调用外部函数的 Thesis 函数也必须有 `Foreign` 形参，并显式传递该能力；能力本身不传给 C，也不能被闭包捕获、存入集合或枚举字段，或作为返回值。
+- 其余形参和返回类型只允许 `Int`、`Float`、`Bool`、`Bytes`、`Text`。签名必须和 C 侧 ABI 对应；传给 C 的 `Text` 和 `Bytes` 是只读指针，只在调用期间有效，不附带长度。
+
+## 另请参阅
+
+- [`library`](/docs/keywords/library)、[`symbol`](/docs/keywords/symbol)、[`pub`](/docs/keywords/pub)
+- [仓库源码：外部函数声明与调用示例](https://github.com/kxpw/thesis-lang/blob/main/examples/ffi.ths)
+- [返回关键词索引](/docs/keywords)

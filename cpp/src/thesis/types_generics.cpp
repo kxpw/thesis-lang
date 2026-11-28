@@ -28,7 +28,6 @@ void Impl::prepareDerives() {
     size_t line = 0;
   };
   std::vector<Request> requests;
-  size_t firstJsonLine = 0;
   bool sawDerive = false;
 
   auto shownName = [](const EnumDecl &en) {
@@ -57,17 +56,12 @@ void Impl::prepareDerives() {
       if (!seen.insert(spec.name).second)
         throw unsupported("派生 " + spec.name + " 写了两次", spec.line,
                           "同一个派生只写一遍");
-      if (spec.name == "Json") {
-        if (!firstJsonLine) firstJsonLine = spec.line;
-      } else {
-        requests.push_back({i, spec.name, spec.line});
-      }
+      // P0-3：`Json` 也进同一张请求表 —— 它生成的是普通 trait `Json` 与普通
+      // impl，和 Eq / Show 走完全相同的静态分发。
+      requests.push_back({i, spec.name, spec.line});
     }
   }
   if (!sawDerive) return;
-  if (firstJsonLine)
-    throw unsupported("derive Json 还没有实现", firstJsonLine,
-                      "当前只落地 Eq 与 Show；Json 的数据语义见 specs/derive-design.md §5");
 
   // 声明处校验字段：不可比较 / 不可显示的字段在 enum 那一行就报出来，
   // 而不是等一百行之外的 `==` 或 example 才炸。递归类型要沿有环的类型图
@@ -121,11 +115,60 @@ void Impl::prepareDerives() {
     }
     return "";
   };
+  // P0-3：`Json` 的字段前提与 Eq/Show 不同 —— 它要的是「能编码成 JSON 的值」。
+  // 递归类型同样沿有环图终止。这一版支持 Int / Bool / Text / Float / Option /
+  // List / 嵌套的具名枚举；其余类型明确拒绝（不是「以后再说」，是还没有编码规则）。
+  std::set<std::string> jsonVisiting;
+  std::function<std::string(const Ty &)> jsonProblemOf = [&](const Ty &type) -> std::string {
+    switch (type.kind) {
+      case Ty::Unit: case Ty::Int: case Ty::Float: case Ty::Bool: case Ty::Text:
+        return "";
+      case Ty::Path: return "Path（JSON 里没有路径类型；先转成 Text）";
+      case Ty::Decimal: return "Decimal（定点数的 JSON 表示还没定）";
+      case Ty::BigInt: return "BigInt（超出 JSON 数字范围）";
+      case Ty::Bytes: return "Bytes（需要 base64 约定，还没定）";
+      case Ty::FloatArray: return "FloatArray（没有逐元素的结构）";
+      case Ty::Closure: return "Fn（闭包不是数据）";
+      case Ty::Capability: return "能力（不是数据）";
+      case Ty::Option: case Ty::List:
+        if (!type.element || type.elementUnknown) return "元素类型还没定下来";
+        return jsonProblemOf(*type.element);
+      case Ty::Result: return "Result（先 match 开，再编码其中一支）";
+      case Ty::Collection: return type.enumName + "（这一版只编码 List）";
+      case Ty::Variant: case Ty::Payload: {
+        if (!jsonVisiting.insert(type.enumName).second) return "";
+        std::string why;
+        bool found = false;
+        for (const Decl &decl : program.decls) {
+          if (decl.kind != Decl::Enum || decl.en.name != type.enumName) continue;
+          found = true;
+          if (std::none_of(decl.en.derives.begin(), decl.en.derives.end(),
+                           [](const DeriveSpec &spec) { return spec.name == "Json"; }))
+            why = decl.en.name + "（被编码的类型自己也要 derive Json）";
+          if (!why.empty()) break;
+          for (const VariantDecl &variant : decl.en.variants) {
+            for (const Param &field : variant.params) {
+              why = jsonProblemOf(resolve(field.ty));
+              if (!why.empty()) break;
+            }
+            if (!why.empty()) break;
+          }
+          break;
+        }
+        jsonVisiting.erase(type.enumName);
+        if (!why.empty()) return why;
+        return found ? "" : type.displayName() + "（找不到枚举声明）";
+      }
+    }
+    return "";
+  };
   for (const Request &request : requests) {
     const Decl &d = program.decls[request.decl];
+    const bool json = request.kind == "Json";
     for (const VariantDecl &variant : d.en.variants)
       for (const Param &field : variant.params) {
-        const std::string why = problemOf(resolve(field.ty));
+        const std::string why =
+            json ? jsonProblemOf(resolve(field.ty)) : problemOf(resolve(field.ty));
         if (!why.empty())
           throw unsupported(shownName(d.en) + " 不能派生 " + request.kind + "：" + variant.name +
                                 "." + field.name + " -> " + why,
@@ -147,6 +190,11 @@ void Impl::prepareDerives() {
   std::set<std::string> addedTraits;
   for (const Request &request : requests) {
     const bool eq = request.kind == "Eq";
+    const bool json = request.kind == "Json";
+    // 三个派生各生成一个 trait 方法：`equal(self, other)`、`encode(self)`、`show(self)`。
+    // Json 只做**编码**（`T -> Text`）；解码是内建 `json_decode::<T>(text)`，
+    // 因为「从文本造一个 T」没有接收者，trait 方法在这里表达不了。
+    const char *methodName = eq ? "equal" : json ? "encode" : "show";
     if (addedTraits.insert(request.kind).second) {
       Decl traitDecl;
       traitDecl.kind = Decl::Trait;
@@ -154,7 +202,7 @@ void Impl::prepareDerives() {
       traitDecl.tr.line = request.line;
       FnDecl method;
       method.line = request.line;
-      method.name = eq ? "equal" : "show";
+      method.name = methodName;
       Param selfParam;
       selfParam.name = "self";
       selfParam.ty = TypeRef{"Self", {}, {}, request.line};
@@ -182,7 +230,7 @@ void Impl::prepareDerives() {
     impl.implementation.target = TypeRef{source.en.name, {}, {}, request.line};
     FnDecl method;
     method.line = request.line;
-    method.name = eq ? "equal" : "show";
+    method.name = methodName;
     Param selfParam;
     selfParam.name = "self";
     selfParam.ty = TypeRef{source.en.name, {}, {}, request.line};
@@ -197,7 +245,7 @@ void Impl::prepareDerives() {
     }
     method.hasRet = true;
     method.ret = TypeRef{eq ? "Bool" : "Text", {}, {}, request.line};
-    method.derived = eq ? DerivedKind::Eq : DerivedKind::Show;
+    method.derived = eq ? DerivedKind::Eq : json ? DerivedKind::Json : DerivedKind::Show;
     impl.implementation.methods.push_back(std::move(method));
     program.decls.push_back(std::move(impl));
   }

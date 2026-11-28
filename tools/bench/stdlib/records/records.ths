@@ -1,0 +1,114 @@
+# Records/enums benchmark: record construction and field reads, nested records,
+# and recursive trees (automatic boxing + reference counting).
+# The runner prepends the bench_tick/bench_finish/bench_reset/bench_read Foreign
+# declarations and the bench_print helper.
+#
+# The workload constants mirror cases.py: CALLS = 250000, RECORD_R = 8,
+# TREE_R = 16, DEPTH = 14, so LEAVES = 16384 and NODES = 32767.
+const CALLS = 250000
+const RECORD_R = 8
+const TREE_R = 16
+const LEAVES = 16384
+
+const FIELD = 0
+const NESTED = 1
+const TREE_BUILD = 2
+const TREE_WALK = 3
+
+# ---------- record shapes: single-variant enums are records ----------
+
+enum Point
+  Point(x: Int, y: Int)
+
+enum Inner
+  Inner(value: Int)
+
+enum Outer
+  Outer(inner: Inner)
+
+# Recursive type: the Node fields are boxed automatically, the caller never
+# writes a pointer. Leaf holds the Int payload; Branch holds two sub-trees.
+enum Node
+  Leaf(value: Int)
+  Branch(left: Node, right: Node)
+
+# ---------- shared algorithms ----------
+
+fn build_tree(seed: Int, span: Int) -> Node
+  intent "Build a full binary tree whose in-order leaves are seed .. seed+span-1."
+  example build_tree(0, 2) => Node.Branch(Node.Leaf(0), Node.Leaf(1))
+  when span == 1 → Node.Leaf(seed)
+  otherwise      → Node.Branch(build_tree(seed, span / 2), build_tree(seed + span / 2, span / 2))
+
+fn tree_sum(node: Node) -> Int
+  intent "Sum the leaves of a tree in post-order, matching the other languages."
+  example tree_sum(Node.Branch(Node.Leaf(0), Node.Leaf(1))) => 1
+  otherwise → match node
+    Node.Leaf(value) → value
+    Node.Branch(left, right) → tree_sum(left) + tree_sum(right)
+
+# ---------- cases ----------
+
+# The loop counter's increment is opaque to the optimizer: slot 63 of the foreign
+# clock is 0 after bench_reset, so the loop still visits 0, 1, ... CALLS-1 in
+# order, but the fixed-count pure-value loop cannot be folded into a closed form
+# at compile time (which would leave nothing to measure).
+fn loop_step(ffi: Foreign) -> Int
+  intent "An opaque 1 that keeps the timed record loops from being constant folded."
+  otherwise → bench_read(ffi, 63) + 1
+
+fn run_field(ffi: Foreign, out: Console) -> Unit
+  intent "Measure constructing a two-field record and reading both fields."
+  let total = 0
+  for batch in 0..RECORD_R
+    let step = loop_step(ffi)
+    let start = bench_tick(ffi)
+    let i = 0
+    while i < CALLS
+      let point = Point.Point(i, i + 1)
+      total = total + point.x + point.y
+      i = i + step
+    bench_finish(ffi, start, FIELD)
+  otherwise → bench_print(ffi, out, "record_field", FIELD, total)
+
+fn run_nested(ffi: Foreign, out: Console) -> Unit
+  intent "Measure constructing a record that contains another record, then reading the inner field."
+  let total = 0
+  for batch in 0..RECORD_R
+    let step = loop_step(ffi)
+    let start = bench_tick(ffi)
+    let i = 0
+    while i < CALLS
+      let outer = Outer.Outer(Inner.Inner(i))
+      total = total + outer.inner.value
+      i = i + step
+    bench_finish(ffi, start, NESTED)
+  otherwise → bench_print(ffi, out, "record_nested", NESTED, total)
+
+fn run_tree_build(ffi: Foreign, out: Console) -> Unit
+  intent "Measure constructing one full depth-14 tree per pass; the timed interval is the construction."
+  let total = 0
+  for batch in 0..TREE_R
+    let start = bench_tick(ffi)
+    let tree = build_tree(0, LEAVES)
+    bench_finish(ffi, start, TREE_BUILD)
+    total = total + tree_sum(tree)
+  otherwise → bench_print(ffi, out, "record_tree_build", TREE_BUILD, total)
+
+fn run_tree_walk(ffi: Foreign, out: Console) -> Unit
+  intent "Measure full traversals of one prebuilt tree: pointer chasing plus match dispatch."
+  let tree = build_tree(0, LEAVES)
+  let total = 0
+  let start = bench_tick(ffi)
+  for batch in 0..TREE_R
+    total = total + tree_sum(tree)
+  bench_finish(ffi, start, TREE_WALK)
+  otherwise → bench_print(ffi, out, "record_tree_walk", TREE_WALK, total)
+
+fn main(ffi: Foreign, out: Console) -> Unit
+  intent "Run every records case once and print its timing and checksum."
+  bench_reset(ffi)
+  run_field(ffi, out)
+  run_nested(ffi, out)
+  run_tree_build(ffi, out)
+  otherwise → run_tree_walk(ffi, out)

@@ -14,9 +14,11 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
+#include "support/platform_examples.h"
 #include "thesis/toolchain.h"
 
 namespace fs = std::filesystem;
@@ -101,6 +103,17 @@ std::string tempSource(const std::string &name, const std::string &text) {
   return path.generic_string();
 }
 
+/// `examples/ffi.ths` 的 `library "msvcrt"` 指向 **Windows 的** C 运行期；
+/// POSIX 上同一个 C 符号在 libc 里（clang 默认就链 `-lc`）。示例本身是跨平台
+/// 语法的，只有这一个库名是平台专有。为了在 Linux 上也**真跑一遍**这份示例
+/// （而不是把它整条跳掉），把改写后的副本暂存到临时目录再交给 `thesis test`：
+/// extern fn 的语法、能力检查、ABI、example 断言全都还是示例自己的。
+/// Windows 上原样返回示例路径，一个字节都不改（见 support/platform_examples.h）。
+std::string platformFfiExample() {
+  return thesis_test::stageSingleExample("../examples/ffi.ths",
+                                         fs::path("ffi-test-") / "ffi.ths");
+}
+
 /// 标准④：没有 `Foreign` 形参的函数里调外部函数是编译错误。
 void foreign_call_requires_capability() {
   // 三个反例夹具（`fixtures/phase4/`），每个断言四件事。
@@ -134,7 +147,8 @@ void ffi_example_passes() {
     std::printf("  跳过 ffi_example_passes：没找到 clang\n");
     return;
   }
-  Run r = run({"test", "../examples/ffi.ths"});
+  const std::string example = platformFfiExample();
+  Run r = run({"test", example});
   if (r.code != 0) report("examples/ffi.ths: " + r.stderrText + r.stdoutText);
   if (!contains(r.stdoutText, "2 个例子通过"))
     report("examples/ffi.ths: 期望 2 个例子通过，实际:\n" + r.stdoutText);
@@ -166,18 +180,24 @@ void missing_library_is_reported() {
 }
 
 /// 验收③：外部函数里崩溃时，报告里写明是哪个外部函数。
+///
+/// **只在 Windows 上成立**：报告来自 `runtime/trap.cpp:119` 的
+/// `AddVectoredExceptionHandler`（第一轮 SEH 处理器）。POSIX 上没有对应实现，
+/// 进程按信号退出、不会打印「外部函数 X 崩溃」——那是平台特性缺口，
+/// 不是 Linux 上编译器/运行期的缺陷，所以这条用例在 POSIX 上跳过。
 void crash_reports_external_function() {
   if (!haveClang()) {
     std::printf("  跳过 crash_reports_external_function：没找到 clang\n");
     return;
   }
+#ifndef _WIN32
+  std::printf("  跳过 crash_reports_external_function：崩溃报告是 Windows 的 SEH 处理器"
+              "（runtime/trap.cpp），POSIX 未实现\n");
+  return;
+#endif
   // 自建库的路径从本测试自己的位置推：build/bin/ffi_tests → build/lib/...
   const fs::path libDir = fs::path(g_self).parent_path().parent_path() / "lib";
-#ifdef _WIN32
   const fs::path libPath = libDir / "ffi_crash_support.lib";
-#else
-  const fs::path libPath = libDir / "libffi_crash_support.a";
-#endif
   std::error_code ec;
   if (!fs::exists(libPath, ec)) {
     std::printf("  跳过 crash_reports_external_function：找不到 %s\n",

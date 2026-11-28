@@ -26,6 +26,7 @@
 #endif
 
 #include "thesis/ast_json.h"
+#include "thesis/debug_info.h"
 #include "thesis/codes.h"
 #include "thesis/format.h"
 #include "thesis/host.h"
@@ -158,7 +159,7 @@ std::string label(const fs::path &file) {
 
 Compiled load(const fs::path &target) {
   PackageGraph graph = resolvePackage(target);
-  Compiled compiled = loadImports(graph.entries, graph.entry);
+  Compiled compiled = loadImports(graph.entries, graph.entry, graph.root);
   // 编译缓存（7.1）的输入清单：包入口；`cacheKeyFor` 再把每个入口的传递
   // import 展开。放在这里是因为只有 `load` 看得见包解析的结果。
   compiled.inputFiles = graph.entries;
@@ -302,7 +303,9 @@ Compiled loadTarget(const fs::path &file, bool offline) {
   // 导出，所以依赖的公开名字在脚本里直接可用（设计稿 §5.1）。
   std::vector<fs::path> entries = script.depEntries;
   entries.push_back(script.file);
-  return loadImports(entries, script.file);
+  // 单文件脚本没有 `thesis.toml`：项目根就是它所在的目录，于是产物里嵌的是
+  // 文件名 —— 换个 checkout 路径生成的 IR / 产物仍然逐字节相同。
+  return loadImports(entries, script.file, script.file.parent_path());
 }
 
 int cmdCheck(const std::vector<std::string> &targets, bool offline, const Style &st,
@@ -913,6 +916,17 @@ int cmdBuild(const std::string &target, bool staticLink, bool stats, const Style
 #endif
   fs::copy_file(built, output, fs::copy_options::overwrite_existing, ec);
   if (ec) throw ThesisError("无法写入构建产物 " + output.string() + ":" + ec.message());
+  // P0-4：调试构建的 PDB 要和 exe 放在一起。exe 是在临时目录里链出来的，
+  // 链接器把 PDB 写在它旁边；不搬走的话，它随临时目录一起被删掉，断点就没东西可读。
+  if (debugInfoEnabled()) {
+    fs::path pdb = fs::path(built);
+    pdb.replace_extension(".pdb");
+    if (fs::exists(pdb)) {
+      fs::path target = output;
+      target.replace_extension(".pdb");
+      fs::copy_file(pdb, target, fs::copy_options::overwrite_existing, ec);
+    }
+  }
   discardBuild(built, 0);
 
   if (stats) {

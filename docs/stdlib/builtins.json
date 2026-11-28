@@ -1,6 +1,7 @@
 {
   "schema_version": 1,
-  "about": "thesis 内建函数的唯一事实来源。由 tools/gen_stdlib_docs.py 生成 builtins.md；cpp/tests/stdlib_docs.cpp 核对编译器名单、本文件与生成页三者一致，并把每条 example 放进合成 .ths 里跑 check 与 test。",
+  "about": "thesis 内建函数的唯一事实来源。由 tools/gen_stdlib_docs.py 生成 builtins.md；cpp/tests/stdlib_docs.cpp 核对编译器名单、本文件与生成页三者一致，并把每条 example 放进合成 .ths 里跑 check 与 test。顶层 `prelude` 是给需要用户类型的条目（如 `json_decode`）准备的声明块。",
+  "prelude": "enum Point derive Json\n  Make(x: Int, y: Int)\n",
   "builtins": [
     {
       "name": "println",
@@ -871,6 +872,30 @@
       ]
     },
     {
+      "name": "text_from_bytes_range",
+      "signature": "text_from_bytes_range(bytes: Bytes, from: Int, to: Int) -> Result<Text, TextError>",
+      "intent": "把夹紧后的字节区间 `[from, to)` 解成 UTF-8 文本，不分配中间切片；InvalidUtf8(at) 的下标相对于该区间。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "text_from_bytes_range(text_bytes(\"a你好z\"), 1, 7)",
+          "expected": "Ok(\"你好\")"
+        },
+        {
+          "call": "text_from_bytes_range(text_bytes(\"abc\"), -1, 9)",
+          "expected": "Ok(\"abc\")"
+        },
+        {
+          "call": "text_from_bytes_range(text_bytes(\"abc\"), 2, 1)",
+          "expected": "Ok(\"\")"
+        },
+        {
+          "call": "text_from_bytes_range(text_bytes(\"ab你\"), 1, 4)",
+          "expected": "Err(TextError.InvalidUtf8(1))"
+        }
+      ]
+    },
+    {
       "name": "bytes_at",
       "signature": "bytes_at(bytes: Bytes, index: Int) -> Option<Int>",
       "intent": "读一个字节（0..255）；越界是 None。",
@@ -1590,6 +1615,19 @@
         {
           "call": "regex_replace(\"(\", \"x\", \"y\")",
           "expected": "Err(RegexError.InvalidPattern(\"(\", 0))"
+        }
+      ]
+    },
+    {
+      "name": "json_decode",
+      "signature": "json_decode::<T>(text: Text) -> Result<T, JsonDecodeError>",
+      "intent": "把 JSON 文本解成 `derive Json` 的具名枚举。变体键、字段名与字段类型都要严格匹配；失败是 `Err(JsonDecodeError.…)`，不是陷阱。示例假定 `enum Point derive Json` 且字段为 `x`、`y`。",
+      "capability": null,
+      "example_type": "Result<Point, JsonDecodeError>",
+      "examples": [
+        {
+          "call": "json_decode::<Point>(\"\\{ \\\"Make\\\": \\{ \\\"x\\\": 1, \\\"y\\\": 2 \\} \\}\")",
+          "expected": "Ok(Point.Make(1, 2))"
         }
       ]
     },

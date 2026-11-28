@@ -1,20 +1,22 @@
 #!/usr/bin/env python3
 """thesis 性能基线运行器（路线图 5.3）。
 
-固定基准集，每个基准在 thesis / Go / Python 里用**同一种算法**实现。
-输入由本脚本用固定种子生成，三语言读同一份文件；不碰网络，没有随机输出。
+固定基准集，每个基准的各语言实现使用**同一种算法**。
+默认运行 thesis / Go / Python；Rust 和独立的 Map、Set 基准需显式选择。
+输入由本脚本用固定种子生成，各语言读同一份文件；不碰网络，没有随机输出。
 
 计时口径：
   - thesis 用 `thesis build` 的 AOT 产物，**不用** `thesis run`（后者含编译）。
-  - Go 用 `go build` 后的二进制；Python 用解释器直接跑脚本。
+  - Go 和 Rust 用 `go build` / `rustc -O` 后的二进制；Python 用解释器直接跑脚本。
   - 进程启动单独列为 `hello` 基准；其余基准的绝对时间同样包含进程启动，
-    因为三语言都按「启动进程、算完、退出」测量。短基准的启动底噪在
+    因为各语言都按「启动进程、算完、退出」测量。短基准的启动底噪在
     specs/perf/README.md 里单独说明。
   - 每个基准先按语言交替预热，再按语言交替采样，取中位数。
 
 用法：
   python tools/bench/run.py
   python tools/bench/run.py --only hello,int_loop --langs thesis,go
+  python tools/bench/run.py --only list_append,map_set,map_put,set_add --langs thesis,go,python,rust
   python tools/bench/run.py --compare specs/perf/baseline-2026-11-19.json
   python tools/bench/run.py --compare old.json --explain "Map 改成哈希索引，先接受这次抖动"
 """
@@ -98,7 +100,23 @@ CASES = [
     },
 ]
 
-LANGS = ("thesis", "go", "python")
+EXTRA_CASES = [
+    {
+        "name": "map_put",
+        "kind": "compute",
+        "workload": "Map 写入 10,000 次（5,000 个键），再按值求和",
+        "input": None,
+    },
+    {
+        "name": "set_add",
+        "kind": "compute",
+        "workload": "Set 写入 10,000 次（5,000 个键），再取大小",
+        "input": None,
+    },
+]
+DEFAULT_LANGS = ("thesis", "go", "python")
+LANGS = (*DEFAULT_LANGS, "rust")
+RUST_CASES = {"list_append", "map_set", "map_put", "set_add"}
 DEFAULT_THESIS = ROOT / "cpp" / "build" / "bin" / "thesis.exe"
 if os.name != "nt":
     DEFAULT_THESIS = ROOT / "cpp" / "build" / "bin" / "thesis"
@@ -154,7 +172,7 @@ def git_state() -> dict:
     }
 
 
-def machine_info(thesis: Path) -> dict:
+def machine_info(thesis: Path, langs: list[str]) -> dict:
     llvm_root = os.environ.get("LLVM_ROOT", "")
     if not llvm_root:
         candidates = sorted(ROOT.glob(".llvm/clang+llvm-*"))
@@ -162,6 +180,7 @@ def machine_info(thesis: Path) -> dict:
     cpu = platform.processor() or os.environ.get("PROCESSOR_IDENTIFIER", "unknown")
     return {
         "os": platform.platform(),
+        **({"rustc": tool_version(["rustc", "--version"])} if "rust" in langs else {}),
         "arch": platform.machine(),
         "cpu": cpu,
         "logical_cores": os.cpu_count(),
@@ -250,6 +269,23 @@ def build_go(case: str) -> Path:
     return exe
 
 
+def rust_executable(case: str) -> Path:
+    return BIN_DIR / (case + ("-rust.exe" if os.name == "nt" else "-rust"))
+
+
+def build_rust(case: str) -> Path:
+    source = CASES_DIR / case / "rust"
+    BIN_DIR.mkdir(parents=True, exist_ok=True)
+    exe = rust_executable(case)
+    try:
+        result = run(["rustc", "--edition=2021", "-O", "-o", str(exe), "main.rs"], cwd=source)
+    except FileNotFoundError as error:
+        raise BenchError("找不到 rustc；请先安装 Rust，或从 --langs 移除 rust") from error
+    if result.returncode != 0:
+        raise BenchError(f"rustc 编译失败（{case}）\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}")
+    return exe
+
+
 def build_all(thesis: Path, langs: list[str], cases: list[dict], rebuild: bool) -> dict:
     exes: dict[str, dict[str, Path | None]] = {}
     for case in cases:
@@ -276,6 +312,15 @@ def build_all(thesis: Path, langs: list[str], cases: list[dict], rebuild: bool) 
                     if not candidate.exists():
                         raise BenchError(f"--skip-build 但找不到已有产物：{candidate}")
                     exes[name][lang] = candidate
+            elif lang == "rust":
+                if rebuild:
+                    log(f"[build] rust {name}")
+                    exes[name][lang] = build_rust(name)
+                else:
+                    candidate = rust_executable(name)
+                    if not candidate.exists():
+                        raise BenchError(f"--skip-build 但找不到已有产物：{candidate}")
+                    exes[name][lang] = candidate
             else:
                 exes[name][lang] = None
     return exes
@@ -286,10 +331,7 @@ def command_for(lang: str, case: dict, exe: Path | None) -> list[str]:
     args: list[str] = []
     if case["input"]:
         args.append(str(DATA_DIR / case["input"]))
-    if lang == "thesis":
-        assert exe is not None
-        return [str(exe)] + args
-    if lang == "go":
+    if lang in ("thesis", "go", "rust"):
         assert exe is not None
         return [str(exe)] + args
     return [sys.executable, str(CASES_DIR / name / "python" / "main.py")] + args
@@ -313,7 +355,7 @@ def verify_checksums(exes: dict, langs: list[str], cases: list[dict]) -> dict:
         values = set(checksums[name].values())
         if len(values) != 1:
             raise BenchError(
-                f"基准 {name} 的三语言校验和不一致：{checksums[name]}。"
+                f"基准 {name} 的各语言校验和不一致：{checksums[name]}。"
                 "这说明实现不是同一种算法，先修基准，不要继续计时。"
             )
     return checksums
@@ -467,8 +509,9 @@ def parse_langs(raw: str) -> list[str]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="thesis 性能基线运行器（路线图 5.3）")
-    parser.add_argument("--langs", default=",".join(LANGS), help="逗号分隔：thesis,go,python")
-    parser.add_argument("--only", default="", help="只跑这些基准（逗号分隔）")
+    parser.add_argument("--langs", default=",".join(DEFAULT_LANGS),
+                        help="逗号分隔：thesis,go,python,rust（Rust 仅支持集合基准）")
+    parser.add_argument("--only", default="", help="只跑这些基准（逗号分隔；可额外选择 map_put,set_add）")
     parser.add_argument("--compare", default="", help="与旧结果 JSON 比较")
     parser.add_argument("--threshold", type=float, default=5.0, help="变慢阈值百分比（默认 5）")
     parser.add_argument("--explain", default="", help="超过阈值时的解释；给了就放行")
@@ -483,9 +526,13 @@ def main(argv: list[str] | None = None) -> int:
 
     langs = parse_langs(args.langs)
     only = {part.strip() for part in args.only.split(",") if part.strip()}
-    cases = [case for case in CASES if not only or case["name"] in only]
+    cases = [case for case in (*CASES, *EXTRA_CASES) if case["name"] in only] if only else CASES
     if not cases:
         raise BenchError(f"--only 没有匹配到基准：{args.only}")
+    if "rust" in langs:
+        unsupported = [case["name"] for case in cases if case["name"] not in RUST_CASES]
+        if unsupported:
+            raise BenchError(f"Rust 尚不支持：{', '.join(unsupported)}；请使用 --only 选择集合基准")
 
     thesis = Path(args.thesis).resolve()
     if "thesis" in langs and not thesis.exists():
@@ -505,7 +552,7 @@ def main(argv: list[str] | None = None) -> int:
         "suite": "thesis-perf-baseline-5.3",
         "generated_at": _dt.datetime.now().astimezone().isoformat(timespec="seconds"),
         "git": git_state(),
-        "machine": machine_info(thesis),
+        "machine": machine_info(thesis, langs),
         "langs": langs,
         "params": {
             "samples": args.samples,

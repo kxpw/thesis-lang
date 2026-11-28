@@ -1,0 +1,26 @@
+---
+title: library
+description: "指定外部函数声明需要链接的库。"
+---
+
+## 用法与示例
+
+`library` 是 [`extern`](/docs/keywords/extern) 声明下的可选缩进子句，后面跟带引号的库名或路径。它告诉链接器去哪里找库；外部符号名由 [`symbol`](/docs/keywords/symbol) 决定。两条都写时，下面示例先列库，再列符号。
+
+下面只有声明，不是独立程序，并依赖 Windows 下相应的 C 运行库。
+
+```thesis
+extern fn strlen_len(ffi: Foreign, s: Text) -> Int
+  library "msvcrt"
+  symbol "strlen"
+```
+
+## 注意事项
+
+每份外部声明至多写一条 `library`。普通库名转成 `-l名字`；含路径分隔符或以 `.lib`、`.a`、`.so`、`.dylib`、`.obj`、`.o` 结尾时，原样交给链接器。省略 `library` 不会添加额外的库，此时链接环境仍须能解析目标符号。
+
+## 另请参阅
+
+- [`extern`](/docs/keywords/extern)、[`symbol`](/docs/keywords/symbol)、[`import`](/docs/keywords/import)
+- [仓库文档：外部函数的链接规则](https://github.com/kxpw/thesis-lang/blob/main/cpp/docs/ffi.md)
+- [返回关键词索引](/docs/keywords)

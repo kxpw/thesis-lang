@@ -64,6 +64,29 @@ void test_float_runtime() {
   for (const auto &valid : {"1.5", "+1.5", "-2", "1e3"}) {
     assert(thesis_text_parse_float(Text(valid), &out) == 1);
   }
+  // Exercise both sides of the short-decimal bounds. Use from_chars as the
+  // oracle so even negative zero and adjacent rounded values are checked.
+  for (const char *spelling : {"-.0", ".5", "1.", "9007199254740992",
+       "9007199254740993", "900719925474099.1", "900719925474099.3",
+       ".123456789012345", ".1234567890123456", "99999999999999999",
+       "00000000000000000.1"}) {
+    const char *end = spelling + std::strlen(spelling);
+    double expected = 0;
+    const auto reference = std::from_chars(spelling, end, expected);
+    assert(reference.ec == std::errc{} && reference.ptr == end);
+    assert(thesis_text_parse_float(Text(spelling), &out) == 1 && bits(out) == bits(expected));
+  }
+  // A foreign caller may have changed the rounding direction. Inexact short
+  // decimals must still parse just as they do under the default mode.
+  const int savedRounding = std::fegetround();
+  if (savedRounding != -1) {
+    for (const int mode : {FE_DOWNWARD, FE_UPWARD, FE_TOWARDZERO}) {
+      if (std::fesetround(mode) != 0) continue;
+      assert(thesis_text_parse_float(Text("0.1"), &out) == 1 && bits(out) == bits(0.1));
+      assert(thesis_text_parse_float(Text("-0.1"), &out) == 1 && bits(out) == bits(-0.1));
+    }
+    assert(std::fesetround(savedRounding) == 0);
+  }
   for (const auto &pair : {std::pair<const char *, double>{"inf", std::numeric_limits<double>::infinity()},
                          {"-inf", -std::numeric_limits<double>::infinity()}}) {
     assert(thesis_text_parse_float(Text(pair.first), &out) == 1 && out == pair.second);

@@ -1,0 +1,25 @@
+---
+title: "false"
+description: 表示假的布尔字面量。
+---
+
+## 用法
+
+`false` 的类型为 `Bool`，与 `true` 是布尔类型的两个值。
+
+## 示例
+
+```thesis
+fn disabled() -> Bool
+  intent "返回关闭状态。"
+  example disabled() => false
+  otherwise → false
+```
+
+## 注意事项
+
+`false` 不是空值；要表达「没有值」，可使用 `Option<T>` 的 `None`。
+
+**另请参阅：** [`true`](/docs/keywords/true) · [`not`](/docs/keywords/not) · [`or`](/docs/keywords/or) · [关键字索引](/docs/keywords)
+
+来源：[语言规范](https://github.com/kxpw/thesis-lang/blob/main/LANGUAGE.md) · [保留字表](https://github.com/kxpw/thesis-lang/blob/main/specs/reserved-words.md)

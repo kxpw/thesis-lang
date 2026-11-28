@@ -1,0 +1,78 @@
+--- a/examples/json.ths
++++ b/examples/json.ths
+@@ -14,7 +14,7 @@
+ #    `Text`。
+ # 2. **游标靠返回值往下传。** 语言没有可变全局状态，也没有早返回；所以每一步
+ #    「吃掉多少字节」都通过 `Step.At(值, 下一个下标)` 往上传，分支只负责选下一步
+-#    调哪个函数。字符串转义先定位闭引号，再从左到右追加解码结果，避免重复复制长尾。
++#    调哪个函数。字符串转义从左到右解码，遇到错误才补查闭引号，保持诊断顺序。
+ enum Json
+   Null
+   Boolean(value: Bool)
+@@ -336,26 +336,31 @@
+   otherwise → i
+ 
+ fn string_after_escape(src: Bytes, from: Int, first: Int) -> Result<Step, JsonError>
+-  intent "Locate the closing quote after the first escape and decode starting at that escape."
+-  let close = string_end(src, first + 2)
+-  when close == -1 → Err(JsonError.UnexpectedEnd)
+-  otherwise        → match decode_string(src, from, first, close)
+-    Result.Err(cause) → Err(cause)
+-    Result.Ok(value) → Ok(Step.At(Json.String(value), close + 1))
+-
+-fn decode_string(src: Bytes, from: Int, first: Int, close: Int) -> Result<Text, JsonError>
++  intent "在同一次扫描中定位闭引号并解码；出错才补查引号以保留诊断顺序。"
++  otherwise → match decode_string(src, from, first, len(src))
++    Result.Err(cause) → string_error(src, first, cause)
++    Result.Ok(value) → Ok(value)
++
++fn string_error(src: Bytes, first: Int, cause: JsonError) -> Result<Step, JsonError>
++  intent "没有闭引号时，UnexpectedEnd 优先于字符串内容错误。"
++  when cause == JsonError.UnexpectedEnd → Err(cause)
++  when string_end(src, first + 2) == -1 → Err(JsonError.UnexpectedEnd)
++  otherwise → Err(cause)
++
++fn decode_string(src: Bytes, from: Int, first: Int, limit: Int) -> Result<Step, JsonError>
+   intent "顺序追加普通段和转义字符，避免递归拼接不断变长的尾部。"
+   example decode_string(text_bytes("中\\q\""), 1, 3, 5) => Err(JsonError.BadEscape(3))
+   example decode_string(text_bytes("中\\n\""), 1, 3, 5) => Err(JsonError.BadEscape(1))
+   let out = ""
+   let start = from
+-  let slash = first
++  let i = first
++  let marker = 92
+   let status: Result<Text, JsonError> = Ok("")
+   let good = true
+-  while slash != -1 and good
+-    let kind = byte_at(src, slash + 1)
++  while marker == 92 and good
++    let kind = byte_at(src, i + 1)
+     let width = when kind == 117 → 6 otherwise → 2
+-    status = escaped_chunk(src, start, slash, kind, close)
++    status = escaped_chunk(src, start, i, kind, limit)
+     let valid = match status
+       Result.Err(_) → false
+       Result.Ok(_) → true
+@@ -364,11 +369,19 @@
+       Result.Err(_) → ""
+       Result.Ok(value) → value
+     out = out + chunk
+-    start = slash + width
+-    slash = next_backslash(src, start, close)
++    start = i + width
++    i = when good → string_special(src, start) otherwise → start
++    marker = when good → byte_at(src, i) otherwise → -1
+   otherwise → match status
+     Result.Err(cause) → Err(cause)
+-    Result.Ok(_) → finish_decoded_string(src, start, close, out)
++    Result.Ok(_) → finish_string_at(src, start, i, marker, out)
++
++fn finish_string_at(src: Bytes, start: Int, at: Int, marker: Int, out: Text) -> Result<Step, JsonError>
++  intent "闭引号结束字符串；扫描到末尾则报告未闭合。"
++  when marker != 34 → Err(JsonError.UnexpectedEnd)
++  otherwise → match finish_decoded_string(src, start, at, out)
++    Result.Err(cause) → Err(cause)
++    Result.Ok(text) → Ok(Step.At(Json.String(text), at + 1))
+ 
+ fn finish_decoded_string(src: Bytes, start: Int, close: Int, out: Text) -> Result<Text, JsonError>
+   intent "追加闭引号之前的最后一段普通文本。"

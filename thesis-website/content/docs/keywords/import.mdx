@@ -1,0 +1,30 @@
+---
+title: import
+description: "从相对路径导入另一个 Thesis 源文件。"
+---
+
+## 用法与示例
+
+在文件顶层写 `import`，路径相对于写这行的文件，不加引号，也不写 `.ths` 后缀。`import lib/math` 导入当前文件所在目录下的 `lib/math.ths`。要只绑定指定的导出名，把名字写在路径后的括号里。
+
+下面是依赖 `lib/math.ths` 的片段，假定该文件导出了 `gcd`；不是独立程序。
+
+```thesis
+import lib/math (gcd)
+
+fn reduced(a: Int, b: Int) -> Int
+  intent "使用导入的函数求最大公约数。"
+  otherwise → gcd(a, b)
+```
+
+## 注意事项
+
+- 不搜索其他目录，不能用 `../` 或经符号链接越出当前文件所在目录。
+- 选择导入只限制哪些名字可见；已选声明所依赖的私有定义仍然可用，但不会因此变成导出名。
+- 循环导入报错；两条路径导入同一模块则可以。未加别名的可见名字冲突时，可以用 [`as`](/docs/keywords/as) 为模块分配不同的限定名。
+
+## 另请参阅
+
+- [`pub`](/docs/keywords/pub)、[`as`](/docs/keywords/as)
+- [仓库源码：模块导入回归测试](https://github.com/kxpw/thesis-lang/blob/main/cpp/tests/modules.cpp)
+- [返回关键词索引](/docs/keywords)

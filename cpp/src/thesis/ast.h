@@ -334,7 +334,7 @@ struct LetBinding {
 /// 只允许固定三个名字（`Eq` / `Show` / `Json`），不开放自定义、也没有字段级
 /// 配置。`EnumDecl::derives` 保存源码写下的词，检查层把它们变成编译器提供的
 /// trait 实现；`FnDecl::derived` 标记「这份方法的函数体由发射器按结构生成」。
-enum class DerivedKind { None, Eq, Show };
+enum class DerivedKind { None, Eq, Show, Json };
 
 struct DeriveSpec {
   std::string name;
@@ -515,6 +515,17 @@ struct Program {
   // Appending specializations must preserve expression/example references.
   std::deque<Decl> decls;
   std::string file;
+  /// 出码时**嵌进产物**的那个源文件名（陷阱位置、调用链帧、FFI 入口帧、闭包帧
+  /// 都是同一个 IR 字符串常量）。和 `file` 分开是因为两者用途不同：
+  ///
+  ///   * `file` 给诊断用，保持调用者传进来的路径（绝对 / 相对），人照着能找到；
+  ///   * `emitFile` 给产物用，必须是**和构建目录无关**的稳定形式（包内源码写成
+  ///     相对项目根，单文件脚本退回文件名），否则同一份源码在不同 checkout
+  ///     路径下会链出字节不同的 exe。
+  ///
+  /// 由 `loadImports` 填相对项目根的形式；直接走 `compileFrontend` 的路径
+  /// （工作台探针）默认等于 `file`，行为和以前完全一样。
+  std::string emitFile;
   // Resolved executable entry identity; independent of whether main is exported.
   std::string entryFunction;
 

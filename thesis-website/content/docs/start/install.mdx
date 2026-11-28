@@ -1,0 +1,54 @@
+---
+title: 从源码构建
+description: 在 Windows 上准备 MSVC 和 LLVM，构建 thesis.exe，再检查并测试仓库示例。
+---
+
+## 准备 Windows 工具链
+
+- 安装 Git 和 Visual Studio Build Tools，选择「使用 C++ 的桌面开发」工作负载，并保留其中的 MSVC x64 工具、Windows SDK 和 CMake 工具（含 Ninja）。`build.cmd` 会定位这套工具链。
+- 从 [LLVM 发布页](https://github.com/llvm/llvm-project/releases)获取 LLVM 21 或更新版本的 Windows x64 预编译归档。选用 MSVC ABI、带静态库及 `LLVMConfig.cmake` 的包，不要用 MinGW 构建的包。下面以仓库开发使用的 23.1.5 为例。
+
+当前没有 Thesis 安装包或预编译发行版。Linux 和 macOS 未在 CI 中验证；本页仅供 Windows + MSVC 环境使用。
+
+## 构建 thesis.exe
+
+在 PowerShell 中切换到准备存放源码的目录，克隆仓库：
+
+```powershell
+git clone https://github.com/kxpw/thesis-lang.git
+Set-Location thesis-lang
+New-Item -ItemType Directory -Force .llvm
+```
+
+将下载的 LLVM 归档解压到仓库的 `.llvm` 目录下，保留归档里的顶层目录。以下命令从仓库根目录开始运行；如果包版本或目录名不同，把第一行改成实际的解压目录。
+
+```powershell
+$env:LLVM_ROOT = (Resolve-Path '.\.llvm\clang+llvm-23.1.5-x86_64-pc-windows-msvc').Path
+$env:THESIS_LLVM_BIN = Join-Path $env:LLVM_ROOT 'bin'
+Set-Location cpp
+.\build.cmd
+```
+
+构建产物在仓库的 `cpp/build/bin/thesis.exe`。`LLVM_ROOT` 供构建脚本查找 LLVM 的头文件和库；`THESIS_LLVM_BIN` 供 Thesis 查找测试和链接时使用的 `clang`。
+
+## 检查并测试仓库示例
+
+在同一个 PowerShell 窗口、仓库的 `cpp` 目录中运行：
+
+```powershell
+.\build\bin\thesis.exe check ..\examples
+.\build\bin\thesis.exe test ..\examples\greet.ths
+```
+
+第一条命令应报告文件通过，第二条应报告例子通过。如果 `test` 找不到 `clang`，确认 `THESIS_LLVM_BIN` 指向含 `clang.exe` 的 LLVM `bin` 目录。
+
+仍在 `cpp` 目录中，把可执行文件所在的目录加到当前 PowerShell 会话的 `PATH`。后续页面就可以直接用 `thesis`：
+
+```powershell
+$thesisBin = (Resolve-Path '.\build\bin').Path
+$env:Path = "$thesisBin;$env:Path"
+```
+
+下一步：[运行第一个程序](/docs/start/first-program)。
+
+内容来源：[C++ 编译器构建说明](https://github.com/kxpw/thesis-lang/blob/main/cpp/README.md)、[入门指南 §0–1](https://github.com/kxpw/thesis-lang/blob/main/docs/tutorial.md)、[构建脚本](https://github.com/kxpw/thesis-lang/blob/main/cpp/build.cmd)。

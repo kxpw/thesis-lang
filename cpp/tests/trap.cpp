@@ -115,8 +115,13 @@ int main(int argc, char **argv) {
   };
 
   const std::string divFile = put("divzero.ths", kDivZero);
+  // 产物里嵌的源路径是**相对项目根**的形式（单文件脚本的项目根就是它所在的
+  // 目录，于是嵌进去的是文件名）——为的是同一份源码在不同目录 / 不同 checkout
+  // 路径下链出逐字节相同的 exe。诊断（`check` 那一层）仍然用调用者给的完整
+  // 路径；这里断言的是运行期位置行，所以期望文件名。
+  const std::string divShown = fs::path(divFile).filename().string();
   expectTrap("除以零", argv[1], divFile, "thesis: 除以零\n",
-             "位置 " + divFile + ":3，函数 average");
+             "位置 " + divShown + ":3，函数 average");
   expectTrap("栈溢出", argv[1], put("stack.ths", kStack), "thesis: 栈溢出\n", "函数 down");
 
 #ifdef _WIN32

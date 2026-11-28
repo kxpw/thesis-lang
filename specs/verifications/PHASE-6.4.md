@@ -2,6 +2,11 @@
 
 状态：**完成（2026-11-19）**——`Eq` / `Show` 已落地，`Json` **只有语义设计、
 实现明确未落地**（写 `derive Json` 报 `T0478`，不生成空实现）。
+
+> **2026-11-28 补记**：`Json` 编码/解码已经落地——`Json.encode(self) -> Text` 由派生生成，
+> 解码走内建 `json_decode::<T>(text) -> Result<T, JsonDecodeError>`，只支持非泛型具名枚举。
+> 本页下面的状态行、§3 的夹具说明与 §4 保留 11-19 验收时的记录，现行语义以
+> [derive-design.md](../derive-design.md) §4 为准。
 设计稿 [derive-design.md](../derive-design.md) 先于实现合入；冻结决定见
 [freeze-decisions.md](../freeze-decisions.md) §3。
 

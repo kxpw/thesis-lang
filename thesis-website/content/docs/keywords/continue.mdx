@@ -1,0 +1,29 @@
+---
+title: "continue"
+description: 跳过本轮剩余语句，进入最内层循环的下一轮。
+---
+
+## 用法
+
+在 `while` 中使用 `continue` 时，控制流回到条件检查；在 `for` 中则移到下一项。
+
+## 示例
+
+```thesis
+fn skip_all(n: Int) -> Int
+  intent "递减计数，直到它不再为正。"
+  example skip_all(3) => 0
+  let remaining = n
+  while remaining > 0
+    remaining = remaining - 1
+    continue
+  otherwise → remaining
+```
+
+## 注意事项
+
+`continue` 不能写在循环外。在 `while` 中要先更新决定循环终止的状态，再跳过本轮。
+
+**另请参阅：** [`break`](/docs/keywords/break) · [`for`](/docs/keywords/for) · [`while`](/docs/keywords/while) · [关键字索引](/docs/keywords)
+
+来源：[语言规范](https://github.com/kxpw/thesis-lang/blob/main/LANGUAGE.md) · [保留字表](https://github.com/kxpw/thesis-lang/blob/main/specs/reserved-words.md)

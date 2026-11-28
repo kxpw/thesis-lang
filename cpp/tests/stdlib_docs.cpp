@@ -113,9 +113,13 @@ std::vector<std::string> capabilitiesOf(const Json &entry) {
 }
 
 /// 生成一份合成程序：每个 example 一个 probe 函数。
-std::string synthesize(const std::vector<std::pair<std::string, const Json *>> &entries) {
+/// `prelude` 是 builtins.json 顶层的可选声明块（例如 `enum Point derive Json`），
+/// 给需要用户类型的内建（`json_decode`）用。
+std::string synthesize(const std::vector<std::pair<std::string, const Json *>> &entries,
+                       const std::string &prelude) {
   std::ostringstream out;
   out << "enum BigIntError\n  DivideByZero\n\n";
+  if (!prelude.empty()) out << prelude << "\n";
   size_t probe = 0;
   for (const auto &[name, entry] : entries) {
     const auto capabilities = capabilitiesOf(*entry);
@@ -263,7 +267,10 @@ int main(int argc, char **argv) {
   }
 
   // 每条 example 都真的跑一遍。先 check（快、报位置），再 test（验期望值）。
-  const std::string probeText = synthesize(entries);
+  std::string prelude;
+  if (!root["prelude"].isNull())
+    prelude = asString(root["prelude"], "prelude", "builtins.json");
+  const std::string probeText = synthesize(entries, prelude);
   const fs::path scratch = fs::temp_directory_path() / "thesis-stdlib-docs-probe";
   std::error_code ec;
   fs::create_directories(scratch, ec);

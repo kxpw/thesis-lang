@@ -165,7 +165,7 @@
       "command": "check",
       "diag_code": "T0478",
       "name": "err-derive-json.ths",
-      "stderr": "fixtures/err-derive-json.ths:1:1: derive Json 还没有实现\n  hint: 当前只落地 Eq 与 Show；Json 的数据语义见 specs/derive-design.md §5\n",
+      "stderr": "fixtures/err-derive-json.ths:1:1: Box 不能派生 Json：Value.xs -> FloatArray（没有逐元素的结构）\n  hint: 把这个字段从枚举里拿掉，或者不派生 Json、改用手写 impl 或普通函数\n",
       "stdout": "\n1 个文件失败，0 个文件通过\n"
     },
     {
@@ -782,7 +782,7 @@
       "diag_code": "",
       "name": "import-lib.ths",
       "stderr": "",
-      "stdout": "ok    fixtures\\import-lib.ths\n\n1 个文件通过\n"
+      "stdout": "ok    fixtures/import-lib.ths\n\n1 个文件通过\n"
     },
     {
       "code": 0,
@@ -790,7 +790,7 @@
       "diag_code": "",
       "name": "interp.ths",
       "stderr": "",
-      "stdout": "ok    fixtures\\interp.ths  (1 条警告)\n      warning: fn main 没有 example —— 例子就是这个函数的规格\n\n1 个文件通过，1 条警告\n"
+      "stdout": "ok    fixtures/interp.ths  (1 条警告)\n      warning: fn main 没有 example —— 例子就是这个函数的规格\n\n1 个文件通过，1 条警告\n"
     },
     {
       "code": 0,
@@ -798,7 +798,7 @@
       "diag_code": "",
       "name": "list.ths",
       "stderr": "",
-      "stdout": "ok    fixtures\\list.ths  (1 条警告)\n      warning: fn main 没有 example —— 例子就是这个函数的规格\n\n1 个文件通过，1 条警告\n"
+      "stdout": "ok    fixtures/list.ths  (1 条警告)\n      warning: fn main 没有 example —— 例子就是这个函数的规格\n\n1 个文件通过，1 条警告\n"
     },
     {
       "code": 0,
@@ -806,7 +806,7 @@
       "diag_code": "",
       "name": "match.ths",
       "stderr": "",
-      "stdout": "ok    fixtures\\match.ths  (1 条警告)\n      warning: fn main 没有 example —— 例子就是这个函数的规格\n\n1 个文件通过，1 条警告\n"
+      "stdout": "ok    fixtures/match.ths  (1 条警告)\n      warning: fn main 没有 example —— 例子就是这个函数的规格\n\n1 个文件通过，1 条警告\n"
     },
     {
       "code": 0,
@@ -814,7 +814,7 @@
       "diag_code": "",
       "name": "ok-intent-warning.ths",
       "stderr": "",
-      "stdout": "ok    fixtures\\ok-intent-warning.ths  (1 条警告)\n      warning: intent 提到了 Shape.Rect，但 match 里没有单独写这一支\n\n1 个文件通过，1 条警告\n"
+      "stdout": "ok    fixtures/ok-intent-warning.ths  (1 条警告)\n      warning: intent 提到了 Shape.Rect，但 match 里没有单独写这一支\n\n1 个文件通过，1 条警告\n"
     },
     {
       "code": 0,
@@ -822,7 +822,7 @@
       "diag_code": "",
       "name": "ok-loop.ths",
       "stderr": "",
-      "stdout": "ok    fixtures\\ok-loop.ths\n\n1 个文件通过\n"
+      "stdout": "ok    fixtures/ok-loop.ths\n\n1 个文件通过\n"
     },
     {
       "code": 0,
@@ -830,7 +830,7 @@
       "diag_code": "",
       "name": "ok-main.ths",
       "stderr": "",
-      "stdout": "ok    fixtures\\ok-main.ths  (1 条警告)\n      warning: fn main 没有 example —— 例子就是这个函数的规格\n\n1 个文件通过，1 条警告\n"
+      "stdout": "ok    fixtures/ok-main.ths  (1 条警告)\n      warning: fn main 没有 example —— 例子就是这个函数的规格\n\n1 个文件通过，1 条警告\n"
     },
     {
       "code": 0,
@@ -838,7 +838,7 @@
       "diag_code": "",
       "name": "ok-rich.ths",
       "stderr": "",
-      "stdout": "ok    fixtures\\ok-rich.ths\n\n1 个文件通过\n"
+      "stdout": "ok    fixtures/ok-rich.ths\n\n1 个文件通过\n"
     },
     {
       "code": 0,
@@ -846,7 +846,7 @@
       "diag_code": "",
       "name": "ok-shadow-const.ths",
       "stderr": "",
-      "stdout": "ok    fixtures\\ok-shadow-const.ths  (1 条警告)\n      warning: 第 6 行的 MAX 和顶层的 MAX（第 1 行）同名，函数里用的是局部这个\n\n1 个文件通过，1 条警告\n"
+      "stdout": "ok    fixtures/ok-shadow-const.ths  (1 条警告)\n      warning: 第 6 行的 MAX 和顶层的 MAX（第 1 行）同名，函数里用的是局部这个\n\n1 个文件通过，1 条警告\n"
     },
     {
       "code": 0,
@@ -854,7 +854,7 @@
       "diag_code": "",
       "name": "ok-shadow-let.ths",
       "stderr": "",
-      "stdout": "ok    fixtures\\ok-shadow-let.ths  (1 条警告)\n      warning: 第 6 行的 MAX 和顶层的 MAX（第 1 行）同名，函数里用的是局部这个\n\n1 个文件通过，1 条警告\n"
+      "stdout": "ok    fixtures/ok-shadow-let.ths  (1 条警告)\n      warning: 第 6 行的 MAX 和顶层的 MAX（第 1 行）同名，函数里用的是局部这个\n\n1 个文件通过，1 条警告\n"
     },
     {
       "code": 0,
@@ -862,7 +862,7 @@
       "diag_code": "",
       "name": "ok-shadow-param.ths",
       "stderr": "",
-      "stdout": "ok    fixtures\\ok-shadow-param.ths  (1 条警告)\n      warning: 第 3 行的 MAX 和顶层的 MAX（第 1 行）同名，函数里用的是局部这个\n\n1 个文件通过，1 条警告\n"
+      "stdout": "ok    fixtures/ok-shadow-param.ths  (1 条警告)\n      warning: 第 3 行的 MAX 和顶层的 MAX（第 1 行）同名，函数里用的是局部这个\n\n1 个文件通过，1 条警告\n"
     },
     {
       "code": 0,
@@ -870,7 +870,7 @@
       "diag_code": "",
       "name": "ok-simple.ths",
       "stderr": "",
-      "stdout": "ok    fixtures\\ok-simple.ths\n\n1 个文件通过\n"
+      "stdout": "ok    fixtures/ok-simple.ths\n\n1 个文件通过\n"
     },
     {
       "code": 0,
@@ -878,7 +878,7 @@
       "diag_code": "",
       "name": "okmis-mismatch.ths",
       "stderr": "",
-      "stdout": "ok    fixtures\\okmis-mismatch.ths\n\n1 个文件通过\n"
+      "stdout": "ok    fixtures/okmis-mismatch.ths\n\n1 个文件通过\n"
     },
     {
       "code": 0,
@@ -886,7 +886,7 @@
       "diag_code": "",
       "name": "whenexpr.ths",
       "stderr": "",
-      "stdout": "ok    fixtures\\whenexpr.ths  (1 条警告)\n      warning: fn main 没有 example —— 例子就是这个函数的规格\n\n1 个文件通过，1 条警告\n"
+      "stdout": "ok    fixtures/whenexpr.ths  (1 条警告)\n      warning: fn main 没有 example —— 例子就是这个函数的规格\n\n1 个文件通过，1 条警告\n"
     }
   ],
   "note": "诊断文本快照，每条另记诊断码。THESIS_BLESS=1 重刷。"

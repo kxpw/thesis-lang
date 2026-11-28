@@ -1,0 +1,26 @@
+---
+title: symbol
+description: "指定链接时使用的 C 符号名。"
+---
+
+## 用法与示例
+
+`symbol` 写在 [`extern`](/docs/keywords/extern) 声明下的缩进块中，后面跟带引号的符号名。Thesis 源码仍用签名里的名字调用；链接器使用字符串中的名字。例如，Thesis 名为 `strlen_len`，C 符号是 `strlen`。
+
+下面只是依赖 Windows C 运行库的声明片段，不是独立程序。
+
+```thesis
+extern fn strlen_len(ffi: Foreign, s: Text) -> Int
+  library "msvcrt"
+  symbol "strlen"
+```
+
+## 注意事项
+
+每份外部声明至多写一条 `symbol`；省略时默认使用 Thesis 声明里的函数名。`symbol` 只选符号，不选库，也不会根据 C 函数自动调整 Thesis 签名。需额外链接库时使用 [`library`](/docs/keywords/library)。
+
+## 另请参阅
+
+- [`extern`](/docs/keywords/extern)、[`library`](/docs/keywords/library)、[`as`](/docs/keywords/as)
+- [仓库源码：Thesis 函数名与 C 符号不同的示例](https://github.com/kxpw/thesis-lang/blob/main/examples/ffi.ths)
+- [返回关键词索引](/docs/keywords)

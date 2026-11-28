@@ -1,0 +1,31 @@
+---
+title: "match"
+description: 按枚举变体选择结果，并拆出字段。
+---
+
+## 用法
+
+在 `match 值` 下按行写 `变体模式 → 结果`。变体用限定名，模式中的名字绑定到字段值。
+
+## 示例
+
+```thesis
+enum Shape
+  Point
+  Circle(radius: Int)
+
+fn size(s: Shape) -> Int
+  intent "读取圆的半径，点的尺寸为零。"
+  example size(Shape.Circle(3)) => 3
+  otherwise → match s
+    Shape.Point → 0
+    Shape.Circle(radius) → radius
+```
+
+## 注意事项
+
+匹配必须穷尽所有变体，或用 `otherwise` 覆盖剩余情况。一个变体不能重复匹配。
+
+**另请参阅：** [`enum`](/docs/keywords/enum) · [`otherwise`](/docs/keywords/otherwise) · [关键字索引](/docs/keywords)
+
+来源：[语言规范](https://github.com/kxpw/thesis-lang/blob/main/LANGUAGE.md) · [保留字表](https://github.com/kxpw/thesis-lang/blob/main/specs/reserved-words.md)

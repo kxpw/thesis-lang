@@ -1,0 +1,146 @@
+# Bytes built-ins. The runner prepends the bench_tick/sb_finish/sb_reset/sb_read Foreign decls.
+const N = 65536
+const R = 16
+
+const BYTES_AT = 0
+const BYTES_SLICE = 1
+const BYTES_LEN = 2
+const TEXT_BYTES = 3
+const TEXT_FROM_BYTES = 4
+const TEXT_FROM_BYTES_RANGE = 5
+const TEXT_FROM_CODEPOINT = 6
+
+# The first n codepoints of pattern repeated forever.
+fn cyclic_text(pattern: Text, n: Int, period: Int) -> Text
+  intent "The first n codepoints of a repeating pattern."
+  example cyclic_text("ab", 3, 2) => "aba"
+  let out = ""
+  for i in 0..n
+    out = out + text_slice(pattern, i % period, i % period + 1)
+  otherwise → out
+
+fn codepoints(n: Int) -> List<Int>
+  intent "N valid codepoints in [32, 32 + 8192)."
+  example codepoints(2) => [32, 33]
+  let out: List<Int> = []
+  for i in 0..n
+    out = list_append(out, 32 + (i % 8192))
+  otherwise → out
+
+# Abort the process if a fixture that is known valid reports an error.
+fn fail_text() -> Text
+  intent "Trap on an error that the fixture rules out."
+  let zero = len(text_bytes(""))
+  otherwise → text_slice("", 0, 1 / zero)
+
+fn sum_bytes(bytes: Bytes) -> Int
+  intent "Sum every byte for a checksum."
+  example sum_bytes(text_bytes("AB")) => 131
+  let total = 0
+  let n = len(bytes)
+  for i in 0..n
+    let value = match bytes_at(bytes, i)
+      Option.Some(byte) → byte
+      Option.None → 0
+    total = total + value
+  otherwise → total
+
+fn run_bytes_at(ffi: Foreign, out: Console, data: Bytes) -> Unit
+  intent "Measure indexed byte reads through the Option result."
+  let nbytes = len(data)
+  let total = 0
+  let start = bench_tick(ffi)
+  for pass in 0..R
+    for i in 0..N
+      let value = match bytes_at(data, i % nbytes)
+        Option.Some(byte) → byte
+        Option.None → -999999
+      total = total + value
+  bench_finish(ffi, start, BYTES_AT)
+  otherwise → bench_print(ffi, out, "bytes_at", BYTES_AT, total)
+
+fn run_bytes_slice(ffi: Foreign, out: Console, data: Bytes) -> Unit
+  intent "Measure a quarter-length byte slice."
+  let from = len(data) / 4
+  let to = len(data) / 2
+  let total = 0
+  for pass in 0..R
+    let start = bench_tick(ffi)
+    let part = bytes_slice(data, from, to)
+    bench_finish(ffi, start, BYTES_SLICE)
+    total = total + sum_bytes(part)
+  otherwise → bench_print(ffi, out, "bytes_slice", BYTES_SLICE, total)
+
+fn run_bytes_len(ffi: Foreign, out: Console, data: Bytes) -> Unit
+  intent "Measure the Bytes length."
+  let total = 0
+  for pass in 0..R
+    let start = bench_tick(ffi)
+    let nbytes = len(data)
+    bench_finish(ffi, start, BYTES_LEN)
+    total = total + nbytes
+  otherwise → bench_print(ffi, out, "bytes_len", BYTES_LEN, total)
+
+fn run_text_bytes(ffi: Foreign, out: Console, text: Text) -> Unit
+  intent "Measure Text to Bytes conversion."
+  let total = 0
+  for pass in 0..R
+    let start = bench_tick(ffi)
+    let bytes = text_bytes(text)
+    bench_finish(ffi, start, TEXT_BYTES)
+    total = total + len(bytes)
+  otherwise → bench_print(ffi, out, "text_bytes", TEXT_BYTES, total)
+
+fn run_text_from_bytes(ffi: Foreign, out: Console, data: Bytes) -> Unit
+  intent "Measure Bytes to Text conversion."
+  let total = 0
+  for pass in 0..R
+    let start = bench_tick(ffi)
+    let text = match text_from_bytes(data)
+      Result.Ok(value) → value
+      Result.Err(_) → fail_text()
+    bench_finish(ffi, start, TEXT_FROM_BYTES)
+    total = total + text_len(text)
+  otherwise → bench_print(ffi, out, "text_from_bytes", TEXT_FROM_BYTES, total)
+
+fn run_text_from_bytes_range(ffi: Foreign, out: Console, data: Bytes) -> Unit
+  intent "Measure Bytes to Text conversion over a byte range."
+  let from = N / 4
+  let to = N / 2
+  let total = 0
+  for pass in 0..R
+    let start = bench_tick(ffi)
+    let text = match text_from_bytes_range(data, from, to)
+      Result.Ok(value) → value
+      Result.Err(_) → fail_text()
+    bench_finish(ffi, start, TEXT_FROM_BYTES_RANGE)
+    total = total + text_len(text)
+  otherwise → bench_print(ffi, out, "text_from_bytes_range", TEXT_FROM_BYTES_RANGE, total)
+
+fn run_text_from_codepoint(ffi: Foreign, out: Console, cps: List<Int>) -> Unit
+  intent "Measure one-codepoint Text construction."
+  let total = 0
+  let start = bench_tick(ffi)
+  for cp in cps
+    let text = match text_from_codepoint(cp)
+      Result.Ok(value) → value
+      Result.Err(_) → fail_text()
+    total = total + cp * text_len(text)
+  bench_finish(ffi, start, TEXT_FROM_CODEPOINT)
+  otherwise → bench_print(ffi, out, "text_from_codepoint", TEXT_FROM_CODEPOINT, total)
+
+fn main(ffi: Foreign, out: Console) -> Unit
+  intent "Run every Bytes case once and print its timing and checksum."
+  bench_reset(ffi)
+  let text = cyclic_text("abc你好", N, 5)
+  let data = text_bytes(text)
+  let ascii = cyclic_text("abcdefghij", N, 10)
+  let ascii_bytes = text_bytes(ascii)
+  let cps = codepoints(N)
+  run_bytes_at(ffi, out, data)
+  run_bytes_slice(ffi, out, data)
+  run_bytes_len(ffi, out, data)
+  run_text_bytes(ffi, out, text)
+  run_text_from_bytes(ffi, out, data)
+  run_text_from_bytes_range(ffi, out, ascii_bytes)
+  otherwise → run_text_from_codepoint(ffi, out, cps)

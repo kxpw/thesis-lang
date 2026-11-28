@@ -1,0 +1,16 @@
+const N = 10000
+const KEYS = 5000
+
+fn workload() -> Int
+  intent "Attempt ten thousand Set insertions, then count the distinct keys."
+  let s: Set<Int> = set_new()
+  let i = 0
+  while i < N
+    let k = i % KEYS
+    s = set_add(s, k)
+    i = i + 1
+  otherwise → len(s)
+
+fn main(out: Console) -> Unit
+  intent "Print the Set workload checksum."
+  otherwise → println(out, workload())

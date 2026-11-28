@@ -16,6 +16,7 @@
 #include <string>
 #include <vector>
 
+#include "support/platform_examples.h"
 #include "thesis/toolchain.h"
 
 namespace fs = std::filesystem;
@@ -113,7 +114,14 @@ void test_command_runs_every_example() {
     std::printf("  跳过:没找到 LLVM(设 THESIS_LLVM_BIN 或把 clang 放进 PATH)\n");
     return;
   }
-  Run r = runWith(bin, {"test", "../examples/"});
+  // `examples/` 里有两个 Windows 专有的示例（`library "msvcrt"` / `_strdup`）。
+  // POSIX 上把它们换成等价写法（`library "c"` / `strdup`）暂存到临时目录，再
+  // 整目录跑：「整个 examples 目录一次跑通」这条回归在 Linux 上也成立，而不是
+  // 靠跳过。Windows 上 stageExamples 原样返回 "../examples"，不复制不改写。
+  const fs::path staged = fs::temp_directory_path() /
+      ("thesis-cli-examples-" + std::to_string(thesis::currentProcessId()));
+  const std::string examples = thesis_test::stageExamples("../examples", staged) + "/";
+  Run r = runWith(bin, {"test", examples});
   if (r.code != 0) report("退出码 " + std::to_string(r.code) + ",stderr: " + r.stderrText);
   // 计数随样例一起长大,所以只钉「全部通过」这件事,不钉具体数字。
   if (!contains(r.stdoutText, "个例子通过")) report("stdout 缺少总数:\n" + r.stdoutText);
@@ -131,6 +139,8 @@ void test_command_runs_every_example() {
   // 带字段的变体能一路走到代码生成，并按活动字段比较。
   if (!contains(r.stdoutText, "ok    describe(Request.Stop) => \"stop\""))
     report("stdout 缺少 describe(Request.Stop):\n" + r.stdoutText);
+  std::error_code stagedEc;
+  fs::remove_all(staged, stagedEc);
 }
 
 void run_command_executes_main() {
@@ -851,32 +861,31 @@ void files_agree_on_fake_and_real() {
   std::error_code ec;
   fs::create_directories(dir, ec);
 
-  // 程序把整条链路跑一遍：写 → 读回 → 追加 → 读回 → 列目录 → 存在吗。
-  // 输出是一行一个结果，方便逐字比较。
+  // 程序把整条链路跑一遍：写 → 读回 → 追加 → 读回。
+  // 假 `Fs` 那一路走 `thesis test`：`example` 的能力实参就是 `fake_fs()`。
+  // （`thesis run` 的 `main` 拿到的是**真**能力、拿不到假句柄。原来这里跑
+  // `run` 并把目录传空串，实际是往**文件系统根目录**写，能不能成全看运行账号
+  // 的权限：Windows 上以管理员跑才碰巧通过，Linux 上必然失败。改成 example
+  // 之后，假 Fs 才真的是假 Fs，而且两个平台行为一致。）
   const fs::path file = dir / "probe.ths";
   {
     std::ofstream out(file, std::ios::binary);
     out << "fn probe(fs: Fs, dir: Text) -> List<Text>\n\n"
         << "  intent \"跑一遍文件 API。\"\n"
+        << "  example probe(fake_fs(), \"\") => [\"abcd\", \"1\"]\n"
         << "  otherwise → match fs_write(fs, dir + \"/w.txt\", \"ab\")\n"
         << "    Result.Err(e) → [\"write-failed\"]\n"
         << "    Result.Ok(_) → match fs_append(fs, dir + \"/w.txt\", \"cd\")\n"
         << "      Result.Err(e) → [\"append-failed\"]\n"
         << "      Result.Ok(_) → match fs_read(fs, dir + \"/w.txt\")\n"
         << "        Result.Err(e) → [\"read-failed\"]\n"
-        << "        Result.Ok(t) → [t, text_from_int(len(text_lines(t)))]\n\n"
-        << "fn main(out: Console, fs: Fs) -> Unit\n\n"
-        << "  intent \"打印结果。\"\n"
-        << "  let lines = probe(fs, \"\")\n"
-        << "  for line in lines\n"
-        << "    println(out, line)\n"
-        << "  otherwise → println(out, \"done\")\n";
+        << "        Result.Ok(t) → [t, text_from_int(len(text_lines(t)))]\n";
   }
 
-  // 假 `Fs`：**同一段 `probe`**，只是 `main` 收到的是假句柄。
+  // 假 `Fs`：**同一段 `probe`**，只是能力实参是 `fake_fs()`。
   // 这是标准② 的要害：比的不是「两段差不多的程序」，而是同一个函数。
-  const Run fake = runWith(bin, {"run", file.string()});
-  if (fake.code != 0) report("假 Fs 的 run 失败:\n" + fake.stderrText);
+  const Run fake = runWith(bin, {"test", file.string()});
+  if (fake.code != 0) report("假 Fs 的 test 失败:\n" + fake.stderrText);
 
   // 真文件系统：同一段程序、同一个 `probe`，只是能力实参换成真的。
   const fs::path realFile = dir / "real.ths";

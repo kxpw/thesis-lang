@@ -31,6 +31,7 @@
 
 #include "thesis/collections.h"
 #include "thesis/error.h"
+#include "../../runtime/memory.h"
 
 namespace thesis::emit_detail {
 
@@ -67,6 +68,8 @@ llvm::Value *Emitter::emitCall(const Expr &e) {
 }
 
 llvm::Value *Emitter::emitCallRaw(const Expr &e) {
+  // P0-4：调用点带行号 —— 断点最常落在调用上，这一条让 lldb 的 `bt` 有源码行。
+  setDebugLoc(e.line);
   const Expr &callee = e.callee();
   if (callee.kind == ExprKind::Field) {
     const Expr &enumNode = callee.childAt(0);
@@ -110,6 +113,8 @@ llvm::Value *Emitter::emitCallRaw(const Expr &e) {
         name == "text_from_float" || name == "text_to_float") return emitFloatBuiltin(e, name);
     // ROADMAP 7.4：三个数值类型的全部内建（`emit_numeric.cpp`）。
     if (isNumericBuiltinName(name)) return emitNumericBuiltin(e, name);
+    // P0-3：`json_decode::<T>(text)` —— derive Json 的解码方向。
+    if (!fns_.count(name) && name == "json_decode") return emitJsonDecode(e);
     if (name == "path_join" || name == "path_name") {
       llvm::Value *a = emitArgument(e.argAt(0)).ir;
       if (name == "path_name") return builder_.CreateCall(mod_.getFunction("thesis_path_name"), {a}, "path.name");
@@ -258,7 +263,8 @@ llvm::Value *Emitter::emitCallRaw(const Expr &e) {
         (name == "text_split" || name == "text_join" || name == "text_trim" ||
          name == "text_starts_with" || name == "text_ends_with" || name == "text_find" ||
          name == "text_replace" || name == "text_upper" || name == "text_lower" ||
-         name == "text_chars" || name == "text_bytes" || name == "text_from_bytes")) {
+         name == "text_chars" || name == "text_bytes" || name == "text_from_bytes" ||
+          name == "text_from_bytes_range")) {
       return emitTextOp(e, name);
     }
     if (!fns_.count(name) &&
@@ -448,9 +454,15 @@ llvm::Value *Emitter::emitFunctionCall(const Expr &e, llvm::Function *fn) {
   for (size_t i = 0; i < e.argCount(); ++i) {
     // 被调方的这个形参被「收养」时，它会在帧退出时释放自己那一份，所以这里
     // 必须交出一份真正属于被调方的引用：可转移读直接交出捐赠者那一份，
-    // 其余显式 retain（`handOverArgument`）。没被收养就保持原来的借用语义。
+    // 其余显式 retain（`handOverArgument`）。
+    //
+    // 没被收养就保持「形参只是借来的」这条原来的语义：被调方既不接管所有权，
+    // 也不会在出口释放它。调用方手里那一份在调用期间一定活着（绑定的 root 活到
+    // 帧出口，临时值的 root 也在本次调用返回之后才释放），所以这里**不需要**再
+    // 为「被调方会释放」而拷一份 —— 早先的保守拷贝让每个 by-value 聚合实参多出
+    // 一次深 retain + 一次深 release，递归树每节点各两次。
     const bool adopted = decl != nullptr && adoptedParams_.count({decl->name, i});
-    args.push_back(adopted ? handOverArgument(e.argAt(i)) : emitArgument(e.argAt(i)).ir);
+    args.push_back(adopted ? handOverArgument(e.argAt(i)) : emitExpr(e.argAt(i)));
   }
   if (decl && args.size() < decl->params.size()) {
     pushScope();
@@ -491,7 +503,7 @@ llvm::Value *Emitter::emitFunctionCall(const Expr &e, llvm::Function *fn) {
   (void)decl;
   if (recurses && mod_.getFunction("thesis_stack_check") != nullptr) {
     builder_.CreateCall(mod_.getFunction("thesis_stack_check"),
-        {rawStringConstant(program_.file),
+        {rawStringConstant(embeddedFile()),
          llvm::ConstantInt::get(i64_, static_cast<long long>(e.line)),
          rawStringConstant(currentFunction_)});
   }
@@ -553,7 +565,7 @@ llvm::Value *Emitter::emitExternalCall(const Expr &e, const ExternalFn &ext) {
   // 报告里因此能写明是哪个外部函数；正常返回后清空。
   auto *enter = runtimeFn("thesis_ffi_enter",
                           llvm::FunctionType::get(voidTy_, {ptr_, ptr_, i64_, ptr_}, false));
-  builder_.CreateCall(enter, {rawStringConstant(ext.symbol), rawStringConstant(program_.file),
+  builder_.CreateCall(enter, {rawStringConstant(ext.symbol), rawStringConstant(embeddedFile()),
                               llvm::ConstantInt::get(i64_, static_cast<long long>(e.line)),
                               rawStringConstant(currentFunction_)});
   auto *leave = runtimeFn("thesis_ffi_exit", llvm::FunctionType::get(voidTy_, {}, false));
@@ -573,7 +585,7 @@ llvm::Value *Emitter::emitBuiltin(const Expr &e, const std::string &name) {
   if (name == "text") return publish(emitValue(e.argAt(0)));
   if (name == "len") {
     auto value = emitValue(e.argAt(0));
-    if (e.argAt(0).ty.kind == Ty::Collection) return builder_.CreateCall(mod_.getFunction("thesis_collection_size"), {value.ir}, "size");
+    if (e.argAt(0).ty.kind == Ty::Collection) return collectionCount(value.ir);
     // `Bytes` 的长度就是它的字节数（ROADMAP 2.6）。
     if (e.argAt(0).ty.kind == Ty::Bytes)
       return builder_.CreateCall(
@@ -591,6 +603,33 @@ llvm::Value *Emitter::emitBuiltin(const Expr &e, const std::string &name) {
     const Ty &element = *e.ty.element;
     auto list = emitValue(e.argAt(0));
     auto index = emitArgument(e.argAt(1));
+    // 标量元素的读不需要短路：一次性加载、越界用 `select` 换掉整条记录。
+    // 分支版的「命中/未命中」两条路会让优化器把每条访问拆成「比较 + 取数 +
+    // 选哨兵」三次条件传送，而这里本来就是“先无条件取一块已知在缓冲内的
+    // 内存，再把结果换成 None”。代价是读到 count-1 那一格，越界不外读。
+    //
+    // 泛用性来自哨兵用 `getNullValue`（任何 LLVM 类型都有零值：整数 0、浮点
+    // 0.0、指针 null、聚合零初始化），所以 `select` 两边永远同型；只有**带引用
+    // 计数**的元素（`Text` 的负载、List、`Decimal` 等）不能这么换 —— 它们需要
+    // 拷贝/拥有，走下面的分支版。
+    const bool scalar = !needsRc(element) && !element.isUnit();
+    if (scalar) {
+      llvm::Value *slot = builder_.CreateSelect(
+          builder_.CreateICmpULT(index.ir, listCount(list.ir)), index.ir,
+          llvm::ConstantInt::get(i64_, 0), "get.clamp");
+      llvm::Value *safe = builder_.CreateLoad(llvmType(element),
+                                              listAt(list.ir, llvmType(element), slot), "get.safe");
+      // 哨兵一律用 `getNullValue`：整数 / 浮点 / 指针 / 聚合都有零值，两个臂
+      // 永远同型，不必为每种元素类型分支。
+      safe = builder_.CreateSelect(builder_.CreateICmpULT(index.ir, listCount(list.ir)), safe,
+                                   llvm::Constant::getNullValue(llvmType(element)), "get.value");
+      llvm::Value *result = llvm::Constant::getNullValue(llvmType(e.ty));
+      result = builder_.CreateInsertValue(result, safe, 1);
+      result = builder_.CreateInsertValue(
+          result,
+          builder_.CreateZExt(builder_.CreateICmpULT(index.ir, listCount(list.ir)), i8_), 0);
+      return result;
+    }
     auto *fn = builder_.GetInsertBlock()->getParent();
     const bool managed = needsRc(element);
     auto *hit = llvm::BasicBlock::Create(ctx_, "get.hit", fn);
@@ -620,10 +659,67 @@ llvm::Value *Emitter::emitBuiltin(const Expr &e, const std::string &name) {
     llvm::Value *index = nullptr;
     if (name == "list_set") index = emitArgument(e.argAt(1)).ir;
     auto item = emitArgument(e.argAt(name == "list_set" ? 2 : 1));
-    auto *itemAt = valueAddress(item, "list.item");
     auto *owned = takeUpdateSource(e, source);
     auto *heap = llvm::ConstantInt::get(i32_, listHeapType(element));
-    auto *size = llvm::ConstantExpr::getSizeOf(element.isUnit() ? i8_ : llvmType(element));
+    auto *storage = element.isUnit() ? i8_ : llvmType(element);
+    auto *size = llvm::ConstantExpr::getSizeOf(storage);
+    // The owner has already transferred, and all arguments have been evaluated.
+    // A shared or permanent list (refs != 1) must always take the runtime path.
+    const bool scalar = !needsRc(element);
+    if ((!index || name == "list_set") && scalar) {
+      // 标量元素的写：唯一持有者 + 下标在界内时可以就地写。这正是
+      // `thesis_list_set_take` 在 unique 分支里做的全部工作（标量没有子引用，
+      // 不必走 visitItem），把这段挪进调用方，每次写就省掉一次跨模块调用和一次
+      // 越界之外的边界检查。共享/永久表、越界、追加时容量不够仍走运行期。
+      const bool setting = index != nullptr;
+      auto *fn = builder_.GetInsertBlock()->getParent();
+      auto *fast = llvm::BasicBlock::Create(ctx_, setting ? "set.inplace" : "append.inplace", fn);
+      auto *slow = llvm::BasicBlock::Create(ctx_, setting ? "set.copy" : "append.grow_or_copy", fn);
+      auto *done = llvm::BasicBlock::Create(ctx_, setting ? "set.done" : "append.done", fn);
+      auto *refAddr = builder_.CreateGEP(i8_, owned,
+          llvm::ConstantInt::getSigned(i64_, -static_cast<int64_t>(sizeof(ThesisHeader))));
+      auto *refs = builder_.CreateLoad(i32_, refAddr);
+      // A different task may update a shared (negative) count atomically.
+      refs->setAlignment(llvm::Align(alignof(int32_t)));
+      refs->setAtomic(llvm::AtomicOrdering::Monotonic);
+      auto *count = listCount(owned);
+      // `list_set` 的越界是 no-op（原样返回），所以「下标 < count」是条件；
+      // 追加还要问容量。「负下标」在两处都按无符号比较落到界外。
+      llvm::Value *fits = llvm::ConstantInt::getTrue(ctx_);
+      if (setting) {
+        fits = builder_.CreateICmpULT(index, count);
+      } else {
+        auto *capacity = builder_.CreateLoad(i64_, builder_.CreateGEP(i8_, owned,
+            llvm::ConstantInt::get(i64_, offsetof(ThesisListPayload, capacity))));
+        fits = builder_.CreateICmpULT(count, capacity);
+      }
+      builder_.CreateCondBr(builder_.CreateAnd(
+          builder_.CreateICmpEQ(refs, llvm::ConstantInt::get(i32_, 1)), fits), fast, slow);
+      builder_.SetInsertPoint(fast);
+      if (setting) {
+        builder_.CreateStore(element.isUnit() ? llvm::ConstantInt::get(i8_, 0) : item.ir,
+                             listAt(owned, storage, index));
+      } else {
+        builder_.CreateStore(element.isUnit() ? llvm::ConstantInt::get(i8_, 0) : item.ir,
+                             listAt(owned, storage, count));
+        setListCount(owned, builder_.CreateAdd(count, llvm::ConstantInt::get(i64_, 1)));
+      }
+      builder_.CreateBr(done);
+      builder_.SetInsertPoint(slow);
+      auto *slowFn = mod_.getFunction(setting ? "thesis_list_set_take" : "thesis_list_append_take");
+      auto *itemAt = valueAddress(item, setting ? "list.set.item" : "list.item");
+      auto *updated = setting
+          ? builder_.CreateCall(slowFn, {owned, index, heap, size, itemAt}, "list.updated")
+          : builder_.CreateCall(slowFn, {owned, heap, size, itemAt}, "list.updated");
+      builder_.CreateCall(mod_.getFunction("thesis_drain"), {});
+      builder_.CreateBr(done);
+      builder_.SetInsertPoint(done);
+      auto *result = builder_.CreatePHI(ptr_, 2);
+      result->addIncoming(owned, fast);
+      result->addIncoming(updated, slow);
+      return result;
+    }
+    auto *itemAt = valueAddress(item, "list.item");
     llvm::Value *updated;
     if (name == "list_set") updated = builder_.CreateCall(mod_.getFunction("thesis_list_set_take"),
         {owned, index, heap, size, itemAt}, "list.updated");

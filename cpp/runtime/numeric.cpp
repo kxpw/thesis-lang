@@ -17,11 +17,13 @@
 #include "bytes.h"
 #include "float.h"
 #include "float_format.h"
+#include "hash.h"
 #include "memory.h"
 #include "numeric_ops.h"
 #include "test_report.h"
 #include "trap.h"
 
+#include <charconv>
 #include <cstring>
 #include <limits>
 #include <string>
@@ -94,23 +96,212 @@ thesis_runtime::numeric::BigIntValue readBigInt(const void *payload) {
   return out;
 }
 
-/// 共享层的值 → **新分配的**托管载荷。
-void *writeBigInt(const thesis_runtime::numeric::BigIntValue &value) {
-  thesis_runtime::numeric::BigIntValue normalized = value;
-  thesis_runtime::numeric::bigintNormalize(normalized);
-  const uint64_t bytes = sizeof(ThesisBigInt) +
-      static_cast<uint64_t>(normalized.limbs.size()) * sizeof(uint32_t);
+// count is the exact normalized length, including zero for a zero value.
+ThesisBigInt *allocBigInt(int64_t sign, int64_t count) {
+  const uint64_t bytes = sizeof(ThesisBigInt) + static_cast<uint64_t>(count) * sizeof(uint32_t);
   auto *payload = static_cast<ThesisBigInt *>(thesis_alloc(THESIS_HEAP_BIGINT, bytes));
-  payload->count = static_cast<int64_t>(normalized.limbs.size());
-  payload->sign = normalized.sign;
-  if (!normalized.limbs.empty())
-    std::memcpy(reinterpret_cast<uint32_t *>(payload + 1), normalized.limbs.data(),
-                normalized.limbs.size() * sizeof(uint32_t));
+  payload->count = count;
+  payload->sign = count ? sign : 0;
+  return payload;
+}
+
+ThesisBigInt *bigintFromMagnitude(int64_t sign, uint64_t magnitude) {
+  const uint32_t high = static_cast<uint32_t>(magnitude >> 32);
+  auto *payload = allocBigInt(sign, high ? 2 : magnitude != 0);
+  auto *limbs = reinterpret_cast<uint32_t *>(payload + 1);
+  if (magnitude) limbs[0] = static_cast<uint32_t>(magnitude);
+  if (high) limbs[1] = high;
   return payload;
 }
 
 uint64_t bigintSize(const void *payload) {
   return bigintPayloadSize(bigintOf(payload));
+}
+
+/// 小整数的 limb 缓冲：热路径（Int 构造、加减、25 位以内的乘法）用栈，
+/// 超过 64 个 limb 才退到 vector。避免每次 BigInt 运算都读进/写出两个
+/// `std::vector`，那是 `bigint_compare` / `bigint_add` 之前的主要开销。
+struct LimbBuffer {
+  uint32_t stack[64];
+  std::vector<uint32_t> heap;
+  uint32_t *data = stack;
+  explicit LimbBuffer(size_t count) {
+    if (count > 64) {
+      heap.resize(count);
+      data = heap.data();
+    }
+  }
+};
+
+/// 规范化（去掉高位零，零的 sign 归 0）后分配一个**精确大小**的载荷。
+void *writeBigIntRaw(int64_t sign, const uint32_t *limbs, int64_t count) {
+  while (count > 0 && limbs[count - 1] == 0) --count;
+  if (count == 0) sign = 0;
+  else if (sign == 0) sign = 1;
+  auto *payload = allocBigInt(sign, count);
+  if (count)
+    std::memcpy(reinterpret_cast<uint32_t *>(payload + 1), limbs,
+                static_cast<size_t>(count) * sizeof(uint32_t));
+  return payload;
+}
+
+void *writeBigInt(const thesis_runtime::numeric::BigIntValue &value) {
+  return writeBigIntRaw(value.sign, value.limbs.data(), static_cast<int64_t>(value.limbs.size()));
+}
+
+int compareBigIntMagnitude(const ThesisBigInt *a, const ThesisBigInt *b) {
+  if (a->count != b->count) return a->count < b->count ? -1 : 1;
+  const uint32_t *left = bigintLimbs(a);
+  const uint32_t *right = bigintLimbs(b);
+  for (int64_t i = a->count; i-- > 0;) {
+    if (left[i] != right[i]) return left[i] < right[i] ? -1 : 1;
+  }
+  return 0;
+}
+
+int compareBigIntPayload(const ThesisBigInt *a, const ThesisBigInt *b) {
+  if (a->sign != b->sign) return a->sign < b->sign ? -1 : 1;
+  if (a == b || a->sign == 0) return 0;
+  const int magnitude = compareBigIntMagnitude(a, b);
+  return a->sign < 0 ? -magnitude : magnitude;
+}
+
+/// `a ± b`，直接在紧凑载荷上算。`subtract` 为真时把 b 的符号取反。
+void *bigintAddPayload(const ThesisBigInt *a, const ThesisBigInt *b, bool subtract) {
+  const int signA = static_cast<int>(a->sign);
+  const int signB = subtract ? -static_cast<int>(b->sign) : static_cast<int>(b->sign);
+  if (signA == 0) return writeBigIntRaw(signB, bigintLimbs(b), b->count);
+  if (signB == 0) return writeBigIntRaw(signA, bigintLimbs(a), a->count);
+  if (a->count == 1 && b->count == 1) {
+    const uint64_t x = bigintLimbs(a)[0], y = bigintLimbs(b)[0];
+    if (signA == signB) return bigintFromMagnitude(signA, x + y);
+    return x >= y ? bigintFromMagnitude(signA, x - y) : bigintFromMagnitude(signB, y - x);
+  }
+  if (signA == signB) {
+    const int64_t count = (a->count > b->count ? a->count : b->count);
+    LimbBuffer out(static_cast<size_t>(count) + 1);
+    uint64_t carry = 0;
+    for (int64_t i = 0; i < count; ++i) {
+      const uint64_t left = i < a->count ? bigintLimbs(a)[i] : 0;
+      const uint64_t right = i < b->count ? bigintLimbs(b)[i] : 0;
+      const uint64_t sum = left + right + carry;
+      out.data[i] = static_cast<uint32_t>(sum & 0xffffffffu);
+      carry = sum >> 32;
+    }
+    out.data[count] = static_cast<uint32_t>(carry);
+    return writeBigIntRaw(signA, out.data, count + 1);
+  }
+  const int order = compareBigIntMagnitude(a, b);
+  if (order == 0) return writeBigIntRaw(0, nullptr, 0);
+  const ThesisBigInt *larger = order > 0 ? a : b;
+  const ThesisBigInt *smaller = order > 0 ? b : a;
+  // `signB` 可能已经被 `subtract` 取反；结果符号必须用**有效符号**，
+  // 不能回读 `larger->sign`（1 - 1000 的结果是 -999，不是 999）。
+  const int resultSign = order > 0 ? signA : signB;
+  LimbBuffer out(static_cast<size_t>(larger->count));
+  int64_t borrow = 0;
+  for (int64_t i = 0; i < larger->count; ++i) {
+    const int64_t left = bigintLimbs(larger)[i];
+    const int64_t right = (i < smaller->count ? bigintLimbs(smaller)[i] : 0) + borrow;
+    if (left < right) {
+      out.data[i] = static_cast<uint32_t>(left + 0x100000000LL - right);
+      borrow = 1;
+    } else {
+      out.data[i] = static_cast<uint32_t>(left - right);
+      borrow = 0;
+    }
+  }
+  return writeBigIntRaw(resultSign, out.data, larger->count);
+}
+
+void *bigintMulPayload(const ThesisBigInt *a, const ThesisBigInt *b) {
+  if (a->sign == 0 || b->sign == 0) return writeBigIntRaw(0, nullptr, 0);
+  if (a->count == 1 && b->count == 1)
+    return bigintFromMagnitude(a->sign * b->sign, static_cast<uint64_t>(bigintLimbs(a)[0]) * bigintLimbs(b)[0]);
+  const int64_t count = a->count + b->count;
+  LimbBuffer out(static_cast<size_t>(count));
+  std::memset(out.data, 0, static_cast<size_t>(count) * sizeof(uint32_t));
+  for (int64_t i = 0; i < a->count; ++i) {
+    uint64_t carry = 0;
+    for (int64_t j = 0; j < b->count; ++j) {
+      const uint64_t product =
+          static_cast<uint64_t>(bigintLimbs(a)[i]) * bigintLimbs(b)[j] + out.data[i + j] + carry;
+      out.data[i + j] = static_cast<uint32_t>(product & 0xffffffffu);
+      carry = product >> 32;
+    }
+    out.data[i + b->count] = static_cast<uint32_t>(carry);
+  }
+  return writeBigIntRaw(a->sign * b->sign, out.data, count);
+}
+
+/// 小操作数的除法快速路径：被除数 <= 4 limbs（<=128 位）、除数 <= 2 limbs
+/// （<=64 位）时，直接拼成 128/64 走硬件除法，不再为 Knuth D 复制
+/// divisor/dividend/q 三个 vector。商装不进 64 位时返回 false，交给通用路径。
+void *bigintDivModSmall(const ThesisBigInt *a, const ThesisBigInt *b,
+                        bool wantRemainder) {
+  if (a->count > 4 || b->count > 2) return nullptr;
+  if (a->sign == 0) return bigintFromMagnitude(0, 0);
+  const uint32_t *left = bigintLimbs(a);
+  const uint32_t *right = bigintLimbs(b);
+  uint64_t lo = 0, hi = 0, divisor = 0;
+  if (a->count > 0) lo = left[0];
+  if (a->count > 1) lo |= static_cast<uint64_t>(left[1]) << 32;
+  if (a->count > 2) hi = left[2];
+  if (a->count > 3) hi |= static_cast<uint64_t>(left[3]) << 32;
+  if (b->count > 0) divisor = right[0];
+  if (b->count > 1) divisor |= static_cast<uint64_t>(right[1]) << 32;
+  uint64_t quotient = 0, remainder = 0;
+  if (!thesis_runtime::numeric::divU128ByU64(hi, lo, divisor, quotient, remainder))
+    return nullptr;
+  return wantRemainder ? bigintFromMagnitude(a->sign, remainder)
+                       : bigintFromMagnitude(a->sign * b->sign, quotient);
+}
+
+void *bigintNegatePayload(const ThesisBigInt *value) {
+  if (value->sign == 0) return writeBigIntRaw(0, nullptr, 0);
+  return writeBigIntRaw(-value->sign, bigintLimbs(value), value->count);
+}
+
+// Render small values into a stack buffer. Larger values divide a single
+// scratch copy into base-1e9 chunks and emit digits from the buffer end.
+// Both consumers read the range synchronously, before it leaves scope.
+template <class F> auto formatBigInt(const ThesisBigInt *value, F consume) {
+  const uint32_t *limbs = bigintLimbs(value);
+  if (value->count <= 2) {
+    uint64_t magnitude = value->count ? limbs[0] : 0;
+    if (value->count == 2) magnitude |= static_cast<uint64_t>(limbs[1]) << 32;
+    char buf[22]; // sign, 20 digits, terminator
+    char *first = buf;
+    if (value->sign < 0) *first++ = '-';
+    char *end = std::to_chars(first, buf + sizeof(buf) - 1, magnitude).ptr;
+    *end = '\0';
+    return consume(buf, end - buf);
+  }
+  const size_t count = static_cast<size_t>(value->count);
+  std::string text;
+  if (count > (text.max_size() - 1) / 10) fail("BigInt text too long");
+  text.resize(1 + count * 10);  // each binary limb adds < 10 decimal digits
+  char *end = text.data() + text.size();
+  char *p = end;
+  LimbBuffer work(count);
+  std::memcpy(work.data, limbs, count * sizeof(*limbs));
+  size_t used = count;
+  while (used) {
+    uint64_t remainder = 0;
+    for (size_t i = used; i-- > 0;) {
+      const uint64_t current = (remainder << 32) | work.data[i];
+      work.data[i] = static_cast<uint32_t>(current / 1000000000u);
+      remainder = current % 1000000000u;
+    }
+    while (used && !work.data[used - 1]) --used;
+    for (int i = 0; i < 9; ++i) {
+      *--p = static_cast<char>('0' + remainder % 10);
+      remainder /= 10;
+      if (!used && !remainder) break;
+    }
+  }
+  if (value->sign < 0) *--p = '-';
+  return consume(p, end - p);
 }
 
 /* ---------- FloatArray 的载荷读写 ---------- */
@@ -158,8 +349,32 @@ extern "C" int64_t thesis_decimal_parse(const void *text, ThesisDecimal *out) no
     if (!out) fail("null Decimal destination");
     const char *begin = thesis_text_data(text);
     const char *end = begin + thesis_text_byte_length(text);
-    thesis_runtime::numeric::DecimalValue parsed;
-    if (!thesis_runtime::numeric::decimalParse(begin, end, parsed)) return int64_t{0};
+    using namespace thesis_runtime::numeric;
+    // Up to 14 characters (including sign and dot): even with four
+    // padding zeros the magnitude is below the 10^18 scaled limit.
+    if (end - begin <= 14) {
+      bool negative = false;
+      if (begin != end && (*begin == '+' || *begin == '-')) negative = *begin++ == '-';
+      int64_t magnitude = 0;
+      const char *firstDigit = begin;
+      while (begin != end && *begin >= '0' && *begin <= '9')
+        magnitude = magnitude * 10 + (*begin++ - '0');
+      bool hasWhole = begin != firstDigit;
+      int places = 0;
+      if (begin != end && *begin == '.') {
+        ++begin;
+        while (begin != end && *begin >= '0' && *begin <= '9' && places < kDecimalScale) {
+          magnitude = magnitude * 10 + (*begin++ - '0');
+          ++places;
+        }
+      }
+      if (begin != end || (!hasWhole && !places)) return int64_t{0};
+      while (places++ < kDecimalScale) magnitude *= 10;
+      *out = fromInt128(int128FromInt64(negative ? -magnitude : magnitude));
+      return int64_t{1};
+    }
+    DecimalValue parsed;
+    if (!decimalParse(begin, end, parsed)) return int64_t{0};
     *out = fromInt128(parsed.unscaled);
     return int64_t{1};
   });
@@ -229,6 +444,15 @@ extern "C" void thesis_decimal_mul(const ThesisDecimal *a, const ThesisDecimal *
     thesis_runtime::numeric::DecimalValue left, right, result;
     left.unscaled = toInt128(*a);
     right.unscaled = toInt128(*b);
+    const uint64_t x = thesis_runtime::numeric::int128MagnitudeU64(left.unscaled);
+    const uint64_t y = thesis_runtime::numeric::int128MagnitudeU64(right.unscaled);
+    if (((x | y) >> 32) == 0) {
+      // Product fits in uint64_t and the scaled result is < 2e15.
+      const auto scaled = static_cast<int64_t>((x * y) / thesis_runtime::numeric::kDecimalScalePower);
+      const bool negative = (a->hi < 0) != (b->hi < 0);
+      *out = fromInt128(thesis_runtime::numeric::int128FromInt64(negative ? -scaled : scaled));
+      return;
+    }
     if (!thesis_runtime::numeric::decimalMul(left, right, result)) overflowTrap();
     *out = fromInt128(result.unscaled);
   });
@@ -273,18 +497,8 @@ extern "C" void thesis_decimal_round(const ThesisDecimal *value, int64_t places,
 
 extern "C" void *thesis_bigint_from_int(int64_t value) noexcept {
   return boundary([&]() -> void * {
-    thesis_runtime::numeric::BigIntValue out;
-    if (value != 0) {
-      const bool negative = value < 0;
-      uint64_t magnitude = negative ? static_cast<uint64_t>(-(value + 1)) + 1
-                                    : static_cast<uint64_t>(value);
-      while (magnitude != 0) {
-        out.limbs.push_back(static_cast<uint32_t>(magnitude & 0xffffffffu));
-        magnitude >>= 32;
-      }
-      out.sign = negative ? -1 : 1;
-    }
-    return writeBigInt(out);
+    const uint64_t bits = static_cast<uint64_t>(value);
+    return bigintFromMagnitude(value < 0 ? -1 : 1, value < 0 ? uint64_t{0} - bits : bits);
   });
 }
 
@@ -292,64 +506,95 @@ extern "C" void *thesis_bigint_from_text(const void *text) noexcept {
   return boundary([&]() -> void * {
     const char *begin = thesis_text_data(text);
     const char *end = begin + thesis_text_byte_length(text);
-    thesis_runtime::numeric::BigIntValue parsed;
-    if (!thesis_runtime::numeric::bigintParse(begin, end, parsed)) return nullptr;
-    return writeBigInt(parsed);
+    if (begin == end) return nullptr;
+    const int sign = *begin == '-' ? -1 : 1;
+    if (*begin == '-' || *begin == '+') ++begin;
+    if (begin == end) return nullptr;
+    while (begin != end && *begin == '0') ++begin;
+    if (begin == end) return bigintFromMagnitude(0, 0);
+    if (end - begin <= 19) {
+      uint64_t magnitude = 0;
+      auto parsed = std::from_chars(begin, end, magnitude);
+      return parsed.ptr == end && parsed.ec == std::errc{} ? bigintFromMagnitude(sign, magnitude) : nullptr;
+    }
+    // One multiply-add per nine decimal digits. Each base-1e9 chunk
+    // contributes at most one base-2^32 limb. Validate before reserving.
+    for (const char *p = begin; p != end; ++p)
+      if (*p < '0' || *p > '9') return nullptr;
+    const size_t digits = static_cast<size_t>(end - begin);
+    LimbBuffer work(1 + (digits - 1) / 9);
+    size_t used = 0;
+    size_t chunkSize = 1 + (digits - 1) % 9;
+    while (begin != end) {
+      uint64_t carry = 0;
+      for (size_t i = 0; i < chunkSize; ++i) carry = carry * 10 + (*begin++ - '0');
+      for (size_t i = 0; i < used; ++i) {
+        carry += static_cast<uint64_t>(work.data[i]) * 1000000000u;
+        work.data[i] = static_cast<uint32_t>(carry);
+        carry >>= 32;
+      }
+      if (carry) work.data[used++] = static_cast<uint32_t>(carry);
+      chunkSize = 9;
+    }
+    return writeBigIntRaw(sign, work.data, static_cast<int64_t>(used));
   });
 }
 
 extern "C" void *thesis_text_from_bigint(const void *value) noexcept {
   return boundary([&]() -> void * {
-    const std::string text = thesis_runtime::numeric::bigintFormat(readBigInt(value));
-    return thesis_text_from_utf8(text.data(), static_cast<int64_t>(text.size()));
+    return formatBigInt(bigintOf(value), [](const char *text, int64_t length) {
+      return thesis_text_from_utf8(text, length);
+    });
   });
 }
 
 extern "C" void thesis_format_bigint(void *sink, const void *value) noexcept {
   boundary([&] {
-    const std::string text = thesis_runtime::numeric::bigintFormat(readBigInt(value));
-    thesis_format_raw(sink, text.c_str());
+    formatBigInt(bigintOf(value), [&](const char *text, int64_t) {
+      thesis_format_raw(sink, text);
+    });
   });
 }
 
 extern "C" int64_t thesis_bigint_compare(const void *a, const void *b) noexcept {
-  return boundary([&] {
-    return static_cast<int64_t>(
-        thesis_runtime::numeric::bigintCompare(readBigInt(a), readBigInt(b)));
-  });
+  // 纯比较，不分配也不抛：不套 boundary，省掉 try/catch 的固定成本。
+  return static_cast<int64_t>(compareBigIntPayload(bigintOf(a), bigintOf(b)));
 }
 
 extern "C" int64_t thesis_bigint_equal(const void *a, const void *b) noexcept {
-  return boundary([&] {
-    // 表示规范唯一，所以「相等」就是「符号和 limb 序列都一样」——`bigintCompare`
-    // 的 0 分支正好是它。
-    return thesis_runtime::numeric::bigintCompare(readBigInt(a), readBigInt(b)) == 0
-               ? int64_t{1}
-               : int64_t{0};
-  });
+  // 表示规范唯一，所以「相等」就是「符号和 limb 序列都一样」——
+  // `compareBigIntPayload` 的 0 分支正好是它。
+  return compareBigIntPayload(bigintOf(a), bigintOf(b)) == 0 ? int64_t{1} : int64_t{0};
+}
+
+extern "C" uint64_t thesis_bigint_hash(const void *value) noexcept {
+  const ThesisBigInt *big = bigintOf(value);
+  const uint64_t limbs = thesis_runtime::hash::bytes(
+      bigintLimbs(big), static_cast<size_t>(big->count) * sizeof(uint32_t));
+  return thesis_runtime::hash::word(limbs ^ static_cast<uint64_t>(big->sign));
 }
 
 extern "C" void *thesis_bigint_add(const void *a, const void *b) noexcept {
   return boundary([&]() -> void * {
-    return writeBigInt(thesis_runtime::numeric::bigintAdd(readBigInt(a), readBigInt(b)));
+    return bigintAddPayload(bigintOf(a), bigintOf(b), false);
   });
 }
 
 extern "C" void *thesis_bigint_sub(const void *a, const void *b) noexcept {
   return boundary([&]() -> void * {
-    return writeBigInt(thesis_runtime::numeric::bigintSub(readBigInt(a), readBigInt(b)));
+    return bigintAddPayload(bigintOf(a), bigintOf(b), true);
   });
 }
 
 extern "C" void *thesis_bigint_mul(const void *a, const void *b) noexcept {
   return boundary([&]() -> void * {
-    return writeBigInt(thesis_runtime::numeric::bigintMul(readBigInt(a), readBigInt(b)));
+    return bigintMulPayload(bigintOf(a), bigintOf(b));
   });
 }
 
 extern "C" void *thesis_bigint_negate(const void *value) noexcept {
   return boundary([&]() -> void * {
-    return writeBigInt(thesis_runtime::numeric::bigintNegate(readBigInt(value)));
+    return bigintNegatePayload(bigintOf(value));
   });
 }
 
@@ -357,12 +602,19 @@ extern "C" void *thesis_bigint_div(const void *a, const void *b, int64_t *divide
   return boundary([&]() -> void * {
     if (!divideByZero) fail("null BigInt division status");
     *divideByZero = 0;
-    thesis_runtime::numeric::BigIntValue quotient, remainder;
-    if (!thesis_runtime::numeric::bigintDivMod(readBigInt(a), readBigInt(b), quotient, remainder)) {
+    const ThesisBigInt *left = bigintOf(a);
+    const ThesisBigInt *right = bigintOf(b);
+    if (right->sign == 0) {
       *divideByZero = 1;
       return nullptr;
     }
-    return writeBigInt(quotient);
+    if (void *q = bigintDivModSmall(left, right, false)) return q;
+    thesis_runtime::numeric::BigIntValue q, r;
+    if (!thesis_runtime::numeric::bigintDivMod(readBigInt(a), readBigInt(b), q, r)) {
+      *divideByZero = 1;
+      return nullptr;
+    }
+    return writeBigInt(q);
   });
 }
 
@@ -370,31 +622,39 @@ extern "C" void *thesis_bigint_rem(const void *a, const void *b, int64_t *divide
   return boundary([&]() -> void * {
     if (!divideByZero) fail("null BigInt division status");
     *divideByZero = 0;
-    thesis_runtime::numeric::BigIntValue quotient, remainder;
-    if (!thesis_runtime::numeric::bigintDivMod(readBigInt(a), readBigInt(b), quotient, remainder)) {
+    const ThesisBigInt *left = bigintOf(a);
+    const ThesisBigInt *right = bigintOf(b);
+    if (right->sign == 0) {
       *divideByZero = 1;
       return nullptr;
     }
-    return writeBigInt(remainder);
+    if (void *r = bigintDivModSmall(left, right, true)) return r;
+    thesis_runtime::numeric::BigIntValue q, r;
+    if (!thesis_runtime::numeric::bigintDivMod(readBigInt(a), readBigInt(b), q, r)) {
+      *divideByZero = 1;
+      return nullptr;
+    }
+    return writeBigInt(r);
   });
 }
 
 extern "C" int64_t thesis_bigint_to_int(const void *value, int64_t *out) noexcept {
   return boundary([&] {
     if (!out) fail("null Int destination");
-    const thesis_runtime::numeric::BigIntValue source = readBigInt(value);
+    const ThesisBigInt *source = bigintOf(value);
     // 装进 i64 的判据：量值 < 2^63（负数可以到 2^63）。
     // limb 数多于 2 时一定超范围；等于 2 时要看具体位。
-    if (source.limbs.size() > 2) return int64_t{0};
+    if (source->count > 2) return int64_t{0};
+    const uint32_t *limbs = bigintLimbs(source);
     uint64_t magnitude = 0;
-    if (source.limbs.size() == 2) {
-      magnitude = (static_cast<uint64_t>(source.limbs[1]) << 32) | source.limbs[0];
-    } else if (source.limbs.size() == 1) {
-      magnitude = source.limbs[0];
+    if (source->count == 2) {
+      magnitude = (static_cast<uint64_t>(limbs[1]) << 32) | limbs[0];
+    } else if (source->count == 1) {
+      magnitude = limbs[0];
     }
-    const uint64_t limit = source.sign < 0 ? 9223372036854775808ULL : 9223372036854775807ULL;
+    const uint64_t limit = source->sign < 0 ? 9223372036854775808ULL : 9223372036854775807ULL;
     if (magnitude > limit) return int64_t{0};
-    if (source.sign < 0) {
+    if (source->sign < 0) {
       *out = magnitude == 9223372036854775808ULL ? std::numeric_limits<int64_t>::min()
                                                  : -static_cast<int64_t>(magnitude);
     } else {
@@ -413,15 +673,20 @@ extern "C" void *thesis_floatarray_new(int64_t count, double fill) noexcept {
     // `count < 0` 视为 0（和 `floatarray_slice` 的夹取一致：负数不是错误，
     // 是「没有元素」）。
     if (count < 0) count = 0;
-    if (static_cast<uint64_t>(count) >
+    // 空数组也保留一格：发射器对 `floatarray_get` 用「夹紧下标 + 无条件加载」
+    // 的标量快路径（和 `list_get` 同形），会读到 items[0] 再 select 成 None。
+    // capacity=1 让这次读落在分配内；count 仍是 0，`len` 和切片语义不变。
+    const int64_t capacity = count > 0 ? count : 1;
+    if (static_cast<uint64_t>(capacity) >
         (std::numeric_limits<uint64_t>::max() - sizeof(ThesisFloatArray)) / sizeof(double))
       fail("FloatArray length overflow");
-    const uint64_t bytes = sizeof(ThesisFloatArray) + static_cast<uint64_t>(count) * sizeof(double);
+    const uint64_t bytes = sizeof(ThesisFloatArray) + static_cast<uint64_t>(capacity) * sizeof(double);
     auto *array = static_cast<ThesisFloatArray *>(thesis_alloc(THESIS_HEAP_FLOATARRAY, bytes));
     array->count = count;
-    array->capacity = count;
+    array->capacity = capacity;
     double *items = floatarrayItems(array);
     for (int64_t i = 0; i < count; ++i) items[i] = fill;
+    if (count == 0) items[0] = fill;
     return array;
   });
 }
@@ -472,24 +737,25 @@ extern "C" int64_t thesis_floatarray_get(const void *array, int64_t index, doubl
 }
 
 extern "C" void *thesis_floatarray_set_take(void *array, int64_t index, double value) noexcept {
-  return boundary([&]() -> void * {
-    const ThesisFloatArray *source = floatarrayOf(array);
-    // 越界：原样返回（不陷阱）。「越界是 bug」由调用方在 `i < len` 上判 ——
-    // 一个纯函数不该因为调用者算错下标就杀掉整个进程。
-    if (index < 0 || index >= source->count) return array;
-    // 唯一持有者：原地写，不拷贝（1.8 对 `List` 的「不慢」是同一条保证）。
-    if (thesis_is_unique(array)) {
-      floatarrayItems(static_cast<ThesisFloatArray *>(array))[index] = value;
-      return array;
-    }
-    // 共享：复制一份再改。
-    void *copy = thesis_floatarray_new(source->count, 0.0);
-    std::memcpy(floatarrayItems(static_cast<ThesisFloatArray *>(copy)),
-                floatarrayItems(source), static_cast<size_t>(source->count) * sizeof(double));
-    floatarrayItems(static_cast<ThesisFloatArray *>(copy))[index] = value;
-    thesis_release(array);
-    return copy;
-  });
+  // 热路径不套 boundary：原地写和越界返回都不做可能抛异常的 C++ 操作。
+  // 旧实现每次写都要经过 try/catch + 完整长度校验，而唯一持有者的写入
+  // 只该是一次引用计数检查和一次 store。
+  const ThesisFloatArray *source = floatarrayOf(array);
+  // 越界：原样返回（不陷阱）。「越界是 bug」由调用方在 `i < len` 上判 ——
+  // 一个纯函数不该因为调用者算错下标就杀掉整个进程。
+  if (index < 0 || index >= source->count) return array;
+  // 唯一持有者：原地写，不拷贝（1.8 对 `List` 的「不慢」是同一条保证）。
+  if (thesis_is_unique(array)) {
+    floatarrayItems(static_cast<ThesisFloatArray *>(array))[index] = value;
+    return array;
+  }
+  // 共享：复制一份再改。
+  void *copy = thesis_floatarray_new(source->count, 0.0);
+  std::memcpy(floatarrayItems(static_cast<ThesisFloatArray *>(copy)),
+              floatarrayItems(source), static_cast<size_t>(source->count) * sizeof(double));
+  floatarrayItems(static_cast<ThesisFloatArray *>(copy))[index] = value;
+  thesis_release(array);
+  return copy;
 }
 
 extern "C" void *thesis_floatarray_slice(const void *array, int64_t begin, int64_t end) noexcept {
@@ -562,24 +828,12 @@ extern "C" void *thesis_text_from_floatarray(const void *array) noexcept {
 extern "C" void *thesis_floatarray_bytes_view(const void *array) noexcept {
   return boundary([&]() -> void * {
     const ThesisFloatArray *source = floatarrayOf(array);
-    // **零拷贝**：返回的 `Bytes` 载荷**就是数组的元素区**，不是副本。
-    //
-    // 怎么做到：`Bytes` 的载荷是「8 字节长度 + 字节」，而 `FloatArray` 的载荷是
-    // 「[i64 个数][i64 容量] + double 元素」—— 元素的起始偏移是 16，前面两个 i64。
-    // 把「长度」放在 `count` 那个槽（偏移 0）就冲突了（它是元素个数，字节数是它的
-    // 8 倍），所以**不能**直接在原地解释。
-    //
-    // 因此真正的零拷贝需要一个「头」，而头的所有权属于数组。做法是：让
-    // `FloatArray` 的载荷头**同时是**那个 `Bytes` 视图的头 —— 也就是把
-    // 「字节数」放在 capacity 之后、元素之前。但这会改 `FloatArray` 的布局，
-    // 而且视图的 `Bytes` 长度必须等于 `count * 8`，不是 `count`。
-    //
-    // 结论：零拷贝在**不改 FloatArray 布局**的前提下做不出来，而改动布局会让
-    // 「元素从 +16 开始」这个已经公开的约定变复杂。所以这里明确**拷贝**，
-    // 并把「BLAS 需要零拷贝」记成 4.1 的接入前置条件（设计稿 §5.5 第 2 步）。
-    // 这一条不能悄悄写成「已就绪」：`cblas_dgemm` 的 `C` 是输出参数，拷贝版
-    // 视图的写入调用者看不到。
-    return thesis_bytes_from_raw(reinterpret_cast<const char *>(floatarrayItems(source)),
-                                 source->count * static_cast<int64_t>(sizeof(double)));
+    // **零拷贝**：返回一个只读 `Bytes` 视图，数据指针就是数组的元素区。
+    // 视图 retain 数组作为 owner；对原数组的 `floatarray_set` 会看到 refs > 1
+    // 并走写时复制，所以视图内容不会被原地改写。`cblas_dgemm` 的 `C` 是输出
+    // 参数，仍然需要可写视图；语言里的 `floatarray_bytes_view` 契约是只读。
+    return thesis_bytes_view(reinterpret_cast<const char *>(floatarrayItems(source)),
+                             source->count * static_cast<int64_t>(sizeof(double)),
+                             const_cast<void *>(array));
   });
 }

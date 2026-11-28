@@ -197,16 +197,25 @@ llvm::Value *Emitter::emitBinary(const Expr &e) {
       return slot;
     };
     if (op == "<" || op == "<=" || op == ">" || op == ">=") {
-      auto *compare = runtimeFn("thesis_decimal_compare",
-          llvm::FunctionType::get(i64_, {ptr_, ptr_}, false));
-      auto *a = address(l, "decimal.a");
-      auto *b = address(r, "decimal.b");
-      auto *order = builder_.CreateCall(compare, {a, b}, "decimal.cmp");
-      llvm::CmpInst::Predicate p = op == "<"   ? llvm::CmpInst::ICMP_SLT
-                                   : op == "<=" ? llvm::CmpInst::ICMP_SLE
-                                   : op == ">"  ? llvm::CmpInst::ICMP_SGT
-                                                : llvm::CmpInst::ICMP_SGE;
-      return builder_.CreateICmp(p, order, llvm::ConstantInt::get(i64_, 0), "decimal.rel");
+      // Decimal 是 `{lo, hi}` 的二补码 128 位纯值。比较按「hi 有符号、
+      // lo 无符号」拼出 128 位序：不需要落栈，也不需要调用运行期原语。
+      auto *llo = builder_.CreateExtractValue(l, 0, "decimal.lo.l");
+      auto *lhi = builder_.CreateExtractValue(l, 1, "decimal.hi.l");
+      auto *rlo = builder_.CreateExtractValue(r, 0, "decimal.lo.r");
+      auto *rhi = builder_.CreateExtractValue(r, 1, "decimal.hi.r");
+      auto *hiEqual = builder_.CreateICmpEQ(lhi, rhi, "decimal.hi.eq");
+      auto *hiLess = builder_.CreateICmpSLT(lhi, rhi, "decimal.hi.lt");
+      auto *hiGreater = builder_.CreateICmpSGT(lhi, rhi, "decimal.hi.gt");
+      auto *loLess = builder_.CreateICmpULT(llo, rlo, "decimal.lo.lt");
+      auto *loGreater = builder_.CreateICmpUGT(llo, rlo, "decimal.lo.gt");
+      if (op == "<") return builder_.CreateOr(hiLess, builder_.CreateAnd(hiEqual, loLess), "decimal.lt");
+      if (op == ">") return builder_.CreateOr(hiGreater, builder_.CreateAnd(hiEqual, loGreater), "decimal.gt");
+      auto *sameOrLess = builder_.CreateOr(loLess,
+          builder_.CreateICmpEQ(llo, rlo, "decimal.lo.eq"), "decimal.lo.le");
+      auto *sameOrGreater = builder_.CreateOr(loGreater,
+          builder_.CreateICmpEQ(llo, rlo, "decimal.lo.eq2"), "decimal.lo.ge");
+      if (op == "<=") return builder_.CreateOr(hiLess, builder_.CreateAnd(hiEqual, sameOrLess), "decimal.le");
+      return builder_.CreateOr(hiGreater, builder_.CreateAnd(hiEqual, sameOrGreater), "decimal.ge");
     }
     const char *name = nullptr;
     if (op == "+") name = "thesis_decimal_add";
@@ -251,7 +260,7 @@ llvm::Value *Emitter::emitBinary(const Expr &e) {
     builder_.CreateCondBr(builder_.CreateICmpEQ(r, llvm::ConstantInt::get(i64_, 0)), failed, ok);
     builder_.SetInsertPoint(failed);
     if (llvm::Function *trap = mod_.getFunction("thesis_trap")) {
-      builder_.CreateCall(trap, {rawStringConstant("除以零"), rawStringConstant(program_.file),
+      builder_.CreateCall(trap, {rawStringConstant("除以零"), rawStringConstant(embeddedFile()),
           llvm::ConstantInt::get(i64_, static_cast<long long>(e.line)),
           rawStringConstant(currentFunction_.empty() ? std::string("main") : currentFunction_)});
     } else {
@@ -411,10 +420,36 @@ llvm::Value *Emitter::emitWhen(const Expr &e) {
   return phi;
 }
 
+/// `match` 的被匹配值是不是「本函数的按值形参」。
+///
+/// 判据刻意窄到只看当前函数自己的形参：`scope_` 里参数登记成 `llvm::Argument`，
+/// 而闭包捕获登记成从环境里 load 出来的值、`let` 绑定只在 `slots_` 里。同名
+/// 的 `let` 会遮住形参，所以先查 `slots_`。形参不可赋值（`emitAssign` 只认
+/// 槽），因此这份值在本次调用内不会变。
+bool Emitter::borrowableMatchSubject(const Expr &e) const {
+  if (e.kind != ExprKind::Ident) return false;
+  if (slots_.count(e.text)) return false;
+  auto it = scope_.find(e.text);
+  return it != scope_.end() && it->second != nullptr && llvm::isa<llvm::Argument>(it->second);
+}
+
 llvm::Value *Emitter::emitMatch(const Expr &e) {
   const Ty &subjectTy = e.childAt(0).ty; const Ty &type = e.ty;
   auto subject = emitValue(e.childAt(0));
-  if (subject.ownership == Ownership::Borrowed) subject = trackOwned(copyValue(subject.ir, subjectTy), subjectTy);
+  // 被匹配值只有两种情况需要「本帧也持有一份」：表达式是临时值（已由
+  // `emitValue` 发布所有权），或者它是一份借来的引用而所有权持有者可能先于
+  // match 结束消失。按值形参不在此列：调用方把值按值交给我们，它自己的绑定/
+  // 临时 root 活到帧出口 —— 一定晚于本次调用返回，而 match 的所有分支都在
+  // 本次调用之内。所以形参被匹配时借它即可，不必 retain 一份再在出口 release
+  // （递归树每节点因此少 1 次 40 字节拷贝与 2 次描述符间接调用）。
+  if (subject.ownership == Ownership::Borrowed && !borrowableMatchSubject(e.childAt(0)))
+    subject = trackOwned(copyValue(subject.ir, subjectTy), subjectTy);
+  // 被匹配值仍然只是借来的（按值形参）：字段绑定也**只需要借**。值的主人 ——
+  // 调用方那一份 —— 活得比整个 match 分支长，而真正的逃逸（返回、存进集合、
+  // 交给被收养的形参）都会自己 `take()` 出一份引用（`take` 对 `Borrowed` 就是
+  // `copyValue`）。所以这里不登记释放点：递归树每节点少一次深 retain 和一次
+  // 深 release，而绑定仍然可以在分支里任意读。
+  const bool borrowedSubject = subject.ownership == Ownership::Borrowed;
   const bool option = subjectTy.kind == Ty::Option, resultType = subjectTy.kind == Ty::Result;
   const bool builtin = option || resultType;
   const EnumLayout *layout = builtin ? nullptr : &layoutOf(subjectTy.enumName);
@@ -451,8 +486,12 @@ llvm::Value *Emitter::emitMatch(const Expr &e) {
             : resultType ? builder_.CreateExtractValue(subject.ir, arm.variant == "Ok" ? 1 : 2)
             : fieldValue(builder_, subject.ir, subjectTy.enumName, arm.variant, f);
         auto *slot = createEntryAlloca(llvmType(fields[f]), arm.binders[f]);
-        registerOwnedSlot(slot, fields[f]);
-        storeOwned(slot, fields[f], {value, fields[f], Ownership::Borrowed, 0, true});
+        if (borrowedSubject) {
+          builder_.CreateStore(value, slot);
+        } else {
+          registerOwnedSlot(slot, fields[f]);
+          storeOwned(slot, fields[f], {value, fields[f], Ownership::Borrowed, 0, true});
+        }
         slots_[arm.binders[f]] = slot; slotTy_[arm.binders[f]] = fields[f];
       }
     }

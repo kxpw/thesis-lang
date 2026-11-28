@@ -18,6 +18,7 @@
 //   5. 循环出口块不能提前补终结指令:循环之后的 `otherwise → …` 还要发在这里。
 
 #include "thesis/emit_internal.h"
+#include "thesis/codegen.h"
 #include "thesis/generics.h"
 
 #include <algorithm>
@@ -95,6 +96,63 @@ Emitter::Emitter(const Program &program, const Typed &typed, llvm::Module &modul
   // 闭包固定是 `{ ptr 代码, ptr 环境 }`。环境擦成 ptr:调用点只知道
   // 「这是个闭包」,不知道它捕获了什么,于是调用永远是三条指令。
   closureTy_ = llvm::StructType::get(ctx_, {ptr_, ptr_});
+  debugInfo_ = debugInfoEnabled();
+  initDebugInfo();
+}
+
+/* ==================================================================== */
+/* P0-4 调试信息                                                        */
+/* ==================================================================== */
+
+void Emitter::initDebugInfo() {
+  if (!debugInfo_) return;
+  diBuilder_ = std::make_unique<llvm::DIBuilder>(mod_);
+  // 调试信息里写**诊断用的那份路径**（`program_.file`，通常是绝对路径），
+  // 而不是产物里嵌的稳定相对路径：调试器要能打开源文件才有得断点。
+  // 代价是调试构建不承诺可复现（普通构建仍然承诺，见 `emitFile` 的注释）。
+  const std::string file = program_.file.empty() ? std::string("input.ths") : program_.file;
+  diFile_ = diBuilder_->createFile(file, "");
+  diUnit_ = diBuilder_->createCompileUnit(llvm::dwarf::DW_LANG_C, diFile_, "thesis",
+                                          /*isOptimized=*/false, std::string(), /*RV=*/0,
+                                          std::string(),
+                                          llvm::DICompileUnit::DebugEmissionKind::FullDebug);
+  // 必须有这个模块标记：后端见到 `llvm.dbg.cu` 但版本标记为 0 时会**整段丢掉**
+  // 调试信息（并在 stderr 说一句 "ignoring debug info with an invalid version"）。
+  // 早期版本就是漏了它 —— IR 里 `!dbg` 都在，PDB 里一行都没有。
+  mod_.addModuleFlag(llvm::Module::Warning, "Debug Info Version",
+                     llvm::DEBUG_METADATA_VERSION);
+#ifdef _WIN32
+  // COFF 的调试信息是 CodeView。少了这个标记，LLVM 只往 `.debug$S` 里写
+  // `S_COMPILE3`（编译单元），**不写行号**（DEBUG_S_LINES），于是 PDB 里
+  // 有模块、有符号、一行源码行都没有 —— 断点也就落不下去。
+  mod_.addModuleFlag(llvm::Module::Warning, "CodeView", 1);
+#endif
+}
+
+void Emitter::attachSubprogram(llvm::Function *function, const std::string &name, size_t line) {
+  if (!debugInfo_ || diBuilder_ == nullptr || function == nullptr) return;
+  if (diSubprograms_.count(function) != 0) return;
+  const unsigned sourceLine = static_cast<unsigned>(line == 0 ? 1 : line);
+  auto *type = diBuilder_->createSubroutineType(diBuilder_->getOrCreateTypeArray({}));
+  auto *subprogram = diBuilder_->createFunction(
+      diFile_, name, name, diFile_, sourceLine, type, sourceLine, llvm::DINode::FlagPrototyped,
+      llvm::DISubprogram::SPFlagDefinition);
+  diSubprograms_[function] = subprogram;
+  function->setSubprogram(subprogram);
+}
+
+void Emitter::setDebugLoc(size_t line) {
+  if (!debugInfo_ || currentLlvmFn_ == nullptr) return;
+  const auto found = diSubprograms_.find(currentLlvmFn_);
+  if (found == diSubprograms_.end()) return;
+  builder_.SetCurrentDebugLocation(llvm::DILocation::get(
+      ctx_, static_cast<unsigned>(line == 0 ? 1 : line), 0, found->second));
+}
+
+void Emitter::finalizeDebugInfo() {
+  if (diBuilder_ == nullptr) return;
+  diBuilder_->finalize();
+  diBuilder_.reset();
 }
 
 /* ==================================================================== */
@@ -524,6 +582,8 @@ void Emitter::run(const std::vector<ExampleSpec> &examples, const std::string &t
   if (!examples.empty()) emitTestDriver(examples, testResultPath);
   emitCFunctions();
   emitModuleTypes();
+  // 调试信息必须在模块交出去之前收尾：`finalize` 把编译单元挂进 named metadata。
+  finalizeDebugInfo();
 }
 
 }  // namespace emit_detail

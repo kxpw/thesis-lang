@@ -1,0 +1,36 @@
+---
+title: 函数、意图与示例
+description: 读懂函数签名、intent 与 example，并用 otherwise 写出函数的结果。
+---
+
+## 把规格写在函数旁边
+
+把下面的完整文件保存为 `greet.ths`。它没有 `main`，可以检查和测试，不用 `thesis run` 启动。
+
+```thesis title="greet.ths"
+fn greet(name: Text) -> Text
+  intent "返回一行问候。"
+  example greet("world") => "hello, world"
+  example greet("thesis") => "hello, thesis"
+  otherwise → "hello, " + name
+```
+
+- **签名**：`name: Text` 声明参数的类型，`-> Text` 声明返回类型。
+- **[`intent`](/docs/keywords/intent)**：说明函数做什么，必填且不能为空。它不是可执行的断言。
+- **[`example`](/docs/keywords/example)**：把具体调用和期望值写在一起，用 `=>` 分隔。期望值必须是可在编译期求值的常量表达式。没有示例会收到警告。
+- **[`otherwise`](/docs/keywords/otherwise)**：函数体必需的最后一条分支；没有 `when` 时，直接以右侧表达式作为结果。这里用的是 `→`，不是签名里的 `->` 或示例里的 `=>`。
+
+## 检查规格并执行示例
+
+在保存 `greet.ths` 的目录中打开已按[构建指南](/docs/start/install)配置的 PowerShell 会话（`thesis` 和 `clang` 均可找到）：
+
+```powershell
+thesis check greet.ths
+thesis test greet.ths
+```
+
+`check` 会检查示例的期望值类型，但不会执行调用；`test` 才会执行每个示例，并比较实际值和期望值。这里应有两个例子通过。
+
+下一步：[分支与模式匹配](/docs/language/control-flow)，了解什么时候在 `otherwise` 前加 `when`。
+
+内容来源：[语言规范](https://github.com/kxpw/thesis-lang/blob/main/LANGUAGE.md)、[入门指南 §3](https://github.com/kxpw/thesis-lang/blob/main/docs/tutorial.md)。

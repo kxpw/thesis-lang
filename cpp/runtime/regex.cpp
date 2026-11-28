@@ -21,6 +21,7 @@
 #include <cstring>
 #include <limits>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -57,17 +58,18 @@ int64_t cpWidth(const char *s, int64_t i, int64_t n) noexcept {
   return 1;
 }
 
-/// 把一段字节按码点解码，同时记下每个码点下标的字节偏移（末尾多一项 = 总长）。
-/// 非法字节给一个 U+FFFD、宽度 1 —— 和 `text_ops.cpp` 的 `decode` 逐条一致，
-/// 否则「正则的码点下标」和 `text_slice` 的码点下标会在坏输入上错开。
+/// 按原有宽度规则解码，仅在切片需要时记录字节偏移（末尾多一项 = 总长）。
+/// 结构不完整的首字节宽度为 1；结构完整但值非法的序列整体解为 U+FFFD。
 void decodeText(const char *s, int64_t n, std::vector<uint32_t> &cps,
-                std::vector<int64_t> &byteOffsets) {
+                std::vector<int64_t> *byteOffsets = nullptr) {
   cps.clear();
-  byteOffsets.clear();
   cps.reserve(static_cast<size_t>(n));
-  byteOffsets.reserve(static_cast<size_t>(n) + 1);
+  if (byteOffsets) {
+    byteOffsets->clear();
+    byteOffsets->reserve(static_cast<size_t>(n) + 1);
+  }
   for (int64_t i = 0; i < n;) {
-    byteOffsets.push_back(i);
+    if (byteOffsets) byteOffsets->push_back(i);
     const auto b = static_cast<unsigned char>(s[i]);
     const int64_t width = cpWidth(s, i, n);
     uint32_t cp = 0xFFFD;
@@ -88,8 +90,21 @@ void decodeText(const char *s, int64_t n, std::vector<uint32_t> &cps,
     cps.push_back(cp);
     i += width;
   }
-  byteOffsets.push_back(n);
+  if (byteOffsets) byteOffsets->push_back(n);
 }
+
+// 借用 ASCII 原始字节；仅非 ASCII 输入需要解码，只有切片才需要偏移表。
+struct Input {
+  const char *ascii;
+  const uint32_t *cps;
+  const int64_t *offsets;
+  int64_t length;
+
+  uint32_t operator[](size_t i) const noexcept {
+    return ascii ? static_cast<unsigned char>(ascii[i]) : cps[i];
+  }
+  int64_t byteAt(int64_t i) const noexcept { return offsets ? offsets[i] : i; }
+};
 
 /* ==================================================================== */
 /* 解析                                                                 */
@@ -666,33 +681,64 @@ struct Thread {
   int64_t caps;
 };
 
+struct VmItem {
+  int32_t pc;
+  int64_t caps;
+};
+
+/// 每个线程复用一套 VM 工作区。正则调用不是递归的（`regex_replace` 在同一个
+/// Vm 上循环 search），所以线程内复用不会互相踩；容量随第一次最坏用例长起来，
+/// 之后每次调用只 clear/assign，不再为每条指令、每个捕获槽各走一次 malloc。
+struct VmScratch {
+  std::vector<Thread> clist;
+  std::vector<Thread> nlist;
+  std::vector<int64_t> cpool;
+  std::vector<int64_t> npool;
+  std::vector<int64_t> foundCaps;
+  std::vector<uint32_t> visited;
+  std::vector<VmItem> stack;
+};
+
+thread_local VmScratch vmScratch;
+
+struct Outcome {
+  int64_t start = 0;
+  int64_t end = 0;
+  const std::vector<int64_t> *caps = nullptr;
+};
+
+// 不要子捕获时，Thread.caps 直接携带起点，不分配、拷贝或读取捕获池。
+template <bool Capture>
 class Vm {
  public:
-  struct Outcome {
-    bool ok = false;
-    int64_t start = 0;
-    int64_t end = 0;
-    std::vector<int64_t> caps;
-  };
-
-  Vm(const Program &prog, const std::vector<uint32_t> &text)
-      : prog_(prog), text_(text), n_(static_cast<int64_t>(text.size())),
-        capsAll_(prog.capsAll), visited_(prog.insts.size(), 0), gen_(1) {}
+  Vm(const Program &prog, const Input &text)
+      : prog_(prog), text_(text), n_(text.length),
+        capsAll_(prog.capsAll), clist_(vmScratch.clist), nlist_(vmScratch.nlist),
+        cpool_(vmScratch.cpool), npool_(vmScratch.npool),
+        visited_(vmScratch.visited), stack_(vmScratch.stack),
+        foundCaps_(vmScratch.foundCaps) {
+    visited_.assign(prog.insts.size(), 0);
+    stack_.clear();
+  }
 
   /// 从 `from` 起找第一个匹配（`from` 之后的位置都可以起步；`^` 仍只认 0）。
-  bool search(int64_t from, Outcome &out) {
+  bool search(int64_t from, Outcome &out, bool whole = false) {
     found_ = false;
     clist_.clear();
     cpool_.clear();
     const int64_t begin = from < 0 ? 0 : from;
+    nextGen();
     for (int64_t pos = begin; pos <= n_; ++pos) {
-      nextGen();
+      // 延续线程已经在当前代占位，优先于在同一位置新启动的线程。
       matchSeen_ = false;
       list_ = &clist_;
       pool_ = &cpool_;
-      if (!found_) {
-        const int64_t base = static_cast<int64_t>(cpool_.size());
-        cpool_.resize(cpool_.size() + capsAll_, -1);
+      if (!found_ && (!whole || pos == 0)) {
+        int64_t base = pos;
+        if constexpr (Capture) {
+          base = static_cast<int64_t>(cpool_.size());
+          cpool_.resize(cpool_.size() + capsAll_, -1);
+        }
         addThread(prog_.entry, base, pos);
       }
       if (pos == n_) break;
@@ -702,25 +748,25 @@ class Vm {
       matchSeen_ = false;
       list_ = &nlist_;
       pool_ = &npool_;
+      const uint32_t cp = text_[static_cast<size_t>(pos)];
       for (const Thread &thread : clist_) {
         if (matchSeen_) break;  // 剩下的线程优先级都更低
         const Inst &inst = prog_.insts[static_cast<size_t>(thread.pc)];
-        if (inst.op != Op::Char) continue;
-        if (!prog_.classes[inst.cls].matches(text_[static_cast<size_t>(pos)])) continue;
+        if (!prog_.classes[inst.cls].matches(cp) || visited_[inst.y] == gen_) continue;
         // 线程的捕获槽下标是**上一代**那个池里的；先拷进本代的池，
         // 否则闭包里的 Save 会从错误的池里读（同一个下标，不同的数组）。
-        const int64_t base = copyCapsFrom(cpool_, thread.caps);
+        int64_t base = thread.caps;
+        if constexpr (Capture) base = copyCapsFrom(cpool_, base);
         addThread(inst.y, base, pos + 1);
       }
       clist_.swap(nlist_);
       cpool_.swap(npool_);
-      if (clist_.empty() && found_) break;
+      if (clist_.empty() && (found_ || whole)) break;
     }
     if (!found_) return false;
-    out.ok = true;
     out.start = foundStart_;
     out.end = foundEnd_;
-    out.caps = foundCaps_;
+    if constexpr (Capture) out.caps = &foundCaps_;
     return true;
   }
 
@@ -748,78 +794,75 @@ class Vm {
   }
 
   void addThread(int pc, int64_t capsBase, int64_t pos) {
-    // 这一代已经有匹配时，后来加进来的线程优先级更低 —— 它们不可能改写
-    // 已经记下的结果，直接不进列表（这是「左优先」的落点）。
-    if (matchSeen_) return;
-    struct Item {
-      int32_t pc;
-      int64_t caps;
-    };
-    std::vector<Item> stack;
-    stack.push_back(Item{static_cast<int32_t>(pc), capsBase});
-    while (!stack.empty()) {
-      const Item item = stack.back();
-      stack.pop_back();
-      const size_t at = static_cast<size_t>(item.pc);
-      if (visited_[at] == gen_) continue;
-      visited_[at] = gen_;
-      const Inst &inst = prog_.insts[at];
-      switch (inst.op) {
-        case Op::Jump:
-          stack.push_back(Item{static_cast<int32_t>(inst.y), item.caps});
-          break;
-        case Op::Split:
-          // 先压 y 再压 x：x 是优先分支，后进先出保证它先被展开。
-          stack.push_back(Item{static_cast<int32_t>(inst.y), item.caps});
-          stack.push_back(Item{static_cast<int32_t>(inst.x), item.caps});
-          break;
-        case Op::Save: {
-          const int64_t base = copyCaps(item.caps);
-          (*pool_)[static_cast<size_t>(base) + static_cast<size_t>(inst.x)] = pos;
-          stack.push_back(Item{static_cast<int32_t>(inst.y), base});
-          break;
-        }
-        case Op::Bol:
-          if (pos == 0) stack.push_back(Item{static_cast<int32_t>(inst.y), item.caps});
-          break;
-        case Op::Eol:
-          if (pos == n_) stack.push_back(Item{static_cast<int32_t>(inst.y), item.caps});
-          break;
-        case Op::Char:
-          list_->push_back(Thread{static_cast<int32_t>(at), item.caps});
-          break;
-        case Op::Match:
-          if (!matchSeen_) {
-            // 已经进列表的线程都比它优先，保留；栈里剩下的是备选分支，
-            // 全部比它低优先级 —— 直接丢掉。
+    // 每次调用独占初始槽。Split 才复制，Save 可原地更新。栈只存备选分支。
+    stack_.clear();
+    for (;;) {
+      const size_t at = static_cast<size_t>(pc);
+      if (visited_[at] != gen_) {
+        visited_[at] = gen_;
+        const Inst &inst = prog_.insts[at];
+        switch (inst.op) {
+          case Op::Split: {
+            int64_t other = capsBase;
+            if constexpr (Capture) other = copyCaps(capsBase);
+            stack_.push_back(VmItem{static_cast<int32_t>(inst.y), other});
+            pc = inst.x;
+            continue;
+          }
+          case Op::Save:
+            if constexpr (Capture) (*pool_)[static_cast<size_t>(capsBase) + inst.x] = pos;
+            [[fallthrough]];
+          case Op::Jump:
+            pc = inst.y;
+            continue;
+          case Op::Bol:
+          case Op::Eol:
+            if (pos == (inst.op == Op::Bol ? 0 : n_)) {
+              pc = inst.y;
+              continue;
+            }
+            break;
+          case Op::Char:
+            list_->push_back(Thread{static_cast<int32_t>(at), capsBase});
+            break;
+          case Op::Match:
+            // 已经入列表的线程优先级更高，仍可在之后覆盖这个匹配。
             matchSeen_ = true;
             found_ = true;
             foundEnd_ = pos;
-            foundStart_ = (*pool_)[static_cast<size_t>(item.caps)];
-            foundCaps_.assign(pool_->begin() + item.caps,
-                              pool_->begin() + item.caps + static_cast<int64_t>(capsAll_));
-          }
-          stack.clear();
-          break;
+            if constexpr (Capture) {
+              foundStart_ = (*pool_)[static_cast<size_t>(capsBase)];
+              foundCaps_.assign(pool_->begin() + capsBase,
+                                pool_->begin() + capsBase + static_cast<int64_t>(capsAll_));
+            } else {
+              foundStart_ = capsBase;
+            }
+            return;
+        }
       }
+      if (stack_.empty()) return;
+      pc = stack_.back().pc;
+      capsBase = stack_.back().caps;
+      stack_.pop_back();
     }
   }
 
   const Program &prog_;
-  const std::vector<uint32_t> &text_;
+  const Input &text_;
   int64_t n_;
   size_t capsAll_;
-  std::vector<Thread> clist_;
-  std::vector<Thread> nlist_;
-  std::vector<int64_t> cpool_;
-  std::vector<int64_t> npool_;
-  std::vector<int32_t> visited_;
-  uint32_t gen_;
+  std::vector<Thread> &clist_;
+  std::vector<Thread> &nlist_;
+  std::vector<int64_t> &cpool_;
+  std::vector<int64_t> &npool_;
+  std::vector<uint32_t> &visited_;
+  std::vector<VmItem> &stack_;
+  uint32_t gen_ = 1;
   bool matchSeen_ = false;
   bool found_ = false;
   int64_t foundStart_ = 0;
   int64_t foundEnd_ = 0;
-  std::vector<int64_t> foundCaps_;
+  std::vector<int64_t> &foundCaps_;
   std::vector<Thread> *list_ = nullptr;
   std::vector<int64_t> *pool_ = nullptr;
 };
@@ -840,6 +883,55 @@ TextBytes bytesOf(const void *text) {
   return out;
 }
 
+/* ==================================================================== */
+/* 编译缓存                                                             */
+/* ==================================================================== */
+
+// 内建 API 只收 pattern 文本，没有「预编译模式」对象；如果每次调用都从
+// pattern 重新解析并构造 Thompson 程序，`regex_match` 的固定成本会远高于
+// 匹配本身（实测 9.5 µs 对 0.3 µs）。这里按「pattern 字节 + 是否整串」做
+// 有界线程内缓存：同一模式第二次起只付一次哈希/比较。语法不变、语义不变，
+// 非法 pattern 不缓存（保持每次报同一个 InvalidPattern）。
+struct CachedRegex {
+  std::string pattern;
+  bool whole = false;
+  Program program;
+};
+
+constexpr size_t kRegexCacheEntries = 16;
+thread_local std::vector<CachedRegex> regexCache;
+// 同样按线程复用输入解码缓冲：每次匹配都重新分配两个 vector 是 regex_match
+// 在短文本上的主要固定成本。
+thread_local std::vector<uint32_t> regexCpsScratch;
+thread_local std::vector<int64_t> regexOffsetsScratch;
+
+Input prepareInput(const TextBytes &bytes, bool needOffsets) {
+  for (int64_t i = 0; i < bytes.length; ++i) {
+    if (static_cast<unsigned char>(bytes.data[i]) < 0x80) continue;
+    decodeText(bytes.data, bytes.length, regexCpsScratch, needOffsets ? &regexOffsetsScratch : nullptr);
+    return {nullptr, regexCpsScratch.data(), needOffsets ? regexOffsetsScratch.data() : nullptr,
+            static_cast<int64_t>(regexCpsScratch.size())};
+  }
+  return {bytes.data, nullptr, nullptr, bytes.length};
+}
+
+const Program *compiledPattern(const TextBytes &pat, bool whole, int64_t &errAt) {
+  const std::string_view key(pat.data, static_cast<size_t>(pat.length));
+  for (const CachedRegex &entry : regexCache) {
+    if (entry.whole == whole && entry.pattern.size() == key.size() &&
+        std::memcmp(entry.pattern.data(), key.data(), key.size()) == 0) {
+      return &entry.program;
+    }
+  }
+  std::vector<uint32_t> patCps;
+  decodeText(pat.data, pat.length, patCps);
+  Program prog;
+  if (!compilePattern(patCps, whole, prog, errAt)) return nullptr;
+  if (regexCache.size() >= kRegexCacheEntries) regexCache.erase(regexCache.begin());
+  regexCache.push_back(CachedRegex{std::string(key), whole, std::move(prog)});
+  return &regexCache.back().program;
+}
+
 }  // namespace
 
 extern "C" int64_t thesis_regex_match_raw(const void *pattern, const void *text,
@@ -848,21 +940,16 @@ extern "C" int64_t thesis_regex_match_raw(const void *pattern, const void *text,
   return boundary([&]() -> int64_t {
     const TextBytes pat = bytesOf(pattern);
     const TextBytes hay = bytesOf(text);
-    std::vector<uint32_t> patCps, hayCps;
-    std::vector<int64_t> patOffsets, hayOffsets;
-    decodeText(pat.data, pat.length, patCps, patOffsets);
-    decodeText(hay.data, hay.length, hayCps, hayOffsets);
-    Program prog;
     int64_t errAt = 0;
-    if (!compilePattern(patCps, /*whole=*/true, prog, errAt)) {
+    const Program *prog = compiledPattern(pat, /*whole=*/true, errAt);
+    if (!prog) {
       if (at) *at = errAt;
       return static_cast<int64_t>(-1);
     }
-    Vm vm(prog, hayCps);
-    Vm::Outcome out;
-    if (!vm.search(0, out)) return static_cast<int64_t>(0);
-    const int64_t total = static_cast<int64_t>(hayCps.size());
-    return out.start == 0 && out.end == total ? static_cast<int64_t>(1) : static_cast<int64_t>(0);
+    const Input input = prepareInput(hay, false);
+    Vm<false> vm(*prog, input);
+    Outcome out;
+    return vm.search(0, out, /*whole=*/true) ? 1 : 0;
   });
 }
 
@@ -874,36 +961,36 @@ extern "C" int64_t thesis_regex_find_raw(const void *pattern, const void *text, 
   return boundary([&]() -> int64_t {
     const TextBytes pat = bytesOf(pattern);
     const TextBytes hay = bytesOf(text);
-    std::vector<uint32_t> patCps, hayCps;
-    std::vector<int64_t> patOffsets, hayOffsets;
-    decodeText(pat.data, pat.length, patCps, patOffsets);
-    decodeText(hay.data, hay.length, hayCps, hayOffsets);
-    Program prog;
     int64_t errAt = 0;
-    if (!compilePattern(patCps, /*whole=*/false, prog, errAt)) {
+    const Program *prog = compiledPattern(pat, /*whole=*/false, errAt);
+    if (!prog) {
       if (at) *at = errAt;
       return static_cast<int64_t>(-1);
     }
-    Vm vm(prog, hayCps);
-    Vm::Outcome out;
-    if (!vm.search(0, out)) return static_cast<int64_t>(0);
+    const bool capture = groups && prog->groups != 0;
+    const Input input = prepareInput(hay, capture);
+    Outcome out;
+    const bool found = capture ? Vm<true>(*prog, input).search(0, out)
+                               : Vm<false>(*prog, input).search(0, out);
+    if (!found) return static_cast<int64_t>(0);
     if (start) *start = out.start;
     if (end) *end = out.end;
     if (groups) {
-      const int count = prog.groups;
+      const int count = prog->groups;
       void *list = thesis_list_alloc(heap_type, count, static_cast<int64_t>(sizeof(void *)));
       auto *payload = static_cast<ThesisListPayload *>(list);
       auto **slots = reinterpret_cast<void **>(reinterpret_cast<char *>(list) +
                                                sizeof(ThesisListPayload));
       for (int i = 0; i < count; ++i) {
-        int64_t from = out.caps[static_cast<size_t>(2 * (i + 1))];
-        int64_t to = out.caps[static_cast<size_t>(2 * (i + 1) + 1)];
+        const std::vector<int64_t> &caps = *out.caps;
+        int64_t from = caps[static_cast<size_t>(2 * (i + 1))];
+        int64_t to = caps[static_cast<size_t>(2 * (i + 1) + 1)];
         if (from < 0 || to < 0 || to < from) {
           from = 0;
           to = 0;
         }
-        const int64_t fromByte = hayOffsets[static_cast<size_t>(from)];
-        const int64_t toByte = hayOffsets[static_cast<size_t>(to)];
+        const int64_t fromByte = input.byteAt(from);
+        const int64_t toByte = input.byteAt(to);
         slots[i] = thesis_text_from_utf8(hay.data + fromByte, toByte - fromByte);
         payload->count = i + 1;
       }
@@ -920,31 +1007,29 @@ extern "C" void *thesis_regex_replace_raw(const void *pattern, const void *text,
     const TextBytes pat = bytesOf(pattern);
     const TextBytes hay = bytesOf(text);
     const TextBytes repl = bytesOf(to);
-    std::vector<uint32_t> patCps, hayCps;
-    std::vector<int64_t> patOffsets, hayOffsets;
-    decodeText(pat.data, pat.length, patCps, patOffsets);
-    decodeText(hay.data, hay.length, hayCps, hayOffsets);
-    Program prog;
     int64_t errAt = 0;
-    if (!compilePattern(patCps, /*whole=*/false, prog, errAt)) {
+    const Program *prog = compiledPattern(pat, /*whole=*/false, errAt);
+    if (!prog) {
       if (at) *at = errAt;
       return static_cast<void *>(nullptr);
     }
-    const int64_t total = static_cast<int64_t>(hayCps.size());
+    const Input input = prepareInput(hay, true);
+    const int64_t total = input.length;
     std::string out;
     out.reserve(static_cast<size_t>(hay.length));
-    auto appendGroup = [&](const Vm::Outcome &match, int64_t group) {
+    auto appendGroup = [&](const Outcome &match, int64_t group) {
       // 捕获槽布局：第 i 组占 2i / 2i+1（第 0 组就是整串匹配，占 0 / 1）。
       const size_t slot = static_cast<size_t>(2 * group);
-      if (slot + 1 >= match.caps.size()) return;  // 超出捕获组数 → 空
-      int64_t from = match.caps[slot];
-      int64_t to = match.caps[slot + 1];
+      const std::vector<int64_t> &caps = *match.caps;
+      if (slot + 1 >= caps.size()) return;  // 超出捕获组数 → 空
+      int64_t from = caps[slot];
+      int64_t to = caps[slot + 1];
       if (from < 0 || to < 0 || to < from) return;
-      const int64_t fromByte = hayOffsets[static_cast<size_t>(from)];
-      const int64_t toByte = hayOffsets[static_cast<size_t>(to)];
+      const int64_t fromByte = input.byteAt(from);
+      const int64_t toByte = input.byteAt(to);
       out.append(hay.data + fromByte, static_cast<size_t>(toByte - fromByte));
     };
-    auto expand = [&](const Vm::Outcome &match) {
+    auto expand = [&](const Outcome &match) {
       for (size_t i = 0; i < static_cast<size_t>(repl.length);) {
         const char c = repl.data[i];
         if (c != '$' || i + 1 >= static_cast<size_t>(repl.length)) {
@@ -968,12 +1053,12 @@ extern "C" void *thesis_regex_replace_raw(const void *pattern, const void *text,
     };
     int64_t searchFrom = 0;
     int64_t copiedUpTo = 0;
-    Vm vm(prog, hayCps);
+    Vm<true> vm(*prog, input);
     while (searchFrom <= total) {
-      Vm::Outcome match;
+      Outcome match;
       if (!vm.search(searchFrom, match)) break;
-      const int64_t fromByte = hayOffsets[static_cast<size_t>(match.start)];
-      const int64_t toByte = hayOffsets[static_cast<size_t>(match.end)];
+      const int64_t fromByte = input.byteAt(match.start);
+      const int64_t toByte = input.byteAt(match.end);
       out.append(hay.data + copiedUpTo, static_cast<size_t>(fromByte - copiedUpTo));
       expand(match);
       copiedUpTo = toByte;
@@ -983,7 +1068,7 @@ extern "C" void *thesis_regex_replace_raw(const void *pattern, const void *text,
           searchFrom = total + 1;
           break;
         }
-        const int64_t nextByte = hayOffsets[static_cast<size_t>(match.end + 1)];
+        const int64_t nextByte = input.byteAt(match.end + 1);
         out.append(hay.data + toByte, static_cast<size_t>(nextByte - toByte));
         copiedUpTo = nextByte;
         searchFrom = match.end + 1;

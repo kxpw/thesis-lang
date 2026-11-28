@@ -246,6 +246,13 @@ EmitValue Emitter::loadRoot(TempId id) {
 }
 
 llvm::Value *Emitter::listCount(llvm::Value *list) { return builder_.CreateLoad(i64_, list); }
+
+// `len(map)` / `len(set)` 只读一个字段：三次跳转（调用、校验句柄、取值）换不来
+// 任何东西，而且这个字段的内容就是 `CollectionPayload::count`。
+llvm::Value *Emitter::collectionCount(llvm::Value *collection) {
+  auto *slot = builder_.CreateGEP(i8_, collection, llvm::ConstantInt::get(i64_, kCollectionCountOffset));
+  return builder_.CreateLoad(i64_, slot);
+}
 llvm::Value *Emitter::listData(llvm::Value *list) {
   return builder_.CreateGEP(i8_, list, llvm::ConstantInt::get(i64_, 16));
 }

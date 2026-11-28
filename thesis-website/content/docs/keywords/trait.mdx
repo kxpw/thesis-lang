@@ -1,0 +1,36 @@
+---
+title: trait
+description: "声明方法契约，用于泛型约束和静态分发。"
+---
+
+## 用法与示例
+
+在顶层用 `trait` 声明一组方法签名，不写方法体。第一个形参写成 `self: Self`；`Self` 表示实现该 trait 的类型。在泛型函数上可用 `<T: Size>` 要求类型 `T` 实现 `Size`。
+
+下面的片段包含声明、实现与泛型调用，但没有 `main`，不是独立可执行程序。
+
+```thesis
+trait Size
+  fn size(self: Self) -> Int
+
+impl Size for Int
+  fn size(self: Int) -> Int
+    intent "整数的大小就是它自己。"
+    example size(7) => 7
+    otherwise → self
+
+fn measure<T: Size>(x: T) -> Int
+  intent "调用实参类型提供的 size 实现。"
+  example measure(7) => 7
+  otherwise → Size.size(x)
+```
+
+## 注意事项
+
+调用写成 `Size.size(x)`。由第一个实参的静态类型选定 [`impl`](/docs/keywords/impl)，不做运行期查表，也不会为匹配实现而隐式转换。trait 中的方法名不能重复；不支持默认方法体、关联类型、超 trait 或 trait 对象。
+
+## 另请参阅
+
+- [`impl`](/docs/keywords/impl)、[`derive`](/docs/keywords/derive)、[`pub`](/docs/keywords/pub)
+- [仓库文档：trait 与 impl 语言规格](https://github.com/kxpw/thesis-lang/blob/main/LANGUAGE.md#354-trait-与-impl43-解冻)
+- [返回关键词索引](/docs/keywords)

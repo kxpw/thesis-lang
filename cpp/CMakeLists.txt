@@ -12,6 +12,12 @@ endif()
 
 # Windows 预编译包把 zlib/zstd/libxml2 静态吸收进了 LLVMSupport.lib,
 # 但导出的 LLVMExports.cmake 仍然引用这些 imported target,占位补齐。
+# POSIX 的静态 LLVM 包**不**吸收它们：必须先用真实包定义这些 target，
+# 否则下面的占位会先占住名字，后续 find_package 看到 target 已存在就不再
+# 提供真正的库（表现是链接时 `uncompress`/`compress2` 未定义）。
+if(NOT WIN32)
+  find_package(ZLIB REQUIRED)
+endif()
 foreach(_dep ZLIB::ZLIB zstd::libzstd_shared zstd::libzstd_static LibXml2::LibXml2)
   if(NOT TARGET ${_dep})
     add_library(${_dep} INTERFACE IMPORTED GLOBAL)
@@ -37,8 +43,10 @@ set(THESIS_FRONTEND_SOURCES
   src/thesis/emit_expr.cpp
   src/thesis/emit_calls.cpp
   src/thesis/emit_functions.cpp
+src/thesis/emit_json.cpp
   src/thesis/emit_test.cpp
   src/thesis/emit_equality.cpp
+  src/thesis/emit_hash.cpp
   src/thesis/emit_values.cpp
   src/thesis/emit_boxed.cpp
   src/thesis/emit_format.cpp
@@ -59,7 +67,6 @@ set(THESIS_FRONTEND_SOURCES
   src/thesis/source_format.cpp
   src/thesis/host.cpp
   src/thesis/jit.cpp
-  src/thesis/runtime_types_host.cpp
   src/thesis/imports.cpp
   src/thesis/last_use.cpp
   src/thesis/lexer.cpp
@@ -110,7 +117,7 @@ if(MSVC)
 endif()
 
 # AOT runtime deliberately excludes compiler TLS providers and native test resolvers.
-add_library(thesis_collections STATIC runtime/memory.cpp runtime/task.cpp runtime/sched.cpp runtime/poller.cpp runtime/poller_posix.cpp runtime/text.cpp runtime/text_ops.cpp runtime/list_ops.cpp runtime/bytes.cpp runtime/float.cpp runtime/collections.cpp runtime/test_report.cpp runtime/trap.cpp runtime/capability.cpp runtime/tape.cpp runtime/numeric.cpp)
+add_library(thesis_collections STATIC runtime/memory.cpp runtime/task.cpp runtime/sched.cpp runtime/poller.cpp runtime/poller_posix.cpp runtime/text.cpp runtime/text_ops.cpp runtime/list_ops.cpp runtime/bytes.cpp runtime/float.cpp runtime/collections.cpp runtime/test_report.cpp runtime/trap.cpp runtime/capability.cpp runtime/tape.cpp runtime/numeric.cpp runtime/json.cpp)
 add_executable(collections_runtime_tests tests/collections_runtime.cpp tests/value_collections_runtime.cpp
   tests/collection_semantics.cpp tests/runtime_type_resolver.cpp tests/memory_runtime.cpp tests/float_runtime.cpp
   tests/text_runtime.cpp tests/list_runtime.cpp)
@@ -153,6 +160,33 @@ target_sources(thesis_lib PRIVATE src/thesis/emit_service.cpp src/thesis/types_s
 #   2. 链进 thesis_lib 本身 —— jit.cpp 要拿运行时函数的地址注册给 JIT,
 #      这一步必须在链接期就有符号,而不是靠外部链接器事后挂上去。
 target_link_libraries(thesis_lib PUBLIC thesis_collections)
+
+# host 侧的 `thesis_type_info` 提供者：`runtime/memory.cpp`、`runtime/collections.cpp`、
+# `runtime/list_ops.cpp` 只**声明**它，定义在 `src/thesis/runtime_types_host.cpp`
+# （该文件末尾写明了「只链进编译器/host，不进 AOT 运行期归档」）。
+#
+# 它单独成一个库、而不是留在 `thesis_lib` 的源码列表里，是因为这里是一个
+# **静态库循环**：`thesis_collections` 引用 `thesis_type_info`，而定义它的是
+# host 侧目标文件。MSVC 的链接器会在所有库里反复解析，所以 Windows 一直没暴露；
+# GNU ld 与 ld64 都是**单趟**扫描：可执行文件如果没有引用
+# `thesis::getRuntimeTypes` / `thesis::setRuntimeTypes`，`thesis_lib` 里那个
+# 目标文件就不会被取出来；等排在后面的 `thesis_collections` 提出
+# 「要 thesis_type_info」时，`thesis_lib` 已经扫过去了 → undefined reference。
+# （`typed_example_tests` 就是这么在 Linux 上挂的：它只起 thesis 子进程，
+# 从不调用运行期原语，于是恰好一个来自 `thesis_lib` 的符号都不需要。）
+#
+# 把提供者做成独立库并排在 `thesis_collections` **之后**，解析顺序就与
+# 「链接器是否回扫」无关；Windows 上只是多扫一个库（符号已解析，不会被取出），
+# 目标文件集合与语义都不变。
+add_library(thesis_host_types STATIC src/thesis/runtime_types_host.cpp)
+target_include_directories(thesis_host_types PRIVATE src)
+# 这里**故意**不写 `target_link_libraries(thesis_host_types PRIVATE thesis_collections)`：
+# 那个声明会让 CMake 把 `thesis_collections` 排到提供者**之后**（被依赖者排在后面），
+# 正好和 GNU ld 单趟扫描需要的顺序相反。提供者只在 `thesis_collections` 已经
+# 提出符号需求之后才需要被扫到；它引用的 `thesis_builtin_type_info` 由
+# `runtime/memory.cpp`（同一批被拉起的运行期目标文件）定义，顺序天然成立。
+target_link_libraries(thesis_lib INTERFACE thesis_host_types)
+
 target_compile_definitions(thesis_lib PRIVATE THESIS_COLLECTIONS_RUNTIME="$<TARGET_FILE:thesis_collections>")
 target_include_directories(thesis_lib PUBLIC src ${LLVM_INCLUDE_DIRS})
 target_compile_definitions(thesis_lib PUBLIC ${LLVM_DEFINITIONS_LIST})
@@ -172,6 +206,31 @@ llvm_map_components_to_libnames(llvm_libs
   riscvdesc riscvinfo riscvcodegen riscvasmparser
   webassemblydesc webassemblyinfo webassemblycodegen webassemblyasmparser webassemblyutils
   nvptxdesc nvptxinfo nvptxcodegen)
+# `codegen.cpp` 初始化的是 `InitializeAllTarget*`，它按名字引用**每一个**目标后端
+# 的注册函数；上面的组件表只列了本地 JIT/AOT 真正会用的那几个，所以非 Windows
+# 平台链接时要把其余后端补进来才能解析这些符号。LLVM 的压缩符号另外需要真 zlib。
+# （Windows 的现有链接配置不需要这段；两边的差异未深究，这里只保证 POSIX 能链。）
+if(NOT WIN32)
+  llvm_map_components_to_libnames(llvm_other_targets
+    amdgpuasmparser amdgpucodegen amdgpudesc amdgpuinfo amdgpuutils
+    avrasmparser avrcodegen avrdesc avrinfo
+    hexagonasmparser hexagoncodegen hexagondesc hexagoninfo
+    lanaiasmparser lanaicodegen lanaidesc lanaiinfo
+    loongarchasmparser loongarchcodegen loongarchdesc loongarchinfo
+    mipsasmparser mipscodegen mipsdesc mipsinfo
+    msp430asmparser msp430codegen msp430desc msp430info
+    powerpcasmparser powerpccodegen powerpcdesc powerpcinfo
+    sparcasmparser sparccodegen sparcdesc sparcinfo
+    spirvcodegen spirvdesc spirvinfo
+    systemzasmparser systemzcodegen systemzdesc systemzinfo
+    veasmparser vecodegen vedesc veinfo
+    xcorecodegen xcoredesc xcoreinfo)
+  find_package(ZLIB REQUIRED)
+  list(APPEND llvm_libs ${llvm_other_targets})
+  # zlib 必须排在 LLVM 静态库**之后**：`LLVMSupport.a` 引用 zlib 的符号，
+  # 单趟 GNU ld 只会解析排在引用者后面的库。
+  list(APPEND llvm_libs ZLIB::ZLIB)
+endif()
 target_link_libraries(thesis_lib PUBLIC ${llvm_libs})
 
 # /wd4624 /wd4265 /wd4291:LLVM 头文件在 MSVC 下的噪音。

@@ -1,0 +1,29 @@
+---
+title: "enum"
+description: 声明由一个或多个变体组成的类型。
+---
+
+## 用法
+
+在 `enum 类型名` 下按行列出变体；可在变体名后用括号声明字段。
+
+## 示例
+
+```thesis
+enum Shape
+  Point
+  Circle(radius: Int)
+
+fn unit_circle() -> Shape
+  intent "创建半径为 1 的圆。"
+  example unit_circle() => Shape.Circle(1)
+  otherwise → Shape.Circle(1)
+```
+
+## 注意事项
+
+构造器使用限定名（如 `Shape.Circle`）；读取变体字段时，用 `match` 按变体解包。
+
+**另请参阅：** [`match`](/docs/keywords/match) · [`derive`](/docs/keywords/derive) · [`pub`](/docs/keywords/pub) · [关键字索引](/docs/keywords)
+
+来源：[语言规范](https://github.com/kxpw/thesis-lang/blob/main/LANGUAGE.md) · [保留字表](https://github.com/kxpw/thesis-lang/blob/main/specs/reserved-words.md)

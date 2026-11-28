@@ -11,6 +11,16 @@
 #include "memory.h"
 
 extern const ThesisHeapTypeInfo thesis_bytes_heap_type;
+extern const ThesisHeapTypeInfo thesis_bytes_view_heap_type;
+
+/// 只读 `Bytes` 视图的载荷。长度仍在偏移 0，所以 `len` / 相等 / 哈希不需要
+/// 为视图分叉；只有取数据指针时看一眼类型。`owner` 是 RC 边，释放视图时由
+/// 类型描述符的 `visit` 交给内存系统的 drain。
+struct ThesisBytesViewPayload {
+  int64_t length;
+  const char *data;
+  void *owner;
+};
 
 extern "C" {
 /// 8 字节长度前缀之后就是字节本身；结尾补一个 NUL 供调试器和 `%s` 用。
@@ -18,8 +28,12 @@ const char *thesis_bytes_data(const void *bytes) noexcept;
 int64_t thesis_bytes_length(const void *bytes) noexcept;
 /// 从一段裸字节造一个 `Bytes`；返回**持有一份引用**的堆对象。
 void *thesis_bytes_from_raw(const char *data, int64_t length) noexcept;
+/// 造一个不复制数据的只读视图，并 retain `owner`（可为 null）。
+void *thesis_bytes_view(const char *data, int64_t length, void *owner) noexcept;
 /// 逐字节相等：1 = 相等。
 int64_t thesis_bytes_equal(const void *a, const void *b) noexcept;
+/// 按字节内容算；逐字节相等的 `Bytes` 一定同值（Map / Set 的键）。
+uint64_t thesis_bytes_hash(const void *bytes) noexcept;
 /// 打印成 `b"\x61\x00"`：十六进制、逐字节稳定（跨平台输出必须相同）。
 void thesis_format_bytes(void *sink, const void *bytes) noexcept;
 /// ROADMAP 2.6 带进来的三个最小原语：`Bytes` 上的**按字节**访问。

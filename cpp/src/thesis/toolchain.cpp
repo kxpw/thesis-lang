@@ -1,4 +1,5 @@
 #include "thesis/toolchain.h"
+#include "thesis/debug_info.h"
 
 #include <csignal>
 #include <cstdlib>
@@ -191,8 +192,27 @@ void Toolchain::linkObjects(const std::vector<std::string> &objPaths, const std:
   std::vector<std::string> args = {"-o", exePath};
   for (const std::string &obj : objPaths) args.push_back(obj);
 #ifdef _WIN32
+  // 产物可复现（跨目录 / 跨 checkout 逐字节相同）：PE 头里有一个
+  // `TimeDateStamp`，链接器默认填**当前时间**，于是同一份源码、同一个编译器，
+  // 隔一秒重链就是另一个 exe。`/Brepro` 是链接器自带的「可复现构建」开关：
+  // 把那个字段换成输出内容的哈希，同一份输入永远得到同一串字节。
+  // 它只改这个头字段（不碰代码、不碰节布局），语义 / ABI 一个字节都不动。
+  args.push_back("-Wl,/Brepro");
   // 陷阱需要栈预算；默认 1 MiB 的栈太紧，先把可执行文件的栈固定下来。
   args.push_back("-Wl,/STACK:16777216");
+  // P0-4：COFF 的调试信息是 CodeView，链接器**默认会把它丢掉**（没有 `/DEBUG`
+  // 就不写 PDB）。`/Brepro` 只改 PE 头的时间戳字段，与它不冲突；两者同时开启时
+  // 可复现构建不再承诺（调试构建是给人用的，不是用来比哈希的）。
+  if (debugInfoEnabled()) {
+    std::string pdb = exePath;
+    const size_t dot = pdb.find_last_of('.');
+    const size_t slash = pdb.find_last_of("\\/");
+    if (dot != std::string::npos && (slash == std::string::npos || dot > slash))
+      pdb = pdb.substr(0, dot);
+    pdb += ".pdb";
+    args.push_back("-Wl,/DEBUG");
+    args.push_back("-Wl,/PDB:" + pdb);
+  }
   // ROADMAP 6.2：`runtime/net.cpp` 用 Winsock2，产物要链接 `ws2_32`。
   // 它和 C 运行时一样是平台自带的，不算引入第三方依赖。
   args.push_back("-lws2_32");
@@ -245,6 +265,10 @@ void Toolchain::linkObjects(const std::vector<std::string> &objPaths, const std:
   args.push_back("-lc++");
 #elif !defined(_WIN32)
   args.push_back("-lstdc++");
+  // POSIX 的 libm：`runtime/float.cpp` 用 `fegetround`（`float_format.h` 判断
+  // 舍入模式）。glibc 2.34+ 把 pthread 并进 libc，但 libm 仍是独立 DSO，
+  // 单趟 ld 只有把它排在静态库**之后**才解得开符号。
+  args.push_back("-lm");
 #endif
 #endif
   ProcResult r = captureProcess(clang, args);

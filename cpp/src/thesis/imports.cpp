@@ -91,12 +91,14 @@ const std::set<std::string> &builtinNameSet() {
       // ROADMAP 2.4：文本算法。
       "text_split", "text_join", "text_trim", "text_starts_with", "text_ends_with",
       "text_find", "text_replace", "text_upper", "text_lower", "text_chars",
-      "text_bytes", "text_from_bytes",
+      "text_bytes", "text_from_bytes", "text_from_bytes_range",
       // ROADMAP 2.6：Bytes 上的按字节访问。
       "bytes_at", "bytes_slice", "text_from_codepoint",
       // 正则三内建（**纯**内建，不进 `isIoBuiltinName`：它们只读两个 Text）。
       // 引擎是自写的 Thompson + Pike VM，保证线性时间（见 runtime/regex.h）。
       "regex_match", "regex_find", "regex_replace",
+      // P0-3：`derive Json` 的解码内建。编码走生成的 trait 方法 `Json.encode`。
+      "json_decode",
       "float_from_int", "int_from_float", "text_from_float", "text_to_float",
       // ROADMAP 7.4：三个数值类型的全部内建。名单的唯一来源是
       // `numeric_builtins.h` —— 这里用 `isNumericBuiltinName` 查，不再抄一遍，
@@ -208,7 +210,9 @@ struct Resolver {
     // 6.4 派生：`Eq` / `Show` 的 trait 由编译器按 `derive` 生成，导入层查不到
     // 声明（生成发生在合并之后）。名字原样留给类型层；没有 derive 也没有手写
     // trait 时，`prepareTraits` 会报「没有这个 trait 约束」。
-    if ((t.name == "Eq" || t.name == "Show") && !names.count(t.name)) return;
+    if ((t.name == "Eq" || t.name == "Show" || t.name == "Json") && !names.count(t.name)) return;
+    // P0-3：`JsonDecodeError` 由 parser 按需合成，导入层查不到声明。
+    if (t.name == "JsonDecodeError" && !names.count(t.name)) return;
     if (names.count(t.name) || (!isBuiltinType(t.name) && !Ty::isCollectionName(t.name))) {
       Symbol s = lookup(t.name, t.line, DiagCode::UnknownType);
       if (s.kind == Decl::Trait)
@@ -250,9 +254,13 @@ struct Resolver {
       // 「没有定义的类型名 Result」—— 单个文件的解析不走这条路径（2.6 的 JSON
       // 库是第一个撞到它的程序）。
       if ((base == "Option" || base == "Result") && !names.count(base)) return;
+      // P0-3：`JsonDecodeError` 是合成枚举（parser 按需注入），和上面两个同样
+      // 没有「本文件声明」可查；名字原样留给类型层。
+      if (base == "JsonDecodeError" && !names.count(base)) return;
       // 6.4 派生：`Eq.equal(…)` / `Show.show(…)` 里作为 trait 名出现的 Eq / Show
       // 没有声明可查（编译器在合并之后才生成），原样留给类型层做静态分发。
-      if ((base == "Eq" || base == "Show") && !names.count(base)) return;
+      // P0-3 的 `Json.encode(…)` 同理。
+      if ((base == "Eq" || base == "Show" || base == "Json") && !names.count(base)) return;
       Symbol s = lookup(base, e.line, DiagCode::UnknownTypeName);
       if (s.kind != Decl::Enum && s.kind != Decl::Const && s.kind != Decl::Trait)
         throw error(DiagCode::UnknownTypeName, "没有定义的类型名 " + base, e.line, file);
@@ -297,7 +305,8 @@ struct Resolver {
         // `Option` / `Result` 是内建的两支枚举:没有声明可查,名字原样留给类型层。
         // `Result` / `Option` 是内建的两支枚举，永远没有声明可查 —— 不设例外就
         // 会在库文件里把 `Result.Ok(…)` 的臂当成未知类型名。
-        const bool builtinEnum = arm.enumName == "Option" || arm.enumName == "Result";
+        const bool builtinEnum = arm.enumName == "Option" || arm.enumName == "Result" ||
+                                 arm.enumName == "JsonDecodeError";
         if (!arm.isOtherwise && !builtinEnum)
           arm.enumName = lookup(arm.enumName, arm.line, DiagCode::UnknownTypeName).name;
         auto inner = locals;
@@ -362,7 +371,7 @@ struct Resolver {
       // 6.4 派生：`T: Eq` / `T: Show` 的 trait 由编译器在合并之后按 derive 生成，
       // 导入层查不到声明。名字原样留给 `prepareTraits`：真的没有 derive 也没有
       // 手写 trait 时，那里会报「没有这个 trait 约束」。
-      if ((c.name == "Eq" || c.name == "Show") && !names.count(c.name)) continue;
+      if ((c.name == "Eq" || c.name == "Show" || c.name == "Json") && !names.count(c.name)) continue;
       const auto s = lookup(c.name, c.line, DiagCode::UnknownType);
       if (s.kind != Decl::Trait || !c.args.empty() || !c.ret.empty())
         throw error(DiagCode::TypeArgMismatch, "约束必须是本文件声明的非泛型 trait：" + c.name, c.line, file)
@@ -398,6 +407,32 @@ struct Resolver {
     for (auto &c : f.clauses) { expr(c.cond, locals); expr(c.body, locals); }
   }
 };
+
+/// 产物里嵌的那个源路径：**相对项目根**，和构建目录无关。
+///
+/// 为什么需要它：IR 里那些 `@.raw.*` 会被链进 exe（陷阱位置、调用链帧、FFI
+/// 入口帧、闭包帧共用同一个字符串常量）。用它原来的 `Program.file`（调用者
+/// 传进来的绝对/相对路径）时，同一份源码在两个 checkout 路径下会链出两个
+/// **字节不同**的 exe —— 内容一样，只有这串路径不一样。
+///
+/// 取舍（specs 没写、「可复现」优先）：诊断（`Error.file`）继续用调用者给的
+/// 路径，人照着能打开文件；只有**产物里**那一份换成相对项目根的形式。单文件
+/// 脚本没有项目根，退回文件名（basename）—— 换个 checkout 路径产物仍一致，
+/// 代价是运行期错误里看到的是文件名而不是绝对路径。
+///
+/// 分隔符统一成 `/`（`generic_string`）：这样 Windows 上嵌进去的也是同一串
+/// 字节，产物连「构建平台的分隔符习惯」都不带。
+std::string emittedSourcePath(const fs::path &entry, const fs::path &root) {
+  if (!root.empty()) {
+    const fs::path relative = entry.lexically_relative(root);
+    bool escapes = relative.empty() || relative.has_root_path();
+    for (const fs::path &part : relative) {
+      if (part == "..") { escapes = true; break; }
+    }
+    if (!escapes) return relative.generic_string();
+  }
+  return entry.filename().string();
+}
 
 struct Loader {
   Program program;
@@ -518,7 +553,8 @@ struct Loader {
 };
 }  // namespace
 
-Compiled loadImports(const std::vector<fs::path> &entries, const fs::path &entry) {
+Compiled loadImports(const std::vector<fs::path> &entries, const fs::path &entry,
+                     const fs::path &root) {
   Loader loader;
   for (const auto &file : entries) {
     Names exports = loader.expandImports(file, true, file == entry);
@@ -528,6 +564,8 @@ Compiled loadImports(const std::vector<fs::path> &entries, const fs::path &entry
   result.file = entry.string();
   result.program = std::move(loader.program);
   result.program.file = result.file;
+  // 产物里嵌的是相对项目根的那一份（跨目录可复现）；诊断仍然用 `result.file`。
+  result.program.emitFile = emittedSourcePath(entry, root);
   result.warnings = std::move(loader.warnings);
   std::ifstream in(entry, std::ios::binary);
   if (!in) throw ThesisError("读不了文件:打开 " + entry.string() + " 失败").withFile(result.file);

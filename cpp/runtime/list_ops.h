@@ -45,6 +45,11 @@ void *thesis_list_sort(const void *xs, int64_t kind, uint32_t heap_type,
 void *thesis_list_sort_by(const void *xs, void *comparator, void *context, uint32_t heap_type,
                           int64_t element_size) noexcept;
 
+/// `list_sort_by(xs, key)` 的装饰版本：`keyOf` 是 `void (*)(元素地址, 闭包, int64_t 输出)`，
+/// 每个元素只求一次键（Int / Float 键，8 字节）。`kind` 同 `thesis_list_sort`。
+void *thesis_list_sort_by_key(const void *xs, void *keyOf, void *context, int64_t kind,
+                             uint32_t heap_type, int64_t element_size) noexcept;
+
 /// `map_keys(m)` / `map_values(m)`：按插入顺序取出，元素各持一份引用。
 void *thesis_map_keys(void *map, uint32_t list_heap_type, int64_t element_size) noexcept;
 void *thesis_map_values(void *map, uint32_t list_heap_type, int64_t element_size) noexcept;

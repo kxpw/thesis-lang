@@ -2,13 +2,14 @@
 #include "thesis/emit_internal.h"
 #include "thesis/collections.h"
 #include "llvm/IR/Constants.h"
+#include "../../runtime/memory.h"
 
 namespace thesis::emit_detail {
 
 bool Emitter::isCollectionUpdate(const Expr &e) {
   if (e.kind != ExprKind::Call || e.callee().kind != ExprKind::Ident) return false;
   const auto &name = e.callee().text;
-  if (name == "list_append" || name == "list_set") return true;
+  if (name == "list_append" || name == "list_set" || name == "floatarray_set") return true;
   const auto *builtin = collectionBuiltin(name);
   return builtin && builtin->action == 'w';
 }
@@ -26,18 +27,50 @@ llvm::GlobalVariable *Emitter::collectionDescriptor(const Ty &type) {
   const auto key = valueTypeKey(type);
   auto found = collectionDescriptors_.find(key);
   if (found != collectionDescriptors_.end()) return found->second;
-  auto *descriptorTy = llvm::StructType::get(ctx_, {i32_, ptr_, ptr_, i64_});
+  // Field order is `ThesisCollectionDesc` in runtime/collections.h.
+  auto *descriptorTy = llvm::StructType::get(ctx_, {i32_, ptr_, ptr_, i64_, i64_});
   auto *descriptor = new llvm::GlobalVariable(mod_, descriptorTy, true,
       llvm::GlobalValue::PrivateLinkage, nullptr,
       "__thesis_collection_type_" + std::to_string(collectionDescriptors_.size()));
   collectionDescriptors_[key] = descriptor;
   const bool map = type.enumName == "Map";
   llvm::Constant *value = llvm::Constant::getNullValue(ptr_);
-  if (map) value = valueDescriptor(type.fields.at(1));
+  // 键和值的描述符都带 `hash`（值那一份只在这张表自己被拿去作键时用到；
+  // 值类型不能作键时 `valueDescriptor` 自己会退回不带的那一种）。
+  if (map) value = valueDescriptor(type.fields.at(1), true);
+  // 键的种类（`THESIS_KEY_*`）：Int 和 Text/Path 这两种最常见的键由运行期直接
+  // 算哈希、直接比较，结果与描述符里的回调一致，省掉每次操作的两次间接调用。
+  const Ty &keyType = type.fields.at(0);
+  const int64_t keyKind = keyType.kind == Ty::Int ? 1 : isText(keyType) ? 2 : 0;
   descriptor->setInitializer(llvm::ConstantStruct::get(descriptorTy,
-      {llvm::ConstantInt::get(i32_, 2), valueDescriptor(type.fields.at(0)), value,
-       llvm::ConstantInt::get(i64_, map ? 0 : 1)}));
+      {llvm::ConstantInt::get(i32_, 2), valueDescriptor(keyType, true), value,
+       llvm::ConstantInt::get(i64_, map ? 0 : 1), llvm::ConstantInt::get(i64_, keyKind)}));
   return descriptor;
+}
+
+llvm::Constant *Emitter::emptyCollection(const Ty &type) {
+  const auto key = valueTypeKey(type);
+  if (auto found = emptyCollections_.find(key); found != emptyCollections_.end())
+    return found->second;
+  const auto *desc = collectionDescriptor(type)->getInitializer();
+  auto *zero32 = llvm::ConstantInt::get(i32_, 0);
+  auto *zero64 = llvm::ConstantInt::get(i64_, 0);
+  auto *null = llvm::Constant::getNullValue(ptr_);
+  // CollectionPayload in runtime/collections.h. Empty storage fields remain
+  // zero: the first insertion builds a private payload from the descriptors.
+  auto *payload = llvm::ConstantStruct::getAnon({desc->getAggregateElement(3u),
+      desc->getAggregateElement(1u), desc->getAggregateElement(2u), null, null,
+      zero64, zero64, zero64, zero64, zero32, zero32, zero32, zero32,
+      llvm::ConstantExpr::getTrunc(desc->getAggregateElement(4u), i32_), zero32});
+  auto *contents = llvm::ConstantStruct::getAnon(
+      {zero32, llvm::ConstantInt::get(i32_, THESIS_HEAP_COLLECTION), payload});
+  auto *global = new llvm::GlobalVariable(mod_, contents->getType(), true,
+      llvm::GlobalValue::PrivateLinkage, contents, ".collection.empty");
+  global->setAlignment(llvm::Align(8));
+  auto *address = llvm::ConstantExpr::getInBoundsGetElementPtr(contents->getType(), global,
+      llvm::ArrayRef<llvm::Constant *>{zero32, llvm::ConstantInt::get(i32_, 2)});
+  emptyCollections_.emplace(key, address);
+  return address;
 }
 
 llvm::Value *Emitter::takeUpdateSource(const Expr &call, const EmitValue &source) {

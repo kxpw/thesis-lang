@@ -135,17 +135,14 @@ llvm::Function *Emitter::equalityFor(const Ty &type) {
       break;
     }
     case Ty::Decimal: {
-      // 表示唯一 ⇒ `==` 就是比整数：调用运行期原语的 `compare`（它返回 -1/0/1，
-      // 比「比两个 128 位字」省一处组合）。**走指针** —— 16 字节结构体的返回值
-      // 在 MSVC 上是隐藏指针 ABI（见 emit_expr.cpp 的说明）。
-      auto *a = out.CreateAlloca(decimalTy_);
-      auto *b = out.CreateAlloca(decimalTy_);
-      out.CreateStore(left, a);
-      out.CreateStore(right, b);
-      auto *compare = runtimeFn("thesis_decimal_compare",
-          llvm::FunctionType::get(i64_, {ptr_, ptr_}, false));
-      auto *order = out.CreateCall(compare, {a, b});
-      out.CreateCondBr(out.CreateICmpEQ(order, llvm::ConstantInt::get(i64_, 0)), yes, no);
+      // 表示唯一 ⇒ `==` 就是比两个 128 位字。Decimal 是纯值 `{lo, hi}`，
+      // 直接 extract/compare，不落栈、不调运行期。
+      auto *llo = out.CreateExtractValue(left, 0);
+      auto *lhi = out.CreateExtractValue(left, 1);
+      auto *rlo = out.CreateExtractValue(right, 0);
+      auto *rhi = out.CreateExtractValue(right, 1);
+      auto *same = out.CreateAnd(out.CreateICmpEQ(llo, rlo), out.CreateICmpEQ(lhi, rhi));
+      out.CreateCondBr(same, yes, no);
       break;
     }
     case Ty::BigInt: {

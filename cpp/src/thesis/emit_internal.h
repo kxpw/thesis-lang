@@ -3,6 +3,7 @@
 #pragma once
 
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -10,6 +11,9 @@
 #include <unordered_map>
 #include <vector>
 
+#include "llvm/BinaryFormat/Dwarf.h"
+#include "llvm/IR/DIBuilder.h"
+#include "llvm/IR/DebugInfoMetadata.h"
 #include "llvm/IR/DerivedTypes.h"
 #include "llvm/IR/IRBuilder.h"
 
@@ -140,7 +144,13 @@ class Emitter {
   std::string valueTypeKey(const Ty &type) const;
   bool valueComparable(const Ty &type);
   llvm::Function *equalityFor(const Ty &type);
-  llvm::GlobalVariable *valueDescriptor(const Ty &type);
+  /// 能不能做 Map 的键 / Set 的元素：可比较、且里面没有 Float（`emit_hash.cpp`）。
+  bool valueHashable(const Ty &type);
+  /// 与 `equalityFor` 逐项对应的结构哈希：相等的值一定同值。
+  llvm::Function *hashFor(const Ty &type);
+  /// `hashed` 只在集合的键/值位置为真：描述符多带一个 `hash` 回调。别处
+  /// （example 报告、`Err` 打印）用不到它，不为它多发一个函数。
+  llvm::GlobalVariable *valueDescriptor(const Ty &type, bool hashed = false);
   llvm::Function *valueOwnershipFor(const Ty &type, bool retain);
   llvm::Function *valuePrinterFor(const Ty &type);
   /// 6.4 派生：`derive Eq` / `derive Show` 生成的方法没有 AST 函数体，
@@ -150,6 +160,7 @@ class Emitter {
   std::string enumDisplayName(const Ty &type) const;
   llvm::Value *emitBoxedBuiltin(const Expr &e, const std::string &name);
   llvm::GlobalVariable *collectionDescriptor(const Ty &type);
+  llvm::Constant *emptyCollection(const Ty &type);
   llvm::AllocaInst *valueAddress(const EmitValue &value, const std::string &name);
   llvm::Value *takeUpdateSource(const Expr &call, const EmitValue &source);
   static bool isCollectionUpdate(const Expr &e);
@@ -169,6 +180,9 @@ class Emitter {
 
   /* ---------- 表达式 ---------- */
 
+  /// `match` 的被匹配值是不是「本函数的按值形参」：是的话 match 只要借它，
+  /// 不必再拷一份（见 `emitMatch`）。
+  bool borrowableMatchSubject(const Expr &e) const;
   llvm::Value *emitExpr(const Expr &e);
   llvm::Value *emitExprRaw(const Expr &e);
   EmitValue emitValue(const Expr &e);
@@ -224,11 +238,26 @@ class Emitter {
   llvm::Value *prepareReturn(const EmitValue &value, const Ty &type);
   void noteReleaseEffect();
   llvm::Value *listCount(llvm::Value *list);
+  // `CollectionPayload::count` 的偏移。emit_collections.cpp 的 `emptyCollection`
+  // 已经按 runtime/collections.h 的字段顺序逐位构造这份布局，所以这里读同一个
+  // 偏移不算新增耦合。字段序（64 位平台上）：kind 0, keyType 8, valueType 16,
+  // entries 24, index 32, count 40。
+  static constexpr uint64_t kCollectionCountOffset = 40;
+  llvm::Value *collectionCount(llvm::Value *collection);
   llvm::Value *listData(llvm::Value *list);
   llvm::Value *listAt(llvm::Value *list, llvm::Type *element, llvm::Value *index);
   void setListCount(llvm::Value *list, llvm::Value *count);
   llvm::Constant *emptyListConstant();
   llvm::Constant *rawStringConstant(const std::string &text);
+  /// 产物里嵌的源文件名（陷阱位置 / 调用链帧 / FFI 入口帧 / 闭包帧共用）。
+  ///
+  /// 用 `Program::emitFile`（相对项目根、和构建目录无关）而不是 `Program::file`
+  /// （诊断用的绝对路径）：后者一旦进 IR 就会被链进 exe，同一份源码在不同
+  /// checkout 路径下产出的产物字节就不同了。字段没填时退回 `file`，行为和
+  /// 加这个字段之前完全一致。
+  const std::string &embeddedFile() const {
+    return program_.emitFile.empty() ? program_.file : program_.emitFile;
+  }
   llvm::Value *textData(llvm::Value *text);
   llvm::Function *valueVisitFor(const Ty &type);
   llvm::Function *rcVisitor(bool retain);
@@ -395,6 +424,38 @@ class Emitter {
   llvm::StructType *closureTy_ = nullptr;
 
   std::map<std::string, EnumLayout> enums_;
+  /// P0-4：DWARF 调试信息（`THESIS_DEBUG_INFO` 开着时才有内容）。
+  ///
+  /// 只做两件事：每个用户函数一份 `DISubprogram`，每条指令挂一个 `DILocation`。
+  /// 类型与变量**不**进 DWARF —— 那需要给每个槽位发明一个 `DILocalVariable`、
+  /// 还要和值语义/装箱后的表示对上，而断点与按行单步并不需要它。
+  bool debugInfo_ = false;
+  std::unique_ptr<llvm::DIBuilder> diBuilder_;
+  llvm::DICompileUnit *diUnit_ = nullptr;
+  llvm::DIFile *diFile_ = nullptr;
+  std::map<const llvm::Function *, llvm::DISubprogram *> diSubprograms_;
+  void initDebugInfo();
+  void finalizeDebugInfo();
+  /// 给一个已经建好的 IR 函数挂上 `DISubprogram`（同一个函数只挂一次）。
+  void attachSubprogram(llvm::Function *function, const std::string &name, size_t line);
+  /// 把当前插入点之后生成的指令标成源码 `line` 行。
+  void setDebugLoc(size_t line);
+
+  // P0-3：derive Json（`emit_json.cpp`）。每个复合类型一份编码函数；标量内联。
+  std::map<std::string, llvm::Function *> jsonEncoders_;
+  llvm::Function *jsonEncodeFor(const Ty &type);
+  void emitJsonEncodeBody(const Ty &type, llvm::Value *slot, llvm::Value *sink);
+  void emitJsonEncodeValue(const Ty &type, llvm::Value *slot, llvm::Value *sink);
+  std::vector<std::string> jsonFieldNames(const std::string &enumName, const std::string &variant);
+  // 解码：`json_decode::<T>(text)`。每个复合类型一份 `i32(ptr 节点, ptr 输出, ptr 错误上下文)`。
+  std::map<std::string, llvm::Function *> jsonDecoders_;
+  llvm::Function *jsonDecodeFor(const Ty &type);
+  void emitJsonDecodeBody(const Ty &type, llvm::Function *fn);
+  llvm::Value *emitJsonDecodeCall(const Ty &type, llvm::Value *node, llvm::Value *slot,
+                                  llvm::Value *context);
+  llvm::Value *emitJsonDecode(const Expr &e);
+  llvm::StructType *jsonErrorContextType();
+
   /// 用户函数名 → IR 函数(名字已经过 `llvmName`)。
   std::map<std::string, llvm::Function *> fns_;
   /// `extern fn` 名 → 外部 C 符号的声明（4.1 调 C 库）。
@@ -408,8 +469,10 @@ class Emitter {
   std::map<std::string, llvm::Type *> slotCache_;
   std::map<std::string, llvm::Constant *> stringPool_;
   std::map<std::string, llvm::Function *> equalityFns_;
+  std::map<std::string, llvm::Function *> hashFns_;
   std::map<std::string, llvm::GlobalVariable *> valueDescriptors_;
   std::map<std::string, llvm::GlobalVariable *> collectionDescriptors_;
+  std::map<std::string, llvm::Constant *> emptyCollections_;
   std::map<std::string, llvm::Function *> valueRetains_;
   std::map<std::string, llvm::Function *> valueReleases_;
   std::map<std::string, llvm::Function *> valuePrinters_;

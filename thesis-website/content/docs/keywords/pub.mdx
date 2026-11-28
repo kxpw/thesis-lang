@@ -1,0 +1,34 @@
+---
+title: pub
+description: "把顶层声明标记为模块的公开接口。"
+---
+
+## 用法与示例
+
+`pub` 写在顶层声明开头。一个文件只要用了 `pub`，就进入显式导出模式；导入方不能直接访问未标为公开的名字。
+
+下面是模块文件片段，没有 `main`。导入方可以使用 `OFFSET` 和 `shifted`，但不能调用 `add_offset`。
+
+```thesis
+pub const OFFSET = 10
+
+fn add_offset(n: Int) -> Int
+  intent "加上模块常量。"
+  otherwise → n + OFFSET
+
+pub fn shifted(n: Int) -> Int
+  intent "公开带偏移量的计算。"
+  example shifted(2) => 12
+  otherwise → add_offset(n)
+```
+
+## 注意事项
+
+- 解析器允许在 `fn`、`enum`、`const`、`trait`、`impl` 和 `extern fn` 前写 `pub`。`impl` 不引入供导入方按名选择的新名字；公开函数仍可依赖未标记的实现。
+- 为兼容旧模块，没有任何 `pub` 的文件默认导出可见名字，包括未加别名的传递导入。显式导出模式不会自动转导出导入的名字。
+
+## 另请参阅
+
+- [`import`](/docs/keywords/import)、[`as`](/docs/keywords/as)、[`trait`](/docs/keywords/trait)
+- [仓库源码：公开声明与私有依赖测试](https://github.com/kxpw/thesis-lang/blob/main/cpp/tests/modules.cpp)
+- [返回关键词索引](/docs/keywords)

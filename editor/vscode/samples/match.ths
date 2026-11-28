@@ -21,3 +21,8 @@ fn describe(s: Shape) -> Text
 fn main() -> Unit
   intent "演示 match"
   otherwise → ()
+
+
+fn main() -> Int
+  intent "演示"
+  otherwise -> 5

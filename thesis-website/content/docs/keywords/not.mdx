@@ -1,0 +1,25 @@
+---
+title: "not"
+description: 布尔非：将一个布尔值取反。
+---
+
+## 用法
+
+把 `not` 放在布尔值或带括号的条件前。
+
+## 示例
+
+```thesis
+fn is_closed(open: Bool) -> Bool
+  intent "将开放状态取反。"
+  example is_closed(true) => false
+  otherwise → not open
+```
+
+## 注意事项
+
+操作数必须是 `Bool`。对组合条件取反时写 `not (a and b)`，明确范围。
+
+**另请参阅：** [`true`](/docs/keywords/true) · [`false`](/docs/keywords/false) · [`and`](/docs/keywords/and) · [`or`](/docs/keywords/or) · [关键字索引](/docs/keywords)
+
+来源：[语言规范](https://github.com/kxpw/thesis-lang/blob/main/LANGUAGE.md) · [保留字表](https://github.com/kxpw/thesis-lang/blob/main/specs/reserved-words.md)

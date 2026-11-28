@@ -1,0 +1,50 @@
+---
+title: 分支与模式匹配
+description: 用 when 按条件选分支，用 match 按变体拆值并覆盖所有情况。
+---
+
+## when：按条件选结果
+
+当选择取决于布尔条件（例如分数是否达到某个阈值）时，用 [`when`](/docs/keywords/when)。条件从上到下判断，只执行第一条为真的分支。如果没有命中，就执行必填的 `otherwise`。条件可以用 `and`、`or` 和 `not` 组合。
+
+下面是分支表的写法，不能独立运行：
+
+```text
+when score >= 90 → "优秀"
+when score >= 60 → "及格"
+otherwise → "未及格"
+```
+
+每个 `→` 右侧都是表达式。需要 `let` 绑定或 `for`、`while` 语句时，把它们写在函数的分支表之前。
+
+## match：按变体拆出字段
+
+当选择取决于值属于哪个枚举变体，并且需要使用变体中的字段时，用 `match`。这里的 [`match`](/docs/keywords/match) 是函数 `otherwise` 分支上的结果表达式：圆分支绑定 `radius`，矩形分支绑定 `w` 和 `h`。
+
+将下面的完整示例保存为 `shape.ths`：
+
+```thesis title="shape.ths"
+enum Shape
+  Circle(radius: Int)
+  Rect(w: Int, h: Int)
+
+fn area(shape: Shape) -> Int
+  intent "圆的面积按 3 倍半径平方算，方的按长乘宽。"
+  example area(Shape.Circle(2)) => 12
+  example area(Shape.Rect(3, 4)) => 12
+  otherwise → match shape
+    Shape.Circle(radius) → radius * radius * 3
+    Shape.Rect(w, h) → w * h
+```
+
+`match` 必须覆盖所有变体；漏掉一支且没有兜底会报错。`_` 作字段模式时表示忽略该字段，作整条分支的模式时可以匹配剩余情况。
+
+在保存 `shape.ths` 的目录中，用已按[构建指南](/docs/start/install)配置的 PowerShell 运行以下命令，应有两个例子通过：
+
+```powershell
+thesis test shape.ths
+```
+
+下一步：[用 Result 处理错误](/docs/language/results)，用 `match` 区分成功与失败。
+
+内容来源：[语言规范](https://github.com/kxpw/thesis-lang/blob/main/LANGUAGE.md)、[入门指南 §4](https://github.com/kxpw/thesis-lang/blob/main/docs/tutorial.md)。

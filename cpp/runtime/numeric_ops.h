@@ -29,6 +29,10 @@
 #include <string>
 #include <vector>
 
+#if defined(_MSC_VER) && defined(_M_X64)
+#include <intrin.h>
+#endif
+
 namespace thesis_runtime {
 namespace numeric {
 
@@ -118,6 +122,29 @@ constexpr void mulU64(uint64_t a, uint64_t b, uint64_t &hi, uint64_t &lo) {
 inline bool divU128ByU64(uint64_t hi, uint64_t lo, uint64_t divisor,
                          uint64_t &quotient, uint64_t &remainder) {
   if (divisor == 0) return false;
+  // 商能装进 64 位的充要条件是 `hi < divisor`；否则 128/64 的商至少 2^64。
+  // 这条判据之后，MSVC 的 `_udiv128` / GCC 的 `__int128` 都是一条硬件除法，
+  // 而 old 逐位长除法要 128 次迭代 —— Decimal 的乘除每一步都走这里。
+#if defined(_MSC_VER) && defined(_M_X64)
+  if (hi < divisor) {
+    unsigned __int64 rem = 0;
+    quotient = static_cast<uint64_t>(_udiv128(
+        static_cast<unsigned __int64>(hi), static_cast<unsigned __int64>(lo),
+        static_cast<unsigned __int64>(divisor), &rem));
+    remainder = static_cast<uint64_t>(rem);
+    return true;
+  }
+  return false;
+#elif defined(__SIZEOF_INT128__)
+  if (hi < divisor) {
+    const unsigned __int128 numerator =
+        (static_cast<unsigned __int128>(hi) << 64) | static_cast<unsigned __int128>(lo);
+    quotient = static_cast<uint64_t>(numerator / divisor);
+    remainder = static_cast<uint64_t>(numerator % divisor);
+    return true;
+  }
+  return false;
+#else
   uint64_t q = 0;
   uint64_t r = 0;
   for (int bit = 127; bit >= 0; --bit) {
@@ -136,6 +163,7 @@ inline bool divU128ByU64(uint64_t hi, uint64_t lo, uint64_t divisor,
   quotient = q;
   remainder = r;
   return true;
+#endif
 }
 
 /* ==================================================================== */

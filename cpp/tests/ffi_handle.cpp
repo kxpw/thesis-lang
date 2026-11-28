@@ -14,9 +14,11 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
+#include "support/platform_examples.h"
 #include "thesis/toolchain.h"
 
 namespace fs = std::filesystem;
@@ -98,6 +100,18 @@ std::string tempSource(const std::string &name, const std::string &text) {
   out << text;
   out.close();
   return path.generic_string();
+}
+
+/// `examples/foreign_handle.ths` 的三个 extern fn 走 **Windows 的** C 运行期
+/// （`library "msvcrt"`）；POSIX 上同样的符号在 libc 里（clang 默认链），而
+/// MSVC 的 `_strdup` 在 POSIX 叫 `strdup`。为了在 Linux 上也真跑一遍这份示例，
+/// 把改写后的副本暂存到临时目录再交给 `thesis test`，其余字节（句柄语义、
+/// example 断言）一个不动。Windows 上原样返回示例路径
+/// （见 support/platform_examples.h）。
+std::string platformHandleExample() {
+  return thesis_test::stageSingleExample(
+      "../examples/foreign_handle.ths",
+      fs::path("ffi-handle-test-") / "foreign_handle.ths");
 }
 
 /// 自建库的路径从本测试自己的位置推：build/bin/ffi_handle_tests → build/lib/...
@@ -197,7 +211,8 @@ void example_passes() {
     std::printf("  跳过 example_passes：没找到 clang\n");
     return;
   }
-  Run r = run({"test", "../examples/foreign_handle.ths"});
+  const std::string example = platformHandleExample();
+  Run r = run({"test", example});
   if (r.code != 0) report("examples/foreign_handle.ths: " + r.stderrText + r.stdoutText);
   if (!contains(r.stdoutText, "2 个例子通过"))
     report("examples/foreign_handle.ths: 期望 2 个例子通过，实际:\n" + r.stdoutText);

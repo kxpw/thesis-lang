@@ -685,11 +685,12 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
   if (name == "text_split" || name == "text_join" || name == "text_trim" ||
       name == "text_starts_with" || name == "text_ends_with" || name == "text_find" ||
       name == "text_replace" || name == "text_upper" || name == "text_lower" ||
-      name == "text_chars" || name == "text_bytes" || name == "text_from_bytes") {
+      name == "text_chars" || name == "text_bytes" || name == "text_from_bytes" ||
+      name == "text_from_bytes_range") {
     const size_t want = (name == "text_split" || name == "text_join" ||
                          name == "text_starts_with" || name == "text_ends_with" ||
                          name == "text_find") ? 2
-                        : (name == "text_replace") ? 3 : 1;
+                        : (name == "text_replace" || name == "text_from_bytes_range") ? 3 : 1;
     if (argc != want)
       throw impl.err(DiagCode::WrongArgCount,
                      name + " 需要 " + std::to_string(want) + " 个参数，给了 " +
@@ -706,11 +707,14 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
       result = Ty(Ty::Text);
       return result;
     }
-    if (name == "text_from_bytes") {
-      // `text_from_bytes(b: Bytes) -> Result<Text, TextError>`：参数是 Bytes，不是 Text。
+    if (name == "text_from_bytes" || name == "text_from_bytes_range") {
       const Ty bytesTy = implInfer(impl, e.argAt(0), scope);
       if (bytesTy.kind != Ty::Bytes)
-        throw impl.err(DiagCode::ArgTypeMismatch, "text_from_bytes 需要 Bytes", e.line);
+        throw impl.err(DiagCode::ArgTypeMismatch, name + " 需要 Bytes", e.line);
+      const Ty intType(Ty::Int);
+      for (size_t i = 1; i < argc; ++i)
+        if (implInfer(impl, e.argAt(i), scope, &intType).kind != Ty::Int)
+          throw impl.err(DiagCode::ArgTypeMismatch, name + " 的区间端点需要 Int", e.line);
       result = Ty::result(Ty(Ty::Text), Ty::variant(builtinEnumName(impl, "TextError"), ""));
       return result;
     }
@@ -748,6 +752,35 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
                           Ty::variant(builtinEnumName(impl, "RegexError"), ""));
     else
       result = Ty::result(Ty(Ty::Text), Ty::variant(builtinEnumName(impl, "RegexError"), ""));
+    return result;
+  }
+  // P0-3：`json_decode::<T>(text)` —— derive Json 的解码方向。
+  //
+  // 为什么是内建 + 显式类型实参而不是 trait 方法：trait 方法的第一个形参必须是
+  // `self: Self`，而「从文本造一个 T」根本没有接收者。显式类型实参是这个语言里
+  // 已有的写法（`channel::<Text>(16)`），不需要新语法，也不靠上下文猜类型。
+  if (name == "json_decode" && !scope.count(name) && !impl.fnSig.count(name)) {
+    if (argc != 1)
+      throw impl.err(DiagCode::WrongArgCount, "json_decode 需要一个 Text 参数", e.line)
+          .withHint("写成 `json_decode::<Point>(text)`");
+    if (callee.typeArgs.size() != 1)
+      throw impl.err(DiagCode::TypeArgMismatch,
+                     "json_decode 需要一个显式类型实参：要解成哪个类型", e.line)
+          .withHint("写成 `json_decode::<Point>(text)`；目标类型必须 derive Json");
+    const Ty textType(Ty::Text);
+    if (implInfer(impl, e.argAt(0), scope, &textType).kind != Ty::Text)
+      throw impl.err(DiagCode::ArgTypeMismatch, "json_decode 的参数需要 Text", e.line)
+          .withHint("先 `fs_read` / `text_from_bytes` 拿到 Text");
+    const Ty target = impl.resolve(callee.typeArgs[0]);
+    if (target.kind != Ty::Variant && target.kind != Ty::Payload)
+      throw impl.err(DiagCode::ArgTypeMismatch,
+                     "json_decode 只能解成 derive Json 的具名枚举：" + target.displayName(), e.line)
+          .withHint("给目标枚举加 `derive Json`；标量用 text_to_int / text_to_float");
+    if (!impl.traitMethods.count({"Json", typeKey(impl.typeRef(target, e.line))}))
+      throw impl.err(DiagCode::ArgTypeMismatch,
+                     "类型 " + target.displayName() + " 没有 derive Json", e.line)
+          .withHint("在枚举声明行尾写 `derive Json`；被嵌套的枚举也要写");
+    result = Ty::result(target, Ty::variant(builtinEnumName(impl, "JsonDecodeError"), ""));
     return result;
   }
   if (isIoBuiltinName(name)) {

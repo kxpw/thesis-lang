@@ -1,0 +1,27 @@
+---
+title: "when"
+description: 条件为真时选择对应结果。
+---
+
+## 用法
+
+将 `when 条件 → 结果` 写成一张分支表。条件按书写顺序检查，第一条为真时即选中。
+
+## 示例
+
+```thesis
+fn grade(n: Int) -> Text
+  intent "按分数返回等级。"
+  example grade(95) => "high"
+  when n >= 90 → "high"
+  when n >= 60 → "pass"
+  otherwise → "retry"
+```
+
+## 注意事项
+
+条件必须是 `Bool`，各分支结果必须类型一致；用 `otherwise` 兜底。
+
+**另请参阅：** [`otherwise`](/docs/keywords/otherwise) · [`match`](/docs/keywords/match) · [`and`](/docs/keywords/and) · [关键字索引](/docs/keywords)
+
+来源：[语言规范](https://github.com/kxpw/thesis-lang/blob/main/LANGUAGE.md) · [保留字表](https://github.com/kxpw/thesis-lang/blob/main/specs/reserved-words.md)

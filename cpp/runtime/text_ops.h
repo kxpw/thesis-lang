@@ -18,6 +18,11 @@
 
 extern "C" {
 
+/// 分配一个长度为 length 的不可变 Text，内容未初始化（只写 NUL 终止符）。
+/// 调用方必须在返回前写满 [0, length)。运行期内部使用，给那些能证明输出
+/// 合法且长度已知的转换省掉一次中间 `std::string` 拷贝。
+void *thesis_text_alloc_uninit(int64_t length) noexcept;
+
 /// `text_split(s, sep) -> List<Text>`：按 sep 的一切非重叠出现切开。
 /// `sep` 为空串时不切（返回 `[s]`），否则 `s` 为空时返回 `[""]`。
 /// 开头/结尾的分隔符各自产生一个空串，因此
@@ -63,4 +68,9 @@ void *thesis_text_from_codepoint(int64_t cp, int64_t *at) noexcept;
 /// 合法则返回持有一份引用的 `Text` 并把 `*at` 置 -1；非法则返回 null
 /// 并把 `*at` 置成第一个非法字节的下标。
 void *thesis_text_from_bytes(const void *b, int64_t *at) noexcept;
+
+/// Like text_from_bytes(bytes_slice(b, begin, end)), without allocating the slice.
+/// Invalid UTF-8 offsets are relative to the clamped slice, not to b.
+void *thesis_text_from_bytes_range(const void *b, int64_t begin, int64_t end,
+                                  int64_t *at) noexcept;
 }

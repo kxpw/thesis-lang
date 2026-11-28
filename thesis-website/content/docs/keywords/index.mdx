@@ -1,0 +1,57 @@
+---
+title: 关键字
+description: 按用途查阅 Thesis 语言关键字、语法示例和保留字。
+---
+
+以下是当前语言语法中的 29 个关键字。点击任意词查看用法、代码示例和限制。关键字不能用作变量名、函数名或其他标识符。
+
+## 函数与声明
+
+[`fn`](/docs/keywords/fn) · [`intent`](/docs/keywords/intent) · [`example`](/docs/keywords/example) · [`let`](/docs/keywords/let) · [`const`](/docs/keywords/const) · [`enum`](/docs/keywords/enum) · [`derive`](/docs/keywords/derive)
+
+## 分支与模式匹配
+
+[`when`](/docs/keywords/when) · [`otherwise`](/docs/keywords/otherwise) · [`match`](/docs/keywords/match)
+
+## 布尔值与逻辑运算
+
+[`true`](/docs/keywords/true) · [`false`](/docs/keywords/false) · [`and`](/docs/keywords/and) · [`or`](/docs/keywords/or) · [`not`](/docs/keywords/not)
+
+## 循环
+
+[`while`](/docs/keywords/while) · [`for`](/docs/keywords/for) · [`in`](/docs/keywords/in) · [`break`](/docs/keywords/break) · [`continue`](/docs/keywords/continue)
+
+## 模块与可见性
+
+[`import`](/docs/keywords/import) · [`as`](/docs/keywords/as) · [`pub`](/docs/keywords/pub)
+
+## Trait 与实现
+
+[`trait`](/docs/keywords/trait) · [`impl`](/docs/keywords/impl)
+
+## 外部函数
+
+[`extern`](/docs/keywords/extern) · [`library`](/docs/keywords/library) · [`symbol`](/docs/keywords/symbol)
+
+## 并发
+
+[`spawn`](/docs/keywords/spawn)
+
+## 其他保留字
+
+### 外来写法
+这些词会触发诊断，不能当作标识符，也不是 Thesis 支持的语法。
+
+- `if`、`else`：改用 [`when`](/docs/keywords/when) 和 [`otherwise`](/docs/keywords/otherwise)。
+- `return`：用分支的结果作为函数返回值。
+- `null`、`nil`：用 `Option<T>` 的 `None` 表示没有值。
+- `try`、`catch`、`throw`：用 [`Result`](/docs/language/results) 和 [`match`](/docs/keywords/match) 处理失败。
+- `var`、`mut`：可变局部绑定用 [`let`](/docs/keywords/let)。
+- `class`、`struct`：用带字段的单变体 [`enum`](/docs/keywords/enum) 表达记录。
+- `async`、`await`：Thesis 不用这两个词声明或等待异步函数；任务启动请参阅 [`spawn`](/docs/keywords/spawn)。
+
+### 为将来保留
+
+`select`、`type`、`where` 当前没有语法，也不能用作标识符。
+
+`Result`、`Option` 等是内建类型名，不是关键字。完整分类见[保留字表](https://github.com/kxpw/thesis-lang/blob/main/specs/reserved-words.md)。

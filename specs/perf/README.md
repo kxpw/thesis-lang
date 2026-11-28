@@ -4,6 +4,23 @@
 `baseline-2026-11-19.json` 生成于 2026-11-19，提交 `fb86d8d`（生成时工作区干净）。
 之后每个发布版本都应重跑一份，并用 `--compare` 与上一份比较（见 §4、§5）。
 
+List、Map、Set 的四语言专项对照见 [2026-11-21 容器基准](collections-2026-11-21.md)；
+标准库逐函数对照（List/Set/Text/Bytes/Decimal/BigInt/FloatArray/regex）见
+[2026-11-21 逐函数基准](stdlib-2026-11-21.md)；优化后的重跑见
+[2026-11-22 逐函数基准](stdlib-2026-11-22.md)（3 × 11 样本合并）；其中 Text/Regex 的优化前后见
+[2026-11-21 Text/Regex 优化](text-regex-optimization-2026-11-21.md)，Numeric 见
+[2026-11-21 Numeric 优化](numeric-optimization-2026-11-21.md)，Bytes→Text 见
+[2026-11-22 Bytes 优化](bytes-optimization-2026-11-22.md)。
+语言特性维度（闭包/高阶函数、Option/Result、记录与递归类型、结构相等）的四语言对照见
+[2026-11-23 扩展基准](stdlib-extended-2026-11-23.md)，其中并发（spawn/join、并行分片求和）
+单列为同一页的 §7；递归类型与分配器的优化记录见
+[2026-11-23 递归类型与分配器优化](records-optimization-2026-11-23.md)；
+AOT 产物跨目录可复现的修复与证据见
+[2026-11-23 可复现构建](reproducible-builds-2026-11-23.md)；WSL/Linux 构建修复与
+两个平台的测量噪声对照见
+[2026-11-24 WSL/Linux 构建与噪声](wsl-linux-build-and-noise-2026-11-24.md)。
+这些专项都不改变默认基准集。
+
 ## 1. 首份基线结果
 
 中位数，单位毫秒；倍数一栏是相对 Python（越小越快）。样本数：`hello` 51，

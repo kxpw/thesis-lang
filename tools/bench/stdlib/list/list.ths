@@ -1,0 +1,206 @@
+# List built-ins. The runner prepends the bench_tick/sb_finish/sb_reset/sb_read Foreign decls.
+const N = 16384
+const R = 16
+const M = 16
+const LOOKUPS = 32768
+
+const APPEND = 0
+const GET = 1
+const SET = 2
+const SLICE = 3
+const CONCAT = 4
+const REVERSE = 5
+const SORT = 6
+const SORT_BY = 7
+const HAS_HIT = 8
+const HAS_MISS = 9
+
+fn sum_ints(xs: List<Int>) -> Int
+  intent "Sum a list for a checksum."
+  example sum_ints([1, 2, 3]) => 6
+  let total = 0
+  for x in xs
+    total = total + x
+  otherwise → total
+
+fn order_sum(xs: List<Int>) -> Int
+  intent "Sum i mod 7 times the element, so a reordering changes the checksum."
+  example order_sum([5, 6]) => 6
+  let total = 0
+  let i = 0
+  for x in xs
+    total = total + (i % 7) * x
+    i = i + 1
+  otherwise → total
+
+fn sequential(n: Int) -> List<Int>
+  intent "Build [0, 1, ... n-1] by appending."
+  example sequential(3) => [0, 1, 2]
+  let xs: List<Int> = []
+  for i in 0..n
+    xs = list_append(xs, i)
+  otherwise → xs
+
+# N Ints in [0, n) whose ascending order is not their index order.
+fn unsorted(n: Int) -> List<Int>
+  intent "N Ints in [0, n) whose ascending order is not their index order."
+  example unsorted(2) => [4834, 17587]
+  let xs: List<Int> = []
+  let state = 12345
+  for i in 0..n
+    state = (state * 1103515245 + 12345) % 2147483648
+    xs = list_append(xs, state % n)
+  otherwise → xs
+
+fn small(n: Int) -> List<Int>
+  intent "Build [0, 1, ... n-1] without the append path."
+  example small(2) => [0, 1]
+  let xs: List<Int> = []
+  for i in 0..n
+    xs = list_append(xs, i)
+  otherwise → xs
+
+fn key(x: Int) -> Int
+  intent "Sort key for the stable sort-by case."
+  example key(100) => 3
+  otherwise → x % 97
+
+fn key_of(x: Int) -> Int
+  intent "Sort key applied through a closure."
+  example key_of(100) => 3
+  otherwise → key(x)
+
+fn run_append(ffi: Foreign, out: Console) -> Unit
+  intent "Measure amortized single-owner appends."
+  let total = 0
+  for batch in 0..R
+    let start = bench_tick(ffi)
+    let xs = sequential(N)
+    bench_finish(ffi, start, APPEND)
+    total = total + sum_ints(xs)
+  otherwise → bench_print(ffi, out, "list_append", APPEND, total)
+
+fn value_or(xs: List<Int>, i: Int) -> Int
+  intent "Read with a sentinel for a missing index; also measures a List argument."
+  example value_or([7], 0) => 7
+  example value_or([7], 3) => -999999
+  otherwise → match list_get(xs, i)
+    Option.Some(value) → value
+    Option.None → -999999
+
+fn run_get(ffi: Foreign, out: Console) -> Unit
+  intent "Measure indexed reads through the Option result."
+  let xs = sequential(N)
+  let total = 0
+  let start = bench_tick(ffi)
+  for batch in 0..R
+    for i in 0..N
+      let read = match list_get(xs, i)
+        Option.Some(value) → value
+        Option.None → -999999
+      total = total + read
+  bench_finish(ffi, start, GET)
+  otherwise → bench_print(ffi, out, "list_get", GET, total)
+
+fn run_set(ffi: Foreign, out: Console) -> Unit
+  intent "Measure copy-on-write writes; the first pass writes i+1 into slot i."
+  let xs = sequential(N)
+  let total = 0
+  for batch in 0..R
+    let start = bench_tick(ffi)
+    let i = 0
+    while i < N
+      xs = list_set(xs, i, i + 1)
+      i = i + 1
+    bench_finish(ffi, start, SET)
+  total = sum_ints(xs)
+  otherwise → bench_print(ffi, out, "list_set", SET, total)
+
+fn run_slice(ffi: Foreign, out: Console) -> Unit
+  intent "Measure a half-length slice."
+  let xs = sequential(N)
+  let total = 0
+  for batch in 0..R
+    let start = bench_tick(ffi)
+    let part = list_slice(xs, N / 4, (3 * N) / 4)
+    bench_finish(ffi, start, SLICE)
+    total = total + sum_ints(part)
+  otherwise → bench_print(ffi, out, "list_slice", SLICE, total)
+
+fn run_concat(ffi: Foreign, out: Console) -> Unit
+  intent "Measure concatenating two halves into one list."
+  let xs = sequential(N)
+  let total = 0
+  for batch in 0..R
+    let start = bench_tick(ffi)
+    let both = list_concat(xs, xs)
+    bench_finish(ffi, start, CONCAT)
+    total = total + sum_ints(both)
+  otherwise → bench_print(ffi, out, "list_concat", CONCAT, total)
+
+fn run_reverse(ffi: Foreign, out: Console) -> Unit
+  intent "Measure one reversal of the large list."
+  let xs = sequential(N)
+  let total = 0
+  for batch in 0..R
+    let start = bench_tick(ffi)
+    let back = list_reverse(xs)
+    bench_finish(ffi, start, REVERSE)
+    total = total + order_sum(back)
+  otherwise → bench_print(ffi, out, "list_reverse", REVERSE, total)
+
+fn run_sort(ffi: Foreign, out: Console) -> Unit
+  intent "Measure a full ascending sort of the large list."
+  let xs = unsorted(N)
+  let total = 0
+  for batch in 0..R
+    let start = bench_tick(ffi)
+    let sorted = list_sort(xs)
+    bench_finish(ffi, start, SORT)
+    total = total + order_sum(sorted)
+  otherwise → bench_print(ffi, out, "list_sort", SORT, total)
+
+fn run_sort_by(ffi: Foreign, out: Console) -> Unit
+  intent "Measure a stable sort keyed by a closure."
+  let xs = unsorted(N)
+  let total = 0
+  for batch in 0..R
+    let start = bench_tick(ffi)
+    let sorted = list_sort_by(xs, |x: Int| → key_of(x))
+    bench_finish(ffi, start, SORT_BY)
+    total = total + order_sum(sorted)
+  otherwise → bench_print(ffi, out, "list_sort_by", SORT_BY, total)
+
+fn run_has_hit(ffi: Foreign, out: Console) -> Unit
+  intent "Measure membership where both hits and misses are possible."
+  let xs = small(M)
+  let total = 0
+  let start = bench_tick(ffi)
+  for i in 0..LOOKUPS
+    total = total + (when list_has(xs, i % M) → 1 otherwise → 0)
+  bench_finish(ffi, start, HAS_HIT)
+  otherwise → bench_print(ffi, out, "list_has_hit", HAS_HIT, total)
+
+fn run_has_miss(ffi: Foreign, out: Console) -> Unit
+  intent "Measure membership that always scans the whole list."
+  let xs = small(M)
+  let total = 0
+  let start = bench_tick(ffi)
+  for i in 0..LOOKUPS
+    total = total + (when list_has(xs, M + i) → 1 otherwise → 0)
+  bench_finish(ffi, start, HAS_MISS)
+  otherwise → bench_print(ffi, out, "list_has_miss", HAS_MISS, total)
+
+fn main(ffi: Foreign, out: Console) -> Unit
+  intent "Run every List case once and print its timing and checksum."
+  bench_reset(ffi)
+  run_append(ffi, out)
+  run_get(ffi, out)
+  run_set(ffi, out)
+  run_slice(ffi, out)
+  run_concat(ffi, out)
+  run_reverse(ffi, out)
+  run_sort(ffi, out)
+  run_sort_by(ffi, out)
+  run_has_hit(ffi, out)
+  otherwise → run_has_miss(ffi, out)

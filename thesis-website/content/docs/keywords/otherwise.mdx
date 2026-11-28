@@ -1,0 +1,25 @@
+---
+title: "otherwise"
+description: 提供分支表没有命中时的结果。
+---
+
+## 用法
+
+在 `when` 的分支表末尾写 `otherwise → 结果`。如果函数不需要条件，可以只写 `otherwise`。
+
+## 示例
+
+```thesis
+fn zero() -> Int
+  intent "返回零。"
+  example zero() => 0
+  otherwise → 0
+```
+
+## 注意事项
+
+`match` 的 `otherwise` 可覆盖剩余变体；如果已逐个覆盖所有变体，就可以省略。
+
+**另请参阅：** [`when`](/docs/keywords/when) · [`match`](/docs/keywords/match) · [`fn`](/docs/keywords/fn) · [关键字索引](/docs/keywords)
+
+来源：[语言规范](https://github.com/kxpw/thesis-lang/blob/main/LANGUAGE.md) · [保留字表](https://github.com/kxpw/thesis-lang/blob/main/specs/reserved-words.md)

@@ -1,0 +1,31 @@
+---
+title: impl
+description: "为一个具体类型实现指定 trait 的全部方法。"
+---
+
+## 用法与示例
+
+在顶层写 `impl Trait名 for 类型`。方法签名中的 `Self` 要替换成目标类型，例如 `self: Int`；方法体按普通 Thesis 函数的写法提供意图和分支。
+
+下面是声明与实现片段，没有 `main`。对 `Int` 调用 `Size.size(7)` 时会选中这份实现。
+
+```thesis
+trait Size
+  fn size(self: Self) -> Int
+
+impl Size for Int
+  fn size(self: Int) -> Int
+    intent "整数的大小就是它自己。"
+    example size(7) => 7
+    otherwise → self
+```
+
+## 注意事项
+
+实现里的方法必须和 [`trait`](/docs/keywords/trait) 声明逐一对应：不能缺少或额外添加方法，形参类型及返回类型也要匹配。同一个 trait 和目标类型不能重复实现。不支持泛型或兜底写法，例如 `impl<T> Size for T`。
+
+## 另请参阅
+
+- [`trait`](/docs/keywords/trait)、[`derive`](/docs/keywords/derive)
+- [仓库源码：实现匹配与重复实现测试](https://github.com/kxpw/thesis-lang/blob/main/cpp/tests/modules.cpp)
+- [返回关键词索引](/docs/keywords)

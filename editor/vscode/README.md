@@ -125,6 +125,5 @@ editor/vscode/
 ├── language-configuration.json  注释、括号、缩进、自动闭合
 ├── samples/                     自测用的 .ths 样本
 ├── tools/check-grammar.js       85 项自测
-├── tools/make-icon.js           生成 icon.png（零依赖写 PNG）
-└── icon.png                     与官网标志同源
+└── icon.png                     与官网标志同源（根 tools/make-icons.js 生成）
 ```

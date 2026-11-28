@@ -13,6 +13,21 @@ struct alignas(8) ThesisHeader {
 static_assert(sizeof(ThesisHeader) == 8, "managed header must be eight bytes");
 static_assert(offsetof(ThesisHeader, type_index) == 4, "type index must follow refs");
 
+// 唯一性判断只有这一处定义：refs == 1（共享对象是负数，永久是 0）。
+// `thesis_is_unique` 是它的 C ABI 入口；运行时内部每次更新都要问一次，直接用这个。
+inline bool thesis_unique(const void *payload) noexcept {
+  return payload && (static_cast<const ThesisHeader *>(payload) - 1)->refs == 1;
+}
+
+// Text 的字节从哪里开始。两种 Text 堆类型的前缀不同：不可变的是 `[i64 长度]`，
+// 可增长的（堆类型 6）是 `[i64 长度][i64 容量]`。偏移只在这里定义一次；
+// `thesis_text_data` 是它带空指针检查的 C ABI 入口，运行时内部的热路径
+// （Map 的文本键）直接用这个。长度两种布局都在第一个字。
+inline const char *thesis_text_start(const void *text) noexcept {
+  const bool growable = (static_cast<const ThesisHeader *>(text) - 1)->type_index == 6;
+  return static_cast<const char *>(text) + (growable ? 16 : 8);
+}
+
 namespace thesis::memory {
 
 // Internal to the runtime. Queues may be suspended with a fiber, but all RC
@@ -60,12 +75,17 @@ constexpr uint32_t THESIS_HEAP_BYTES = 5;
 // 分配、且当前唯一持有的缓冲上就地追加才做得到。字面量（type 1）在只读段，
 // 容量等于长度，永远走「另分配」那一支。
 constexpr uint32_t THESIS_HEAP_TEXTBUF = 6;
+static_assert(THESIS_HEAP_TEXTBUF == 6, "thesis_text_start spells this id out above its declaration");
 // ROADMAP 7.4 的两个数值堆类型（specs/numeric-design.md §3.3 / §4.2）。
 // `BigInt`：载荷 `[i64 limb 个数][i64 符号][uint32_t limbs]`，大小可变。
 // `FloatArray`：载荷 `[i64 个数][i64 容量][double 元素]`，大小可变。
 // 两者的描述符里 `visit` 都是 null —— 载荷里没有指针，没有要遍历的 RC 边。
 constexpr uint32_t THESIS_HEAP_BIGINT = 7;
 constexpr uint32_t THESIS_HEAP_FLOATARRAY = 8;
+// `Bytes` 的只读视图：`[i64 length][const char *data][void *owner]`。
+// 唯一用途是让 `floatarray_bytes_view` 不再复制元素区；owner 是一条 RC 边，
+// 视图活着时数组不会被原地改写（共享对象写时复制）。
+constexpr uint32_t THESIS_HEAP_BYTESVIEW = 9;
 constexpr uint32_t THESIS_FIRST_DYNAMIC_HEAP = 256;
 
 struct ThesisListPayload {
@@ -81,6 +101,13 @@ void *thesis_retain(void *payload) noexcept;
 void thesis_release(void *payload) noexcept;
 int64_t thesis_is_unique(const void *payload) noexcept;
 void thesis_drain() noexcept;
+
+/// 唯一持有的可变大小对象就地改尺寸（`realloc` 语义）；共享/永久对象返回
+/// `nullptr`，调用方自己走“新分配 + 迁移 + release”的老路。成功后原来的指针
+/// 作废，返回新指针；计数与返回值同步记账。
+/// 只有“长度增长不改变已计数元素”的那些大小类才能用它（List 缓冲区就是这样：
+/// `size` 只看 count，count 在改尺寸前后一致）。
+void *thesis_realloc_uniquely_owned(void *payload, uint64_t payload_bytes) noexcept;
 
 // ---- 6.3：分批释放（specs/mn-scheduler-design.md §3.3）----
 //
@@ -157,6 +184,8 @@ void *thesis_env_get(const void *name) noexcept;
 void *thesis_path_join(const void *base, const void *child) noexcept;
 void *thesis_path_name(const void *path) noexcept;
 int64_t thesis_text_equal(const void *a, const void *b) noexcept;
+// 按字节内容算；和 `thesis_text_equal` 一致：相等的文本一定同值（Map / Set 的键）。
+uint64_t thesis_text_hash(const void *text) noexcept;
 int64_t thesis_text_compare(const void *a, const void *b) noexcept;
 int64_t thesis_text_len(const void *text) noexcept;
 void *thesis_text_slice(const void *text, int64_t begin, int64_t end) noexcept;

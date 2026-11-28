@@ -1,0 +1,94 @@
+# Appended to the current examples/json.ths after removing its demo main.
+
+enum BenchError
+  Io(cause: IoError)
+  JsonFailure(cause: JsonError)
+  BadArgs
+  WrongResult
+
+enum BenchSample
+  ResultLine(ns: Int, payload: Text)
+
+fn bench_arg(args: List<Text>, i: Int) -> Text
+  intent "Read a benchmark CLI argument."
+  otherwise → match list_get(args, i)
+    Option.Some(value) → value
+    Option.None → ""
+
+fn bench_parse(source: Text, n: Int, clock: Clock, verify: Bool) -> Result<BenchSample, BenchError>
+  intent "Time repeated parses, checking the last result outside the timed interval."
+  let last = json_parse(source)
+  let i = 0
+  let start = now_millis(clock)
+  while i < n
+    last = json_parse(source)
+    i = i + 1
+  let ns = (now_millis(clock) - start) * 1000000
+  otherwise → match last
+    Result.Err(cause) → Err(BenchError.JsonFailure(cause))
+    Result.Ok(value) → Ok(BenchSample.ResultLine(ns, when verify → json_text(value) otherwise → ""))
+
+fn bench_text(value: Json, n: Int, clock: Clock, verify: Bool) -> Result<BenchSample, BenchError>
+  intent "Time serialization of a pre-parsed value."
+  let last = json_text(value)
+  let i = 0
+  let start = now_millis(clock)
+  while i < n
+    last = json_text(value)
+    i = i + 1
+  let ns = (now_millis(clock) - start) * 1000000
+  otherwise → Ok(BenchSample.ResultLine(ns, when verify → last otherwise → ""))
+
+fn bench_round(source: Text, n: Int, clock: Clock) -> Result<BenchSample, BenchError>
+  intent "Time parse, serialize, reparse and structural equality."
+  let good = 0
+  let i = 0
+  let start = now_millis(clock)
+  while i < n
+    good = good + (when round_trip(source) → 1 otherwise → 0)
+    i = i + 1
+  let ns = (now_millis(clock) - start) * 1000000
+  when good == n → Ok(BenchSample.ResultLine(ns, "ok"))
+  otherwise → Err(BenchError.WrongResult)
+
+fn bench_reject(source: Text, n: Int, clock: Clock) -> Result<BenchSample, BenchError>
+  intent "Time reporting a syntax error for malformed JSON."
+  let good = 0
+  let i = 0
+  let start = now_millis(clock)
+  while i < n
+    good = good + (when rejects(source) → 1 otherwise → 0)
+    i = i + 1
+  let ns = (now_millis(clock) - start) * 1000000
+  when good == n → Ok(BenchSample.ResultLine(ns, "rejected"))
+  otherwise → Err(BenchError.WrongResult)
+
+fn bench_dispatch(mode: Text, source: Text, n: Int, clock: Clock, verify: Bool) -> Result<BenchSample, BenchError>
+  intent "Dispatch the four end-user JSON operations."
+  when n < 1             → Err(BenchError.BadArgs)
+  when mode == "parse"   → bench_parse(source, n, clock, verify)
+  when mode == "round"   → bench_round(source, n, clock)
+  when mode == "reject"  → bench_reject(source, n, clock)
+  when mode == "text"    → match json_parse(source)
+    Result.Ok(value) → bench_text(value, n, clock, verify)
+    Result.Err(cause) → Err(BenchError.JsonFailure(cause))
+  otherwise → Err(BenchError.BadArgs)
+
+fn bench_run(mode: Text, source: Text, n: Int, clock: Clock, verify: Bool, out: Console) -> Result<Unit, BenchError>
+  intent "Warm up before the measured batch and output timing and optional validation data."
+  otherwise → match bench_dispatch(mode, source, 2, clock, false)
+    Result.Err(cause) → Err(cause)
+    Result.Ok(_) → match bench_dispatch(mode, source, n, clock, verify)
+      Result.Err(cause) → Err(cause)
+      Result.Ok(sample) → Ok(println(out, text_from_int(sample.ns) + "\n" + sample.payload))
+
+fn main(out: Console, fs: Fs, clock: Clock, args: List<Text>) -> Result<Unit, BenchError>
+  intent "Load one JSON fixture outside the timed interval."
+  let mode = bench_arg(args, 0)
+  let path = bench_arg(args, 1)
+  let verify = bench_arg(args, 3) == "verify"
+  otherwise → match text_to_int(bench_arg(args, 2))
+    Option.None → Err(BenchError.BadArgs)
+    Option.Some(n) → match fs_read(fs, path)
+      Result.Err(cause) → Err(BenchError.Io(cause))
+      Result.Ok(source) → bench_run(mode, source, n, clock, verify, out)

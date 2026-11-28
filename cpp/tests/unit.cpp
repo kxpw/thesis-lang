@@ -2602,13 +2602,28 @@ void derive_clauses_become_eq_and_show() {
   REQUIRE(sawShowImpl);
 }
 
+void derive_json_clauses_generate_trait_and_impl() {
+  g_case = "types: derive_json_clauses_generate_trait_and_impl";
+  Program prog = p("enum Point derive Json\n  Make(x: Int, y: Int)\n");
+  inferTypes(prog);
+  bool sawJsonTrait = false, sawJsonImpl = false;
+  for (const Decl &d : prog.decls) {
+    if (d.kind == Decl::Trait && d.tr.name == "Json") sawJsonTrait = true;
+    if (d.kind != Decl::Implementation) continue;
+    for (const FnDecl &method : d.implementation.methods)
+      if (method.derived == DerivedKind::Json) sawJsonImpl = true;
+  }
+  REQUIRE(sawJsonTrait);
+  REQUIRE(sawJsonImpl);
+}
+
 void derive_rejections_use_one_diagnostic() {
   g_case = "types: derive_rejections_use_one_diagnostic";
   const struct {
     const char *src;
     const char *why;
   } cases[] = {
-      {"enum Box derive Json\n  Value(v: Int)\n", "Json 未实现"},
+      {"enum Box derive Json\n  Value(xs: FloatArray)\n", "Json 字段不可编码"},
       {"enum Box derive Eq\n  Value(xs: FloatArray)\n", "字段不可比较"},
       {"enum Box derive Eq, Eq\n  Value(v: Int)\n", "重复"},
       {"enum Box derive Ord\n  Value(v: Int)\n", "不认识的名字"},
@@ -2882,6 +2897,7 @@ const Case kCases[] = {
     {"code_table_is_a_contract", code_table_is_a_contract},
     {"the_first_code_keeps_its_id", the_first_code_keeps_its_id},
     {"derive_clauses_become_eq_and_show", derive_clauses_become_eq_and_show},
+    {"derive_json_clauses_generate_trait_and_impl", derive_json_clauses_generate_trait_and_impl},
     {"derive_rejections_use_one_diagnostic", derive_rejections_use_one_diagnostic},
     {"derived_show_reuses_the_example_renderer", derived_show_reuses_the_example_renderer},
 };

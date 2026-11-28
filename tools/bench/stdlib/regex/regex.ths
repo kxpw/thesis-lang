@@ -1,0 +1,122 @@
+# Regex built-ins. The runner prepends the bench_tick/bench_finish/bench_reset/
+# bench_read Foreign decls and the bench_print helper.
+const N = 8192
+const R = 16
+const LOOKUPS = 16384
+
+const MATCH_STAGE = 0
+const FIND_STAGE = 1
+const REPLACE_STAGE = 2
+
+const WORD_PATTERN = "^[a-z]+[0-9]+$"
+const FIND_PATTERN = "([a-z]+)-([0-9]+)"
+const REPLACE_PATTERN = "[0-9]+"
+const ALPHABET = "abcdefghijklmnopqrstuvwxyz"
+
+fn letter(k: Int) -> Text
+  intent "One lowercase letter, cycling through the alphabet."
+  otherwise → text_slice(ALPHABET, k % 26, k % 26 + 1)
+
+fn pad(k: Int) -> Text
+  intent "k copies of x, used to vary the prefix width."
+  let s = ""
+  for j in 0..k
+    s = s + "x"
+  otherwise → s
+
+fn word(i: Int) -> Text
+  intent "item<letter><i>: lowercase letters followed by digits."
+  otherwise → "item" + letter(i) + text_from_int(i)
+
+fn prefixed(i: Int) -> Text
+  intent "id<x...>: <letter><letter>-<digits> tail."
+  otherwise → "id" + pad(i % 4) + ": " + letter(i) + letter(i / 26) + "-" + text_from_int(1000 + i % 9000) + " tail"
+
+fn digits(i: Int) -> Text
+  intent "A string with four separate digit runs."
+  otherwise → "a" + text_from_int(10 + i % 90) + "b" + text_from_int(100 + i % 900) + "c" + text_from_int(i % 10) + "d" + text_from_int(1 + i % 9)
+
+fn make_words(n: Int) -> List<Text>
+  intent "N fixture strings that all match the word pattern."
+  let xs: List<Text> = []
+  for i in 0..n
+    xs = list_append(xs, word(i))
+  otherwise → xs
+
+fn make_prefixed(n: Int) -> List<Text>
+  intent "N fixture strings that all contain letter-digits."
+  let xs: List<Text> = []
+  for i in 0..n
+    xs = list_append(xs, prefixed(i))
+  otherwise → xs
+
+fn make_digits(n: Int) -> List<Text>
+  intent "N fixture strings with several digit runs."
+  let xs: List<Text> = []
+  for i in 0..n
+    xs = list_append(xs, digits(i))
+  otherwise → xs
+
+fn word_hit(word: Text) -> Int
+  intent "1 on a full match, 0 otherwise; a bad pattern is loudly negative."
+  otherwise → match regex_match(WORD_PATTERN, word)
+    Result.Ok(hit) → when hit → 1 otherwise → 0
+    Result.Err(_) → -1000000
+
+fn find_score(text: Text) -> Int
+  intent "Match start plus one (the match itself); no match adds nothing."
+  otherwise → match regex_find(FIND_PATTERN, text)
+    Result.Err(_) → -1000000
+    Result.Ok(found) → match found
+      Option.None → 0
+      Option.Some(m) → m.start + 1
+
+fn replace_all_digits(text: Text) -> Text
+  intent "Replace every digit run; a bad pattern yields a loud sentinel, never a valid-looking text."
+  otherwise → match regex_replace(REPLACE_PATTERN, text, "#")
+    Result.Ok(value) → value
+    Result.Err(_) → "regex-error"
+
+fn run_match(ffi: Foreign, out: Console) -> Unit
+  intent "Measure whole-string matches over the fixture strings."
+  let words = make_words(N)
+  let total = 0
+  let start = bench_tick(ffi)
+  for i in 0..LOOKUPS
+    let score = match list_get(words, i % N)
+      Option.Some(word) → word_hit(word)
+      Option.None → -1000000
+    total = total + score
+  bench_finish(ffi, start, MATCH_STAGE)
+  otherwise → bench_print(ffi, out, "regex_match", MATCH_STAGE, total)
+
+fn run_find(ffi: Foreign, out: Console) -> Unit
+  intent "Measure the first match's start offset over the fixture strings."
+  let rows = make_prefixed(N)
+  let total = 0
+  let start = bench_tick(ffi)
+  for i in 0..LOOKUPS
+    let score = match list_get(rows, i % N)
+      Option.Some(text) → find_score(text)
+      Option.None → -1000000
+    total = total + score
+  bench_finish(ffi, start, FIND_STAGE)
+  otherwise → bench_print(ffi, out, "regex_find", FIND_STAGE, total)
+
+fn run_replace(ffi: Foreign, out: Console) -> Unit
+  intent "Measure replacing every digit run in the large text R times."
+  let text = text_join(make_digits(N), "")
+  let last = ""
+  let start = bench_tick(ffi)
+  for batch in 0..R
+    last = replace_all_digits(text)
+  bench_finish(ffi, start, REPLACE_STAGE)
+  let total = text_len(last) * R
+  otherwise → bench_print(ffi, out, "regex_replace", REPLACE_STAGE, total)
+
+fn main(ffi: Foreign, out: Console) -> Unit
+  intent "Run every regex case once and print its timing and checksum."
+  bench_reset(ffi)
+  run_match(ffi, out)
+  run_find(ffi, out)
+  otherwise → run_replace(ffi, out)

@@ -110,11 +110,12 @@ void Emitter::emitRuntime() {
   // `println` 写完一行后 flush（`emit_calls.cpp` 的 `println` 分支）：被管道接住时
   // stdout 是块缓冲的，服务器打印「监听在哪个端口」必须立刻可见。
   declare("fflush", i32_, {ptr_});
-  declare("thesis_collection_new_typed", ptr_, {ptr_});
+  declare("thesis_collection_singleton_typed", ptr_, {ptr_, ptr_, ptr_});
   declare("thesis_collection_update_take", ptr_, {ptr_, i64_, ptr_, ptr_});
   declare("thesis_collection_has", i64_, {ptr_, ptr_});
   declare("thesis_collection_read_copy", i64_, {ptr_, ptr_, ptr_});
   declare("thesis_collection_at_copy", voidTy_, {ptr_, i64_, ptr_, ptr_});
+  declare("thesis_collection_next_copy", voidTy_, {ptr_, ptr_, ptr_, ptr_});
   declare("thesis_collection_size", i64_, {ptr_});
   declare("thesis_collection_equal", i64_, {ptr_, ptr_});
   declare("thesis_collection_reset_copy_stats", voidTy_, {});

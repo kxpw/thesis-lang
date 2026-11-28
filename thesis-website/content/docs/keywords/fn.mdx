@@ -1,0 +1,25 @@
+---
+title: "fn"
+description: 声明有名称和类型签名的函数。
+---
+
+## 用法
+
+函数签名写明参数类型和返回类型。缩进后的函数体以 `intent` 说明意图，再用 `otherwise` 或分支表给出结果。
+
+## 示例
+
+```thesis
+fn twice(n: Int) -> Int
+  intent "返回两倍值。"
+  example twice(3) => 6
+  otherwise → n * 2
+```
+
+## 注意事项
+
+普通函数的意图不能为空；外部函数声明用 [`extern`](/docs/keywords/extern)，不写普通函数体。
+
+**另请参阅：** [`intent`](/docs/keywords/intent) · [`example`](/docs/keywords/example) · [`otherwise`](/docs/keywords/otherwise) · [关键字索引](/docs/keywords)
+
+来源：[语言规范](https://github.com/kxpw/thesis-lang/blob/main/LANGUAGE.md) · [保留字表](https://github.com/kxpw/thesis-lang/blob/main/specs/reserved-words.md)

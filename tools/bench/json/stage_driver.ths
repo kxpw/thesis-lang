@@ -1,0 +1,42 @@
+fn stage_print(ffi: Foreign, out: Console) -> Unit
+  intent "Print all timing counters after the hot loop."
+  for id in 0..19
+    let ns = stage_read(ffi, id, 0)
+    let count = stage_read(ffi, id, 1)
+    println(out, text_from_int(ns) + " " + text_from_int(count))
+  otherwise → ()
+
+fn stage_run(ffi: Foreign, out: Console, source: Text, n: Int, verify: Bool) -> Result<Unit, JsonError>
+  intent "Warm up, then record batched parser timings and verify the last result."
+  let last = PROFILE_PARSE
+  stage_reset(ffi, 10000)
+  for i in 0..n
+    let begin = stage_tick(ffi)
+    last = PROFILE_PARSE
+    stage_stop(ffi, begin, 0)
+  stage_print(ffi, out)
+  otherwise → match last
+    Result.Err(cause) → Err(cause)
+    Result.Ok(value) → when verify → Ok(println(out, json_text(value))) otherwise → Ok(())
+
+enum StageError
+  BadIterations
+  ReadFailed
+  ParseFailed
+
+fn main(ffi: Foreign, out: Console, fs: Fs, args: List<Text>) -> Result<Unit, StageError>
+  intent "Read the fixture outside the timed region."
+  let path = match list_get(args, 0)
+    Option.Some(value) → value
+    Option.None → ""
+  let n_text = match list_get(args, 1)
+    Option.Some(value) → value
+    Option.None → "1"
+  let verify = list_get(args, 2) == Some("verify")
+  otherwise → match text_to_int(n_text)
+    Option.None → Err(StageError.BadIterations)
+    Option.Some(n) → match fs_read(fs, path)
+      Result.Err(_) → Err(StageError.ReadFailed)
+      Result.Ok(source) → match stage_run(ffi, out, source, n, verify)
+        Result.Err(_) → Err(StageError.ParseFailed)
+        Result.Ok(_) → Ok(())

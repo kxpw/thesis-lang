@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "support/platform_examples.h"
 #include "thesis/toolchain.h"
 
 namespace fs = std::filesystem;
@@ -85,7 +86,15 @@ struct ProfileEnvironment {
 };
 
 void leak_checks() {
-  for (const auto &file : {"fixtures/phase1/ok-memory-ownership.ths", "../examples"}) {
+  // `../examples` 里有两个 Windows 专有的示例（`library "msvcrt"` / `_strdup`）。
+  // POSIX 上把它们换成等价写法暂存到临时目录再整目录跑（见
+  // support/platform_examples.h）；Windows 上 stageExamples 原样返回
+  // "../examples"，不复制不改写。
+  const fs::path staged = fs::temp_directory_path() /
+      ("thesis-memory-examples-" + std::to_string(thesis::currentProcessId()));
+  const std::string examples = thesis_test::stageExamples("../examples", staged);
+  const std::vector<std::string> files = {"fixtures/phase1/ok-memory-ownership.ths", examples};
+  for (const std::string &file : files) {
     const auto result = run({"test", "--leak-check", file});
     require(result.code == 0 && contains(result.stdoutText, "个例子通过") &&
             contains(result.stdoutText, "0 个不平衡"),
@@ -111,6 +120,8 @@ void leak_checks() {
   const auto checked = run({"test", "--leak-check", snapshot.string()});
   require(normal.code == 0 && checked.code == 0 && contains(checked.stdoutText, "0 个不平衡"),
           "value semantics release a captured Map snapshot with no leak\n" + checked.stderrText + checked.stdoutText);
+  std::error_code stagedEc;
+  fs::remove_all(staged, stagedEc);
 }
 
 struct Sample {

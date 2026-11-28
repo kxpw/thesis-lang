@@ -1,0 +1,105 @@
+# Option/Result construction, tag dispatch and error propagation.
+# The runner prepends the bench_tick/bench_finish/bench_reset/bench_read Foreign
+# declarations and the bench_print helper.
+const CALLS = 500000
+const R = 8
+
+const OPTION_MOD = 1000
+const RESULT_MOD = 997
+const CHAIN_MOD = 1000
+const CHAIN_SECOND_MOD = 997
+
+const ERR_VALUE = 7919
+
+const OPTION_MATCH = 0
+const RESULT_MATCH = 1
+const RESULT_CHAIN = 2
+
+# The failure payload every fallible step carries.
+enum Code
+  Bad
+
+fn classify(n: Int) -> Option<Int>
+  intent "Keep n when it is not on the OPTION_MOD stride; otherwise the value is absent."
+  example classify(7) => Some(7)
+  example classify(2000) => None
+  when n % OPTION_MOD == 0 → None
+  otherwise → Some(n)
+
+fn checked(n: Int) -> Result<Int, Code>
+  intent "Succeed with n except on the RESULT_MOD stride, where the step fails."
+  example checked(7) => Ok(7)
+  example checked(997) => Err(Code.Bad)
+  when n % RESULT_MOD == 0 → Err(Code.Bad)
+  otherwise → Ok(n)
+
+fn chain_first(n: Int) -> Result<Int, Code>
+  intent "First fallible step: add one, or fail on the CHAIN_MOD stride."
+  example chain_first(7) => Ok(8)
+  example chain_first(1000) => Err(Code.Bad)
+  when n % CHAIN_MOD == 0 → Err(Code.Bad)
+  otherwise → Ok(n + 1)
+
+fn chain_second(x: Int) -> Result<Int, Code>
+  intent "Second fallible step: double, or fail on the CHAIN_SECOND_MOD stride."
+  example chain_second(8) => Ok(16)
+  example chain_second(997) => Err(Code.Bad)
+  when x % CHAIN_SECOND_MOD == 0 → Err(Code.Bad)
+  otherwise → Ok(x * 2)
+
+fn chain(n: Int) -> Result<Int, Code>
+  intent "Run two fallible steps; a failure from the first step is passed on by name."
+  example chain(7) => Ok(16)
+  example chain(996) => Err(Code.Bad)
+  example chain(1000) => Err(Code.Bad)
+  otherwise → match chain_first(n)
+    Result.Err(error) → Err(error)
+    Result.Ok(x) → match chain_second(x)
+      Result.Err(inner) → Err(inner)
+      Result.Ok(y) → Ok(y)
+
+fn run_option_match(ffi: Foreign, out: Console) -> Unit
+  intent "Measure constructing an Option and dispatching on its tag in a match."
+  let total = 0
+  for pass in 0..R
+    let start = bench_tick(ffi)
+    for i in 0..CALLS
+      let value = match classify(i)
+        Option.Some(payload) → payload
+        Option.None → 0
+      total = total + value
+    bench_finish(ffi, start, OPTION_MATCH)
+  otherwise → bench_print(ffi, out, "option_match", OPTION_MATCH, total)
+
+fn run_result_match(ffi: Foreign, out: Console) -> Unit
+  intent "Measure constructing a Result and reading its Ok payload in a match."
+  let total = 0
+  for pass in 0..R
+    let start = bench_tick(ffi)
+    for i in 0..CALLS
+      let value = match checked(i)
+        Result.Ok(payload) → payload
+        Result.Err(_) → ERR_VALUE
+      total = total + value
+    bench_finish(ffi, start, RESULT_MATCH)
+  otherwise → bench_print(ffi, out, "result_match", RESULT_MATCH, total)
+
+fn run_result_chain(ffi: Foreign, out: Console) -> Unit
+  intent "Measure propagating a failure through two chained fallible steps."
+  let total = 0
+  for pass in 0..R
+    let start = bench_tick(ffi)
+    for i in 0..CALLS
+      let value = match chain(i)
+        Result.Ok(payload) → payload
+        Result.Err(_) → ERR_VALUE
+      total = total + value
+    bench_finish(ffi, start, RESULT_CHAIN)
+  otherwise → bench_print(ffi, out, "result_chain", RESULT_CHAIN, total)
+
+fn main(ffi: Foreign, out: Console) -> Unit
+  intent "Run every Option/Result case once and print its timing and checksum."
+  bench_reset(ffi)
+  run_option_match(ffi, out)
+  run_result_match(ffi, out)
+  otherwise → run_result_chain(ffi, out)

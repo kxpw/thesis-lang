@@ -1,0 +1,42 @@
+{
+  "name": "thesis-website",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "*",
+    "@fontsource-variable/jetbrains-mono": "*",
+    "@hookform/resolvers": "*",
+    "fumadocs-core": "*",
+    "fumadocs-mdx": "*",
+    "fumadocs-ui": "*",
+    "lucide-react": "*",
+    "motion": "*",
+    "next": "16.4.6",
+    "next-themes": "*",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "react-hook-form": "*",
+    "shiki": "*",
+    "zod": "*"
+  },
+  "devDependencies": {
+    "@content-collections/core": "*",
+    "@content-collections/mdx": "*",
+    "@content-collections/next": "*",
+    "@tailwindcss/turbopack": "4.3.3",
+    "@types/mdx": "*",
+    "@types/node": "^20",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "eslint": "^9",
+    "eslint-config-next": "16.4.6",
+    "tailwindcss": "4.3.3",
+    "typescript": "^5"
+  }
+}

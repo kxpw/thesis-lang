@@ -27,12 +27,20 @@ void Emitter::emitAssign(const Expr &e) {
       if (owner != ownedSlots_.end()) assignmentTransfer_ = {leftmost, slot, owner->second};
     }
   }
+  // 这一次赋值是否把槽的所有权移给了更新调用。`takeUpdateSource` 消费它时会把
+  // `assignmentTransfer_` 清空，所以「武装过、现在空了」就是「已经移走」。
+  const bool armed = assignmentTransfer_.update != nullptr;
   auto value = emitValue(rhs);
+  const bool transferred = armed && assignmentTransfer_.update == nullptr;
   assignmentTransfer_ = savedTransfer;
   const Ty type = slotTy_.at(e.text); if (type.isUnit()) return;
   found = slots_.find(e.text);
   if (found == slots_.end()) bug("assignment missing slot " + e.text);
   auto *slot = llvm::cast<llvm::AllocaInst>(found->second);
+  // 移走的槽已经被置空、owner 也已经停用：那份引用归运行期的更新调用所有，
+  // 本帧不再持有任何旧值。此处再读一次槽得到的是 null，读出来的 null 又喂给
+  // 一次 `release` 和一次 `drain` —— 两次调用纯属白跑。
+  if (transferred) { storeOwned(slot, type, value); return; }
   llvm::Value *old = needsRc(type) ? builder_.CreateLoad(llvmType(type), slot) : nullptr;
   storeOwned(slot, type, value);
   if (old) dropValue(old, type);
@@ -104,6 +112,10 @@ void Emitter::emitFor(const Expr &e) {
   auto *step = llvm::BasicBlock::Create(ctx_, nextLabel("for.step"), fn);
   auto *end = llvm::BasicBlock::Create(ctx_, nextLabel("for.end"), fn);
   auto *index = createEntryAlloca(i64_, "for.index"); builder_.CreateStore(from, index);
+  // 集合遍历另带一个游标：`index` 数的是第几项，游标是那一项在表里的位置。
+  // 删除过键的表里两者不相等，运行期靠游标接着上一项往后走，不必每次从头数。
+  auto *cursor = collection ? createEntryAlloca(i64_, "for.cursor") : nullptr;
+  if (cursor) builder_.CreateStore(llvm::ConstantInt::get(i64_, 0), cursor);
   auto *itemTy = element.isUnit() ? i8_ : llvmType(element);
   auto *item = createEntryAlloca(itemTy, e.text);
   auto *valueTy = second.isUnit() ? i8_ : llvmType(second);
@@ -126,8 +138,8 @@ void Emitter::emitFor(const Expr &e) {
     if (e.text != "_" && !element.isUnit()) outKey = item;
     llvm::Value *outValue = llvm::Constant::getNullValue(ptr_);
     if (map && e.forValueName != "_" && !second.isUnit()) outValue = mapValue;
-    builder_.CreateCall(mod_.getFunction("thesis_collection_at_copy"), {snapshot, current, outKey, outValue});
-    // Unlike read_copy, at_copy returns owned values. Activate their binding
+    builder_.CreateCall(mod_.getFunction("thesis_collection_next_copy"), {snapshot, cursor, outKey, outValue});
+    // Unlike read_copy, next_copy returns owned values. Activate their binding
     // roots directly: adding another retain here would leak each iteration.
     if (e.text != "_" && needsRc(element))
       builder_.CreateStore(llvm::ConstantInt::getTrue(ctx_), roots_.at(ownedSlots_.at(item)).active);
@@ -209,10 +221,21 @@ void Emitter::emitDerivedFunction(const FnDecl &fn) {
     builder_.CreateRet(builder_.CreateCall(equalityFor(target), {self, other}));
     return;
   }
-  // Show：借用一份 self 的地址交给 example 报告用的那个渲染器，把它的
-  // 输出收成 Text。两条路径共用一个渲染器，`Show.show` 与报告里的值一模一样。
   auto *fnTy = llvm::FunctionType::get(ptr_, {}, false);
   llvm::Value *sink = builder_.CreateCall(runtimeFn("thesis_format_sink_new", fnTy), {});
+  if (fn.derived == DerivedKind::Json) {
+    // P0-3：编码成 JSON 文本。和 Show 共用同一个 sink 类型，但写入的是
+    // JSON 转义后的字节（`thesis_json_sink_*`），不是给人读的渲染器。
+    auto *slot = createEntryAlloca(target.isUnit() ? i8_ : llvmType(target), "json.value");
+    builder_.CreateStore(function->getArg(0), slot);
+    builder_.CreateCall(jsonEncodeFor(target), {slot, sink});
+    auto *finish = runtimeFn("thesis_format_sink_finish",
+                             llvm::FunctionType::get(ptr_, {ptr_}, false));
+    builder_.CreateRet(builder_.CreateCall(finish, {sink}));
+    return;
+  }
+  // Show：借用一份 self 的地址交给 example 报告用的那个渲染器，把它的
+  // 输出收成 Text。两条路径共用一个渲染器，`Show.show` 与报告里的值一模一样。
   auto *slot = createEntryAlloca(target.isUnit() ? i8_ : llvmType(target), "show.value");
   builder_.CreateStore(function->getArg(0), slot);
   builder_.CreateCall(valuePrinterFor(target), {slot, sink});
@@ -244,10 +267,13 @@ void Emitter::emitFunction(const FnDecl &fn) {
   currentFunction_ = fn.sourceName.empty() ? fn.name : fn.sourceName;
   currentFnKey_ = fn.name;
   currentLlvmFn_ = function;
+  // P0-4：函数入口先挂 subprogram 与第一行的位置，后面每条语句/调用点再推进行号。
+  attachSubprogram(function, currentFunction_, fn.line);
+  setDebugLoc(fn.line);
   // 调用链（4.6 / 6.5）：入口登记一帧。文件是 `Program.file`，和陷阱的「位置」
   // 行同一个来源；函数名用**源码名**（泛型实例显示用户写的那个名字）。
   builder_.CreateCall(mod_.getFunction("thesis_frame_push"),
-                      {rawStringConstant(program_.file), rawStringConstant(currentFunction_)});
+                      {rawStringConstant(embeddedFile()), rawStringConstant(currentFunction_)});
   // 6.3 B 期安全点①：函数入口。它覆盖「递归不让出」；循环回边覆盖「长循环
   // 不让出」。没有 `spawn` 的程序一条都不发（`tasksUsed_` 是程序级判据）。
   emitFunctionSafepoint();
@@ -272,6 +298,7 @@ void Emitter::emitFunction(const FnDecl &fn) {
   }
   for (const Stmt &statement : fn.prelude) {
     beginLifetime(true);
+    setDebugLoc(statement.line);
     if (statement.isBinding()) {
       auto value = emitBindingInitializer(statement.expr); const Ty &type = statement.expr.ty;
       slotTy_[statement.name] = type; writable_.insert(statement.name);
@@ -296,6 +323,7 @@ void Emitter::emitFunction(const FnDecl &fn) {
   for (const Clause &clause : fn.clauses) {
     auto *hit = llvm::BasicBlock::Create(ctx_, nextLabel("when.hit"), function);
     llvm::BasicBlock *next = nullptr;
+    setDebugLoc(clause.line);
     if (clause.kind == Clause::When) {
       next = llvm::BasicBlock::Create(ctx_, nextLabel("when.next"), function);
       beginLifetime(true); auto *condition = emitExpr(clause.cond); endLifetime();

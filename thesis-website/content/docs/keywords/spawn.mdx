@@ -1,0 +1,37 @@
+---
+title: spawn
+description: "启动一个子任务，并用任务句柄取回结果。"
+---
+
+## 用法与示例
+
+使用 `let t = spawn f(实参)` 启动任务。如果 `f` 返回 `T`，任务句柄就是 `Task<T>`。内建函数 `join(t)` 等待任务结束并返回原来的 `T`；若 `T` 是 `Result`，不会再包一层。
+
+下面从仓库示例摘出两个函数，没有 `main`，不是独立可执行程序。
+
+```thesis
+fn double(n: Int) -> Int
+  intent "被 spawn 的纯函数：翻倍。"
+  example double(21) => 42
+  otherwise → n * 2
+
+fn sum_two(a: Int, b: Int) -> Int
+  intent "两个任务各算一半，join 之后相加：结果和串行写法完全一样。"
+  example sum_two(20, 22) => 84
+  example sum_two(0, 1) => 2
+  let left = spawn double(a)
+  let right = spawn double(b)
+  otherwise → join(left) + join(right)
+```
+
+## 注意事项
+
+- `spawn` 只能直接用作函数体中 `let` 的初值；不能写成 `join(spawn f())`，也不能写在条件、分支结果、循环体或 `example` 表达式里。可以为调用了并发函数的行为写 `example`，如上所示。
+- 任务入口必须是直接调用的用户函数，且不能返回 `Unit`；不能直接启动闭包、内建函数或外部函数。`spawn` 和 `join` 本身不要求能力，但任务里的外部操作仍须遵循能力规则，所需能力要显式作为参数传入，不能通过闭包捕获。
+- 句柄至少要用于一次 `join`，或作为实参往下传。不能把它作为返回值、放进容器或捕获到闭包里。子任务不会脱离创建它的函数继续运行。
+
+## 另请参阅
+
+- [`extern`](/docs/keywords/extern)、[`fn`](/docs/keywords/fn)、[`let`](/docs/keywords/let)
+- [仓库源码：启动任务与 join 示例](https://github.com/kxpw/thesis-lang/blob/main/examples/concurrency.ths)
+- [返回关键词索引](/docs/keywords)

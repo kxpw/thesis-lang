@@ -1,0 +1,90 @@
+# Closure and higher-order call overhead. The runner prepends the bench_tick/sb_finish/sb_reset/sb_read Foreign decls.
+const CALLS = 1000000
+const R = 8
+const CAPTURE_K = 5
+
+const CLOSURE_CALL = 0
+const CLOSURE_CAPTURE = 1
+const CLOSURE_HIGHER_ORDER = 2
+const CLOSURE_DYN = 3
+
+fn apply_twice(f: Fn<Int> -> Int, x: Int) -> Int
+  intent "调用闭包两次：f(f(x))。"
+  otherwise → f(f(x))
+
+fn dyn_table() -> List<Fn<Int> -> Int>
+  intent "构造闭包表：四个闭包各自捕获一个不同的常量。"
+  let c0 = 3
+  let c1 = 5
+  let c2 = 7
+  let c3 = 11
+  let f0 = |x: Int| → x * c0
+  let f1 = |x: Int| → x * c1
+  let f2 = |x: Int| → x * c2
+  let f3 = |x: Int| → x * c3
+  let xs: List<Fn<Int> -> Int> = []
+  xs = list_append(xs, f0)
+  xs = list_append(xs, f1)
+  xs = list_append(xs, f2)
+  xs = list_append(xs, f3)
+  otherwise → xs
+
+fn call_from_table(xs: List<Fn<Int> -> Int>, i: Int) -> Int
+  intent "从闭包表按下标取出一个闭包，再调用它。"
+  let picked = list_get(xs, i % 4)
+  otherwise → match picked
+    Option.Some(f) → f(i)
+    Option.None → 0
+
+fn run_closure_call(ffi: Foreign, out: Console) -> Unit
+  intent "测量不捕获任何值的闭包调用。"
+  let f = |x: Int| → x * 3 + 7
+  let total = 0
+  let start = bench_tick(ffi)
+  for batch in 0..R
+    for i in 0..CALLS
+      total = total + f(i)
+  bench_finish(ffi, start, CLOSURE_CALL)
+  otherwise → bench_print(ffi, out, "closure_call", CLOSURE_CALL, total)
+
+fn run_closure_capture(ffi: Foreign, out: Console) -> Unit
+  intent "测量捕获一个局部 Int 的闭包调用。"
+  let k = CAPTURE_K
+  let f = |x: Int| → x + k
+  let total = 0
+  let start = bench_tick(ffi)
+  for batch in 0..R
+    for i in 0..CALLS
+      total = total + f(i)
+  bench_finish(ffi, start, CLOSURE_CAPTURE)
+  otherwise → bench_print(ffi, out, "closure_capture", CLOSURE_CAPTURE, total)
+
+fn run_closure_higher_order(ffi: Foreign, out: Console) -> Unit
+  intent "测量把闭包传给用户函数、函数内部调用两次的开销。"
+  let f = |x: Int| → x * 3 + 7
+  let total = 0
+  let start = bench_tick(ffi)
+  for batch in 0..R
+    for i in 0..CALLS
+      total = total + apply_twice(f, i)
+  bench_finish(ffi, start, CLOSURE_HIGHER_ORDER)
+  otherwise → bench_print(ffi, out, "closure_higher_order", CLOSURE_HIGHER_ORDER, total)
+
+fn run_closure_dyn(ffi: Foreign, out: Console) -> Unit
+  intent "测量按运行期下标从闭包表里取出闭包再调用的开销。"
+  let table = dyn_table()
+  let total = 0
+  let start = bench_tick(ffi)
+  for batch in 0..R
+    for i in 0..CALLS
+      total = total + call_from_table(table, i)
+  bench_finish(ffi, start, CLOSURE_DYN)
+  otherwise → bench_print(ffi, out, "closure_dyn", CLOSURE_DYN, total)
+
+fn main(ffi: Foreign, out: Console) -> Unit
+  intent "Run every closure case once and print its timing and checksum."
+  bench_reset(ffi)
+  run_closure_call(ffi, out)
+  run_closure_capture(ffi, out)
+  run_closure_higher_order(ffi, out)
+  otherwise → run_closure_dyn(ffi, out)

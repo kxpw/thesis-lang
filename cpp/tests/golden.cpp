@@ -312,6 +312,36 @@ std::vector<Case> casesFromGolden(const Json &root) {
   return out;
 }
 
+/// 快照里的半固定路径：`runFixture` 传给编译器的是 `fixtures/<name>`（正斜杠，
+/// 三个平台都这么传）。Windows 的 `std::filesystem` 在回显路径时把它改写成
+/// `fixtures\<name>`，于是同一份期望不可能同时在 Windows 与 Linux 成立。
+///
+/// 这里只折**以 `fixtures` 开头的那一段路径**的分隔符：诊断文本里别处的反斜杠
+/// （比如 `"abc\\"` 这种转义示例）一个字节都不动。Windows 的行为没有放松——
+/// 它照样把 `\` 当作分隔符，只是快照里记的是归一化后的写法。
+std::string normalizeFixturePaths(std::string s) {
+  const std::string root = "fixtures";
+  size_t pos = 0;
+  while ((pos = s.find(root, pos)) != std::string::npos) {
+    size_t i = pos + root.size();
+    if (i >= s.size() || (s[i] != '/' && s[i] != '\\')) {
+      pos = i;
+      continue;
+    }
+    while (i < s.size()) {
+      const unsigned char c = static_cast<unsigned char>(s[i]);
+      const bool pathChar = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                            (c >= '0' && c <= '9') || c == '.' || c == '_' ||
+                            c == '-' || c == '/' || c == '\\';
+      if (!pathChar) break;
+      if (s[i] == '\\') s[i] = '/';
+      ++i;
+    }
+    pos = i;
+  }
+  return s;
+}
+
 std::string normalize(std::string s) {
   std::string out;
   for (size_t i = 0; i < s.size(); ++i) {
@@ -322,7 +352,7 @@ std::string normalize(std::string s) {
     }
     out.push_back(s[i]);
   }
-  return out;
+  return normalizeFixturePaths(out);
 }
 
 ProcResult runFixture(const std::string &command, const std::string &name) {
@@ -393,12 +423,16 @@ int diagnoseFailures(const std::vector<Case> &cases) {
     ProcResult r = runFixture(c.command, c.name);
     std::string out = normalize(r.stdoutText);
     std::string err = normalize(r.stderrText);
+    // 期望值也走同一条归一化（CRLF + fixture 路径分隔符）：快照里记的是
+    // 归一化后的写法，Windows 与 Linux 用同一份期望。
+    const std::string wantOut = normalize(c.stdoutText);
+    const std::string wantErr = normalize(c.stderrText);
     if (r.code != c.code) {
       failures += "\n" + c.name + " 退出码 " + std::to_string(r.code) + "，期望 " +
                   std::to_string(c.code);
     }
-    if (out != c.stdoutText) failures += diff(c.name + " stdout", c.stdoutText, out);
-    if (err != c.stderrText) failures += diff(c.name + " stderr", c.stderrText, err);
+    if (out != wantOut) failures += diff(c.name + " stdout", wantOut, out);
+    if (err != wantErr) failures += diff(c.name + " stderr", wantErr, err);
 
     std::string code = diagCodeFromJson(normalize(runFixtureJson(c.command, c.name).stderrText));
     if (code != c.diagCode) {

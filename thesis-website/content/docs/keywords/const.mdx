@@ -1,0 +1,27 @@
+---
+title: "const"
+description: 声明不可重新赋值的局部绑定或顶层常量。
+---
+
+## 用法
+
+用 `const 名字 = 初值` 声明常量，也可以写类型注解。顶层常量可在本文件中使用。
+
+## 示例
+
+```thesis
+const LIMIT: Int = 10
+
+fn limit() -> Int
+  intent "读取固定上限。"
+  example limit() => 10
+  otherwise → LIMIT
+```
+
+## 注意事项
+
+初值必须能在编译期确定；常量声明按书写顺序求值，不能引用后面才声明的常量。
+
+**另请参阅：** [`let`](/docs/keywords/let) · [`pub`](/docs/keywords/pub) · [关键字索引](/docs/keywords)
+
+来源：[语言规范](https://github.com/kxpw/thesis-lang/blob/main/LANGUAGE.md) · [保留字表](https://github.com/kxpw/thesis-lang/blob/main/specs/reserved-words.md)

@@ -11,6 +11,7 @@
 
 #include "bytes.h"
 
+#include "hash.h"
 #include "memory.h"
 #include "test_report.h"
 #include "trap.h"
@@ -38,12 +39,26 @@ uint64_t bytesSize(const void *payload) {
   return static_cast<uint64_t>(thesis_bytes_length(payload)) + 9;
 }
 
+uint64_t bytesViewSize(const void *) {
+  return sizeof(ThesisBytesViewPayload);
+}
+
+void bytesViewVisit(const void *payload, ThesisVisitFn visit, void *context) {
+  const auto *view = static_cast<const ThesisBytesViewPayload *>(payload);
+  if (view->owner) visit(view->owner, context);
+}
+
 }  // namespace
 
 extern const ThesisHeapTypeInfo thesis_bytes_heap_type{0, bytesSize, nullptr, nullptr};
+extern const ThesisHeapTypeInfo thesis_bytes_view_heap_type{0, bytesViewSize, bytesViewVisit,
+                                                            nullptr};
 
 extern "C" const char *thesis_bytes_data(const void *bytes) noexcept {
   if (!bytes) fail("null Bytes");
+  const auto *header = static_cast<const ThesisHeader *>(bytes) - 1;
+  if (header->type_index == THESIS_HEAP_BYTESVIEW)
+    return static_cast<const ThesisBytesViewPayload *>(bytes)->data;
   return static_cast<const char *>(bytes) + sizeof(int64_t);
 }
 
@@ -64,12 +79,28 @@ extern "C" void *thesis_bytes_from_raw(const char *data, int64_t length) noexcep
   return payload;
 }
 
+extern "C" void *thesis_bytes_view(const char *data, int64_t length, void *owner) noexcept {
+  if (length < 0 || (!data && length)) fail("invalid Bytes view range");
+  auto *view = static_cast<ThesisBytesViewPayload *>(
+      thesis_alloc(THESIS_HEAP_BYTESVIEW, sizeof(ThesisBytesViewPayload)));
+  view->length = length;
+  view->data = data;
+  view->owner = owner;
+  if (owner) thesis_retain(owner);
+  return view;
+}
+
 extern "C" int64_t thesis_bytes_equal(const void *a, const void *b) noexcept {
   const int64_t na = thesis_bytes_length(a);
   const int64_t nb = thesis_bytes_length(b);
   if (na != nb) return 0;
   // 逐字节比。这里绝不可以用 `strcmp`：`Bytes` 的核心用途就是装 NUL。
   return std::memcmp(thesis_bytes_data(a), thesis_bytes_data(b), static_cast<size_t>(na)) == 0;
+}
+
+extern "C" uint64_t thesis_bytes_hash(const void *bytes) noexcept {
+  return thesis_runtime::hash::bytes(thesis_bytes_data(bytes),
+                                     static_cast<size_t>(thesis_bytes_length(bytes)));
 }
 
 extern "C" void thesis_format_bytes(void *sink, const void *bytes) noexcept {

@@ -49,6 +49,14 @@ struct Frame {
 };
 
 constexpr int64_t kMaxFrames = 64;
+static_assert((kMaxFrames & (kMaxFrames - 1)) == 0, "frame ring mask needs a power of two");
+constexpr int64_t kFrameMask = kMaxFrames - 1;
+// 环形下标的取模。`t_depth` 是 **有符号** 的 int64，`t_depth % kMaxFrames`
+// 编译器不能当成掩码（负数取模与按位与不等价），于是发一整套符号修正序列；
+// 每次函数调用都要付一遍。深度恒非负，先转无符号就能落成一条 `and`。
+constexpr int64_t frameSlot(int64_t depth) {
+  return static_cast<int64_t>(static_cast<uint64_t>(depth) & static_cast<uint64_t>(kFrameMask));
+}
 thread_local Frame t_frames[kMaxFrames];
 /// 绝对的 push 次数（不是下标）。`pop` 减一，`t_frames` 里的旧值由下一次 push 覆盖。
 thread_local int64_t t_depth = 0;
@@ -64,7 +72,7 @@ void collectFrames(int64_t depth, Frame *out, int64_t &count, int64_t &hidden) {
   if (count < 0) count = 0;
   hidden = depth - count;
   for (int64_t i = 0; i < count; ++i)
-    out[i] = t_frames[(depth - count + i) % kMaxFrames];
+    out[i] = t_frames[frameSlot(depth - count + i)];
 }
 
 /// 打印调用链：先一行名字（最内层在前，和 1.12 的形状一致），再逐帧的文件:行。
@@ -140,7 +148,7 @@ extern "C" void thesis_trap(const char *reason, const char *file, int64_t line, 
   // 先把标准输出推出去，陷阱消息才不会被程序自己的缓冲吞在后面。
   std::fflush(stdout);
   // 缺陷本身的行号就是最内层那一帧的行号（「位置」行用的也是它）。
-  if (t_depth > 0 && line > 0) t_frames[(t_depth - 1) % kMaxFrames].line = line;
+  if (t_depth > 0 && line > 0) t_frames[frameSlot(t_depth - 1)].line = line;
   char location[512];
   write_location(location, sizeof location, file, line, fn);
   std::fprintf(stderr, "thesis: %s\n%s", reason != nullptr ? reason : "运行时内部错误", location);
@@ -226,7 +234,7 @@ extern "C" const char *thesis_trap_last_message(void) { return g_last_message; }
 // ---- 调用链（4.6 / 6.5）----
 
 extern "C" void thesis_frame_push(const char *file, const char *fn) {
-  t_frames[t_depth % kMaxFrames] = Frame{file, fn, 0};
+  t_frames[frameSlot(t_depth)] = Frame{file, fn, 0};
   ++t_depth;
 }
 
@@ -235,7 +243,7 @@ extern "C" void thesis_frame_pop(void) {
 }
 
 extern "C" void thesis_frame_line(int64_t line) {
-  if (t_depth > 0) t_frames[(t_depth - 1) % kMaxFrames].line = line;
+  if (t_depth > 0) t_frames[frameSlot(t_depth - 1)].line = line;
 }
 
 extern "C" void thesis_err_note(int32_t tag) {

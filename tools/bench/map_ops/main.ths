@@ -1,0 +1,225 @@
+# The runner prepends the bench_tick, bench_stop, bench_reset and bench_read Foreign declarations.
+const N = 16384
+const R = 16
+
+# IDs match the fixed output order and the runner's clock slots.
+const NEW_EMPTY = 0
+const NEW_SINGLE = 1
+const INSERT = 2
+const OVERWRITE = 3
+const GET_HIT = 4
+const GET_MISS = 5
+const HAS_HIT = 6
+const HAS_MISS = 7
+const REMOVE_HIT = 8
+const REMOVE_MISS = 9
+const ITER = 10
+const KEYS = 11
+const VALUES = 12
+const EQUAL = 13
+
+fn populated() -> Map<Int, Int>
+  intent "Build a map with sequential keys and values one greater, without reserving capacity."
+  let m: Map<Int, Int> = map_new()
+  for i in 0..N
+    m = map_put(m, i, i + 1)
+  otherwise → m
+
+fn sum_map(m: Map<Int, Int>) -> Int
+  intent "Sum the values of a map for a checksum."
+  let total = 0
+  for key, value in m
+    total = total + value
+  otherwise → total
+
+fn sum_list(items: List<Int>) -> Int
+  intent "Sum a materialized list to check the projection."
+  let total = 0
+  for item in items
+    total = total + item
+  otherwise → total
+
+fn bench_print(ffi: Foreign, out: Console, name: Text, stage: Int, checksum: Int) -> Unit
+  intent "Emit one line with summed nanoseconds and a workload checksum."
+  let ns = bench_read(ffi, stage)
+  otherwise → println(out, name + " " + text_from_int(ns) + " " + text_from_int(checksum))
+
+fn empty_map_size() -> Int
+  intent "Construct an empty Int map and observe its size before disposal."
+  let m: Map<Int, Int> = map_new()
+  otherwise → len(m)
+
+fn run_new_empty(ffi: Foreign, out: Console) -> Unit
+  intent "Measure construction and disposal of empty maps, observing every size."
+  let total = 0
+  let start = bench_tick(ffi)
+  for i in 0..(N * R)
+    total = total + empty_map_size()
+  bench_stop(ffi, start, NEW_EMPTY)
+  otherwise → bench_print(ffi, out, "new_empty", NEW_EMPTY, total)
+
+fn run_new_single(ffi: Foreign, out: Console) -> Unit
+  intent "Measure construction and disposal of singleton maps, observing every size."
+  let total = 0
+  let start = bench_tick(ffi)
+  for batch in 0..R
+    for i in 0..N
+      let m = map_new(i, i + 1)
+      total = total + len(m)
+  bench_stop(ffi, start, NEW_SINGLE)
+  otherwise → bench_print(ffi, out, "new_single", NEW_SINGLE, total)
+
+fn run_insert(ffi: Foreign, out: Console) -> Unit
+  intent "Measure complete unreserved builds and observe each resulting size."
+  let total = 0
+  for batch in 0..R
+    let start = bench_tick(ffi)
+    let m = populated()
+    bench_stop(ffi, start, INSERT)
+    total = total + len(m)
+  otherwise → bench_print(ffi, out, "insert", INSERT, total)
+
+fn run_overwrite(ffi: Foreign, out: Console) -> Unit
+  intent "Time only overwrites on one prepopulated map, then sum its final values."
+  let m = populated()
+  let start = bench_tick(ffi)
+  for batch in 0..R
+    for i in 0..N
+      m = map_put(m, i, i + 2)
+  bench_stop(ffi, start, OVERWRITE)
+  otherwise → bench_print(ffi, out, "overwrite", OVERWRITE, sum_map(m))
+
+fn run_get_hit(ffi: Foreign, out: Console) -> Unit
+  intent "Time successful lookups and accumulate the values they return."
+  let m = populated()
+  let total = 0
+  let start = bench_tick(ffi)
+  for batch in 0..R
+    for i in 0..N
+      let value = match map_get(m, i)
+        Option.Some(item) → item
+        Option.None → 0
+      total = total + value
+  bench_stop(ffi, start, GET_HIT)
+  otherwise → bench_print(ffi, out, "get_hit", GET_HIT, total)
+
+fn run_get_miss(ffi: Foreign, out: Console) -> Unit
+  intent "Time absent-key lookups and count the missing results."
+  let m = populated()
+  let total = 0
+  let start = bench_tick(ffi)
+  for batch in 0..R
+    for i in N..(2 * N)
+      let missing = match map_get(m, i)
+        Option.Some(_) → 0
+        Option.None → 1
+      total = total + missing
+  bench_stop(ffi, start, GET_MISS)
+  otherwise → bench_print(ffi, out, "get_miss", GET_MISS, total)
+
+fn run_has_hit(ffi: Foreign, out: Console) -> Unit
+  intent "Time membership of existing keys and count hits."
+  let m = populated()
+  let total = 0
+  let start = bench_tick(ffi)
+  for batch in 0..R
+    for i in 0..N
+      total = total + (when map_has(m, i) → 1 otherwise → 0)
+  bench_stop(ffi, start, HAS_HIT)
+  otherwise → bench_print(ffi, out, "has_hit", HAS_HIT, total)
+
+fn run_has_miss(ffi: Foreign, out: Console) -> Unit
+  intent "Time membership of absent keys and count misses."
+  let m = populated()
+  let total = 0
+  let start = bench_tick(ffi)
+  for batch in 0..R
+    for i in N..(2 * N)
+      total = total + (when map_has(m, i) → 0 otherwise → 1)
+  bench_stop(ffi, start, HAS_MISS)
+  otherwise → bench_print(ffi, out, "has_miss", HAS_MISS, total)
+
+fn run_remove_hit(ffi: Foreign, out: Console) -> Unit
+  intent "Rebuild outside each interval, time deleting all entries, then sum final sizes."
+  let total = 0
+  for batch in 0..R
+    let m = populated()
+    let start = bench_tick(ffi)
+    for i in 0..N
+      m = map_remove(m, i)
+    bench_stop(ffi, start, REMOVE_HIT)
+    total = total + len(m)
+  otherwise → bench_print(ffi, out, "remove_hit", REMOVE_HIT, total)
+
+fn run_remove_miss(ffi: Foreign, out: Console) -> Unit
+  intent "Time repeated absent-key removals on one map and observe its final size."
+  let m = populated()
+  let start = bench_tick(ffi)
+  for batch in 0..R
+    for i in N..(2 * N)
+      m = map_remove(m, i)
+  bench_stop(ffi, start, REMOVE_MISS)
+  otherwise → bench_print(ffi, out, "remove_miss", REMOVE_MISS, len(m))
+
+fn run_iter(ffi: Foreign, out: Console) -> Unit
+  intent "Time full traversals of a prepopulated map, accumulating its values."
+  let m = populated()
+  let total = 0
+  let start = bench_tick(ffi)
+  for batch in 0..R
+    for key, value in m
+      total = total + value
+  bench_stop(ffi, start, ITER)
+  otherwise → bench_print(ffi, out, "iter", ITER, total)
+
+fn run_keys(ffi: Foreign, out: Console) -> Unit
+  intent "Time each key list materialization, then sum the list outside the interval."
+  let m = populated()
+  let total = 0
+  for batch in 0..R
+    let start = bench_tick(ffi)
+    let items = map_keys(m)
+    bench_stop(ffi, start, KEYS)
+    total = total + sum_list(items)
+  otherwise → bench_print(ffi, out, "keys", KEYS, total)
+
+fn run_values(ffi: Foreign, out: Console) -> Unit
+  intent "Time each value list materialization, then sum the list outside the interval."
+  let m = populated()
+  let total = 0
+  for batch in 0..R
+    let start = bench_tick(ffi)
+    let items = map_values(m)
+    bench_stop(ffi, start, VALUES)
+    total = total + sum_list(items)
+  otherwise → bench_print(ffi, out, "values", VALUES, total)
+
+fn run_equal(ffi: Foreign, out: Console) -> Unit
+  intent "Time equality between separately built maps with the same entries."
+  let left = populated()
+  let right = populated()
+  let total = 0
+  let start = bench_tick(ffi)
+  for batch in 0..R
+    total = total + (when left == right → 1 otherwise → 0)
+  bench_stop(ffi, start, EQUAL)
+  otherwise → bench_print(ffi, out, "equal", EQUAL, total)
+
+# No standalone len case: compilers can hoist/fold repeated reads of an unchanged map's length.
+fn main(ffi: Foreign, out: Console) -> Unit
+  intent "Run every Map operation case once and print its timing and checksum."
+  bench_reset(ffi)
+  run_new_empty(ffi, out)
+  run_new_single(ffi, out)
+  run_insert(ffi, out)
+  run_overwrite(ffi, out)
+  run_get_hit(ffi, out)
+  run_get_miss(ffi, out)
+  run_has_hit(ffi, out)
+  run_has_miss(ffi, out)
+  run_remove_hit(ffi, out)
+  run_remove_miss(ffi, out)
+  run_iter(ffi, out)
+  run_keys(ffi, out)
+  run_values(ffi, out)
+  otherwise → run_equal(ffi, out)

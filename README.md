@@ -11,7 +11,7 @@ thesis-lang/
 ├── LANGUAGE.md      语言核心与设计思想（六条原则、语法、非目标）
 ├── INTERPRETER.md   实现笔记（流水线、关键决定、怎么加特性）
 ├── cpp/             编译器（C++17 前端 + LLVM C++ API 后端）
-├── examples/        34 个能跑的 .ths 文件
+├── examples/        60 个能跑的 .ths 文件
 ├── preview.png      官网预览
 └── web/             官网（静态，可直接托管）
 ```
@@ -23,7 +23,7 @@ thesis-lang/
 ```bash
 cd F:\thesis-lang\cpp
 
-build.cmd                                    # 配置 + 编译（库、thesis + 12 个测试目标）
+build.cmd                                    # 配置 + 编译（库、thesis + 全部测试目标）
 ./build/bin/thesis.exe test ../examples/         # 跑所有 example
 ./build/bin/thesis.exe run  ../examples/main.ths
 ./build/bin/thesis.exe check ../examples/        # 只做检查
@@ -37,10 +37,10 @@ examples\greet.ths
     ok    greet("world") => "hello, world"
     ok    greet("thesis") => "hello, thesis"
 
-273 个例子通过
+1880 个例子通过
 ```
 
-`build.cmd` 已经按 Release 配置（`-DCMAKE_BUILD_TYPE=Release`），产物在 `cpp/build/thesis.exe`。
+`build.cmd` 已经按 Release 配置（`-DCMAKE_BUILD_TYPE=Release`），产物在 `cpp/build/bin/thesis.exe`。
 
 ## 现在能跑什么
 
@@ -121,7 +121,7 @@ Text 操作：`text_len` / `text_slice` / `text_contains` / `text_from_int` / `t
 
 集合只保留 `List<T>`、`Map`、`Set` 三种，都是**值**：更新返回新值、写成 `m = map_put(m, k, v)`，编译器在唯一持有时原地改、共享时分离一次；`Map`/`Set` 按插入序遍历，`for k, v in m` 绑定键和值。详见 [集合 API](cpp/docs/collections.md) 和 [可运行样例](examples/collections.ths)。`==` / `!=` 已按内容比较枚举字段、List、Option、Result、Map、Set 及其可比组合；Map/Set 支持复合值，含闭包的类型仍静态拒绝比较，见 [结构相等样例](examples/equality.ths)。
 
-`Option<T>`、`Some`、`None`/`none` 已实现；`Option` 和 `Result` 都在 `match` 里拆（`Option.Some(x)` / `Result.Err(e)`），语言没有 `?`（见 [ROADMAP.md](ROADMAP.md) §2.2），见 [Option 文档](cpp/docs/option.md)。`thesis format` 与 `format --check` 已支持保留原文的格式化，见 [formatter 文档](cpp/FORMATTER.md)。诊断会引用函数的 `intent`：新增 `T0450 IntentContradiction`（`intent` 点名了某个 `Enum.Variant`，`match` 却没写这一支）；白名单先放 `T0431`（match 漏支）和 `T0450` 两条，人读诊断多出 `intent:` 一段，JSON 多出 `intent` / `intent_line` 字段。还不支持：模块向上引用、独立 `namespace` 声明、`match` 条件支和远程 registry。当前包支持 `thesis.toml`、默认 `src/main.ths`、本地 `[dependencies]` 和依赖拓扑排序，但不解析远程依赖。`Path`、`for item in items` 列表遍历已经支持。完整清单和顺序见 [INTERPRETER.md](INTERPRETER.md) §5。
+`Option<T>`、`Some`、`None`/`none` 已实现；`Option` 和 `Result` 都在 `match` 里拆（`Option.Some(x)` / `Result.Err(e)`），语言没有 `?`（见 [ROADMAP.md](ROADMAP.md) §2.2），见 [Option 文档](cpp/docs/option.md)。`thesis format` 与 `format --check` 已支持保留原文的格式化，见 [formatter 文档](cpp/FORMATTER.md)。诊断会引用函数的 `intent`：新增 `T0450 IntentContradiction`（`intent` 点名了某个 `Enum.Variant`，`match` 却没写这一支）；白名单先放 `T0431`（match 漏支）和 `T0450` 两条，人读诊断多出 `intent:` 一段，JSON 多出 `intent` / `intent_line` 字段。还不支持：模块向上引用、独立 `namespace` 声明、`match` 条件支和远程 registry。当前包支持 `thesis.toml`、默认 `src/main.ths`、本地 `[dependencies]`、git 依赖（`thesis add` / `fetch`，内容哈希 + 锁文件）与依赖拓扑排序；注册表索引与版本求解还没做。`Path`、`for item in items` 列表遍历已经支持。完整清单和顺序见 [LANGUAGE.md](LANGUAGE.md) §3.5 与 [ROADMAP.md](ROADMAP.md) §3。
 
 ## 实现
 
@@ -130,10 +130,10 @@ Text 操作：`text_len` / `text_slice` / `text_contains` / `text_from_int` / `t
 | 语言 | C++17（MSVC），前端零第三方依赖 |
 | 后端 | LLVM C++ API 直接建 IR，NewPM `-O2` + `TargetMachine` 出目标文件，`clang` 链接 |
 | 外部工具 | 只有 `clang`（不再有手拼的 IR 文本，也不再 fork `llc`） |
-| 实现规模 | 约 1.27 万行（`src/thesis` + `runtime`，含头文件） |
+| 实现规模 | 约 4.6 万行（`src/thesis` + `runtime`，含头文件，`2026-11-24` 实测） |
 | 结构 | 五段流水线：词法 → 语法 → 检查 → 类型推断 → 发射，加上代码生成、工具链、命令行 |
 | 诊断 | 每条报错带稳定 ID（`T0101`），三种渲染：人读 / `error[T…]` 一行 / JSON；`thesis codes` 与 `explain`；`T0431`/`T0450` 还会把函数的 `intent` 一起渲染出来 |
-| 测试 | 11 个 CTest 目标：单元 132 + 命令行集成 30 + 诊断快照 28 + phase3 112 + generic 65 + module 69 + formatter + collections_runtime + typed_examples + memory + memory_jit |
+| 测试 | 85 个 CTest 测试项：核心层（单元 / 命令行集成 / 诊断快照）+ 各特性回归 + 语料、文档与增量门 |
 | 回收 | 8字节统一对象头、0永久、按类型visit与迭代释放；Text/List/集合/聚合字段/闭包环境/临时值均纳管，`test --leak-check`逐例检查对象与字节基线；1.8 的写时复制消除语言层别名环，运行时全局 `registry` 已删除，见[集合验收](specs/verifications/PHASE-1.8.md) |
 
 实现在 [cpp/](cpp/)，细节见 [cpp/README.md](cpp/README.md)。
@@ -145,7 +145,7 @@ Text 操作：`text_len` / `text_slice` / `text_contains` / `text_from_int` / `t
 | [ROADMAP.md](ROADMAP.md) | 路线图：定位与现状、「通用语言」的判据、裁决表、十个阶段的工作包与出口、关键路径、待裁决事项、1.0 前必须定下的设计问题、2026-11-11 审计及逐条状态 |
 | [ROADMAP-DETAIL.md](ROADMAP-DETAIL.md) | 路线图细则：每个工作包的语法（现行与拟定）、规则与测试标准；测试的十三层与完成定义；1.0 的目标文法；语法变化一览 |
 | [LANGUAGE.md](LANGUAGE.md) | 六条原则、语法速览、类型与错误、工具链约束、非目标、未定问题 |
-| [concurrency-memory-design.md](concurrency-memory-design.md) | 内存模型与并发的完整设计（未实现）：主流语言对照、三态引用计数、对象头与类型表、写时复制、任务与调度、取消、资源、九步落地顺序 |
+| [concurrency-memory-design.md](concurrency-memory-design.md) | 内存模型与并发的完整设计（部分实现）：主流语言对照、三态引用计数、对象头与类型表、写时复制、任务与调度（M:N Fiber 调度与取消在 6.3 落地）、取消、资源、九步落地顺序 |
 | [memory-design.md](memory-design.md) | 内存模型：为什么 thesis 不需要 GC、也不需要 Rust 的所有权；回收方案与落地进度（§3.6）、已知边界 |
 | [design-rulings.md](design-rulings.md) | 三语言痛点（Rust/Go/Python 官方调查与一线报告）→ 每条痛点的裁决、可检验的靶子、要还的债 |
 | [INTERPRETER.md](INTERPRETER.md) | 五段流水线、每个阶段的职责、关键取舍、怎么加一个特性、路线图 |
@@ -182,29 +182,30 @@ python -m http.server 8000
 
 ```bash
 cd cpp
-build.cmd                                            # 一次编出 thesis + 11 个测试二进制
-ctest --test-dir build --output-on-failure           # 11 个 CTest 目标
+build.cmd                                            # 一次编出 thesis + 全部测试二进制
+ctest --test-dir build --output-on-failure           # 85 个 CTest 测试项
 ./build/bin/unit_tests.exe                           # 或者分别跑
 THESIS_BLESS=1 ./build/bin/golden_tests.exe ./build/bin/thesis.exe   # 改过诊断文案之后重刷快照
 ```
 
-十一个目标都要在 `cpp/` 目录下跑（相对路径写进快照，也写进诊断文本）。其中三个是核心层：
+所有测试目标都要在 `cpp/` 目录下跑（相对路径写进快照，也写进诊断文本）。其中三个是核心层：
 
-1. **单元测试**（132 条，`tests/unit.cpp`）：每个模块的内部契约——词法、语法、检查、
+1. **单元测试**（`tests/unit.cpp`，141 条）：每个模块的内部契约——词法、语法、检查、
    推断、格式化、错误定位、AST JSON、码表契约，以及一小段「编译出来 IR 里应该有什么」。
-2. **命令行集成**（30 条，`tests/cli.cpp`）：跑真正的可执行文件，断言退出码和输出，
+2. **命令行集成**（`tests/cli.cpp`）：跑真正的可执行文件，断言退出码和输出，
    包括 `--error-format=short|json` 三种渲染和 `codes` / `explain`。
    其中 `test` / `run` 那几条需要 LLVM，没装会打印跳过而不是失败。
-3. **诊断快照**（28 条 + 清单校验，`tests/golden.cpp`）：把 `fixtures/` 下 28 个样本的
-   `check` 输出逐字节比对 `tests/diagnostics.golden.json`，每条另记诊断码，
-   再确认夹具和快照一一对应。
+3. **诊断快照**（`tests/golden.cpp`）：把 `fixtures/` 的样本的 `check` 输出逐字节比对
+   `tests/diagnostics.golden.json`，每条另记诊断码，再确认夹具和快照一一对应。
 
-另外八个是按特性拆的回归套件：`phase3`（112 条）、`generic`（65 条）、
-`module`（69 条回归）、`formatter`、`collections_runtime`（集合写时复制契约 / 列表缓冲 / `Text` 的引用计数），
-以及 `typed_examples`（期望类型、常量、输出隔离与协议）、`memory`（逐例leak、百万轮RSS和IR开销）、`memory_jit`（17个ABI/执行域/返回值/递归盒/Float转换/泄漏用例）。
+其余是按特性拆的回归套件：`phase3`、`generic`、`module`、`formatter`、
+`collections_runtime`（集合写时复制契约 / 列表缓冲 / `Text` 的引用计数），
+以及 `typed_examples`（期望类型、常量、输出隔离与协议）、`memory`（逐例leak、百万轮RSS和IR开销）、
+`memory_jit`，再加上 6.x 起的 `net` / `http` / `tls` / `service_codecs` / `scheduler` /
+`corpus` / `docs_blocks` / `docs_codes` / `incremental` 等。条数以各测试的 summary 为准。
 
-example 本身也是一层：`cd cpp && ./build/bin/thesis.exe test ../examples` 跑 33 个 `.ths`
-文件里的 277 条断言（包括被 import 的 `lib/math.ths` 模块）。
+example 本身也是一层：`cd cpp && ./build/bin/thesis.exe test ../examples` 跑 60 个 `.ths`
+文件里的 1880 条断言（包括被 import 的 `lib/math.ths` 等模块）。
 
 覆盖的场景：所有 example 通过、缺 intent、缺 otherwise、参数个数、重名、整数除法、
 类型错误、`when` 条件、字符串拼接、`Result` 相等、缩进（含 tab 和 DEDENT 位置）、三引号字符串、
@@ -222,7 +223,7 @@ v0.1 相对 v0 的三处结构性变化写在 [INTERPRETER.md](INTERPRETER.md) �
 
 工作包1.4统一了引用计数与所有权：canonical指针前为8字节头，Text指向长度字段、C边界显式取bytes，List是带count/capacity的单指针，值描述符与heap描述符分离；对象归零后通过迭代队列访问/释放子对象。参数借用、返回拥有，临时值、聚合字段、闭包capture与snapshot均有明确清理点。
 
-运行 `thesis test --leak-check examples/` 可逐例验证对象数和请求字节数回到基线；当前273条例子全过，百万轮混合值压力与十万节点非递归释放有验收。1.4迁移时的232条普通模式输出与1.3基线逐字节相同。详见[ABI契约](specs/runtime-abi-1.4.md)和[验收记录](specs/verifications/PHASE-1.4.md)。
+运行 `thesis test --leak-check examples/` 可逐例验证对象数和请求字节数回到基线；当前 1880 条例子全过，百万轮混合值压力与十万节点非递归释放有验收。1.4迁移时的232条普通模式输出与1.3基线逐字节相同。详见[ABI契约](specs/runtime-abi-1.4.md)和[验收记录](specs/verifications/PHASE-1.4.md)。
 
 1.8 的值语义与写时复制已排除语言层别名环，运行时全局 `registry` 已删除；没有引入环检测或通过进程结束强制清空来掩盖泄漏。Text反复拼接的算法改进仍归2.4，JIT目前限不逃逸managed值的单闭合模块执行域。
 

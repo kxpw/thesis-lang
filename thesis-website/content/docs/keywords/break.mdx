@@ -1,0 +1,30 @@
+---
+title: "break"
+description: 立即退出最内层循环。
+---
+
+## 用法
+
+在 `while` 或 `for` 的循环体内写 `break`；循环后面的语句仍会继续执行。
+
+## 示例
+
+```thesis
+fn first_or_zero(xs: List<Int>) -> Int
+  intent "返回第一项；列表为空时返回零。"
+  example first_or_zero([7, 8]) => 7
+  example first_or_zero([]) => 0
+  let first = 0
+  for x in xs
+    first = x
+    break
+  otherwise → first
+```
+
+## 注意事项
+
+`break` 不带值，不能写在循环外，也不会直接结束整个函数。
+
+**另请参阅：** [`continue`](/docs/keywords/continue) · [`for`](/docs/keywords/for) · [`while`](/docs/keywords/while) · [关键字索引](/docs/keywords)
+
+来源：[语言规范](https://github.com/kxpw/thesis-lang/blob/main/LANGUAGE.md) · [保留字表](https://github.com/kxpw/thesis-lang/blob/main/specs/reserved-words.md)

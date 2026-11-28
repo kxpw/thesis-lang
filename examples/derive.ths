@@ -1,4 +1,4 @@
-enum Point derive Eq, Show
+enum Point derive Eq, Show, Json
   Make(x: Int, y: Int)
 
 enum Tree derive Eq, Show
@@ -26,6 +26,16 @@ fn tree_text(t: Tree) -> Text
   intent "递归枚举的 Show 也沿结构递归。"
   example tree_text(Tree.Node(Tree.Leaf(1), Tree.Leaf(2))) => "Tree.Node(Tree.Leaf(1), Tree.Leaf(2))"
   otherwise → Show.show(t)
+
+fn point_json(p: Point) -> Text
+  intent "派生 Json 编码：变体名是键，字段按声明顺序、无空格。"
+  example point_json(Point.Make(1, 2)) => "\{\"Make\":\{\"x\":1,\"y\":2\}\}"
+  otherwise → Json.encode(p)
+
+fn point_from_json(t: Text) -> Result<Point, JsonDecodeError>
+  intent "派生 Json 解码：变体键、字段名和字段类型都要严格匹配。"
+  example point_from_json("\{ \"Make\": \{ \"x\": 1, \"y\": 2 \} \}") => Ok(Point.Make(1, 2))
+  otherwise → json_decode::<Point>(t)
 
 fn agree<T: Eq>(a: T, b: T) -> Bool
   intent "泛型约束 T: Eq 认编译器按 derive 生成的实现。"

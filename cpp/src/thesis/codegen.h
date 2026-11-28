@@ -10,6 +10,8 @@
 
 #include "llvm/IR/Module.h"
 
+#include "thesis/debug_info.h"
+
 namespace thesis {
 
 /// 初始化目标后端(幂等,只在第一次调用时真正做事)。

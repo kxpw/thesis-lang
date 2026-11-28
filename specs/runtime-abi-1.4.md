@@ -34,6 +34,16 @@ void (*visit)(const void *value_slot, ThesisVisitFn, void *context);
 
 Value.visit只借用，枚举每条拥有的RC边一次；同一对象出现两条边须报告两次，不去重，不改计数。retain/release胶水从同一遍历知识派生。Fn只访问env，不访问code；enum/Option/Result只访问活动字段；纯标量visit为空。
 
+**2026-11-21 补充（Map/Set 哈希索引）。** `ThesisValueType` 末尾再加一个字段，`ThesisCollectionDesc` 末尾加 `key_kind`，Collection 的 heap 布局随之改变；本节以下关于 Collection 的 boxed 表述已被取代，权威在 `cpp/runtime/value_type.h`、`collections.h` 与 [cpp/docs/collections.md](../cpp/docs/collections.md)。
+
+```cpp
+uint64_t (*hash)(const void *value_slot);   // 只借用；equal 判相等的两个值必须同值；可为空
+```
+
+- 只有 Map 的键/值、Set 的元素的描述符带 `hash`（编译器按类型生成，与 `equal` 逐项对应）；别处的描述符该字段为空。为空时集合退回逐个比较，行为不变。
+- `key_kind`：0 走描述符的 `equal`/`hash`；1 = 键是一个按位比较的 64 位字（Int）；2 = 键是 Text/Path 指针、按内容比较。1 和 2 由运行期直接算，结果与描述符一致。
+- Collection（heap 2）改为变长：`size(payload)` = 结构体 + 内联条目区，创建后不变。键和值内联存放在条目里；Collection.visit 对每个活条目调 key/value 的 visit，Collection.drop 只释放条目数组和索引这两块 native 存储。
+
 ## 统一 allocator 与释放
 
 权威声明由 `cpp/runtime/memory.h` 提供：

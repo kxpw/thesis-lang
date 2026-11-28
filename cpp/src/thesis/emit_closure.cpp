@@ -57,7 +57,7 @@ llvm::Function *Emitter::thunkFor(const Expr &closure) {
   const std::string frameName =
       emittingFunctionBody_ && !currentFunction_.empty() ? currentFunction_ + " 的闭包" : "闭包";
   builder_.CreateCall(mod_.getFunction("thesis_frame_push"),
-                      {rawStringConstant(program_.file), rawStringConstant(frameName)});
+                      {rawStringConstant(embeddedFile()), rawStringConstant(frameName)});
   std::vector<llvm::Type *> fields;
   for (const Ty &type : closure.captureTypes) fields.push_back(type.isUnit() ? i8_ : llvmType(type));
   auto *envTy = llvm::StructType::get(ctx_, fields);
