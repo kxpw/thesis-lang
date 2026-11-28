@@ -99,9 +99,14 @@ inline bool parseFloat(const char *begin, const char *end, double &out) {
     return false;
   static locale_t cLocale = newlocale(LC_NUMERIC_MASK, "C", nullptr);
   if (cLocale == nullptr) return false;
+  // strtod honours the current rounding mode; the language requires IEEE
+  // round-to-nearest for literals, and from_chars ignores the mode. Pin it.
+  const int savedRounding = std::fegetround();
+  if (savedRounding != FE_TONEAREST) std::fesetround(FE_TONEAREST);
   errno = 0;
   char *parsedEnd = nullptr;
   const double value = strtod_l(text.c_str(), &parsedEnd, cLocale);
+  if (savedRounding != FE_TONEAREST) std::fesetround(savedRounding);
   if (parsedEnd != text.c_str() + text.size()) return false;
   // strtod sets ERANGE for both overflow and subnormal underflow. A subnormal
   // (5e-324) is a valid binary64 value; only overflow and underflow-to-zero
