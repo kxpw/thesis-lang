@@ -206,19 +206,25 @@ void correctness() {
   WorkPool pool(workers);
   Counter counter;
   for (unsigned long long i = 0; i < total / 2; ++i) pool.submit(Task{increment, &counter});
+  std::atomic<unsigned> fansDone{0};
   struct Fan {
     WorkPool *pool;
     Counter *counter;
     unsigned long long each;
-  } fan{&pool, &counter, total / 2 / workers};
+    std::atomic<unsigned> *done;
+  } fan{&pool, &counter, total / 2 / workers, &fansDone};
   // 每个 worker 各领一个扇出任务（从全局队列取到后压自己的本地队列），
   // 四个一起提交正好补上另一半任务，其它 worker 会来窃取。
+  // 先等四个扇出任务都把本地任务压完，再 wait：否则 wait 可能在这四个
+  // 生产者还没提交完时看到 pending == 0，提前返回。
   for (unsigned i = 0; i < workers; ++i)
     pool.submit(Task{+[](void *raw) {
       auto *state = static_cast<Fan *>(raw);
       for (unsigned long long i = 0; i < state->each; ++i)
         state->pool->submitLocal(Task{increment, state->counter});
+      state->done->fetch_add(1, std::memory_order_release);
     }, &fan});
+  while (fansDone.load(std::memory_order_acquire) != workers) std::this_thread::yield();
   pool.wait();
   require(counter.value.load() == total,
           "every submitted task runs exactly once (global + local + steal)");

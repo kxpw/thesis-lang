@@ -112,6 +112,9 @@ jobs:
         shell: bash
         run: |
           set -eu
+          if [ "${RUNNER_OS}" = "macOS" ]; then
+            lipo -info "$RUNNER_TEMP/llvm/lib/libLLVMSupport.a" || true
+          fi
           cmake -S cpp -B cpp/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DLLVM_DIR="$RUNNER_TEMP/llvm/lib/cmake/llvm"
           cmake --build cpp/build --parallel 2
