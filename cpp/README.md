@@ -26,7 +26,11 @@ ctest --test-dir build                 # 85 个 CTest 测试
 ./build/bin/thesis.exe codes                        # 诊断码表；explain T0101 看某一条
 ```
 
-调试信息默认关闭。设 `THESIS_DEBUG_INFO=1` 再跑 `build` / `test` / `run --aot`，发射器会给每个用户函数生成 `DISubprogram`、每条指令带 `.ths` 行号 `DILocation`；Windows 链接器同时写 PDB。`thesis emit` 也能直接看到这些 `!dbg`。非空且不是 `0` 即开；关闭时产物与以前逐字节相同。目前还没有 `-g` / `--debug` 命令行开关，lldb/VS 的断点验收也仍未做（4.6）。
+调试信息默认关闭。用 `-g` / `--debug` 或设 `THESIS_DEBUG_INFO=1` 打开（两者是「或」），
+再跑 `build` / `test` / `run --aot`：发射器给每个用户函数生成 `DISubprogram`、每条指令带
+`.ths` 行号 `DILocation`；Windows 链接器同时写 PDB。`thesis emit -g` 也能直接看到这些
+`!dbg`。关闭时产物与以前逐字节相同。macOS 的 M:N 纤程用 `runtime/fiber_switch.S`
+手写切换（`ucontext` 在 arm64 上不可用）。
 
 第三阶段能力与限制见[泛型](docs/generics.md)和[静态 trait 与约束](docs/traits.md)。
 泛型使用静态单态化，trait 使用静态分派；遍历用 `for`，1.9 删除了迭代器与组合子。

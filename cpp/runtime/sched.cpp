@@ -19,12 +19,6 @@
 // 把栈预算退回系统默认值，用作对照与逃生。Fiber 按 worker **池化复用**：
 // 十万次创建销毁不能十万次 VirtualAlloc。
 
-#if defined(__APPLE__) && !defined(_XOPEN_SOURCE)
-// macOS hides the ucontext routines unless an X/Open feature level is requested;
-// the scheduler's POSIX fiber backend needs swapcontext/makecontext.
-#define _XOPEN_SOURCE 700
-#endif
-
 #include "sched.h"
 
 #include <algorithm>
@@ -48,11 +42,10 @@
 #endif
 #include <windows.h>
 #include <winnt.h>
-#else
-#include <ucontext.h>
 #endif
 
 #include "clock.h"
+#include "fiber_switch.h"
 #include "memory.h"
 #include "trap.h"
 
@@ -221,7 +214,11 @@ struct Worker {
   /// 「同时活着的任务数」这个量级。
   std::vector<FiberCtx *> spare;
   ThesisTaskBlock *current = nullptr;
-  void *scheduler = nullptr;  // 本线程的主纤程
+  void *scheduler = nullptr;  // 本线程的主纤程（Windows Fiber 句柄）
+#ifndef _WIN32
+  /// 调度循环自己的切换点。切出任务时写，切回来时读。
+  void *schedulerSp = nullptr;
+#endif
   std::atomic<bool> localReady{false};
   // Defer requeueing a yielding fiber until a different runnable task can be selected.
   ThesisTaskBlock *yielded = nullptr;
@@ -238,7 +235,8 @@ struct FiberCtx {
 #ifdef _WIN32
   void *handle = nullptr;
 #else
-  ucontext_t ctx;
+  /// 本纤程的切换点。切出去时写，切回来时读。
+  void *sp = nullptr;
   void *stackMemory = nullptr;
   size_t stackSize = 0;
 #endif
@@ -257,7 +255,7 @@ constexpr size_t kMaxSpareFibers = 64;
 void notifySleepers() noexcept;
 void enqueueRunnable(ThesisTaskBlock *task) noexcept;
 void switchAway(Worker *worker) noexcept;
-void switchInto(FiberCtx *ctx) noexcept;
+void switchInto(Worker *worker, FiberCtx *ctx) noexcept;
 void runBody(ThesisTaskBlock *task) noexcept;
 void finishTask(ThesisTaskBlock *task) noexcept;
 void *joinTask(ThesisTaskBlock *task) noexcept;
@@ -305,34 +303,31 @@ void rebindStack(ThesisTaskBlock *task) noexcept {
   if (task->fiber != nullptr) bindStackBudget(task->fiber, task);
 }
 
-#ifdef _WIN32
-/// 纤程入口。**永远不返回**：任务跑完就切回调度器；下次被切进来时从
-/// `SwitchToFiber` 之后继续（回到循环头取下一个任务）——这块栈因此可以复用。
-VOID CALLBACK fiberMain(LPVOID parameter) {
-  auto *ctx = static_cast<FiberCtx *>(parameter);
+/// 两个后端共用的纤程主循环：任务跑完切回调度器，下次被切进来时继续。
+///
+/// 永远不返回。任务跑完就切走；父任务可能已经销毁句柄，这里**不再碰 task**。
+void fiberLoop(FiberCtx *ctx) noexcept {
   for (;;) {
     ThesisTaskBlock *task = ctx->pending;
     ctx->pending = nullptr;
     bindStackBudget(ctx, task);
     ctx->firstRun = false;
     runBody(task);
-    // 到这里任务已经跑完（`runBody` 里唤醒过等待者），**不再碰 task**：
-    // 父任务可能已经销毁句柄。
+#ifdef _WIN32
     SwitchToFiber(ctx->scheduler);
+#else
+    thesis_fiber_switch(&ctx->sp, ctx->owner->schedulerSp);
+#endif
   }
 }
+
+#ifdef _WIN32
+VOID CALLBACK fiberMain(LPVOID parameter) {
+  fiberLoop(static_cast<FiberCtx *>(parameter));
+}
 #else
-/// POSIX 版本的纤程入口（ucontext）。同样的循环：任务跑完切回调度器，
-/// 下次被切进来时从 swapcontext 之后继续。
-void fiberMainPosix(FiberCtx *ctx) {
-  for (;;) {
-    ThesisTaskBlock *task = ctx->pending;
-    ctx->pending = nullptr;
-    bindStackBudget(ctx, task);
-    ctx->firstRun = false;
-    runBody(task);
-    swapcontext(&ctx->ctx, static_cast<ucontext_t *>(ctx->scheduler));
-  }
+extern "C" void thesis_fiber_main(void *context) noexcept {
+  fiberLoop(static_cast<FiberCtx *>(context));
 }
 #endif
 
@@ -367,16 +362,8 @@ FiberCtx *createFiber(Worker *worker) noexcept {
     trapNow("无法创建任务栈（内存不足）");
   }
   ctx->stackSize = size;
-  if (getcontext(&ctx->ctx) != 0) {
-    std::free(ctx->stackMemory);
-    delete ctx;
-    trapNow("无法创建任务栈");
-  }
-  ctx->ctx.uc_stack.ss_sp = ctx->stackMemory;
-  ctx->ctx.uc_stack.ss_size = size;
-  ctx->ctx.uc_link = nullptr;
-  makecontext(&ctx->ctx, reinterpret_cast<void (*)()>(&fiberMainPosix), 1,
-              reinterpret_cast<uintptr_t>(ctx));
+  // 初始帧：第一次切进来时落到 thesis_fiber_main(ctx)。
+  ctx->sp = thesis_fiber_prepare(ctx->stackMemory, size, ctx);
 #endif
   g_fibers.fetch_add(1, std::memory_order_relaxed);
   g_stackReserved.fetch_add(config.reserve, std::memory_order_relaxed);
@@ -430,15 +417,17 @@ void recycleFiber(Worker *worker, FiberCtx *ctx) noexcept {
 void switchAway(Worker *worker) noexcept { SwitchToFiber(worker->scheduler); }
 
 /// 把当前 worker 切进某个任务的栈；任务结束/挂起时它自己切回来。
-void switchInto(FiberCtx *ctx) noexcept { SwitchToFiber(ctx->handle); }
+void switchInto(Worker *, FiberCtx *ctx) noexcept { SwitchToFiber(ctx->handle); }
 #else
+/// 从当前任务切回本线程的调度循环。任务自己的栈还在，下次切回来继续。
 void switchAway(Worker *worker) noexcept {
-  auto *taskCtx = reinterpret_cast<ucontext_t *>(&worker->current->fiber->ctx);
-  swapcontext(taskCtx, static_cast<ucontext_t *>(worker->scheduler));
+  ThesisTaskBlock *current = worker->current;
+  thesis_fiber_switch(&current->fiber->sp, worker->schedulerSp);
 }
 
-void switchInto(FiberCtx *ctx) noexcept {
-  swapcontext(static_cast<ucontext_t *>(ctx->scheduler), &ctx->ctx);
+/// 把当前 worker 切进某个任务的栈；任务结束/挂起时它自己切回来。
+void switchInto(Worker *worker, FiberCtx *ctx) noexcept {
+  thesis_fiber_switch(&worker->schedulerSp, ctx->sp);
 }
 #endif
 
@@ -774,7 +763,7 @@ void runTask(Worker *worker, ThesisTaskBlock *task) noexcept {
   const auto domain = task->domain;
   const void *previousDomain = domain.exchange != nullptr ? domain.exchange(domain.value) : nullptr;
   auto *previousQueue = thesis::memory::exchangeReleaseQueue(&ctx->releases);
-  switchInto(ctx);
+  switchInto(worker, ctx);
   // Back on the scheduler stack: restore the scheduler queue/domain, never
   // process a fiber's pending releases under another task's type table.
   (void)thesis::memory::exchangeReleaseQueue(previousQueue);
@@ -811,9 +800,6 @@ void workerMain(Worker *worker) noexcept {
   if (worker->scheduler == nullptr && GetLastError() == ERROR_ALREADY_FIBER)
     worker->scheduler = GetCurrentFiber();
   if (worker->scheduler == nullptr) trapNow("无法把工作线程转成纤程");
-#else
-  ucontext_t schedulerContext{};
-  worker->scheduler = &schedulerContext;
 #endif
   const std::vector<Worker *> all = *g_allWorkers;  // 只读快照
   for (;;) {
@@ -1062,13 +1048,7 @@ using thesis::sched_detail::Scheduler;
 bool threadBackend() noexcept {
   static const bool useThreads = [] {
     const char *env = std::getenv("THESIS_SCHED");
-    if (env != nullptr && std::strcmp(env, "thread") == 0) return true;
-#if defined(__APPLE__) && defined(__aarch64__)
-    // Apple's ucontext routines are not usable for fiber switching on arm64;
-    // the one-to-one thread backend preserves spawn/join semantics.
-    return true;
-#endif
-    return false;
+    return env != nullptr && std::strcmp(env, "thread") == 0;
   }();
   return useThreads;
 }

@@ -345,10 +345,6 @@ void testFiberReleaseBatches() {
 }  // namespace
 
 int main() {
-  if (thesis::sched::threadBackend()) {
-    std::printf("thread backend: fiber safepoint release test skipped\n");
-    return 0;
-  }
   const int64_t baselineObjects = thesis_live_objects();
   const uint64_t baselineBytes = thesis_live_bytes();
   testChainStepLatency();

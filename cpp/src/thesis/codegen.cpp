@@ -34,7 +34,14 @@ void ensureTargetsInitialized() {
   });
 }
 
+namespace {
+bool g_debugInfoFlag = false;
+}  // namespace
+
+void setDebugInfoEnabled(bool enabled) noexcept { g_debugInfoFlag = enabled; }
+
 bool debugInfoEnabled() {
+  if (g_debugInfoFlag) return true;
   // 每次现读：同一个进程里 `thesis test` 可能跑多份文件，测试要能临时开关。
   const char *value = std::getenv("THESIS_DEBUG_INFO");
   return value != nullptr && *value != '\0' && std::string(value) != "0";

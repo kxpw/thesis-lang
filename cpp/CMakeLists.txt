@@ -129,7 +129,13 @@ if(MSVC)
 endif()
 
 # AOT runtime deliberately excludes compiler TLS providers and native test resolvers.
-add_library(thesis_collections STATIC runtime/memory.cpp runtime/task.cpp runtime/sched.cpp runtime/poller.cpp runtime/poller_posix.cpp runtime/text.cpp runtime/text_ops.cpp runtime/list_ops.cpp runtime/bytes.cpp runtime/float.cpp runtime/collections.cpp runtime/test_report.cpp runtime/trap.cpp runtime/capability.cpp runtime/tape.cpp runtime/numeric.cpp runtime/json.cpp)
+# 纤程切换是手写汇编：macOS arm64 的 ucontext 不可用，POSIX 上只能自己切。
+if(NOT WIN32)
+  enable_language(ASM)
+  set(THESIS_FIBER_ASM runtime/fiber_switch.S)
+endif()
+
+add_library(thesis_collections STATIC ${THESIS_FIBER_ASM} runtime/fiber_switch.cpp runtime/memory.cpp runtime/task.cpp runtime/sched.cpp runtime/poller.cpp runtime/poller_posix.cpp runtime/text.cpp runtime/text_ops.cpp runtime/list_ops.cpp runtime/bytes.cpp runtime/float.cpp runtime/collections.cpp runtime/test_report.cpp runtime/trap.cpp runtime/capability.cpp runtime/tape.cpp runtime/numeric.cpp runtime/json.cpp)
 add_executable(collections_runtime_tests tests/collections_runtime.cpp tests/value_collections_runtime.cpp
   tests/collection_semantics.cpp tests/runtime_type_resolver.cpp tests/memory_runtime.cpp tests/float_runtime.cpp
   tests/text_runtime.cpp tests/list_runtime.cpp)
@@ -392,6 +398,17 @@ add_test(NAME docs_blocks COMMAND docs_block_tests $<TARGET_FILE:thesis> WORKING
 add_test(NAME docs_codes COMMAND docs_codes_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME grammar COMMAND grammar_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME stdlib_docs COMMAND stdlib_docs_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+# 5.4 的文档门：`docs/stdlib/*.md` 必须与生成器逐字节一致。少了这一条，
+# 实现改了、生成页没重跑，读者看到的就是过时的参考——而这门语言的卖点
+# 正是「读文档就够」。
+find_program(THESIS_PYTHON3 NAMES python3 python)
+if(THESIS_PYTHON3 AND NOT WIN32)
+  add_test(NAME stdlib_docs_generated
+           COMMAND ${THESIS_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/../tools/gen_stdlib_docs.py --check
+           WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  set_tests_properties(stdlib_docs_generated PROPERTIES
+                       ENVIRONMENT "THESIS_BIN=$<TARGET_FILE:thesis>")
+endif()
 
 # 6.7 录制重放：真运行 → 磁带 → 重放，外加错序/缺项/坏磁带三条陷阱。
 add_executable(record_replay_tests tests/record_replay.cpp)

@@ -2473,6 +2473,12 @@ std::vector<std::string> stripFlags(const std::vector<std::string> &argv, ErrorF
       leakCheck = true;
       continue;
     }
+    // `-g` / `--debug`（4.6）：和 `THESIS_DEBUG_INFO=1` 等价。就地生效，
+    // 因为发射器和链接器都只读 `debugInfoEnabled()`。
+    if (a == "-g" || a == "--debug") {
+      setDebugInfoEnabled(true);
+      continue;
+    }
     // `--offline` 落到子命令自己的参数解析里（`cmdFetch` / `cmdAdd` 各自认；
     // 7.2 起 `run` / `check` 也认，见 `runCli`）。这里只是**放行**，不然会被当成
     // 未知选项 —— `run` 的文件之后可能还有程序参数，而 `--offline` 在那之后
@@ -2605,6 +2611,7 @@ const char *const kUsage =
     "                                    （add 和 scripts 不接受）\n"
     "  --aot / --build                   run 回到 AOT：链成真二进制再起子进程\n"
     "  --static                          build 用静态 CRT 链接（产物不依赖 VC++ 运行库）\n"
+    "  -g / --debug                      build / test / run --aot 生成调试信息（行号 + PDB）\n"
     "\n"
     "例子:\n"
     "  thesis test examples/\n"
