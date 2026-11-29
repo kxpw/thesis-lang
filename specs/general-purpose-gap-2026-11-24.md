@@ -26,11 +26,16 @@
 `thesis test ../examples` **1880 条全过**（新增 2 条 Json 派生示例）。`derive Json` 的拒例
 改为 `FloatArray` 字段，`T0478` 覆盖未丢；`json_decode` 进了标准库参考与 `status.md`。
 
-**仍未做的 P0**：
+**2026-11-29 已落地（提交 `005ef2c`、`cc45aa4`、`3ddc7b3`）**：
 
-1. **CI 真绿**：提交 `automation.yml` 修复并拿到三平台的新运行记录，Linux 全量 ctest 跑通；
-2. **调试器可用性**：调试信息已经能发（`THESIS_DEBUG_INFO=1`），缺的是 `-g` / `--debug`
-   入口和一次真实断点验收。
+| P0 项 | 现状 |
+|---|---|
+| CI 三平台 | 已推送并拿到新记录：Windows 10m15s 绿、ubuntu-24.04 6m23s 绿；macOS 队列中。`net_http` 在 WSL 里仍偶发挂起，Ubuntu CI 上通过 |
+| `-g` / `--debug` | 已落地，与 `THESIS_DEBUG_INFO=1` 等价（`cli.cpp`），`thesis emit -g` 实测 19 处 `!dbg` |
+| macOS M:N | 手写纤程切换（`runtime/fiber_switch.S`，x86-64 SysV + AArch64），删掉 `__APPLE__` 线程后端降级与 3 处测试跳过 |
+| 文档门 | 新增 CTest `stdlib_docs_generated`：生成页与实现逐字节比对，人为改一行即失败 |
+
+**仍未做的 P0**：一次真实 lldb / VS 断点验收（调试信息能发，但没有「下一个断点停住」的记录）。
 
 **没有变化的**：§3 的表达力缺口（泛型 `impl`、trait 对象、元组、方法、命名实参、
 `match` 条件支、模块向上路径、`namespace`、const 泛型、位运算/定宽整数、浮点数学）
