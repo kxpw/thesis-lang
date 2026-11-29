@@ -1,0 +1,39 @@
+# 变更记录
+
+这份文件是 [specs/compatibility.md](specs/compatibility.md) 要求的**台账**：条文 §5 之外
+的改动，每条都要写明类别（兼容 / 破坏）与判据编号。1.0 之后「破坏」行不再新增；
+一旦新增，就说明兼容承诺被违反了。
+
+编号的权威定义在 [compatibility.md](specs/compatibility.md) §1：G（语法）、S（语义）、
+D（诊断）、L（库）、I（导入）、T（工具链）。
+
+## v1.0.0 — 2026-11-29
+
+首个冻结版本。语法、语义、诊断码与标准库签名从这一版起受 compatibility.md 约束。
+
+**这一版本身没有破坏性变更**：它是起点。1.0 之前的破坏集中记在
+[compatibility.md](specs/compatibility.md) §7 的台账里，本文不重复。
+
+### 兼容
+
+| 变更 | 判据 | 说明 |
+|---|---|---|
+| `thesis --version` / `-V` / `version` | T5（api-diff 看不到 CLI） | 新增入口，不改任何 `.ths` 的编译结果。版本号唯一来源是 `cpp/CMakeLists.txt` 的 `project(VERSION)` |
+| `thesis new <目录>` | T5 | 生成 `thesis.toml` + 可运行可测的 `src/main.ths`；不覆盖已有包 |
+| `-g` / `--debug` | T5 | 打开调试信息，与 `THESIS_DEBUG_INFO=1` 等价；不开时产物不变 |
+| `DILocalVariable` + `dbg.declare` | T5 | `-g` 下每个 `let` 绑定可被调试器读出；不开时零变化 |
+| CTest `tool_lines` / `tool_json_tool` / `tool_csv_tool` | T5 | 阶段 2 的三个工具进三平台 CI，不是语言变更 |
+
+### 规格
+
+| 变更 | 判据 | 说明 |
+|---|---|---|
+| `cpp/docs/debug-info.md` 新增 | — | 记录 `-g` 发什么、怎么验、四条已知边界 |
+| §3.5.12 的六条「还没做」保持原样 | G1 | `namespace`、`../` 导入、`match` 分支条件、命名实参、远程 registry、JIT IPC 边界；都带诊断码，写出来不会静默失败 |
+
+## 怎么加一条
+
+1. 改动按 compatibility.md §5 分类：兼容（C）、破坏（B1 编译不过 / B2 行为变了）。
+2. 破坏类只能发生在 1.0 之前，或按 §4 的提案流程通过。
+3. 每条写清**判据编号**和**是否能被 `thesis api-diff` 判到**——后者判不到的，
+   要写一条 `thesis test` 的回归用例。

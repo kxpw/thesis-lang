@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(thesis VERSION 0.1.0 LANGUAGES C CXX)
+project(thesis VERSION 1.0.0 LANGUAGES C CXX)
 # `thesis --version` prints this. Keep the tag and this in step when tagging.
 
 set(CMAKE_CXX_STANDARD 17)

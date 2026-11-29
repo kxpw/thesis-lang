@@ -1,7 +1,7 @@
 # 保留字表（工作包 5.1 ②）
 
 > 状态：**已定稿（2026-11-20，工作包 5.1）**。本文件是
-> [compatibility.md](compatibility.md) **G8** 指向的那张表，从 1.0 起生效。
+> [compatibility.md](compatibility.md) **G8** 指向的那张表，自 `v1.0.0`（2026-11-29）起生效。
 >
 > **权威性**：词法层的唯一实现是 `cpp/src/thesis/lexer.cpp` 的 `kKeywords`、
 > `kForeignAdvice`、`kReservedWords`。本文件与它**逐词一致**，由
