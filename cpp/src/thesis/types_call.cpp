@@ -73,13 +73,13 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
     if (e.argCount() == 0) throw impl.genericErr(DiagCode::WrongArgCount, "trait 方法需要一个接收者", e.line,
                                                  "第一个实参就是 self；写成 Trait.method(值, …)");
     const auto receiver = impl.typeRef(implInfer(impl, e.argAt(0), scope), e.line);
-    const auto found = impl.traitMethods.find({trait, typeKey(receiver)});
-    if (found == impl.traitMethods.end())
+    auto *found = impl.findTraitImpl(trait, receiver, e.line);
+    if (found == nullptr)
       throw impl.genericErr(DiagCode::ArgTypeMismatch, "类型 " + formatType(receiver) + " 没有实现 " + trait, e.line,
                             "给 " + formatType(receiver) + " 写一份 impl " + trait + "；trait 只做静态分发");
-    const auto method = found->second.find(callee.text);
-    if (method == found->second.end()) throw impl.genericErr(DiagCode::UnknownFunction, "trait " + trait + " 里没有方法 " + callee.text, e.line,
-                                                             "可用方法就是 trait 声明里的那些");
+    const auto method = found->find(callee.text);
+    if (method == found->end()) throw impl.genericErr(DiagCode::UnknownFunction, "trait " + trait + " 里没有方法 " + callee.text, e.line,
+                                                      "可用方法就是 trait 声明里的那些");
     const auto symbol = method->second;
     const auto &target = callee.childAt(0);
     const auto spelling = (target.sourceText.empty() ? trait : target.sourceText) + "." + callee.text;

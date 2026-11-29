@@ -126,10 +126,11 @@ fn main(out: Console) -> Unit
   };
 
   const std::string traitDecl = "trait Measure\n  fn measure(self: Self) -> Int\n";
-  rejects("泛型 impl 必须被拒绝（规格明确不做）",
+  // 1.0 之后：泛型 impl 支持，但**兜底**写法（目标是类型参数本身）仍然拒绝。
+  rejects("兜底 impl 必须被拒绝（规格明确不做）",
           traitDecl + "impl<T> Measure for T\n  fn measure(self: T) -> Int\n"
                       "    intent \"blanket\"\n    otherwise → 0\n",
-          "impl 不支持泛型");
+          "impl 不支持兜底写法");
   rejects("关联类型必须被拒绝（规格明确不做）", "trait Measure\n  type Item\n",
           "trait 不支持关联类型");
   rejects("trait 类型参数必须被拒绝（规格明确不做）",

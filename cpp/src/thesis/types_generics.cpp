@@ -12,7 +12,7 @@ void Impl::checkConstraint(const TypeParameter &parameter, const TypeRef &argume
     if (!traits.count(constraint.name) || !constraint.args.empty() || !constraint.ret.empty())
       throw genericErr(DiagCode::UnknownType, "没有这个 trait 约束：" + constraint.name, constraint.line,
                        "约束只能写本文件声明过的 trait 名字；检查拼写，或者先声明这个 trait");
-    if (!traitMethods.count({constraint.name, typeKey(argument)}))
+    if (findTraitImpl(constraint.name, argument, constraint.line) == nullptr)
       throw genericErr(DiagCode::ArgTypeMismatch,
                        "类型 " + formatType(argument) + " 没有实现 " + constraint.name, constraint.line,
                        "给 " + formatType(argument) + " 写一份 impl " + constraint.name + "；约束只约束得住声明过实现的目标");
@@ -309,6 +309,53 @@ void Impl::prepareTraits() {
     if (!traits.count(im.trait.name) || !im.trait.args.empty() || !im.trait.ret.empty())
       throw genericErr(DiagCode::UnknownType, "impl 的 trait 必须是本文件声明的非泛型 trait：" + im.trait.name, im.line,
                        "检查 trait 名字；泛型 trait 不支持");
+    if (!im.typeParams.empty()) {
+      // 兜底 impl（`impl<T> Trait for T`）仍然拒绝：它让「这个类型实现了什么」
+      // 取决于文件里所有 impl 的集合，报错没法局部读。
+      for (const auto &parameter : im.typeParams)
+        if (im.target.name == parameter.name && im.target.args.empty() &&
+            im.target.ret.empty())
+          throw genericErr(DiagCode::ArgTypeMismatch,
+                           "impl 不支持兜底写法：目标类型不能就是类型参数 " + parameter.name,
+                           im.line,
+                           "给一个类型构造器写具体目标（例如 List<" + parameter.name +
+                               ">）；兜底 impl 会让分发依赖全文件");
+      // 泛型 impl 只在**用到时**实例化。这里只做形状检查：目标类型里必须真的
+      // 用到了每个类型参数，否则它推不出来。
+      std::set<std::string> used;
+      std::function<void(const TypeRef &)> walk = [&](const TypeRef &ref) {
+        for (const auto &parameter : im.typeParams)
+          if (ref.name == parameter.name) used.insert(parameter.name);
+        for (const auto &a : ref.args) walk(a);
+        for (const auto &r : ref.ret) walk(r);
+      };
+      walk(im.target);
+      for (const auto &parameter : im.typeParams)
+        if (!used.count(parameter.name))
+          throw genericErr(DiagCode::ArgTypeMismatch,
+                           "泛型 impl 的类型参数没有出现在目标类型里：" + parameter.name,
+                           im.line, "把它写进目标类型（例如 List<" + parameter.name +
+                                        ">），否则实例化时推不出它是哪个类型");
+      for (const auto &method : im.methods)
+        if (!method.examples.empty())
+          throw genericErr(DiagCode::GenericImplExample,
+                           "泛型 impl 的方法不能写 example：" + method.name, method.line,
+                           "把例子写到具体类型的 impl 上，或者用 fn 把它包起来再写 example");
+      for (const auto &method : im.methods) {
+        const FnDecl *signature = nullptr;
+        for (const auto &candidate : program.decls[traits.at(im.trait.name)].tr.methods)
+          if (candidate.name == method.name) signature = &candidate;
+        if (!signature)
+          throw genericErr(DiagCode::UnknownFunction, "trait 里没有这个方法：" + method.name, method.line,
+                           "方法名要和 trait 声明逐字一致；多余的方法删掉");
+        if (!method.typeParams.empty() || !method.hasRet ||
+            method.params.size() != signature->params.size())
+          throw genericErr(DiagCode::ArgTypeMismatch, "方法签名和 trait 对不上：" + method.name, method.line,
+                           "参数个数和返回类型要和 trait 声明一模一样");
+      }
+      genericTraitImpls.push_back({im.trait.name, im.target, im.typeParams, i});
+      continue;
+    }
     const TypeRef target = typeRef(resolve(im.target), im.line);
     if (target.name == "Unit") throw genericErr(DiagCode::ArgTypeMismatch, "Unit 不能作为 trait 的实现目标", im.line,
                                                 "换成一个有具体值的类型；Unit 没有接收者");

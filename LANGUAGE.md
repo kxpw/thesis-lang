@@ -512,26 +512,52 @@ d4.ths:7:1: 类型 Reading 没有实现 Measure
   hint: 给 Reading 写一份 impl Measure；约束只约束得住声明过实现的目标
 ```
 
-**`impl` 必须写具体类型。** 泛型 `impl<T> Trait for T` 和兜底写法一律
-拒绝，并给出改法：
+**泛型 `impl`（1.0 后新增，v1.0.0 → 下一版）。** 类型参数可以写在
+`impl` 后面，一份实现覆盖所有实例：
 
-```
-d3.ths:4:5: impl 不支持泛型或兜底写法
-  impl<T> Measure for T
-      ^
-  hint: impl 要为具体类型写：impl Trait for Int
+```thesis
+trait Size
+  fn size(self: Self) -> Int
+
+trait Tag
+  fn tag(self: Self) -> Text
+
+impl<T> Size for List<T>
+  fn size(self: List<T>) -> Int
+    intent "所有元素类型的列表都能数。"
+    otherwise → len(self)
+
+impl<T: Size> Tag for List<T>
+  fn tag(self: List<T>) -> Text
+    intent "元素能满足约束，列表就满足。"
+    otherwise → "list"
 ```
 
-这条限制是 4.3 重审范围后的**结论，不是暂缺**。泛型 impl 会立刻要求
-约束求解（`impl<T: A> B for T` 与另一条 `impl<T: C> B for T` 何时重叠、
-重叠了选谁），那是另一门语言的中心问题；本项目的卖点是可预测的编译
-时间与可读的报错，不往那里走。
+规则四条：
+
+1. **类型参数必须出现在目标类型里**（`impl<T> Size for List<T>` 可以，
+   `impl<T> Size for List<Int>` 不行——`T` 推不出来，报 `T0414`）。
+2. **实例化按需**：`Size.size(xs)` 里 `xs` 的静态类型定下来时，才为那个
+   类型生成一份方法体。`List<Int>` 与 `List<Text>` 各一份，符号名与手写
+   具体 `impl` 完全一样。
+3. **同类型的具体 `impl` 优先**：`impl Size for List<Int>` 先被选中，
+   泛型 `impl` 不会被实例化。
+4. **重叠报错**：两条泛型 `impl` 同时匹配一个具体类型时报 `DuplicateName`，
+   不按声明顺序悄悄取第一条。
+
+泛型 `impl` 的方法**不能写 `example`**（`T0493`）：例子必须钉住一个具体
+类型才能跑。把例子写到调用它的具体函数上，或者给关心类型再写一份具体
+`impl`。
+
+**兜底 `impl<T> Trait for T` 仍然拒绝。** 它会让「这个类型到底实现了什么」
+依赖于文件里所有 `impl` 的集合，报错也就没法局部读；4.3 的这条结论不变。
 
 **一个 trait 里方法名不能重复；`impl` 里也不能漏或多。** trait 声明与
 `impl` 的方法集合必须逐一对上，签名（形参类型、返回类型）也必须一致。
 
-**明确不做**（4.3 重审范围的结论）：泛型 `impl`、兜底 `impl`、
-trait 继承/超 trait、关联类型、默认方法体、trait 对象与动态派发。
+**明确不做**（4.3 重审范围的结论）：兜底 `impl`、trait 继承/超 trait、
+关联类型、默认方法体、trait 对象与动态派发。泛型 `impl` 已在 1.0 之后
+补上（见上）。
 编译器内建的固定派生（`derive Eq, Show`）是 6.4 加的另一种东西：
 它不改 `impl` 的写法，只替你把实现写出来，见 §3.5.11。
 

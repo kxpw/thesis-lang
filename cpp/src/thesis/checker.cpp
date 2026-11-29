@@ -60,6 +60,9 @@ Checked check(const Program &program, const Source &src) {
   Checked out;
   for (const auto &d : program.decls) {
     if (d.kind != Decl::Implementation) continue;
+    // 泛型 impl 的方法体里出现 `T`，没法当成独立程序检查；它按泛型函数的规矩
+    // 走「模板只验不依赖类型变量的部分」（types.cpp），实例化时再展开。
+    if (!d.implementation.typeParams.empty()) continue;
     Program methods;
     for (const auto &method : d.implementation.methods) {
       Decl f; f.fn = method; methods.decls.push_back(std::move(f));

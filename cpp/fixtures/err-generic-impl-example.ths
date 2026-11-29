@@ -1,0 +1,8 @@
+trait Size
+  fn size(self: Self) -> Int
+
+impl<T> Size for List<T>
+  fn size(self: List<T>) -> Int
+    intent "泛型 impl 的方法不能写 example。"
+    example size([1, 2]) => 2
+    otherwise → len(self)

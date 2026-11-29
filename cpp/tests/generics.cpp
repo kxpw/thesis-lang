@@ -79,7 +79,29 @@ fn value() -> Int
   test("impl Option through a bound", "trait Next\n  fn next(self: Self) -> Option<Int>\nimpl Next for Int\n  fn next(self: Int) -> Option<Int>\n    intent \"optional successor\"\n    otherwise → Some(self + 1)\nfn next<T: Next>(x: T) -> Option<Int>\n  intent \"hand the trait result back\"\n  otherwise → Next.next(x)\nfn value() -> Option<Int>\n  intent \"generic optional method\"\n  example value() => Some(42)\n  otherwise → next(41)\n", "Some(42)");
   test("impl Result through a bound", "enum Fault\n  Bad\ntrait Next\n  fn next(self: Self) -> Result<Int, Fault>\nimpl Next for Int\n  fn next(self: Int) -> Result<Int, Fault>\n    intent \"result successor\"\n    otherwise → Ok(self + 1)\nfn value<T: Next>(x: T) -> Result<Int, Fault>\n  intent \"hand the trait Result back\"\n  example value(41) => Ok(42)\n  otherwise → Next.next(x)\n", "Ok(42)");
   test("trait duplicate methods", trait + "  fn measure(self: Self) -> Int\n", "trait 里有两个同名方法", false);
-  test("generic impl rejected", trait + "impl<T> Measure for T\n  fn measure(self: T) -> Int\n    intent \"blanket\"\n    otherwise → 0\n", "impl 不支持泛型", false);
+  // 1.0 之后：泛型 impl 支持；**兜底**写法（目标是类型参数本身）仍然拒绝。
+  test("blanket impl rejected", trait + "impl<T> Measure for T\n  fn measure(self: T) -> Int\n    intent \"blanket\"\n    otherwise → 0\n", "impl 不支持兜底写法", false);
+  test("generic impl over a type constructor accepted", trait +
+      "impl<T> Measure for List<T>\n  fn measure(self: List<T>) -> Int\n    intent \"count\"\n    otherwise → len(self)\n" +
+      "fn value(xs: List<Int>) -> Int\n  intent \"use generic impl\"\n  example value([1, 2]) => 2\n  otherwise → Measure.measure(xs)\n",
+      "value([1, 2]) => 2");
+  test("unused generic impl parameter rejected", trait +
+      "impl<T> Measure for List<Int>\n  fn measure(self: List<Int>) -> Int\n    intent \"unused\"\n    otherwise → 0\n",
+      "没有出现在目标类型里", false);
+  test("overlapping generic impls rejected", trait +
+      "impl<T> Measure for List<T>\n  fn measure(self: List<T>) -> Int\n    intent \"a\"\n    otherwise → 0\n" +
+      "impl<U> Measure for List<U>\n  fn measure(self: List<U>) -> Int\n    intent \"b\"\n    otherwise → 0\n" +
+      "fn value(xs: List<Int>) -> Int\n  intent \"overlap\"\n  otherwise → Measure.measure(xs)\n",
+      "泛型 impl 重叠", false);
+  test("generic impl example rejected", trait +
+      "impl<T> Measure for List<T>\n  fn measure(self: List<T>) -> Int\n    intent \"ex\"\n    example measure([1]) => 1\n    otherwise → 0\n",
+      "泛型 impl 的方法不能写 example", false);
+  test("concrete impl still wins over generic", trait +
+      "impl<T> Measure for List<T>\n  fn measure(self: List<T>) -> Int\n    intent \"generic\"\n    otherwise → len(self)\n" +
+      "impl Measure for List<Int>\n  fn measure(self: List<Int>) -> Int\n    intent \"concrete\"\n    otherwise → 100\n" +
+      "fn ints(xs: List<Int>) -> Int\n  intent \"concrete wins\"\n  example ints([1, 2]) => 100\n  otherwise → Measure.measure(xs)\n" +
+      "fn texts(xs: List<Text>) -> Int\n  intent \"generic fallback\"\n  example texts([\"a\"]) => 1\n  otherwise → Measure.measure(xs)\n",
+      "ints([1, 2]) => 100");
   test("dynamic trait explicit rejected", trait + "fn value(x: dyn Measure) -> Int\n  intent \"dynamic\"\n  otherwise → 0\n", "不支持动态 trait 对象", false);
   test("recursive trait static dispatch", "trait Count\n  fn count(self: Self) -> Int\nimpl Count for Int\n  fn count(self: Int) -> Int\n    intent \"recurse through the same static implementation\"\n    when self <= 0 → 0\n    otherwise → 1 + Count.count(self - 1)\nfn value<T: Count>(x: T) -> Int\n  intent \"constrained recursive dispatch\"\n  example value(5) => 5\n  otherwise → Count.count(x)\n", "value(5) => 5");
   test("same specialization constrained recursion", trait + intImpl + "fn recurse<T: Measure>(x: T, n: Int) -> Int\n  intent \"reuse a constrained specialization\"\n  when n <= 0 → Measure.measure(x)\n  otherwise → recurse(x, n - 1)\nfn value() -> Int\n  intent \"recursive generic traits\"\n  example value() => 42\n  otherwise → recurse(41, 5)\n", "value() => 42");

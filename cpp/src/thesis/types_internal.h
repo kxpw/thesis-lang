@@ -48,6 +48,23 @@ struct Impl {
   ConstraintCheck constraints;
   std::map<std::string, size_t> traits;
   std::map<std::pair<std::string, std::string>, std::map<std::string, std::string>> traitMethods;
+  /// `impl<T> Trait for List<T>` 这类实现：注册时只记下形态，等某个具体接收者
+  /// 真的来调用时再实例化（和泛型枚举实例化同一套 `substituteDecl`）。
+  struct GenericTraitImpl {
+    std::string trait;
+    TypeRef target;
+    std::vector<TypeParameter> params;
+    size_t decl = 0;
+  };
+  std::vector<GenericTraitImpl> genericTraitImpls;
+  /// 找到 `trait` 在 `receiver` 上的实现；泛型 impl 会就地实例化一次并缓存。
+  /// 没有实现时返回 nullptr（调用点负责报带位置的诊断）。
+  std::map<std::string, std::string> *findTraitImpl(const std::string &trait, const TypeRef &receiver,
+                                                    size_t line);
+  bool tryBind(const TypeRef &pattern, const TypeRef &actual, TypeBindings &bindings,
+               const std::vector<TypeParameter> &params, size_t line);
+  void instantiateTraitImpl(const GenericTraitImpl &generic, const TypeBindings &bindings,
+                            const TypeRef &receiver, size_t line);
   bool preparingTraits = false;
   std::vector<std::pair<TypeParameter, TypeRef>> traitObligations;
   void prepareTraits();

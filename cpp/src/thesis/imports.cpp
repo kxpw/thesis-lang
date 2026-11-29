@@ -213,6 +213,7 @@ struct Resolver {
     if ((t.name == "Eq" || t.name == "Show" || t.name == "Json") && !names.count(t.name)) return;
     // P0-3：`JsonDecodeError` 由 parser 按需合成，导入层查不到声明。
     if (t.name == "JsonDecodeError" && !names.count(t.name)) return;
+    if (typeParameters.count(t.name)) { for (auto &a : t.args) type(a); return; }
     if (names.count(t.name) || (!isBuiltinType(t.name) && !Ty::isCollectionName(t.name))) {
       Symbol s = lookup(t.name, t.line, DiagCode::UnknownType);
       if (s.kind == Decl::Trait)
@@ -331,8 +332,8 @@ struct Resolver {
     }
   }
 
-  void decl(Decl &d) const {
-    typeParameters.clear();
+  void decl(Decl &d, const std::set<std::string> &outer = {}) const {
+    typeParameters = outer;
     if (d.kind == Decl::Trait) {
       typeParameters.insert("Self");
       for (auto &m : d.tr.methods) {
@@ -343,15 +344,36 @@ struct Resolver {
     }
     if (d.kind == Decl::Implementation) {
       auto &im = d.implementation;
+      // `impl<T> Trait for List<T>`：类型参数先进入作用域，`target` 与方法签名
+      // 里的 `T` 才是个已知名字。泛型 impl 的约束同样在这里解析。
+      for (const auto &parameter : im.typeParams)
+        typeParameters.insert(parameter.name);
+      for (const auto &parameter : im.typeParams)
+        for (const auto &constraint : parameter.constraints) {
+          if ((constraint.name == "Eq" || constraint.name == "Show" ||
+               constraint.name == "Json") && !names.count(constraint.name))
+            continue;
+          const auto bound = lookup(constraint.name, constraint.line, DiagCode::UnknownType);
+          if (bound.kind != Decl::Trait || !constraint.args.empty() ||
+              !constraint.ret.empty())
+            throw error(DiagCode::TypeArgMismatch,
+                        "约束必须是本文件声明的非泛型 trait：" + constraint.name,
+                        constraint.line, file)
+                .withHint("约束只能是 trait 名，而且不能带类型实参");
+        }
       const auto symbol = lookup(im.trait.name, im.line, DiagCode::UnknownType);
       if (symbol.kind != Decl::Trait || !im.trait.args.empty())
         throw error(DiagCode::TypeArgMismatch, "impl 的 trait 必须是本文件声明的非泛型 trait：" + im.trait.name, im.line, file)
             .withHint("检查 trait 名字；泛型 trait 不支持");
       im.trait.name = symbol.name;
       type(im.target);
+      // 方法体按 `Decl::Fn` 递归解析，而那条路径会清空类型参数表；外层是
+      // 泛型 impl 时要把 `T` 续进去，否则方法签名里的 `T` 又变成未知名字。
+      const auto outerParams = typeParameters;
       for (auto &m : im.methods) {
+        typeParameters = outerParams;
         auto examples = std::move(m.examples);
-        Decl method; method.fn = m; decl(method); m = std::move(method.fn);
+        Decl method; method.fn = m; decl(method, outerParams); m = std::move(method.fn);
         for (auto &example : examples) {
           for (size_t i = 0; i < example.call.argCount(); ++i) expr(example.call.argAt(i), {});
           expr(example.expected, example_detail::runtimeNames(m), false, true);

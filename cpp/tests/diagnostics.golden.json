@@ -315,6 +315,14 @@
     {
       "code": 1,
       "command": "check",
+      "diag_code": "T0493",
+      "name": "err-generic-impl-example.ths",
+      "stderr": "fixtures/err-generic-impl-example.ths:5:1: 泛型 impl 的方法不能写 example：size\n  hint: 把例子写到具体类型的 impl 上，或者用 fn 把它包起来再写 example\n",
+      "stdout": "\n1 个文件失败，0 个文件通过\n"
+    },
+    {
+      "code": 1,
+      "command": "check",
       "diag_code": "T0404",
       "name": "err-guard-not-bool.ths",
       "stderr": "fixtures/err-guard-not-bool.ths:5:1: when 的条件必须是 Bool，这里是 Int\n",

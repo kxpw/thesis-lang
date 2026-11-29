@@ -523,8 +523,7 @@ Program Parser::parseProgram() {
       d.kind = Decl::Implementation;
       auto &im = d.implementation;
       im.line = nextTok().line;
-      if (atOp("<")) throw fail(DiagCode::ArgTypeMismatch, "impl 不支持泛型或兜底写法",
-                                 "impl 要为具体类型写：impl Trait for Int");
+      im.typeParams = parseTypeParameters();
       im.trait = parseType();
       expect(TokenKind::Kw, "for");
       im.target = parseType();

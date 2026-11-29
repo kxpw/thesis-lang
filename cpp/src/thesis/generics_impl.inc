@@ -111,3 +111,99 @@ size_t Impl::instantiate(const std::string &name, const std::vector<TypeRef> &ar
   --typeDepth;
   return result;
 }
+
+// ---- 泛型 trait impl（`impl<T> Trait for List<T>`）--------------------------
+//
+// 注册时只存形态；某个具体接收者第一次来分发时才在这里展开。展开用的是和泛型
+// 枚举/函数同一套 `substituteDecl`，所以 `impl<T> Size for List<T>` 对 `List<Int>`
+// 生成的方法符号，和手写 `impl Size for List<Int>` 完全一样 —— 分发点不用分两种情况。
+
+bool Impl::tryBind(const TypeRef &pattern, const TypeRef &actual, TypeBindings &bindings,
+                   const std::vector<TypeParameter> &params, size_t line) {
+  (void)line;
+  for (const auto &parameter : params) {
+    if (pattern.name != parameter.name) continue;
+    if (!pattern.args.empty() || !pattern.ret.empty()) return false;
+    const auto found = bindings.find(parameter.name);
+    if (found == bindings.end()) { bindings[parameter.name] = actual; return true; }
+    return resolve(found->second) == resolve(actual);
+  }
+  if (pattern.name != actual.name || pattern.args.size() != actual.args.size() ||
+      pattern.ret.size() != actual.ret.size())
+    return false;
+  for (size_t i = 0; i < pattern.args.size(); ++i)
+    if (!tryBind(pattern.args[i], actual.args[i], bindings, params, line)) return false;
+  for (size_t i = 0; i < pattern.ret.size(); ++i)
+    if (!tryBind(pattern.ret[i], actual.ret[i], bindings, params, line)) return false;
+  return true;
+}
+
+void Impl::instantiateTraitImpl(const GenericTraitImpl &generic, const TypeBindings &bindings,
+                                const TypeRef &receiver, size_t line) {
+  const auto key = std::make_pair(generic.trait, typeKey(receiver));
+  if (traitMethods.count(key)) return;
+  for (const auto &parameter : generic.params) {
+    const auto bound = bindings.find(parameter.name);
+    if (bound == bindings.end())
+      throw genericErr(DiagCode::TypeArgMismatch,
+                       "泛型 impl 的类型参数推不出来：" + parameter.name, line,
+                       "在 impl 的目标类型里用上它，或者去掉这个参数");
+    checkConstraint(parameter, bound->second);
+  }
+  const auto &impl = program.decls[generic.decl].implementation;
+  const auto &trait = program.decls[traits.at(generic.trait)].tr;
+  const std::string identity = trait.canonicalIdentity.empty() ? generic.trait : trait.canonicalIdentity;
+  const TypeRef targetIdentity = typeIdentity(program, receiver);
+  auto &methods = traitMethods[key];
+  for (const auto &method : impl.methods) {
+    const std::string symbol = "$trait$" + specializationName(identity + "." + method.name,
+                                                              {targetIdentity}, program.file, line);
+    methods[method.name] = symbol;
+    bool exists = false;
+    for (const auto &f : program.decls)
+      if (f.kind == Decl::Fn && f.fn.name == symbol) exists = true;
+    if (exists) continue;
+    Decl concrete;
+    concrete.kind = Decl::Fn;
+    concrete.fn = method;
+    substituteDecl(concrete, bindings, program.file, line);
+    concrete.fn.sourceName = method.name;
+    concrete.fn.name = symbol;
+    concrete.fn.examples.clear();
+    concrete.ownerFile = program.decls[generic.decl].ownerFile;
+    program.decls.push_back(std::move(concrete));
+    // 立刻登记签名：同一个调用点在这之后马上要按名字查它。函数体的类型检查
+    // 和普通函数实例一样，交给主循环后面追加的那几轮（`program.decls` 在增长）。
+    registerFn(program.decls.size() - 1);
+  }
+}
+
+std::map<std::string, std::string> *Impl::findTraitImpl(const std::string &trait,
+                                                        const TypeRef &receiver, size_t line) {
+  const auto key = std::make_pair(trait, typeKey(receiver));
+  auto exact = traitMethods.find(key);
+  if (exact != traitMethods.end()) return &exact->second;
+  if (genericTraitImpls.empty()) return nullptr;
+  const GenericTraitImpl *winner = nullptr;
+  for (const auto &generic : genericTraitImpls) {
+    if (generic.trait != trait) continue;
+    TypeBindings bindings;
+    if (!tryBind(generic.target, receiver, bindings, generic.params, line)) continue;
+    if (bindings.size() != generic.params.size()) continue;
+    if (winner != nullptr) {
+      // 4.3 当初拒绝泛型 impl 的理由就在这里：两条泛型 impl 同时匹配一个具体
+      // 类型时，选谁都是猜。所以不按声明顺序悄悄取第一条 —— 直接报错，
+      // 让作者把它们写成不重叠的形态。
+      throw genericErr(DiagCode::DuplicateName,
+                       "泛型 impl 重叠：" + trait + " 在 " + formatType(receiver) + " 上有两份实现",
+                       line,
+                       "把两条 impl 的目标类型改成不重叠（例如一个只写 List<Int>），"
+                       "或者把共用的部分抽成一个 trait");
+    }
+    winner = &generic;
+    instantiateTraitImpl(generic, bindings, receiver, line);
+  }
+  if (winner == nullptr) return nullptr;
+  auto made = traitMethods.find(key);
+  return made == traitMethods.end() ? nullptr : &made->second;
+}

@@ -1,0 +1,67 @@
+# 泛型 impl（1.0 之后的第一项表达力补强）：一份实现覆盖所有类型参数。
+#
+# 为什么需要它：具体 impl 只能给一个类型写一份，`List<Int>` 和 `List<Text>`
+# 各写一遍就是复制粘贴；泛型 impl 让「所有 List 都能数」只需要写一次。
+#
+# 实例化是**按需**的：`Size.size(xs)` 里 `xs` 的静态类型一旦定下来，
+# 才为那个类型生成一份方法体。所以 `List<Int>` 和 `List<Text>` 各有一份代码，
+# 符号名与手写具体 impl 完全一样 —— 分发点不需要分支。
+#
+# 泛型 impl 的方法**不能**写 example（T0493）：example 必须钉住一个具体类型。
+# 例子写在调用它的具体函数上（下面 `count_ints` / `count_texts`），
+# 或者在具体类型的 impl 上再写一份（同类型的具体 impl 优先，见 `List<Int>`）。
+
+trait Size
+  fn size(self: Self) -> Int
+
+trait Tag
+  fn tag(self: Self) -> Text
+
+# ① 一份实现覆盖所有元素类型
+impl<T> Size for List<T>
+  fn size(self: List<T>) -> Int
+    intent "列表的长度就是元素个数。"
+    otherwise → len(self)
+
+# ② 同类型的具体 impl **优先于**泛型 impl：更具体的写法不会被打扰
+impl Size for List<Int>
+  fn size(self: List<Int>) -> Int
+    intent "整数列表有更具体的实现，返回元素之和。"
+    example size([]) => 0
+    otherwise → sum_of(self)
+
+fn sum_of(xs: List<Int>) -> Int
+  intent "把整数列表加起来。"
+  example sum_of([1, 2, 3]) => 6
+  otherwise → match list_get(xs, 0)
+    Option.None → 0
+    Option.Some(first) → first + sum_of(list_slice(xs, 1, len(xs)))
+
+# ③ 泛型 impl 也可以带约束：只有元素满足 Tag 时才成立
+impl<T: Tag> Tag for List<T>
+  fn tag(self: List<T>) -> Text
+    intent "元素能打标签，列表就打同一类标签。"
+    otherwise → match list_get(self, 0)
+      Option.None → "empty"
+      Option.Some(first) → Tag.tag(first)
+
+impl Tag for Int
+  fn tag(self: Int) -> Text
+    intent "整数的标签。"
+    otherwise → "int"
+
+fn count_ints(xs: List<Int>) -> Int
+  intent "走具体 impl：整数列表返回和。"
+  example count_ints([1, 2]) => 3
+  otherwise → Size.size(xs)
+
+fn count_texts(xs: List<Text>) -> Int
+  intent "走泛型 impl：元素个数。"
+  example count_texts(["a", "b", "c"]) => 3
+  otherwise → Size.size(xs)
+
+fn label(xs: List<Int>) -> Text
+  intent "带约束的泛型 impl。"
+  example label([1]) => "int"
+  example label([]) => "empty"
+  otherwise → Tag.tag(xs)

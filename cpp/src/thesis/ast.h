@@ -431,6 +431,10 @@ struct TraitImpl {
   std::string name;
   TypeRef trait;
   TypeRef target;
+  /// `impl<T> Trait for List<T>` 的类型参数（含约束）。为空时是具体实现。
+  /// 泛型 impl 在**用到时**才实例化：`List<Int>` 与 `List<Text>` 各生成一份
+  /// 方法体，符号名和手写具体 impl 完全一样，所以分发点不需要分支。
+  std::vector<TypeParameter> typeParams;
   std::vector<FnDecl> methods;
   size_t line = 0;
 };
