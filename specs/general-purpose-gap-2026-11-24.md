@@ -292,10 +292,13 @@ ROADMAP §1.2 定的五条，逐条对照。分数是判断，不是测量。
 
 | # | 事项 | 为什么排这 | 落点 |
 |---|---|---|---|
-| 1 | **CI 真绿**：修 `automation.yml` 两个 404 资产；打通 Linux 全量 ctest（`thesis_type_info` 链接、`typed_example_tests`） | 「三平台」是 §1.2 判据和 2.7 的出口，现在两格必挂 | `.github/workflows/`、`cpp/tests/` |
+| 1 | ~~**CI 真绿**~~ **已完成(2026-11-29)**：`cc45aa4` 三平台 73/73；Linux 全量 ctest 只剩 `net_http` 在 WSL 上偶发挂起 | 「三平台」是 §1.2 判据和 2.7 的出口 | `.github/workflows/`、`cpp/tests/` |
 | 2 | **文档与实现对齐**：`stdlib2.md` 正则/TLS、`ROADMAP` 4.5/6.1/6.2/2.8、`LANGUAGE.md` §9 的 4 条陈旧项；把「已实现/未实现」变成 CI 门（`docs_blocks` 已能跑代码块） | 卖点是「读文档就够」，文档错一次就废 | `cpp/docs/`、`ROADMAP.md`、`LANGUAGE.md` |
 | 3 | **`derive Json` + JSON 进标准库**：678 行示例升级成内建派生与库 | 日常清单第一项；每个项目都在 vendor | `parser/derive/emit` |
-| 4 | **调试信息**：`!dbg` / `DIBuilder` 行号，让 `lldb`/VS 能断点 | 没有断点，任何外部用户第一周就放弃 | 4.6 |
+| 4 | ~~**调试信息**~~ **已完成(2026-11-29)**：行号 `DILocation` + 本地 `DILocalVariable`/`dbg.declare` | lldb 实测断点停在 `.ths` 行、`frame variable` 读出值；Windows PDB 有行表与 `S_LOCAL`。只剩 VS 侧未验 | 4.6 |
+
+**P0 剩 2 项**(都不是本周可修):`WSL` 上 `net_http` 偶发挂起(现场已记录,Ubuntu CI 不复现)、
+Visual Studio 侧断点未验(PDB 内容已用 `llvm-pdbutil` 核对)。
 
 ### P1 —— 决定「能不能写库、能不能被用」（月级）
 
