@@ -30,12 +30,18 @@
 
 | P0 项 | 现状 |
 |---|---|
-| CI 三平台 | 已推送并拿到新记录：Windows 10m15s 绿、ubuntu-24.04 6m23s 绿；macOS 队列中。`net_http` 在 WSL 里仍偶发挂起，Ubuntu CI 上通过 |
+| CI 三平台 | **`cc45aa4` 三平台全绿**（macos-15 / ubuntu-24.04 / windows-2025，73/73 用例，macOS 上 `scheduler_runtime`、`scheduler_stress`、`scheduler_scale`、`release_latency` 均通过）。`net_http` 在 WSL 里仍偶发挂起，Ubuntu CI 上通过 |
 | `-g` / `--debug` | 已落地，与 `THESIS_DEBUG_INFO=1` 等价（`cli.cpp`），`thesis emit -g` 实测 19 处 `!dbg` |
 | macOS M:N | 手写纤程切换（`runtime/fiber_switch.S`，x86-64 SysV + AArch64），删掉 `__APPLE__` 线程后端降级与 3 处测试跳过 |
 | 文档门 | 新增 CTest `stdlib_docs_generated`：生成页与实现逐字节比对，人为改一行即失败 |
 
 **仍未做的 P0**：一次真实 lldb / VS 断点验收（调试信息能发，但没有「下一个断点停住」的记录）。
+
+**WSL 上 `net_http` 偶发挂起的现场证据**（未修，Ubuntu CI 不复现）：挂起时子进程卡在
+`thesis_net_accept_raw` → `sched::wait`，监听套接字确实在 `LISTEN`、端口与 argv 一致，
+但 `connect` 已成功。strace 里出现过 `epoll_ctl(..., EPOLL_CTL_MOD, fd) = ENOENT`
+紧接着 `EPOLL_CTL_ADD`——POSIX poller 以文件描述符号为 key，而 `close` 之后同一号码
+被新 socket 复用，旧等待项的 `epoll` 注册就落在新 fd 上。怀疑点在此，未验证到能改代码。
 
 **没有变化的**：§3 的表达力缺口（泛型 `impl`、trait 对象、元组、方法、命名实参、
 `match` 条件支、模块向上路径、`namespace`、const 泛型、位运算/定宽整数、浮点数学）
