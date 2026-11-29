@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 LEGACY_LIMITS = {
-    "cli.cpp": 2864,
+    "cli.cpp": 2867,
     "package.cpp": 1093,
     "parser.cpp": 1472,
     "types_call.cpp": 1454,

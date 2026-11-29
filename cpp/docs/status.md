@@ -149,5 +149,5 @@
 | 派生 | `enum T derive Eq, Show, Json`；解码 `json_decode::<T>` | partial（Json 只支持非泛型具名枚举；边界见上） |
 | 单文件脚本 | 文件头 `#!dep`，`thesis run` / `thesis scripts` | available |
 | 包与 git 依赖 | `thesis.toml` / `thesis.lock`，`thesis add` / `fetch` / `api-diff` / `docs` / `audit` | available |
-| 安装与单文件发行 | `thesis new`、`thesis --version`、发行包（ROADMAP 2.8） | absent |
+| 安装与单文件发行 | `thesis new`、`thesis --version`、发行包（ROADMAP 2.8） | done（2026-11-29） |
 | 独立 `namespace`、向上 `../` 导入、命名实参 | 语法层未开放（[LANGUAGE.md](../../LANGUAGE.md) §3.5.12） | absent |

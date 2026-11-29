@@ -12,6 +12,7 @@
 // 输出格式和旧的 JS / Rust 版逐字节一致；只有颜色不同——只在 TTY 上着色。
 #pragma once
 
+#include <ostream>
 #include <string>
 #include <vector>
 
@@ -22,5 +23,9 @@ int mainCli(const std::vector<std::string> &argv);
 
 /// 在给定栈大小的线程上跑整个命令行,返回要给操作系统的退出码。
 int cliExitCode(int argc, char **argv, unsigned stackBytes);
+
+/// `thesis new <目录>`（2.8）：生成 `thesis.toml` 与一个可运行、可测的
+/// `src/main.ths`。单独一个编译单元，只为了让 `cli.cpp` 不再变长。
+int cmdNew(const std::vector<std::string> &args, std::ostream &out);
 
 }  // namespace thesis

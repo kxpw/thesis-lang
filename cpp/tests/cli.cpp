@@ -933,6 +933,45 @@ void help_and_empty_invocation_succeed() {
   if (!contains(empty.stdoutText, "用法: thesis")) report("stdout:\n" + empty.stdoutText);
 }
 
+/// 2.8：`thesis new` 生成的包必须**立刻**能跑能测 —— 否则脚手架只是把
+/// 空目录换成了两个看不懂的文件。三种边界一起钉：正常生成、同名拒绝、
+/// 非法包名回滚（不留半成品目录）。
+void new_command_scaffolds_a_runnable_package() {
+  g_case = "new_command_scaffolds_a_runnable_package";
+  const fs::path dir = fs::temp_directory_path() /
+      ("thesis-cli-new-" + std::to_string(thesis::currentProcessId()));
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+
+  Run made = run({"new", dir.string()});
+  if (made.code != 0) report("生成失败: " + made.stderrText);
+  if (!fs::is_regular_file(dir / "thesis.toml", ec)) report("没有 thesis.toml");
+  if (!fs::is_regular_file(dir / "src" / "main.ths", ec)) report("没有 src/main.ths");
+
+  // 生成出来的包直接就是「例子即规格」的样子：test 过、run 有输出。
+  Run tested = run({"test", (dir / "src" / "main.ths").string()});
+  if (tested.code != 0) report("生成的例子跑不过:\n" + tested.stdoutText + tested.stderrText);
+  Run ran = run({"run", (dir / "src" / "main.ths").string()});
+  if (ran.code != 0) report("生成的程序跑不起来:\n" + ran.stderrText);
+  if (ran.stdoutText.find("hello, thesis") == std::string::npos)
+    report("程序输出不对:\n" + ran.stdoutText);
+
+  // 第二次生成必须拒绝，而且**不能**动已有的文件。
+  Run again = run({"new", dir.string()});
+  if (again.code == 0) report("已有包时 new 仍然成功");
+  if (!fs::is_regular_file(dir / "thesis.toml", ec)) report("拒绝之后把已有包删了");
+
+  // 非法包名：目录名带空格 → parseManifest 拒绝 → new 把自己建的全删掉。
+  const fs::path bad = dir.parent_path() / (dir.filename().string() + " bad");
+  fs::remove_all(bad, ec);
+  Run rejected = run({"new", bad.string()});
+  if (rejected.code == 0) report("非法包名被接受了");
+  if (fs::exists(bad, ec)) report("非法包名失败后留下了目录: " + bad.string());
+
+  fs::remove_all(dir, ec);
+  fs::remove_all(bad, ec);
+}
+
 /// 2.8：安装器和升级脚本要能用机器可读的方式问「这是哪个版本」。
 /// 三种写法是同一个答案：`--version`、`-V`、`version`。
 void version_command_reports_the_build() {
@@ -1335,6 +1374,7 @@ int main(int argc, char **argv) {
   unknown_command_fails();
   help_and_empty_invocation_succeed();
   version_command_reports_the_build();
+  new_command_scaffolds_a_runnable_package();
   ast_command_emits_json();
   tokens_command_lists_indent_widths();
   codes_command_lists_the_table();

@@ -16,6 +16,19 @@ thesis --version     # 同一个答案的三种写法：--version / -V / version
 `.github/workflows/cli-release.yml` 打四个平台的单文件（附带 sha256 与冒烟测试），
 安装脚本是 `thesis-website/public/install.sh` / `install.ps1`。
 
+## 0.5 先让 `thesis new` 生成一个能跑的包
+
+```bash
+thesis new hello
+cd hello
+thesis test .        # 2 条 example 立刻通过
+thesis run src/main.ths   # hello, thesis
+```
+
+生成的东西只有两个文件，但**已经**满足这门语言的全部基本形状：`thesis.toml`
+（身份与依赖）、`src/main.ths`（`intent` + `example` + `otherwise`，`main` 收
+`Console`）。不覆盖已有包；包名不合法时把刚建的目录整个删掉，不留半成品。
+
 ## 1. 一个包就是一个目录
 
 ```

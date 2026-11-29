@@ -48,6 +48,7 @@ set(THESIS_FRONTEND_SOURCES
   src/thesis/ast_json.cpp
   src/thesis/checker.cpp
   src/thesis/cli.cpp
+  src/thesis/cmd_new.cpp
   src/thesis/codegen.cpp
   src/thesis/codes.cpp
   src/thesis/emit.cpp

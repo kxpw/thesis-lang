@@ -2584,6 +2584,8 @@ const char *const kUsage =
     "  ast      打印 AST（调试）\n"
     "  format   格式化单个文件到 stdout（--check 只检查）\n"
     "  codes    列出全部诊断码\n"
+    "  new      建一个新包：thesis.toml + 一个能跑能测的 src/main.ths\n"
+    "           thesis new <目录>\n"
     "  --version  打印版本（安装器与脚本用它判断是否要升级）\n"
     "  explain  讲清一条诊断码（thesis explain T0101）\n"
     "\n"
@@ -2666,6 +2668,7 @@ int runCli(const std::vector<std::string> &argv, std::ostream &out, ErrorFormat 
     return 1;
   }
 
+  if (cmd == "new") return cmdNew(args, out);
   if (cmd == "format") return cmdFormat(args, out);
   // `--offline` 在 run / check / scripts 上是一个**选项**，在 fetch / add 上由那两条
   // 命令各自解析（stripFlags 只是放行，见下）。这里在分派前摘掉：
