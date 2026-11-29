@@ -744,6 +744,16 @@ set_tests_properties(corpus PROPERTIES TIMEOUT 600)
 
 add_test(NAME ir_scalar COMMAND ir_scalar_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
+# 2.7 / 阶段 2 的出口：三个 300 行以上的工具**每个平台**都跑一遍各自的 example。
+# 在此之前只有 Windows 上手动跑过；这一条把它们钉进三平台 CI。
+foreach(tool tools/lines.ths examples/json_tool.ths examples/csv_tool.ths)
+  get_filename_component(tool_name ${tool} NAME_WE)
+  add_test(NAME tool_${tool_name}
+           COMMAND $<TARGET_FILE:thesis> test ${tool}
+           WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..)
+  set_tests_properties(tool_${tool_name} PROPERTIES TIMEOUT 300)
+endforeach()
+
 # 6.3 B 期：安全点的发射门（有 `spawn` 才有调用；回边按 256 采样）。
 add_executable(safepoint_ir_tests tests/safepoint_ir.cpp)
 target_link_libraries(safepoint_ir_tests PRIVATE thesis_lib)
