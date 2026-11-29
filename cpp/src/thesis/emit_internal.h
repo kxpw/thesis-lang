@@ -426,14 +426,21 @@ class Emitter {
   std::map<std::string, EnumLayout> enums_;
   /// P0-4：DWARF 调试信息（`THESIS_DEBUG_INFO` 开着时才有内容）。
   ///
-  /// 只做两件事：每个用户函数一份 `DISubprogram`，每条指令挂一个 `DILocation`。
-  /// 类型与变量**不**进 DWARF —— 那需要给每个槽位发明一个 `DILocalVariable`、
-  /// 还要和值语义/装箱后的表示对上，而断点与按行单步并不需要它。
+  /// 三件事：每个用户函数一份 `DISubprogram`，每条指令挂一个 `DILocation`，
+  /// 每个本地 `let` 槽位一条 `dbg.declare`，`lldb` 的 `frame variable` 才有值。
+  /// 作用域只到函数级（不给每个块建 `DILexicalBlock`）：变量在块外也能看到，
+  /// 但断点、单步、看值都对。形参不进 DWARF —— 它们大多是 SSA 值而不是槽位。
   bool debugInfo_ = false;
   std::unique_ptr<llvm::DIBuilder> diBuilder_;
   llvm::DICompileUnit *diUnit_ = nullptr;
   llvm::DIFile *diFile_ = nullptr;
   std::map<const llvm::Function *, llvm::DISubprogram *> diSubprograms_;
+  /// DIType 按源码类型名缓存：同一个类型重复声明只会让 DWARF 变胖。
+  std::map<std::string, llvm::DIType *> diTypes_;
+  llvm::DIType *diType(const Ty &type);
+  /// 给一个本地槽位挂 `DILocalVariable` + `dbg.declare`。
+  void declareLocal(const std::string &name, llvm::AllocaInst *slot, const Ty &type,
+                    size_t line);
   void initDebugInfo();
   void finalizeDebugInfo();
   /// 给一个已经建好的 IR 函数挂上 `DISubprogram`（同一个函数只挂一次）。

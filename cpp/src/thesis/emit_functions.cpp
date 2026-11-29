@@ -51,6 +51,7 @@ void Emitter::emitBind(const Expr &e) {
   if (type.isUnit()) { scope_[e.text] = nullptr; return; }
   auto *slot = createEntryAlloca(llvmType(type), e.text); registerOwnedSlot(slot, type);
   storeOwned(slot, type, value); slots_[e.text] = slot;
+  declareLocal(e.text, slot, type, e.line);
 }
 void Emitter::emitStmt(const Expr &e) {
   if (e.kind == ExprKind::Break || e.kind == ExprKind::Continue) {
@@ -305,6 +306,7 @@ void Emitter::emitFunction(const FnDecl &fn) {
       if (type.isUnit()) scope_[statement.name] = nullptr;
       else { auto *slot = createEntryAlloca(llvmType(type), statement.name);
         registerOwnedSlot(slot, type); storeOwned(slot, type, value); slots_[statement.name] = slot;
+        declareLocal(statement.name, slot, type, statement.line);
         // 6.1：任务句柄的寿命就是函数体。出口逐条销毁（必要时等待），
         // 缓存的结果由类型感知的析构函数释放。
         if (statement.expr.kind == ExprKind::Spawn && type.kind == Ty::Task)

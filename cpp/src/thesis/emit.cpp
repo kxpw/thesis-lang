@@ -149,6 +149,45 @@ void Emitter::setDebugLoc(size_t line) {
       ctx_, static_cast<unsigned>(line == 0 ? 1 : line), 0, found->second));
 }
 
+llvm::DIType *Emitter::diType(const Ty &type) {
+  if (diBuilder_ == nullptr) return nullptr;
+  // 标量按真实机器形状描述，其余（Text / 集合 / 变体 / Result …）在运行期都是
+  // 不透明句柄：用指针类型 + 源码名字描述，调试器至少能打印出类型名。
+  switch (type.kind) {
+    case Ty::Int:
+      return diBuilder_->createBasicType("Int", 64, llvm::dwarf::DW_ATE_signed);
+    case Ty::Bool:
+      return diBuilder_->createBasicType("Bool", 8, llvm::dwarf::DW_ATE_boolean);
+    case Ty::Float:
+      return diBuilder_->createBasicType("Float", 64, llvm::dwarf::DW_ATE_float);
+    default: break;
+  }
+  const std::string name = type.displayName();
+  const auto cached = diTypes_.find(name);
+  if (cached != diTypes_.end()) return cached->second;
+  // 运行期表示对调试器是黑盒（不透明句柄 / 结构体布局随装箱而变），
+  // 只描述「有个叫这个名字的 8 字节值」，能打印类型名就够。
+  llvm::DIScope *const scope = diFile_;
+  auto *concrete = diBuilder_->createStructType(
+      scope, name, diFile_, 0, diBuilder_->createBasicType("i64", 64, llvm::dwarf::DW_ATE_signed),
+      64, llvm::DINode::FlagZero, nullptr, diBuilder_->getOrCreateArray({}));
+  diTypes_[name] = concrete;
+  return concrete;
+}
+
+void Emitter::declareLocal(const std::string &name, llvm::AllocaInst *slot, const Ty &type,
+                           size_t line) {
+  if (!debugInfo_ || diBuilder_ == nullptr || slot == nullptr) return;
+  const auto found = diSubprograms_.find(currentLlvmFn_);
+  if (found == diSubprograms_.end()) return;
+  const unsigned sourceLine = static_cast<unsigned>(line == 0 ? 1 : line);
+  auto *variable = diBuilder_->createAutoVariable(found->second, name, diFile_, sourceLine,
+                                                  diType(type), /*AlwaysPreserve=*/true);
+  auto *location = llvm::DILocation::get(ctx_, sourceLine, 0, found->second);
+  diBuilder_->insertDeclare(slot, variable, diBuilder_->createExpression(), location,
+                            builder_.GetInsertBlock());
+}
+
 void Emitter::finalizeDebugInfo() {
   if (diBuilder_ == nullptr) return;
   diBuilder_->finalize();
