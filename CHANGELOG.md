@@ -39,6 +39,7 @@ D（诊断）、L（库）、I（导入）、T（工具链）。
 |---|---|---|
 | 泛型 `impl<T> Trait for List<T>` | G5（新增产生式）、T3 | 旧程序一个字节不用改；新写法在 1.0 里本就不存在。同类型的具体 `impl` 仍优先，两条泛型 `impl` 重叠时报 `DuplicateName` |
 | 新诊断 `T0493` | D2（新增码） | 泛型 `impl` 的方法写了 `example`：例子必须钉住具体类型 |
+| 11 个浮点数学内建 | L1（加函数）、G5 | `float_sqrt` / `sin` / `cos` / `tan` / `log` / `exp` / `floor` / `ceil` / `round` / `abs` / `pow`；输入输出都是 `Float`，NaN 与无穷按 IEEE 原样传出。旧程序不受影响（新名字在 1.0 里不存在） |
 
 **这是一次规格反转，要如实记下来**：4.3 曾把「泛型 impl」写成**决定不做**
 （理由：`impl<T: A> B for T` 与 `impl<T: C> B for T` 重叠时选谁都需要约束

@@ -275,6 +275,18 @@ llvm::orc::SymbolMap runtimeSymbols(llvm::orc::ExecutionSession &es,
   add("thesis_floatarray_mean", reinterpret_cast<void *>(&thesis_floatarray_mean));
   add("thesis_format_floatarray", reinterpret_cast<void *>(&thesis_format_floatarray));
   add("thesis_floatarray_bytes_view", reinterpret_cast<void *>(&thesis_floatarray_bytes_view));
+  // 浮点数学（`float_sqrt` 等）：JIT 里没有 libm 的符号表，得逐个登记。
+  add("thesis_float_sqrt", reinterpret_cast<void *>(&thesis_float_sqrt));
+  add("thesis_float_sin", reinterpret_cast<void *>(&thesis_float_sin));
+  add("thesis_float_cos", reinterpret_cast<void *>(&thesis_float_cos));
+  add("thesis_float_tan", reinterpret_cast<void *>(&thesis_float_tan));
+  add("thesis_float_log", reinterpret_cast<void *>(&thesis_float_log));
+  add("thesis_float_exp", reinterpret_cast<void *>(&thesis_float_exp));
+  add("thesis_float_floor", reinterpret_cast<void *>(&thesis_float_floor));
+  add("thesis_float_ceil", reinterpret_cast<void *>(&thesis_float_ceil));
+  add("thesis_float_round", reinterpret_cast<void *>(&thesis_float_round));
+  add("thesis_float_abs", reinterpret_cast<void *>(&thesis_float_abs));
+  add("thesis_float_pow", reinterpret_cast<void *>(&thesis_float_pow));
   // 标准库第二层（ROADMAP 4.5）：子进程与时间。同样是「JIT 就是链接器」的一部分。
   add("thesis_process_run_raw", reinterpret_cast<void *>(&thesis_process_run_raw));
   add("thesis_clock_now_seconds", reinterpret_cast<void *>(&thesis_clock_now_seconds));

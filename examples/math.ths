@@ -1,0 +1,43 @@
+# 浮点数学（通用性缺口里「科学计算不可用」那一项）。
+#
+# 十一个内建，全是 `<cmath>` 的薄封装：`float_sqrt` / `float_sin` / `float_cos` /
+# `float_tan` / `float_log`（自然对数）/ `float_exp` / `float_floor` / `float_ceil` /
+# `float_round` / `float_abs` / `float_pow`。
+#
+# 三条约定：
+#   1. 输入输出都是 `Float`（IEEE binary64）。`floor` / `ceil` / `round` 的结果
+#      仍然是 `Float` —— 语言没有隐式转换，要整数就显式 `int_from_float`。
+#   2. NaN / 无穷按 IEEE 原样传出，不在这里改语义（`float_sqrt(-1.0)` 是 NaN）。
+#   3. `example` 精确比较浮点，所以例子只用能精确表示的输入输出。
+
+fn hypot(a: Float, b: Float) -> Float
+  intent "直角三角形斜边：sqrt(a² + b²)。"
+  example hypot(3.0, 4.0) => 5.0
+  example hypot(0.0, 0.0) => 0.0
+  otherwise → float_sqrt(float_pow(a, 2.0) + float_pow(b, 2.0))
+
+fn distance_1d(a: Float, b: Float) -> Float
+  intent "两点距离，用绝对值。"
+  example distance_1d(1.0, 4.0) => 3.0
+  example distance_1d(4.0, 1.0) => 3.0
+  otherwise → float_abs(a - b)
+
+fn whole(x: Float) -> Float
+  intent "取整到最近的整数，.5 远离零。"
+  example whole(2.5) => 3.0
+  example whole(-2.5) => -3.0
+  otherwise → float_round(x)
+
+fn growing(n: Int) -> Float
+  intent "e 的 n 次方，用 exp 与 Int→Float 的显式转换。"
+  example growing(0) => 1.0
+  otherwise → float_exp(float_from_int(n))
+
+fn rotated(x: Float) -> Float
+  intent "sin 与 cos 在 0 处。"
+  example rotated(0.0) => 1.0
+  otherwise → float_cos(x) + float_sin(x)
+
+fn main(out: Console) -> Unit
+  intent "打印一个斜边。"
+  otherwise → println(out, "3-4-5: " + text_from_float(hypot(3.0, 4.0)))

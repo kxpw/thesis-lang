@@ -24,6 +24,7 @@
 #include "trap.h"
 
 #include <charconv>
+#include <cmath>
 #include <cstring>
 #include <limits>
 #include <string>
@@ -772,6 +773,20 @@ extern "C" void *thesis_floatarray_slice(const void *array, int64_t begin, int64
                 floatarrayItems(source) + begin, static_cast<size_t>(end - begin) * sizeof(double));
     return out;
   });
+}
+
+extern "C" double thesis_float_sqrt(double value) noexcept { return std::sqrt(value); }
+extern "C" double thesis_float_sin(double value) noexcept { return std::sin(value); }
+extern "C" double thesis_float_cos(double value) noexcept { return std::cos(value); }
+extern "C" double thesis_float_tan(double value) noexcept { return std::tan(value); }
+extern "C" double thesis_float_log(double value) noexcept { return std::log(value); }
+extern "C" double thesis_float_exp(double value) noexcept { return std::exp(value); }
+extern "C" double thesis_float_floor(double value) noexcept { return std::floor(value); }
+extern "C" double thesis_float_ceil(double value) noexcept { return std::ceil(value); }
+extern "C" double thesis_float_round(double value) noexcept { return std::round(value); }
+extern "C" double thesis_float_abs(double value) noexcept { return std::fabs(value); }
+extern "C" double thesis_float_pow(double base, double exponent) noexcept {
+  return std::pow(base, exponent);
 }
 
 extern "C" double thesis_floatarray_sum(const void *array) noexcept {

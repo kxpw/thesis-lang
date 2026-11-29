@@ -1805,6 +1805,138 @@
           "expected": "Err(TlsServeError.Configuration)"
         }
       ]
+    },
+    {
+      "name": "float_sqrt",
+      "signature": "float_sqrt(value: Float) -> Float",
+      "intent": "平方根。负数给 NaN（IEEE）。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "float_sqrt(9.0)",
+          "expected": "3.0"
+        }
+      ]
+    },
+    {
+      "name": "float_sin",
+      "signature": "float_sin(value: Float) -> Float",
+      "intent": "正弦，参数是弧度。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "float_sin(0.0)",
+          "expected": "0.0"
+        }
+      ]
+    },
+    {
+      "name": "float_cos",
+      "signature": "float_cos(value: Float) -> Float",
+      "intent": "余弦，参数是弧度。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "float_cos(0.0)",
+          "expected": "1.0"
+        }
+      ]
+    },
+    {
+      "name": "float_tan",
+      "signature": "float_tan(value: Float) -> Float",
+      "intent": "正切，参数是弧度。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "float_tan(0.0)",
+          "expected": "0.0"
+        }
+      ]
+    },
+    {
+      "name": "float_log",
+      "signature": "float_log(value: Float) -> Float",
+      "intent": "自然对数。非正数给 NaN 或负无穷（IEEE）。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "float_log(1.0)",
+          "expected": "0.0"
+        }
+      ]
+    },
+    {
+      "name": "float_exp",
+      "signature": "float_exp(value: Float) -> Float",
+      "intent": "e 的幂。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "float_exp(0.0)",
+          "expected": "1.0"
+        }
+      ]
+    },
+    {
+      "name": "float_floor",
+      "signature": "float_floor(value: Float) -> Float",
+      "intent": "向下取整，结果仍是 Float（要整数就显式 int_from_float）。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "float_floor(2.7)",
+          "expected": "2.0"
+        }
+      ]
+    },
+    {
+      "name": "float_ceil",
+      "signature": "float_ceil(value: Float) -> Float",
+      "intent": "向上取整，结果仍是 Float。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "float_ceil(2.1)",
+          "expected": "3.0"
+        }
+      ]
+    },
+    {
+      "name": "float_round",
+      "signature": "float_round(value: Float) -> Float",
+      "intent": "四舍五入到最近的整数（.5 远离零），结果仍是 Float。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "float_round(2.5)",
+          "expected": "3.0"
+        }
+      ]
+    },
+    {
+      "name": "float_abs",
+      "signature": "float_abs(value: Float) -> Float",
+      "intent": "绝对值。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "float_abs(-2.5)",
+          "expected": "2.5"
+        }
+      ]
+    },
+    {
+      "name": "float_pow",
+      "signature": "float_pow(base: Float, exponent: Float) -> Float",
+      "intent": "幂运算。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "float_pow(2.0, 10.0)",
+          "expected": "1024.0"
+        }
+      ]
     }
   ],
   "excluded": [

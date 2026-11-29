@@ -118,6 +118,23 @@ int64_t thesis_floatarray_get(const void *array, int64_t index, double *out) noe
 /// 越界时**原样返回**（不陷阱）——「越界是 bug」由调用方在 `i < len` 上判。
 void *thesis_floatarray_set_take(void *array, int64_t index, double value) noexcept;
 void *thesis_floatarray_slice(const void *array, int64_t begin, int64_t end) noexcept;
+// ---- 浮点数学 ------------------------------------------------------------
+// 只做 `<cmath>` 里「一个进一个出」的那些，外加 `pow`。输入输出都是 IEEE
+// binary64；NaN / 无穷按 IEEE 原样传出，不在这里改语义（见 docs/floats.md）。
+// `float_floor` / `float_ceil` / `float_round` 返回的仍是 `Float`：语言里
+// 没有隐式转换，要整数就显式写 `int_from_float`。
+double thesis_float_sqrt(double value) noexcept;
+double thesis_float_sin(double value) noexcept;
+double thesis_float_cos(double value) noexcept;
+double thesis_float_tan(double value) noexcept;
+double thesis_float_log(double value) noexcept;
+double thesis_float_exp(double value) noexcept;
+double thesis_float_floor(double value) noexcept;
+double thesis_float_ceil(double value) noexcept;
+double thesis_float_round(double value) noexcept;
+double thesis_float_abs(double value) noexcept;
+double thesis_float_pow(double base, double exponent) noexcept;
+
 double thesis_floatarray_sum(const void *array) noexcept;
 double thesis_floatarray_mean(const void *array) noexcept;
 void thesis_format_floatarray(void *sink, const void *array) noexcept;

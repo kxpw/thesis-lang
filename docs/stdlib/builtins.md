@@ -6,7 +6,7 @@ thesis 内建函数的唯一事实来源。由 tools/gen_stdlib_docs.py 生成 b
 
 每条给出签名、能力、一句话说明，以及至少一条 `调用 => 期望`。例子里的 `=>` 右边是**跑出来的值**：`cpp/tests/stdlib_docs.cpp` 会把每条例子放进合成的 `.ths` 里过 `thesis check` 与 `thesis test`。能力函数用 `fake_*` 代替真实环境（`fake_console()` / `fake_fs()` / `fake_env()` / `fake_clock(0)` / `fake_process()` / `fake_net()`）。返回资源句柄（`Listener` / `Connection`）或 `Bytes` 的条目写成 `Ok(<Listener>)` / `Ok(<Bytes>)` 这种形状：它们没有可打印的字面量（`T0475`；`Bytes` 没有字面量语法），那一格只是它在类型上的样子，具体断言由条目的 `probe` 把 `Result` 折成可打印的值完成。
 
-共 130 条正文、29 个显式排除的名字。
+共 141 条正文、29 个显式排除的名字。
 
 ## println
 
@@ -1925,6 +1925,160 @@ http_serve_tls(net, text_bytes("invalid"), text_bytes("invalid"), "127.0.0.1", 0
 
 ```text
 http_serve_tls_with_fs(net, fs, text_bytes("invalid"), text_bytes("invalid"), "127.0.0.1", 0, 1, |store: Fs, request: HttpRequest| → HttpReply.HttpReply(200, [], text_bytes("ok"))) => Err(TlsServeError.Configuration)
+```
+
+## float_sqrt
+
+**签名**：`float_sqrt(value: Float) -> Float`
+
+**能力**：无（纯函数）。
+
+**做什么**：平方根。负数给 NaN（IEEE）。
+
+**例子**：
+
+```text
+float_sqrt(9.0) => 3.0
+```
+
+## float_sin
+
+**签名**：`float_sin(value: Float) -> Float`
+
+**能力**：无（纯函数）。
+
+**做什么**：正弦，参数是弧度。
+
+**例子**：
+
+```text
+float_sin(0.0) => 0.0
+```
+
+## float_cos
+
+**签名**：`float_cos(value: Float) -> Float`
+
+**能力**：无（纯函数）。
+
+**做什么**：余弦，参数是弧度。
+
+**例子**：
+
+```text
+float_cos(0.0) => 1.0
+```
+
+## float_tan
+
+**签名**：`float_tan(value: Float) -> Float`
+
+**能力**：无（纯函数）。
+
+**做什么**：正切，参数是弧度。
+
+**例子**：
+
+```text
+float_tan(0.0) => 0.0
+```
+
+## float_log
+
+**签名**：`float_log(value: Float) -> Float`
+
+**能力**：无（纯函数）。
+
+**做什么**：自然对数。非正数给 NaN 或负无穷（IEEE）。
+
+**例子**：
+
+```text
+float_log(1.0) => 0.0
+```
+
+## float_exp
+
+**签名**：`float_exp(value: Float) -> Float`
+
+**能力**：无（纯函数）。
+
+**做什么**：e 的幂。
+
+**例子**：
+
+```text
+float_exp(0.0) => 1.0
+```
+
+## float_floor
+
+**签名**：`float_floor(value: Float) -> Float`
+
+**能力**：无（纯函数）。
+
+**做什么**：向下取整，结果仍是 Float（要整数就显式 int_from_float）。
+
+**例子**：
+
+```text
+float_floor(2.7) => 2.0
+```
+
+## float_ceil
+
+**签名**：`float_ceil(value: Float) -> Float`
+
+**能力**：无（纯函数）。
+
+**做什么**：向上取整，结果仍是 Float。
+
+**例子**：
+
+```text
+float_ceil(2.1) => 3.0
+```
+
+## float_round
+
+**签名**：`float_round(value: Float) -> Float`
+
+**能力**：无（纯函数）。
+
+**做什么**：四舍五入到最近的整数（.5 远离零），结果仍是 Float。
+
+**例子**：
+
+```text
+float_round(2.5) => 3.0
+```
+
+## float_abs
+
+**签名**：`float_abs(value: Float) -> Float`
+
+**能力**：无（纯函数）。
+
+**做什么**：绝对值。
+
+**例子**：
+
+```text
+float_abs(-2.5) => 2.5
+```
+
+## float_pow
+
+**签名**：`float_pow(base: Float, exponent: Float) -> Float`
+
+**能力**：无（纯函数）。
+
+**做什么**：幂运算。
+
+**例子**：
+
+```text
+float_pow(2.0, 10.0) => 1024.0
 ```
 
 ## 不收录的名字

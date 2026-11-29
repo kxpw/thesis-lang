@@ -302,6 +302,24 @@ llvm::Value *Emitter::emitNumericBuiltin(const Expr &e, const std::string &name)
     return call("thesis_floatarray_bytes_view", ptr_, {ptr_}, {argument(0)}, "floatarray.bytes");
   }
 
+  // 浮点数学：一条 `call` 一个，运行期是 `<cmath>` 的薄封装。
+  struct MathEntry {
+    const char *name;
+    const char *symbol;
+  };
+  static const MathEntry unaryMath[] = {
+      {"float_sqrt", "thesis_float_sqrt"}, {"float_sin", "thesis_float_sin"},
+      {"float_cos", "thesis_float_cos"},   {"float_tan", "thesis_float_tan"},
+      {"float_log", "thesis_float_log"},   {"float_exp", "thesis_float_exp"},
+      {"float_floor", "thesis_float_floor"}, {"float_ceil", "thesis_float_ceil"},
+      {"float_round", "thesis_float_round"}, {"float_abs", "thesis_float_abs"}};
+  for (const MathEntry &entry : unaryMath)
+    if (name == entry.name)
+      return call(entry.symbol, doubleTy_, {doubleTy_}, {argument(0)}, name);
+  if (name == "float_pow")
+    return call("thesis_float_pow", doubleTy_, {doubleTy_, doubleTy_},
+                {argument(0), argument(1)}, "float_pow");
+
   bug("unknown numeric builtin " + name);
 }
 

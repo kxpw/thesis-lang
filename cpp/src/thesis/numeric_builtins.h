@@ -34,7 +34,11 @@ inline const std::vector<std::string> &numericBuiltinNames() {
       // FloatArray
       "floatarray_new", "floatarray_from_list", "floatarray_to_list", "floatarray_get",
       "floatarray_set", "floatarray_slice", "floatarray_sum", "floatarray_mean",
-      "floatarray_bytes_view"};
+      "floatarray_bytes_view",
+      // 浮点数学（通用性缺口清单里的一项）。只有 libm 里那些「输入一个、输出一个」
+      // 的函数；不做 `pow` 之外的多参数版本。定义在 `runtime/numeric.cpp`。
+      "float_sqrt", "float_sin", "float_cos", "float_tan", "float_log", "float_exp",
+      "float_floor", "float_ceil", "float_round", "float_abs", "float_pow"};
   return names;
 }
 

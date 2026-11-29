@@ -268,13 +268,19 @@ Karatsuba / FFT —— 验收要的是 100 位数量级（12 个 limb），快�
 
 ---
 
-## 5. 内建函数总表（27 个）
+## 5. 内建函数总表（38 个）
 
 | 类型 | 函数 |
 |---|---|
 | `Decimal` | `decimal_from_text`、`decimal_from_int`、`text_from_decimal`、`int_from_decimal`、`decimal_round`、`decimal_unwrap` |
 | `BigInt` | `bigint_from_int`、`bigint_from_text`、`text_from_bigint`、`bigint_to_int`、`bigint_add`、`bigint_sub`、`bigint_mul`、`bigint_div`、`bigint_rem`、`bigint_negate`、`bigint_compare`、`bigint_unwrap` |
 | `FloatArray` | `floatarray_new`、`floatarray_from_list`、`floatarray_to_list`、`floatarray_get`、`floatarray_set`、`floatarray_slice`、`floatarray_sum`、`floatarray_mean`、`floatarray_bytes_view` |
+| `Float` 数学 | `float_sqrt`、`float_sin`、`float_cos`、`float_tan`、`float_log`、`float_exp`、`float_floor`、`float_ceil`、`float_round`、`float_abs`、`float_pow` |
+
+`float_*` 那十一个全是 `<cmath>` 的薄封装：**输入输出都是 `Float`**，所以
+`float_floor(2.7)` 是 `2.0` 而不是 `2` —— 语言没有隐式转换，要整数就写
+`int_from_float`。NaN 与无穷按 IEEE 原样传出（`float_sqrt(-1.0)` 是 NaN），
+不在这里改语义。例子见 [examples/math.ths](../../examples/math.ths)。
 
 这张表和 `cpp/src/thesis/numeric_builtins.h`、`cpp/tests/numeric.cpp` 的三处必须
 一致；`numeric` 这个 CTest 目标会核对。

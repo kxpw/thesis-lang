@@ -175,6 +175,22 @@ Ty numericBuiltinResult(Impl &impl, Expr &e, const Scope &scope, const std::stri
     return Ty(Ty::Bytes);
   }
 
+  // 浮点数学：一元一组，`pow` 是唯一的二元。
+  static const char *const unaryMath[] = {
+      "float_sqrt", "float_sin", "float_cos", "float_tan", "float_log",
+      "float_exp", "float_floor", "float_ceil", "float_round", "float_abs"};
+  bool unary = false;
+  for (const char *candidate : unaryMath)
+    if (name == candidate) unary = true;
+  if (unary) {
+    check({parameter(real, "数值")});
+    return real;
+  }
+  if (name == "float_pow") {
+    check({parameter(real, "底数"), parameter(real, "指数")});
+    return real;
+  }
+
   throw impl.err(DiagCode::UnknownType, "没有登记的数值内建 " + name, e.line);
 }
 
