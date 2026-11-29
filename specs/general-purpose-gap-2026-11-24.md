@@ -37,11 +37,14 @@
 
 **仍未做的 P0**：一次真实 lldb / VS 断点验收（调试信息能发，但没有「下一个断点停住」的记录）。
 
-**WSL 上 `net_http` 偶发挂起的现场证据**（未修，Ubuntu CI 不复现）：挂起时子进程卡在
-`thesis_net_accept_raw` → `sched::wait`，监听套接字确实在 `LISTEN`、端口与 argv 一致，
-但 `connect` 已成功。strace 里出现过 `epoll_ctl(..., EPOLL_CTL_MOD, fd) = ENOENT`
-紧接着 `EPOLL_CTL_ADD`——POSIX poller 以文件描述符号为 key，而 `close` 之后同一号码
-被新 socket 复用，旧等待项的 `epoll` 注册就落在新 fd 上。怀疑点在此，未验证到能改代码。
+**`net_http` 偶发挂起：已定位并修好(2026-11-29)**。症状是子进程卡在 `accept`、测试卡在
+`recv`，ctest 只报 `Timeout`。原因不在 poller：`probeLoopbackPort()` 先绑一个端口探出号码、
+**立刻关掉**，再让子进程去绑同一个号；这中间有段谁都没监听的窗口，测试在这段窗口里
+`connect` 可能成功（内核先接了），但那条连接**进不了子进程之后才建立的 accept 队列**，
+于是双方互等。`THESIS_IO=block` 与 `poll` 都能复现（15/15），所以与 I/O 后端无关。
+
+修法在测试侧：每次尝试带 3 秒上界（`exchangeWithin`），失败就换一条新连接重试，最多 60 次。
+子进程一旦真的 `listen`，下一次 `connect` 必然进队列。修后 15/15 → 0/15。
 
 **没有变化的**：§3 的表达力缺口（泛型 `impl`、trait 对象、元组、方法、命名实参、
 `match` 条件支、模块向上路径、`namespace`、const 泛型、位运算/定宽整数、浮点数学）
@@ -297,8 +300,8 @@ ROADMAP §1.2 定的五条，逐条对照。分数是判断，不是测量。
 | 3 | **`derive Json` + JSON 进标准库**：678 行示例升级成内建派生与库 | 日常清单第一项；每个项目都在 vendor | `parser/derive/emit` |
 | 4 | ~~**调试信息**~~ **已完成(2026-11-29)**：行号 `DILocation` + 本地 `DILocalVariable`/`dbg.declare` | lldb 实测断点停在 `.ths` 行、`frame variable` 读出值；Windows PDB 有行表与 `S_LOCAL`。只剩 VS 侧未验 | 4.6 |
 
-**P0 剩 2 项**(都不是本周可修):`WSL` 上 `net_http` 偶发挂起(现场已记录,Ubuntu CI 不复现)、
-Visual Studio 侧断点未验(PDB 内容已用 `llvm-pdbutil` 核对)。
+**P0 只剩 1 项**:Visual Studio 侧断点未验(PDB 内容已用 `llvm-pdbutil` 核对,
+lldb 侧已实测停住并读出变量)。`net_http` 的偶发挂起已定位并修好。
 
 ### P1 —— 决定「能不能写库、能不能被用」（月级）
 

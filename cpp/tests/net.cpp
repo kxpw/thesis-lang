@@ -427,6 +427,31 @@ int64_t connectWithRetry(int64_t port, int attempts, int delayMs) {
   return 0;
 }
 
+/// 一次连接尝试的**上界**：连接 + 写请求 + 读到 EOF，全在这个截止时间内。
+/// 没有它，一个「连上了却不在目标 accept 队列里」的套接字会让 recv 等到
+/// ctest 的全局超时才收场 —— 失败信息就只剩 `Timeout` 一行，看不出原因。
+/// `connectWithRetry` 足够快时这里不会用满：正常路径 0.1 s 内读完。
+bool exchangeWithin(const void *connRaw, int64_t timeoutMs, std::string &response) {
+  void *conn = const_cast<void *>(connRaw);
+  thesis_net_set_recv_timeout_ms(conn, timeoutMs);
+  void *request = rawBytes(kRequest);
+  int64_t code = kSuccess;
+  const int64_t sent = thesis_net_send_raw(nullptr, conn, request, &code);
+  thesis_release(request);
+  if (sent != static_cast<int64_t>(std::string(kRequest).size())) return false;
+  for (;;) {
+    void *chunk = thesis_net_recv_raw(nullptr, conn, 4096, &code);
+    if (chunk == nullptr) return false;
+    if (thesis_bytes_length(chunk) == 0) {
+      thesis_release(chunk);
+      return true;
+    }
+    response += bytesOf(chunk);
+    thesis_release(chunk);
+    if (response.size() > 1 << 20) return false;
+  }
+}
+
 void thesis_server_serves_http(const std::string &thesisExe) {
   const int64_t port = probeLoopbackPort();
   check(port > 0, "为 thesis 服务端探到一个回环端口");
@@ -443,35 +468,26 @@ void thesis_server_serves_http(const std::string &thesisExe) {
   thesis::ProcResult server;
   std::thread worker([&] { server = thesis::captureProcess(thesisExe, args); });
 
-  // JIT 首次编译要几秒；给 60 s 的窗口（ctest 的 TIMEOUT 是 120 s）。
-  const int64_t handle = connectWithRetry(port, 300, 200);
-  check(handle != 0, "thesis 服务端在 60 s 内开始监听");
-  if (handle != 0) {
-    void *conn = reinterpret_cast<void *>(handle);
-    thesis_net_set_recv_timeout_ms(conn, 30000);
-    void *request = rawBytes(kRequest);
-    int64_t code = kSuccess;
-    const int64_t sent = thesis_net_send_raw(nullptr, conn, request, &code);
-    thesis_release(request);
-    check(sent == static_cast<int64_t>(std::string(kRequest).size()),
-          "向 thesis 服务端写完请求");
-
-    std::string response;
-    for (;;) {
-      void *chunk = thesis_net_recv_raw(nullptr, conn, 4096, &code);
-      if (chunk == nullptr) break;
-      if (thesis_bytes_length(chunk) == 0) {
-        thesis_release(chunk);
-        break;
-      }
-      response += bytesOf(chunk);
-      thesis_release(chunk);
+  // 端口是「先探后放」再交给子进程去绑的，中间有一段谁都没监听的窗口。
+  // 在这段窗口里 connect 会失败（重试），但也可能连上**随后**被子进程绑定的
+  // 那个端口而子进程这时还在 JIT 编译 —— 于是这条连接永远进不了它的 accept
+  // 队列，子进程卡在 accept、测试卡在 recv，最后只剩 ctest 的 `Timeout` 一行。
+  // 所以每次尝试都带上界：子进程一旦真的在 listen，下一次 connect 一定进队列。
+  std::string response;
+  bool served = false;
+  for (int attempt = 0; attempt < 60 && !served; ++attempt) {
+    const int64_t handle = connectWithRetry(port, 1, 0);
+    if (handle == 0) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(200));
+      continue;
     }
+    void *conn = reinterpret_cast<void *>(handle);
+    response.clear();
+    served = exchangeWithin(conn, 3000, response) && response == kResponse;
     thesis_net_close_raw(nullptr, conn);
-    check(response == kResponse, "thesis 服务端的响应与 example 的期望逐字节相同");
-    if (response != kResponse)
-      std::printf("  实际收到 %zu 字节：%s\n", response.size(), response.c_str());
   }
+  check(served, "thesis 服务端的响应与 example 的期望逐字节相同");
+  if (!served) std::printf("  实际收到 %zu 字节：%s\n", response.size(), response.c_str());
 
   worker.join();
   check(server.code == 0, "thesis run 正常退出");
