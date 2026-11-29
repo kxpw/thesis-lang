@@ -38,7 +38,9 @@ THESIS_SYM(thesis_fiber_switch):
     popq  %rbx
     popq  %rbp
     ret
+#if !defined(__APPLE__)
     .size THESIS_SYM(thesis_fiber_switch), .-THESIS_SYM(thesis_fiber_switch)
+#endif
 
     .globl THESIS_SYM(thesis_fiber_entry)
     .p2align 4
@@ -82,7 +84,9 @@ THESIS_SYM(thesis_fiber_switch):
     ldp  x29, x30, [sp, #144]
     add  sp, sp, #160
     ret
+#if !defined(__APPLE__)
     .size THESIS_SYM(thesis_fiber_switch), .-THESIS_SYM(thesis_fiber_switch)
+#endif
 
     .globl THESIS_SYM(thesis_fiber_entry)
     .p2align 4
@@ -94,8 +98,4 @@ THESIS_SYM(thesis_fiber_entry):
 
 #else
 #error "thesis fiber backend supports x86-64 and AArch64 only"
-#endif
-
-#if defined(__APPLE__)
-    .section __TEXT,__text,regular,pure_instructions
 #endif
