@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
-project(thesis LANGUAGES C CXX)
+project(thesis VERSION 0.1.0 LANGUAGES C CXX)
+# `thesis --version` prints this. Keep the tag and this in step when tagging.
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -169,6 +170,7 @@ add_test(NAME service_codecs COMMAND service_codecs_tests)
 set_tests_properties(service_codecs PROPERTIES TIMEOUT 120)
 
 add_library(thesis_lib STATIC ${THESIS_FRONTEND_SOURCES} ${THESIS_COMPAT_SOURCES})
+target_compile_definitions(thesis_lib PUBLIC THESIS_VERSION="${PROJECT_VERSION}")
 add_dependencies(thesis_lib thesis_collections)
 # 独立工作包：三个正则内建的 `Result<…, RegexError>` 组装（见上文注释）。
 target_sources(thesis_lib PRIVATE src/thesis/emit_regex.cpp)

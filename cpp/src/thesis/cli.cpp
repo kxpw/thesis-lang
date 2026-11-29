@@ -2541,6 +2541,12 @@ std::vector<std::string> stripFlags(const std::vector<std::string> &argv, ErrorF
       rest.push_back(a);
       continue;
     }
+    // `--version` 是**第一个**参数时是命令本身（2.8），不是全局选项：
+    // 放行给 `runCli`，由它打印版本并返回 0。
+    if (a == "--version" && rest.empty()) {
+      rest.push_back(a);
+      continue;
+    }
     if (a.rfind("--", 0) == 0 && a != "--help" &&
         !(a == "--check" && !rest.empty() && rest[0] == "format")) {
       throw ThesisError("未知选项 " + a).withHint("thesis --help 看全部选项");
@@ -2578,6 +2584,7 @@ const char *const kUsage =
     "  ast      打印 AST（调试）\n"
     "  format   格式化单个文件到 stdout（--check 只检查）\n"
     "  codes    列出全部诊断码\n"
+    "  --version  打印版本（安装器与脚本用它判断是否要升级）\n"
     "  explain  讲清一条诊断码（thesis explain T0101）\n"
     "\n"
     "交互（ROADMAP 7.3，见 cpp/docs/workbench.md）:\n"
@@ -2640,6 +2647,12 @@ int runCli(const std::vector<std::string> &argv, std::ostream &out, ErrorFormat 
   if (cmd == kJitHostCommand) throw ThesisError("JIT host disabled pending IPC authentication and stream fixes");
   if (cmd == "-h" || cmd == "--help") {
     out << kUsage << "\n";
+    return 0;
+  }
+  // 2.8：安装器与用户要问的第一件事。版本身份只来自 CMake（`project(VERSION)`），
+  // 不在源码里再写一个字面量 —— 两处会漂。
+  if (cmd == "-V" || cmd == "--version" || cmd == "version") {
+    out << "thesis " << THESIS_VERSION << "\n";
     return 0;
   }
   if (cmd == "codes") return cmdCodes(out);

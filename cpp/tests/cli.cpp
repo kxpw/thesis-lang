@@ -933,6 +933,22 @@ void help_and_empty_invocation_succeed() {
   if (!contains(empty.stdoutText, "用法: thesis")) report("stdout:\n" + empty.stdoutText);
 }
 
+/// 2.8：安装器和升级脚本要能用机器可读的方式问「这是哪个版本」。
+/// 三种写法是同一个答案：`--version`、`-V`、`version`。
+void version_command_reports_the_build() {
+  g_case = "version_command_reports_the_build";
+  for (const char *form : {"--version", "-V", "version"}) {
+    Run r = run({form});
+    if (r.code != 0) report(std::string(form) + " 的退出码是 " + std::to_string(r.code));
+    if (r.stdoutText.rfind("thesis ", 0) != 0)
+      report(std::string(form) + " 的 stdout 不是 `thesis <版本>`:\n" + r.stdoutText);
+    if (r.stdoutText.find('\n') != r.stdoutText.size() - 1)
+      report(std::string(form) + " 输出了不止一行:\n" + r.stdoutText);
+    if (r.stderrText.find("未知选项") != std::string::npos)
+      report(std::string(form) + " 被当成未知选项:\n" + r.stderrText);
+  }
+}
+
 void ast_command_emits_json() {
   g_case = "ast_command_emits_json";
   Run r = run({"ast", "../examples/greet.ths"});
@@ -1318,6 +1334,7 @@ int main(int argc, char **argv) {
   emit_command_prints_ir_without_needing_llvm();
   unknown_command_fails();
   help_and_empty_invocation_succeed();
+  version_command_reports_the_build();
   ast_command_emits_json();
   tokens_command_lists_indent_widths();
   codes_command_lists_the_table();

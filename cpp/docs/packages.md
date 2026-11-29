@@ -4,6 +4,18 @@
 > 验收记录在 [specs/verifications/PHASE-4.2.md](../specs/verifications/PHASE-4.2.md)。
 > 这一页只讲**怎么写、怎么用**。
 
+## 0. 先从 `thesis --version` 开始
+
+装好之后第一件事是确认版本：
+
+```bash
+thesis --version     # 同一个答案的三种写法：--version / -V / version
+```
+
+版本身份只有一处：`cpp/CMakeLists.txt` 的 `project(thesis VERSION …)`。发行产物由
+`.github/workflows/cli-release.yml` 打四个平台的单文件（附带 sha256 与冒烟测试），
+安装脚本是 `thesis-website/public/install.sh` / `install.ps1`。
+
 ## 1. 一个包就是一个目录
 
 ```
