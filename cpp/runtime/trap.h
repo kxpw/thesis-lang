@@ -35,7 +35,7 @@ extern "C" {
 /// 程序入口调用一次，记下当前栈附近的位置，供 thesis_stack_check 比较。
 void thesis_stack_init(void *base);
 
-/// B 期（6.3）：任务跑在**另一块栈**上（Windows Fiber / ucontext）时，把
+/// B 期（6.3）：任务跑在**另一块栈**上（Windows Fiber / 手写切换）时，把
 /// 「本栈的顶」和「本栈的预算」重新绑一遍。`thesis_stack_init` 记的是主线程
 /// 栈上的地址；不重绑的话，递归函数的入口检查会拿两块互不相干的栈相减，
 /// 要么永远不报、要么立刻误报。

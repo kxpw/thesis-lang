@@ -272,7 +272,7 @@ void freeBlock(ThesisTaskBlock *task) noexcept;
 void notifySleepers() noexcept { g_sleepCv.notify_all(); }
 
 // ---------------------------------------------------------------------------
-// 栈后端：Windows Fiber（POSIX 用 ucontext 顶上，语义相同）
+// 栈后端：Windows Fiber；POSIX 用手写切换（fiber_switch.S，语义相同）
 // ---------------------------------------------------------------------------
 
 /// 绑上这一块栈的预算：让 `thesis_stack_check` 认「当前任务的栈」而不是主线程的。

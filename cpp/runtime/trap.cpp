@@ -24,7 +24,7 @@ namespace {
 // 留 12 MiB 给陷阱路径和「比预算更深但还没真溢出」的调用。
 constexpr int64_t kStackBudget = 4 * 1024 * 1024;
 
-/// 本线程的栈基准与预算。6.3 B 期：任务跑在自己的栈上（Fiber/ucontext），
+/// 本线程的栈基准与预算。6.3 B 期：任务跑在自己的栈上（Fiber / 手写切换），
 /// 调度器在切进/切出任务时用 `thesis_stack_bind` 重新绑一次；主线程由
 /// `thesis_stack_init` 记一次。没绑过（nullptr）的线程不做检查 —— 比拿主线程
 /// 的基准去比一块别的栈要安全（A 期的一对一线程就是这一支）。
