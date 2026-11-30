@@ -44,6 +44,10 @@ LIBRARIES = [
     ("matrix", "examples/matrix.ths"),
     ("traits", "examples/traits.ths"),
     ("math", "examples/lib/math.ths"),
+    ("codec", "examples/lib/codec.ths"),
+    ("random", "examples/lib/random.ths"),
+    ("dates", "examples/lib/dates.ths"),
+    ("cli", "examples/lib/cli.ths"),
 ]
 
 CAPABILITY_PARAMETERS = {

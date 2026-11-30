@@ -1,0 +1,164 @@
+# 命令行解析：把 `main(out, args)` 拿到的 `List<Text>` 读成标志、选项和位置参数。
+#
+# 为什么是库：`main` 的 `args` 已经是 `List<Text>`（不含程序名），剩下全是字符串
+# 判断 —— 用不着新能力，也用不着新语法。`thesis` 自己的 CLI 是手写 if 链，这里是
+# 它的可复用版本。
+#
+# 支持的写法（和大多数命令行工具一致）：
+#
+#   --verbose          标志
+#   -v                 标志
+#   --out=result.txt   选项（等号）
+#   --out result.txt   选项（下一个词）
+#   a.txt b.txt        位置参数
+#
+# 三条约定：
+#   1. **只认名字，不认短名合并**。`-abc` 不是一个合并的 `-a -b -c`，它就是一个
+#      叫 `-abc` 的词。合并短名要一套自己的词法，不在这一版的范围内。
+#   2. 选项名可以带也可以不带前导 `-`：查 `--out` 时写 `"--out"`，查 `out` 时写
+#      `"out"`，两种都能找到。
+#   3. 位置参数 = 全部参数里去掉（a）以 `-` 开头的词、（b）跟在 **valued 名单**里
+#      的选项后面的那个词。valued 名单由调用者给，因为「这个选项有没有值」只有
+#      调用者知道。
+
+fn starts_with_dash(word: Text) -> Bool
+  intent "这个词看起来像选项吗。"
+  example starts_with_dash("-v") => true
+  example starts_with_dash("a.txt") => false
+  otherwise → text_starts_with(word, "-")
+
+fn same_name(word: Text, name: Text) -> Bool
+  intent "两个选项名是否指同一个：`out` 与 `--out`、`out` 与 `-out` 都算。"
+  example same_name("--out", "out") => true
+  example same_name("-v", "-v") => true
+  example same_name("--out", "in") => false
+  when word == name       → true
+  when name == ""         → false
+  when word == "-" + name → true
+  otherwise               → word == "--" + name
+
+fn flag_here(args: List<Text>, name: Text, index: Int, word: Text) -> Bool
+  intent "这个词是标志就停，否则继续往后扫。"
+  when same_name(word, name) → true
+  otherwise                  → scan_flag(args, name, index + 1)
+
+fn scan_flag(args: List<Text>, name: Text, index: Int) -> Bool
+  intent "从头扫一遍找标志。"
+  example scan_flag(["-v"], "-v", 0) => true
+  example scan_flag(["a.txt"], "-v", 0) => false
+  when index >= len(args) → false
+  otherwise               → match list_get(args, index)
+    Option.None → false
+    Option.Some(word) → flag_here(args, name, index, word)
+
+pub fn has_flag(args: List<Text>, name: Text) -> Bool
+  intent "参数表里有没有这个标志。"
+  example has_flag(["-v", "a.txt"], "-v") => true
+  example has_flag(["--verbose", "a.txt"], "verbose") => true
+  example has_flag(["a.txt"], "-v") => false
+  otherwise → scan_flag(args, name, 0)
+
+fn strip_prefix(word: Text, name: Text) -> Option<Text>
+  intent "`--out=value` 里等号后面的值；不是这个形状给 None。"
+  example strip_prefix("--out=a.txt", "out") => Some("a.txt")
+  example strip_prefix("--out", "out") => None
+  let single = "-" + name + "="
+  let double = "--" + name + "="
+  when text_starts_with(word, double) → Some(text_slice(word, text_len(double), text_len(word)))
+  when text_starts_with(word, single) → Some(text_slice(word, text_len(single), text_len(word)))
+  otherwise                           → None
+
+fn option_here(args: List<Text>, name: Text, index: Int, word: Text) -> Option<Text>
+  intent "这个词带了等号就给值；它就是选项名就取下一个词；否则继续扫。"
+  otherwise → match strip_prefix(word, name)
+    Option.Some(value) → Some(value)
+    Option.None → option_name_here(args, name, index, word)
+
+fn option_name_here(args: List<Text>, name: Text, index: Int, word: Text) -> Option<Text>
+  intent "选项名后面跟值的那种写法。"
+  when same_name(word, name) → next_word(args, index + 1)
+  otherwise                  → scan_option(args, name, index + 1)
+
+fn scan_option(args: List<Text>, name: Text, index: Int) -> Option<Text>
+  intent "找 `--name=值` 或 `--name 值`。"
+  example scan_option(["--out=a.txt"], "out", 0) => Some("a.txt")
+  example scan_option(["--out", "a.txt"], "out", 0) => Some("a.txt")
+  example scan_option(["a.txt"], "out", 0) => None
+  when index >= len(args) → None
+  otherwise               → match list_get(args, index)
+    Option.None → None
+    Option.Some(word) → option_here(args, name, index, word)
+
+fn next_word(args: List<Text>, index: Int) -> Option<Text>
+  intent "紧跟着的那个词（如果有）。"
+  example next_word(["a", "b"], 1) => Some("b")
+  example next_word(["a"], 1) => None
+  otherwise → list_get(args, index)
+
+pub fn option(args: List<Text>, name: Text) -> Option<Text>
+  intent "选项的值：`--name=值` 或 `--name 值`；没有这个选项给 None。"
+  example option(["--out=a.txt"], "out") => Some("a.txt")
+  example option(["--out", "b.txt"], "--out") => Some("b.txt")
+  otherwise → scan_option(args, name, 0)
+
+pub fn int_option(args: List<Text>, name: Text) -> Option<Int>
+  intent "选项的整数值；没写或不是数字都给 None。"
+  example int_option(["--count=3"], "count") => Some(3)
+  example int_option(["--count", "x"], "count") => None
+  otherwise → match option(args, name)
+    Option.None → None
+    Option.Some(text) → text_to_int(text)
+
+fn valued_here(valued: List<Text>, word: Text, index: Int, name: Text) -> Bool
+  intent "这个名字对上了就是有值选项，否则看下一个。"
+  when same_name(word, name) → true
+  otherwise                  → is_valued(valued, word, index + 1)
+
+fn is_valued(valued: List<Text>, word: Text, index: Int) -> Bool
+  intent "这个词是不是「有值选项」的名字。"
+  example is_valued(["--out"], "--out", 0) => true
+  example is_valued([], "-v", 0) => false
+  when index >= len(valued) → false
+  otherwise                 → match list_get(valued, index)
+    Option.None → false
+    Option.Some(name) → valued_here(valued, word, index, name)
+
+fn collect_positional(args: List<Text>, valued: List<Text>, index: Int, skipValue: Bool,
+  acc: List<Text>) -> List<Text>
+  intent "扫一遍，把不是选项、也不是选项值的词收起来。"
+  when index >= len(args) → acc
+  otherwise               → match list_get(args, index)
+    Option.None → acc
+    Option.Some(word) → step_positional(args, valued, index, skipValue, acc, word)
+
+fn step_positional(args: List<Text>, valued: List<Text>, index: Int, skipValue: Bool,
+  acc: List<Text>, word: Text) -> List<Text>
+  intent "一个词的判定：上一个是带值选项就跳过它；否则按形状分类。"
+  when skipValue              → collect_positional(args, valued, index + 1, false, acc)
+  when starts_with_dash(word) → collect_positional(args, valued, index + 1, valued_word(args, valued, word), acc)
+  otherwise                   → push_positional(args, valued, index, acc, word)
+
+fn has_inline_value(word: Text) -> Bool
+  intent "`--out=x` 这种形式自己带了值，下一个词不是它的值。"
+  example has_inline_value("--out=x") => true
+  example has_inline_value("--out") => false
+  otherwise → text_contains(word, "=")
+
+fn push_positional(args: List<Text>, valued: List<Text>, index: Int,
+  acc: List<Text>, word: Text) -> List<Text>
+  intent "收下一个位置参数，继续。"
+  let next = list_append(acc, word)
+  otherwise → collect_positional(args, valued, index + 1, false, next)
+
+pub fn positionals(args: List<Text>, valued: List<Text>) -> List<Text>
+  intent "位置参数：去掉选项、也去掉跟在带值选项后面的那个词。"
+  example positionals(["a.txt", "b.txt"], []) => ["a.txt", "b.txt"]
+  example positionals(["--out", "x", "a.txt"], ["--out"]) => ["a.txt"]
+  example positionals(["--out=x", "a.txt"], ["--out"]) => ["a.txt"]
+  otherwise → collect_positional(args, valued, 0, false, [])
+
+fn valued_word(args: List<Text>, valued: List<Text>, word: Text) -> Bool
+  intent "这个词是「有值选项」且没自带值时，下一个词要跳过。"
+  when starts_with_dash(word) == false → false
+  when has_inline_value(word)          → false
+  otherwise                            → is_valued(valued, word, 0)
