@@ -78,6 +78,10 @@ struct Manifest {
 /// 读一份 `thesis.toml`。任何不合法的字段都抛带位置和改法的 `ThesisError`。
 Manifest parseManifest(const std::filesystem::path &file);
 
+/// 从 `target`（文件、目录或空）往上找第一个含 `thesis.toml` 的目录。
+/// 找不到报 T0464 家族里那条「找不到 thesis.toml」。
+std::filesystem::path projectRoot(const std::string &target);
+
 /* ---------- 内容哈希 ---------- */
 
 /// 规范化前的「一个文件的逻辑身份」。

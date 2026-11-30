@@ -794,6 +794,23 @@ std::string readTextFile(const fs::path &file) {
   return text;
 }
 
+fs::path projectRoot(const std::string &target) {
+  std::error_code ec;
+  fs::path at = target.empty() ? fs::current_path(ec) : fs::path(target);
+  if (ec) throw ThesisError("无法取当前目录: " + ec.message());
+  at = fs::absolute(at, ec).lexically_normal();
+  if (ec) throw ThesisError("无法解析路径 " + target + ": " + ec.message());
+  if (fs::is_regular_file(at, ec)) at = at.parent_path();
+  for (int depth = 0; depth < 64; ++depth) {
+    if (fs::is_regular_file(at / "thesis.toml", ec)) return at;
+    if (!at.has_parent_path() || at.parent_path() == at) break;
+    at = at.parent_path();
+  }
+  throw ThesisError("找不到 thesis.toml：" + (target.empty() ? std::string("当前目录") : target))
+      .withCode(DiagCode::ManifestField)
+      .withHint("在项目根目录跑，或者给一个含 thesis.toml 的路径");
+}
+
 void writeTextFile(const fs::path &file, const std::string &text) {
   // 二进制模式是**有意的**：文本模式在 Windows 上会把 `\n` 变成 `\r\n`，
   // 同一份锁文件在两个平台上就不是逐字节相同的文件（设计稿 §2.1）。
