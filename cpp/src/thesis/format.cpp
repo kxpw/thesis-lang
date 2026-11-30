@@ -97,6 +97,11 @@ std::string describeExpr(const Expr &e, const Variants &variants) {
       for (const Expr &item : e.children) parts.push_back(describeExpr(item, variants));
       return "[" + join(parts, ", ") + "]";
     }
+    case ExprKind::Tuple: {
+      std::vector<std::string> parts;
+      for (const Expr &item : e.children) parts.push_back(describeExpr(item, variants));
+      return "(" + join(parts, ", ") + ")";
+    }
     case ExprKind::Call: {
       // Ok / Err:运行时打印的是「标签 + 值」,所以这里保留标签。
       // v0.1 之前这两个标签在机器码里被抹掉了,期望值也跟着抹;
@@ -144,6 +149,11 @@ std::string formatExpr(const Expr &e) {
       std::vector<std::string> parts;
       for (const Expr &item : e.children) parts.push_back(formatExpr(item));
       return "[" + join(parts, ", ") + "]";
+    }
+    case ExprKind::Tuple: {
+      std::vector<std::string> parts;
+      for (const Expr &item : e.children) parts.push_back(formatExpr(item));
+      return "(" + join(parts, ", ") + ")";
     }
     case ExprKind::Ident:
       return (e.sourceText.empty() ? e.text : e.sourceText) + formatTypeArguments(e.typeArgs);

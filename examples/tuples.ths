@@ -1,0 +1,57 @@
+# 元组：把两个以上的值捆在一起，不需要为它声明一个枚举。
+#
+# 三条约定：
+#   1. `(a, b)` 是元组；`(a)` 只是括号；`()` 是 `Unit`（不是空元组）。
+#   2. 类型写成 `(Int, Text)`，位置就是语义 —— 没有字段名，所以只适合
+#      「就在旁边用一次」的形状；要名字就声明一个单变体枚举（记录）。
+#   3. `let (a, b) = 值` 按位置解构。右边的静态类型必须是字段数相同的元组。
+#
+# 相等按字段逐个比；`Float` 字段沿用 `Float` 自己的规则（精确比较），
+# 含不可比字段的元组不能比较。元组暂不能作 `Map` 的键或 `Set` 的元素（T0411）。
+
+fn divmod(a: Int, b: Int) -> (Int, Int)
+  intent "一次返回商和余数 —— 元组最常见的用处。"
+  example divmod(7, 2) => (3, 1)
+  example divmod(9, 3) => (3, 0)
+  otherwise → (a / b, a % b)
+
+fn remainder(a: Int, b: Int) -> Int
+  intent "只要余数：解构之后丢掉商。"
+  example remainder(7, 2) => 1
+  let (_, r) = divmod(a, b)
+  otherwise → r
+
+fn labeled(name: Text, score: Int) -> (Text, Int)
+  intent "元组里可以有托管值（Text）。"
+  example labeled("ann", 3) => ("ann:3", 3)
+  otherwise → (name + ":" + text_from_int(score), score)
+
+fn total(name: Text, score: Int) -> Int
+  intent "解构之后两个字段各自有自己的所有权。"
+  example total("bob", 4) => 4
+  let (tag, value) = labeled(name, score)
+  when text_len(tag) > 0 → value
+  otherwise              → 0
+
+fn nested() -> ((Int, Int), Text)
+  intent "嵌套元组：外层再拆一层。"
+  example nested() => ((1, 2), "pair")
+  otherwise → ((1, 2), "pair")
+
+fn sum_pair() -> Int
+  intent "两层解构。"
+  example sum_pair() => 3
+  let (inner, _) = nested()
+  let (a, b) = inner
+  otherwise → a + b
+
+fn same(a: (Int, Text), b: (Int, Text)) -> Bool
+  intent "相等按字段逐个比。"
+  example same((1, "x"), (1, "x")) => true
+  example same((1, "x"), (2, "x")) => false
+  otherwise → a == b
+
+fn main(out: Console) -> Unit
+  intent "打印一个商和余数。"
+  let (q, r) = divmod(7, 2)
+  otherwise → println(out, "7 = " + text_from_int(q) + "*2 + " + text_from_int(r))

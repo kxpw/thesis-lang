@@ -298,8 +298,14 @@ Ty Impl::resolve(const TypeRef &t) {
     requireNoTaskNesting(*this, closureRet, t.line, "Fn 的返回类型");
     return Ty::closure(std::move(ps), std::move(closureRet));
   }
+  if (t.name == "Tuple") {
+    std::vector<Ty> fields;
+    for (const TypeRef &arg : t.args) fields.push_back(resolve(arg));
+    if (fields.empty()) return Ty(Ty::Unit);
+    return Ty::tuple(std::move(fields));
+  }
   throw err(DiagCode::UnknownType, "不认识的类型 " + t.name, t.line)
-      .withHint("v0.4 的类型是 Unit / Int / Bool / Text / List<T> / Result<,> / Fn<…> -> … / 已声明的枚举名");
+      .withHint("v0.4 的类型是 Unit / Int / Bool / Text / (A, B) / List<T> / Result<,> / Fn<…> -> … / 已声明的枚举名");
 }
 
 }  // namespace thesis::types_detail

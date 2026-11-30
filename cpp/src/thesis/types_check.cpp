@@ -120,6 +120,29 @@ void checkStmts(Impl &impl, std::vector<Stmt> &stmts, Scope &scope, LoopEnv &env
 }
 
 void checkStmt(Impl &impl, Stmt &s, Scope &scope, LoopEnv &env, bool topLevel) {
+  if (s.isBinding() && !s.tupleNames.empty()) {
+    // `let (a, b) = 元组`：按位置绑定，每个名字拿到对应字段的静态类型。
+    const Ty vt = implInfer(impl, s.expr, scope, nullptr);
+    if (vt.kind != Ty::Tuple || vt.fields.size() != s.tupleNames.size())
+      throw impl.err(DiagCode::ArgTypeMismatch,
+                     "解构的字段数和右边对不上：左边 " + std::to_string(s.tupleNames.size()) +
+                         " 个，右边是 " + vt.displayName(),
+                     s.line)
+          .withHint("按元组的字段个数写名字；元组以外的东西不能这样拆开");
+    for (size_t i = 0; i < s.tupleNames.size(); ++i) {
+      const std::string &name = s.tupleNames[i];
+      if (name != "_" && scope.count(name))
+        throw impl.err(DiagCode::DuplicateName,
+                       "局部名字 " + name + " 和同作用域里已有的名字重复", s.line)
+            .withHint("改一个名字；解构出来的名字和别的 let 共用同一张表");
+      impl.localNames.insert(name);
+      if (name != "_") {
+        scope[name] = vt.fields[i];
+        impl.assignable.insert(name);
+      }
+    }
+    return;
+  }
   if (s.isBinding()) {
     // 撞了顶层的 `const`：内层优先是合法的，只提醒；撞了同作用域的局部名字
     // 仍然是错误。`localNames` 就是用来分辨这两件事的——`scope` 里两者混在一起。

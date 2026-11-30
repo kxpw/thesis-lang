@@ -120,6 +120,15 @@ std::string incomparable(Impl &impl, const Ty &t, const std::string &path,
   // specs/foreign-handle-design.md 规则四：句柄没有 `==`。两个句柄相等只说明
   // 它们指向同一个 C 对象，那是身份比较；语言不把身份暴露成值。
   if (t.kind == Ty::ForeignHandle) return path + " -> ForeignHandle (C 句柄)";
+  if (t.kind == Ty::Tuple) {
+    // 逐字段判断：`(Int, Text)` 可比，`(Fn<…>, Int)` 不可比。
+    for (size_t i = 0; i < t.fields.size(); ++i) {
+      auto bad = incomparable(impl, t.fields[i], path + "." + std::to_string(i), seen,
+                              allowUnknown, key, floatKey);
+      if (!bad.empty()) return bad;
+    }
+    return "";
+  }
   if (t.kind == Ty::List || t.kind == Ty::Option) {
     if (t.elementUnknown || !t.element)
       return allowUnknown ? "" : path + " -> 未确定的元素类型";
@@ -175,6 +184,22 @@ void requireComparable(Impl &impl, const Ty &type, size_t line,
 void requireCollectionKey(Impl &impl, const Ty &type, size_t line,
                           const std::string &path, bool allowUnknown) {
   requireFiniteValue(impl, type, line);
+  // 元组现在是可比较的，但还没有哈希（`emit_hash` 只有逐字段比较那一半）。
+  // 与其在发射期报「后端 bug」，不如在这里说清楚，并给出能用的替代写法。
+  std::function<bool(const Ty &)> hasTuple = [&](const Ty &t) {
+    if (t.kind == Ty::Tuple) return true;
+    for (const Ty &field : t.fields) if (hasTuple(field)) return true;
+    if (t.element && hasTuple(*t.element)) return true;
+    if (t.ok && hasTuple(*t.ok)) return true;
+    if (t.err && hasTuple(*t.err)) return true;
+    for (const Ty &parameter : t.params) if (hasTuple(parameter)) return true;
+    if (t.ret && hasTuple(*t.ret)) return true;
+    return false;
+  };
+  if (hasTuple(type))
+    throw impl.err(DiagCode::BinaryNotApplicable,
+                   "元组暂不能作为 Map 的键或 Set 的元素：" + type.displayName(), line)
+        .withHint("把元组换成一个单变体枚举（记录），或者拆成两个独立的键");
   std::set<std::string> seen;
   bool floatKey = false;
   const auto bad = incomparable(impl, type, path, seen, allowUnknown, true, &floatKey);

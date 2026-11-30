@@ -23,6 +23,8 @@ std::string Emitter::valueTypeKey(const Ty &type) const {
     key += part(type.enumName);
     for (const Ty &field : type.fields) key += part(valueTypeKey(field));
   }
+  if (type.kind == Ty::Tuple)
+    for (const Ty &field : type.fields) key += part(valueTypeKey(field));
   if (type.kind == Ty::Closure) {
     for (const Ty &parameter : type.params) key += part(valueTypeKey(parameter));
     key += type.ret ? part(valueTypeKey(*type.ret)) : "?";
@@ -46,6 +48,11 @@ bool Emitter::valueComparable(const Ty &type) {
         return false;
       case Ty::Closure:
         return false;
+      // 元组可比当且仅当每个字段可比：`(Int, Text)` 可以，`(Int, Fn<…>)` 不行。
+      case Ty::Tuple:
+        for (const Ty &field : t.fields)
+          if (!check(field)) return false;
+        return true;
       // 能力没有相等性：它们不是数据，没法从源码里造一个能力去比较。
       case Ty::Capability:
         return false;
@@ -127,6 +134,19 @@ llvm::Function *Emitter::equalityFor(const Ty &type) {
           llvm::FunctionType::get(i64_, {ptr_, ptr_}, false));
       auto *same = out.CreateCall(runtime, {left, right});
       out.CreateCondBr(out.CreateICmpNE(same, llvm::ConstantInt::get(i64_, 0)), yes, no);
+      break;
+    }
+    case Ty::Tuple: {
+      // 逐字段与：先把所有字段比出来，最后一次分支。字段是值（`extractvalue`），
+      // 不落栈。空元组 `()` 在语言里就是 `Unit`，走不到这里。
+      llvm::Value *same = llvm::ConstantInt::getTrue(ctx_);
+      for (size_t i = 0; i < type.fields.size(); ++i) {
+        auto *a = out.CreateExtractValue(left, static_cast<unsigned>(i));
+        auto *b = out.CreateExtractValue(right, static_cast<unsigned>(i));
+        llvm::Value *field = out.CreateCall(equalityFor(type.fields[i]), {a, b}, "tuple.field");
+        same = out.CreateAnd(same, field);
+      }
+      out.CreateCondBr(same, yes, no);
       break;
     }
     case Ty::Collection: {

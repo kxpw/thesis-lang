@@ -114,6 +114,12 @@ Ty Ty::variant(std::string enumName, std::string variantName, std::vector<Ty> fi
   return payload(std::move(enumName), std::move(variantName), std::move(fields));
 }
 
+Ty Ty::tuple(std::vector<Ty> fields) {
+  Ty t(Tuple);
+  t.fields = std::move(fields);
+  return t;
+}
+
 Ty Ty::payload(std::string enumName, std::string variantName, std::vector<Ty> fields) {
   Ty t(Payload);
   t.enumName = std::move(enumName);
@@ -250,6 +256,7 @@ const char *Ty::llvmName() const {
     // Result 的表示由两个分支决定,不印成固定字符串 —— 见 emit.cpp。
     case Result: return "{ i8, ok, err }";
     case Payload: return "{ i64, … }";
+    case Tuple: return "{ … }";
     case Closure: return "{ ptr, ptr }";
     case List: return "ptr";
     case Capability: return "ptr";
@@ -280,6 +287,14 @@ std::string Ty::displayName() const {
     case Result:
       return "Result<" + (ok ? ok->displayName() : std::string("Unit")) + ", " +
              (err ? err->displayName() : std::string("Unit")) + ">";
+    case Tuple: {
+      std::string s = "(";
+      for (size_t i = 0; i < fields.size(); ++i) {
+        if (i != 0) s += ", ";
+        s += fields[i].displayName();
+      }
+      return s + ")";
+    }
     case Payload: {
       std::string s = enumName + "." + variantName + "(";
       for (size_t i = 0; i < fields.size(); ++i) {

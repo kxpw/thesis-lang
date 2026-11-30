@@ -58,6 +58,18 @@ llvm::Value *Emitter::emitExprRaw(const Expr &e) {
       return nullptr;
     case ExprKind::List:
       return emitList(e);
+    case ExprKind::Tuple: {
+      // 逐个 `insertvalue` 造结构体。字段自己带所有权：`take` 把每个字段的
+      // 那一份引用搬进元组，元组值本身再由调用点决定是拥有还是借用。
+      llvm::Value *value = llvm::UndefValue::get(llvmType(e.ty));
+      for (size_t i = 0; i < e.children.size(); ++i) {
+        llvm::Value *field = take(emitValue(e.childAt(i)));
+        if (e.ty.fields[i].isUnit())
+          field = llvm::Constant::getNullValue(i8_);
+        value = builder_.CreateInsertValue(value, field, static_cast<unsigned>(i));
+      }
+      return ownedResult(value, e.ty);
+    }
     case ExprKind::Ident:
       return globals_.count(e.text) ? immortalResult(emitIdentValue(e), e.ty)
           : borrowedResult(emitIdentValue(e), e.ty, scope_.count(e.text));

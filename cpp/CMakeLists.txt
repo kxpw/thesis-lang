@@ -739,6 +739,12 @@ add_executable(reserved_word_tests tests/reserved_words.cpp)
 target_link_libraries(reserved_word_tests PRIVATE thesis_lib)
 add_test(NAME reserved_words COMMAND reserved_word_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
+add_executable(tuple_tests tests/tuples.cpp)
+target_link_libraries(tuple_tests PRIVATE thesis_lib)
+add_dependencies(tuple_tests thesis)
+add_test(NAME tuples COMMAND tuple_tests $<TARGET_FILE:thesis> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(tuples PROPERTIES TIMEOUT 300)
+
 add_executable(corpus_tests tests/corpus.cpp)
 target_link_libraries(corpus_tests PRIVATE thesis_lib)
 add_dependencies(corpus_tests thesis)

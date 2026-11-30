@@ -67,9 +67,25 @@ Expr Parser::parseParen(size_t line) {
     nextTok();
     return mkUnit(line);
   }
-  Expr inner = parseExpr(1);
+  Expr first = parseExpr(1);
+  // `(a, b)` 是元组；`(a)` 只是括号。这个区分在语法层就能定，不需要看类型。
+  if (!atOp(",")) {
+    expect(TokenKind::Op, ")");
+    return first;
+  }
+  std::vector<Expr> items;
+  items.push_back(std::move(first));
+  while (atOp(",")) {
+    nextTok();
+    if (atOp(")")) break;  // 允许尾逗号：跨行写元组时它会自然出现
+    items.push_back(parseExpr(1));
+  }
   expect(TokenKind::Op, ")");
-  return inner;
+  Expr tuple;
+  tuple.kind = ExprKind::Tuple;
+  tuple.line = line;
+  tuple.children = std::move(items);
+  return tuple;
 }
 
 /// `[a, b, c]`,允许尾逗号和跨行。

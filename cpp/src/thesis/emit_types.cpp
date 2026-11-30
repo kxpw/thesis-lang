@@ -94,6 +94,13 @@ Ty Emitter::resolveTypeRef(const TypeRef &t) {
   if (t.name == "BigInt") return Ty(Ty::BigInt);
   if (t.name == "FloatArray") return Ty(Ty::FloatArray);
 
+  if (t.name == "Tuple") {
+    // 空元组就是 Unit `()`；单元素元组在语法层已经退化成括号，不会到这里。
+    if (t.args.empty()) return Ty(Ty::Unit);
+    std::vector<Ty> fields;
+    for (const TypeRef &arg : t.args) fields.push_back(resolveTypeRef(arg));
+    return Ty::tuple(std::move(fields));
+  }
   if (t.name == "Option" && t.args.size() == 1) return Ty::option(resolveTypeRef(t.args[0]));
   if (t.name == "Result" && t.args.size() >= 2)
     return Ty::result(resolveTypeRef(t.args[0]), resolveTypeRef(t.args[1]));
@@ -139,6 +146,14 @@ llvm::Type *Emitter::llvmType(const Ty &t) {
     case Ty::Variant:
     case Ty::Payload:
       return layoutOf(t.enumName).type;
+    case Ty::Tuple: {
+      // 不带标签的结构体：字段顺序就是书写顺序。`StructType::get` 会按布局
+      // 唯一化，所以同形状的元组共享同一个类型对象，相等/访问代码可以缓存。
+      std::vector<llvm::Type *> parts;
+      parts.reserve(t.fields.size());
+      for (const Ty &field : t.fields) parts.push_back(field.isUnit() ? i8_ : llvmType(field));
+      return llvm::StructType::get(ctx_, parts);
+    }
     case Ty::Result:
       return resultStruct(t);
     case Ty::Option:

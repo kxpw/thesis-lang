@@ -28,6 +28,9 @@ enum class ExprKind {
   Text,
   Bool,
   Unit,
+  /// `(a, b)`：元组字面量。`children` 是字段表达式，顺序就是书写顺序。
+  /// 单个元素的括号**不是**元组（`(x)` 就是 `x`），空括号是 `Unit`。
+  Tuple,
   List,
   Ident,
   Unary,
@@ -217,6 +220,9 @@ struct Stmt {
   Kind kind = Plain;
   /// `let` / `const` 的名字(别的种类时为空 —— 循环变量的名字在 `expr.text` 里)。
   std::string name;
+  /// `let (a, b) = 元组`：按位置解构。非空时 `name` 为空，`expr` 必须是一个
+  /// 字段数相同的元组值。`const` 不支持这个写法（常量要一个名字）。
+  std::vector<std::string> tupleNames;
   /// `let` / `const` 的初值,或者语句的表达式;**循环时**是 `ExprKind::While` /
   /// `ExprKind::For` 节点,它的 `children` 里带着循环体那一串 `Stmt`。
   Expr expr;

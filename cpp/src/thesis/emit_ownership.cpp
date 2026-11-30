@@ -29,6 +29,11 @@ bool Emitter::needsRc(const Ty &type) const {
       // specs/foreign-handle-design.md：C 句柄归 C 侧所有，运行时既不计数也不释放。
       // 释放的办法只有一个——把它传回 `free` / `destroy` 这样的 extern fn。
       case Ty::ForeignHandle: return false;
+      case Ty::Tuple: {
+        for (const Ty &field : t.fields)
+          if (check(field)) return true;
+        return false;
+      }
       case Ty::Option: return t.element && check(*t.element);
       case Ty::Result: return (t.ok && check(*t.ok)) || (t.err && check(*t.err));
       case Ty::Variant: case Ty::Payload: {

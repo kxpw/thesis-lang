@@ -214,6 +214,8 @@ struct Resolver {
     // P0-3：`JsonDecodeError` 由 parser 按需合成，导入层查不到声明。
     if (t.name == "JsonDecodeError" && !names.count(t.name)) return;
     if (typeParameters.count(t.name)) { for (auto &a : t.args) type(a); return; }
+    // 元组类型：`(A, B)` 在类型层是 `Tuple<A, B>`，没有对应声明。
+    if (t.name == "Tuple") { for (auto &a : t.args) type(a); return; }
     if (names.count(t.name) || (!isBuiltinType(t.name) && !Ty::isCollectionName(t.name))) {
       Symbol s = lookup(t.name, t.line, DiagCode::UnknownType);
       if (s.kind == Decl::Trait)
@@ -424,7 +426,10 @@ struct Resolver {
     for (auto &s : f.prelude) {
       if (s.hasAnno) type(s.anno);
       expr(s.expr, locals);
-      if (s.isBinding()) locals.insert(s.name);
+      if (s.isBinding()) {
+        for (const std::string &name : s.tupleNames) locals.insert(name);
+        if (s.tupleNames.empty()) locals.insert(s.name);
+      }
     }
     for (auto &c : f.clauses) { expr(c.cond, locals); expr(c.body, locals); }
   }

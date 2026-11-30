@@ -168,6 +168,7 @@ class Constants {
           fail(e, "不执行函数调用 " + (e.callee().sourceText.empty() ? e.callee().text : e.callee().sourceText));
         for (size_t i = 0; i < e.argCount(); ++i) form(e.argAt(i), depth + 1);
         return;
+      case ExprKind::Tuple:
       case ExprKind::List: case ExprKind::Unary: case ExprKind::Binary:
       case ExprKind::Template: case ExprKind::Proj: case ExprKind::When:
         for (const auto &child : e.children) form(child, depth + 1);
@@ -209,6 +210,9 @@ class Constants {
         return value;
       }
       case ExprKind::Field: out.variant = e.text; return out;
+      case ExprKind::Tuple:
+        for (const auto &child : e.children) out.parts.push_back(evaluate(child, depth + 1));
+        return out;
       case ExprKind::List:
         for (const auto &child : e.children) out.parts.push_back(evaluate(child, depth + 1));
         return out;

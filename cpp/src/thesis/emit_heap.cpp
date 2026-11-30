@@ -64,6 +64,11 @@ llvm::Function *Emitter::valueVisitFor(const Ty &type) {
     if (type.kind == Ty::Result) child(*type.err, out.CreateStructGEP(structure, address, 2));
     out.CreateBr(done);
     out.SetInsertPoint(done);
+  } else if (type.kind == Ty::Tuple) {
+    // 没有标签，逐字段走一遍；字段本身交给 `child`（按需递归）。
+    auto *structure = llvm::cast<llvm::StructType>(llvmType(type));
+    for (size_t i = 0; i < type.fields.size(); ++i)
+      child(type.fields[i], out.CreateStructGEP(structure, address, static_cast<unsigned>(i)));
   } else if (type.kind == Ty::Variant || type.kind == Ty::Payload) {
     const auto &layout = layoutOf(type.enumName);
     auto *tag = out.CreateLoad(i64_, out.CreateStructGEP(layout.type, address, 0));

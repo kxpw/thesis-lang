@@ -111,6 +111,18 @@ llvm::Function *Emitter::valuePrinterFor(const Ty &type) {
     case Ty::ForeignHandle:
       // C 句柄更不能打印：指针值暴露的是对象身份（T0481）。
       bug("C 句柄进入打印器（type checker 必须先报 T0481）");
+    case Ty::Tuple: {
+      // 打印成 `(A, B)`，和源码写法一致 —— example 的失败报告里读的就是这个。
+      auto *structure = llvm::cast<llvm::StructType>(llvmType(type));
+      raw("(");
+      for (size_t i = 0; i < type.fields.size(); ++i) {
+        if (i != 0) raw(", ");
+        child(type.fields[i], out.CreateStructGEP(structure, address, static_cast<unsigned>(i)));
+      }
+      raw(")");
+      out.CreateBr(done);
+      break;
+    }
     case Ty::Option: case Ty::Result: {
       auto *valueTy = llvm::cast<llvm::StructType>(llvmType(type));
       auto *tag = out.CreateLoad(i8_, out.CreateStructGEP(valueTy, address, 0));

@@ -300,6 +300,29 @@ void Emitter::emitFunction(const FnDecl &fn) {
   for (const Stmt &statement : fn.prelude) {
     beginLifetime(true);
     setDebugLoc(statement.line);
+    if (statement.isBinding() && !statement.tupleNames.empty()) {
+      // 解构：先把元组整份落到一个临时槽，再按位置取出每个字段，各自建一个
+      // 具名槽位（和普通 `let` 一样有自己的所有权根）。
+      const Ty &tupleTy = statement.expr.ty;
+      const EmitValue whole = emitBindingInitializer(statement.expr);
+      auto *holder = createEntryAlloca(llvmType(tupleTy), "tuple.whole");
+      registerOwnedSlot(holder, tupleTy);
+      storeOwned(holder, tupleTy, whole);
+      for (size_t i = 0; i < statement.tupleNames.size(); ++i) {
+        const std::string &name = statement.tupleNames[i];
+        if (name == "_") continue;
+        const Ty &fieldTy = tupleTy.fields[i];
+        slotTy_[name] = fieldTy; writable_.insert(name);
+        auto *slot = createEntryAlloca(llvmType(fieldTy), name);
+        registerOwnedSlot(slot, fieldTy);
+        slots_[name] = slot;
+        declareLocal(name, slot, fieldTy, statement.line);
+        builder_.CreateStore(builder_.CreateExtractValue(builder_.CreateLoad(llvmType(tupleTy), holder),
+                                                        static_cast<unsigned>(i)), slot);
+      }
+      endLifetime();
+      continue;
+    }
     if (statement.isBinding()) {
       auto value = emitBindingInitializer(statement.expr); const Ty &type = statement.expr.ty;
       slotTy_[statement.name] = type; writable_.insert(statement.name);

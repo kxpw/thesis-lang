@@ -109,6 +109,20 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
     case ExprKind::For:
       result = inferCollectionFor(impl, e, scope);
       break;
+    case ExprKind::Tuple: {
+      // 字段类型逐个推；能和期望类型对上时把期望传给对应字段（`(None, 1)` 靠它定 None）。
+      std::vector<Ty> fields;
+      fields.reserve(e.children.size());
+      for (size_t i = 0; i < e.children.size(); ++i) {
+        const Ty *fieldExpected =
+            expected && expected->kind == Ty::Tuple && expected->fields.size() == e.children.size()
+                ? &expected->fields[i]
+                : nullptr;
+        fields.push_back(implInfer(impl, e.children[i], scope, fieldExpected));
+      }
+      result = Ty::tuple(std::move(fields));
+      break;
+    }
     case ExprKind::List: {
       // 元素类型由**第一个元素**定下来,后面的必须和它相容。
       // 空列表 `[]` 没有第一个元素,所以它的类型带着 `elementUnknown` 出发,

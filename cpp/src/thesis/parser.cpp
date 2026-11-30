@@ -1032,8 +1032,30 @@ Stmt Parser::parseStmt() {
   s.line = peek(0).line;
 
   if (atKw("let") || atKw("const")) {
-    s.kind = atKw("let") ? Stmt::Let : Stmt::Const;
+    const bool isLet = atKw("let");
+    s.kind = isLet ? Stmt::Let : Stmt::Const;
     s.line = nextTok().line;
+    if (isLet && atOp("(")) {
+      // `let (a, b) = 元组`：按位置解构。`()` 与 `(x)` 都不算——前者是
+      // Unit、后者就是括号，和表达式那边省略元组的规则一致。
+      nextTok();
+      if (atOp(")"))
+        throw failAt(DiagCode::TokenExpected, "let 的解构至少要一个名字",
+                     "写成 let (a, b) = 元组", peek(0));
+      while (true) {
+        s.tupleNames.push_back(expect(TokenKind::Ident, nullptr).text());
+        if (atOp(",")) { nextTok(); continue; }
+        break;
+      }
+      expect(TokenKind::Op, ")");
+      if (s.tupleNames.size() < 2)
+        throw failAt(DiagCode::TokenExpected, "单个名字不需要解构",
+                     "去掉括号：let a = …；要用元组就写两个以上名字", peek(0));
+      expect(TokenKind::Op, "=");
+      s.expr = parseExpr(1);
+      if (s.expr.kind != ExprKind::Match) expect(TokenKind::Newline, nullptr);
+      return s;
+    }
     s.name = expect(TokenKind::Ident, nullptr).text();
     // 注解可选:推断才是权威,注解只是写给读者的(`const-design.md` §7)。
     if (atOp(":")) {
@@ -1225,6 +1247,25 @@ TypeRef Parser::parseType() {
   // `A<A<A<…>>>` 是直接递归：泛型实参没有别的层数保护，
   // 一段构造出来的类型就能在默认栈上溢出（1.11 标准⑥）。
   const Nesting guard(*this, peek(0));
+  // `(A, B)` 是元组类型；`(A)` 只是括号；`()` 是 Unit。
+  if (atOp("(")) {
+    const Token open = nextTok();
+    TypeRef tuple;
+    tuple.line = open.line;
+    tuple.name = "Tuple";
+    if (!atOp(")")) {
+      tuple.args.push_back(parseType());
+      while (atOp(",")) {
+        nextTok();
+        if (atOp(")")) break;
+        tuple.args.push_back(parseType());
+      }
+    }
+    expect(TokenKind::Op, ")");
+    if (tuple.args.empty()) { TypeRef unit; unit.name = "Unit"; unit.line = open.line; return unit; }
+    if (tuple.args.size() == 1) return tuple.args.front();
+    return tuple;
+  }
   const Token name = expect(TokenKind::Ident, nullptr);
   if (name.text() == "dyn")
     throw failAt(DiagCode::UnknownType, "不支持动态 trait 对象",

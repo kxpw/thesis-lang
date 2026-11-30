@@ -9,6 +9,7 @@ const char *exprKindName(ExprKind k) {
     case ExprKind::Text: return "text";
     case ExprKind::Bool: return "bool";
     case ExprKind::Unit: return "unit";
+    case ExprKind::Tuple: return "tuple";
     case ExprKind::List: return "list";
     case ExprKind::Ident: return "ident";
     case ExprKind::Unary: return "unary";

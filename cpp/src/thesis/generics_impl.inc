@@ -19,6 +19,9 @@ TypeRef Impl::typeRef(const Ty &t, size_t line) {
   } else if (t.kind == Ty::Collection) {
     out.name = t.enumName;
     for (const auto &a : t.fields) out.args.push_back(typeRef(a, line));
+  } else if (t.kind == Ty::Tuple) {
+    out.name = "Tuple";
+    for (const auto &field : t.fields) out.args.push_back(typeRef(field, line));
   } else if (t.kind == Ty::Result) {
     out.name = "Result"; out.args = {typeRef(*t.ok, line), typeRef(*t.err, line)};
   } else if (t.kind == Ty::Closure) {
