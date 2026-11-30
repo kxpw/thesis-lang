@@ -34,6 +34,7 @@
 #include "thesis/out.h"
 #include "thesis/package.h"
 #include "thesis/run.h"
+#include "thesis/semver.h"
 #include "thesis/source_format.h"
 #include "thesis/supply.h"
 #include "thesis/toolchain.h"
@@ -1254,6 +1255,58 @@ std::string takeRev(std::vector<std::string> &args) {
   return {};
 }
 
+/// `--version <区间>`：从远端 tag 里挑一个满足区间的最高版本（ROADMAP 4.2 的
+/// 「版本求解」第一步）。只做单包的选取；跨包约束要等注册表索引。
+///
+/// 返回 tag 名（例如 `v1.2.3`），由调用方交给 `resolveGitRev` 变成提交号。
+std::string resolveVersionTag(const std::string &url, const std::string &range) {
+  std::string problem;
+  if (!validVersionRange(range, problem))
+    throw ThesisError("版本区间不合法: " + range).withCode(DiagCode::ManifestField)
+        .withHint(problem + "；例子：--version '^1.2' 或 --version '>=1.0 <2.0'");
+  const std::string listed = gitText({"ls-remote", "--tags", url}, fs::path(),
+                                     "取不到 " + url + " 的 tag 列表");
+  std::vector<std::pair<SemVer, std::string>> found;
+  std::vector<std::string> all;
+  size_t at = 0;
+  while (at < listed.size()) {
+    const size_t end = listed.find('\n', at);
+    const std::string line = listed.substr(at, end == std::string::npos ? std::string::npos : end - at);
+    at = end == std::string::npos ? listed.size() : end + 1;
+    const size_t tab = line.find('\t');
+    if (tab == std::string::npos) continue;
+    const std::string ref = line.substr(tab + 1);
+    if (ref.rfind("refs/tags/", 0) != 0) continue;
+    std::string name = ref.substr(std::string("refs/tags/").size());
+    if (name.size() > 3 && name.compare(name.size() - 3, 3, "^{}") == 0) continue;  // 解引用行
+    all.push_back(name);
+    SemVer version;
+    if (parseSemVer(name, version)) found.emplace_back(version, name);
+  }
+  const SemVer *best = nullptr;
+  std::string bestTag;
+  for (const auto &entry : found) {
+    if (!versionSatisfies(entry.first, range)) continue;
+    if (best == nullptr || compareSemVer(entry.first, *best) > 0) {
+      best = &entry.first;
+      bestTag = entry.second;
+    }
+  }
+  if (best == nullptr) {
+    std::string seen;
+    for (const std::string &name : all) {
+      if (!seen.empty()) seen += "、";
+      seen += name;
+      if (seen.size() > 160) { seen += "…"; break; }
+    }
+    throw ThesisError("在 " + url + " 上没有满足 " + range + " 的版本")
+        .withCode(DiagCode::GitUnavailable)
+        .withHint(seen.empty() ? "这个仓库没有任何 tag；用 --rev 钉一个提交，或者先打版本 tag"
+                               : "现有的 tag：" + seen);
+  }
+  return bestTag;
+}
+
 /// 取一个 git 依赖到缓存目录。返回 `{解析到的提交, 内容哈希}`。
 ///
 /// 三步，每一步失败都有独立的诊断：
@@ -1510,8 +1563,27 @@ int cmdAdd(const std::vector<std::string> &argvIn, const Style &st, std::ostream
         .withHint("add 的工作就是取一次新依赖；离线时没有东西可加。"
                   "要用已有的缓存构建，跑 thesis fetch --offline");
   const std::string rev = takeRev(args);
+  std::string versionRange;
+  for (size_t i = 0; i < args.size(); ++i) {
+    if (args[i] == "--version" || args[i].rfind("--version=", 0) == 0) {
+      if (args[i] == "--version") {
+        if (i + 1 >= args.size())
+          throw ThesisError("--version 后面要跟一个版本区间").withHint("例子：--version '^1.2'");
+        versionRange = args[i + 1];
+        args.erase(args.begin() + i, args.begin() + i + 2);
+      } else {
+        versionRange = args[i].substr(10);
+        args.erase(args.begin() + i);
+      }
+      break;
+    }
+  }
+  if (!rev.empty() && !versionRange.empty())
+    throw ThesisError("--rev 和 --version 只能给一个")
+        .withHint("--rev 钉一个提交，--version 从 tag 里挑最高版本；两者互斥");
   if (args.size() != 1)
-    throw ThesisError("用法: thesis add <git 地址> [--rev <提交>]").withHint("例子：thesis add https://github.com/kxpw/thesis-json");
+    throw ThesisError("用法: thesis add <git 地址> [--rev <提交> | --version <区间>]")
+        .withHint("例子：thesis add https://github.com/kxpw/thesis-json --version '^1.2'");
   std::string url = args[0];
   // Windows 路径当 git 地址时先转成正斜杠：`C:\Users\x\dep` 写进 thesis.toml
   // 之后 `\U` 会被当成转义（写文件那一侧也会转义，但**存下来的形式**里不该
@@ -1542,7 +1614,10 @@ int cmdAdd(const std::vector<std::string> &argvIn, const Style &st, std::ostream
   fs::remove_all(scratchTarget, ec);
   // 先把 rev 解析成完整提交号：`--rev main` 这种 ref 名必须先变成 SHA，
   // 否则写进锁文件的是会动的东西，「钉死」就不成立（设计稿 §2.2）。
-  const std::string resolvedRev = resolveGitRev(url, rev);
+  // `--version` 只决定「挑哪个 tag」；之后仍然走「ref → 提交号」同一条路，
+  // 所以写进 thesis.toml 的永远是钉死的提交号，不是会动的 tag 名。
+  const std::string pinned = versionRange.empty() ? rev : resolveVersionTag(url, versionRange);
+  const std::string resolvedRev = resolveGitRev(url, pinned);
   const FetchedDependency fetched = fetchGitVerifyOnly(url, resolvedRev, scratchTarget);
 
   // ---- 5.5 升级提示：在覆盖缓存 / 写文件之前比一次能力 ----
@@ -2544,6 +2619,12 @@ std::vector<std::string> stripFlags(const std::vector<std::string> &argv, ErrorF
     // `--version` 是**第一个**参数时是命令本身（2.8），不是全局选项：
     // 放行给 `runCli`，由它打印版本并返回 0。
     if (a == "--version" && rest.empty()) {
+      rest.push_back(a);
+      continue;
+    }
+    // `thesis add … --version <区间>`（4.2 版本求解）：属于 add，不是全局选项。
+    if (!rest.empty() && rest[0] == "add" &&
+        (a == "--version" || a.rfind("--version=", 0) == 0)) {
       rest.push_back(a);
       continue;
     }

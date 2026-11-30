@@ -551,6 +551,73 @@ void a_dependency_that_is_not_a_package_reports_t0474() {
   fs::remove_all(elseWhere, ec);
 }
 
+/// `thesis add --version <区间>`：从 tag 里挑满足区间的**最高**版本
+/// （ROADMAP 4.2「版本求解」的第一步）。全程用本地 `git init` 的仓库，不联网。
+void add_resolves_the_highest_matching_tag() {
+  g_case = "e2e: add --version 从 tag 里挑最高版本";
+  ++g_cases;
+  Scratch scratch;
+  const fs::path repo = makeDependencyRepo(scratch.path / "versioned");
+  auto tagHead = [&](const std::string &tag) {
+    thesis::captureProcess("git", {"-C", repo.string(), "-c", "user.name=thesis", "-c",
+                                   "user.email=thesis@local", "commit", "--quiet", "--allow-empty",
+                                   "-am", tag});
+    thesis::captureProcess("git", {"-C", repo.string(), "tag", tag});
+    std::string head = thesis::captureProcess("git", {"-C", repo.string(), "rev-parse", "HEAD"}).stdoutText;
+    while (!head.empty() && (head.back() == '\n' || head.back() == '\r')) head.pop_back();
+    return head;
+  };
+  if (!commitAll(repo, "first")) { fail("依赖仓库初始化失败"); return; }
+  const std::string rev100 = tagHead("v1.0.0");
+  const std::string rev120 = tagHead("v1.2.0");
+  const std::string rev200 = tagHead("v2.0.0");
+
+  std::error_code cwdError;
+  const fs::path exe = fs::absolute(g_exe, cwdError).lexically_normal();
+  const std::string url = asUrl(repo);
+  auto appDir = [&](const char *name) {
+    const fs::path dir = scratch.path / name;
+    fs::create_directories(dir / "src");
+    writeFile(dir / "thesis.toml", "[package]\nname = \"" + std::string(name) + "\"\n");
+    writeFile(dir / "src/main.ths",
+              "fn main(out: Console) -> Unit\n  intent \"探针。\"\n  otherwise → ()\n");
+    return dir;
+  };
+  auto addWith = [&](const fs::path &dir, const std::string &range) {
+    const fs::path saved = fs::current_path(cwdError);
+    fs::current_path(dir);
+    const thesis::ProcResult r =
+        thesis::captureProcess(exe.string(), {"add", url, "--version", range});
+    fs::current_path(saved);
+    return r;
+  };
+
+  const fs::path caret = appDir("caret");
+  const thesis::ProcResult ok = addWith(caret, "^1.0");
+  if (ok.code != 0) { fail("add --version ^1.0 失败:\n" + ok.stderrText); return; }
+  const thesis::Manifest manifest = thesis::parseManifest(caret / "thesis.toml");
+  if (manifest.deps.size() != 1) { fail("应该有 1 条依赖"); return; }
+  require(manifest.deps[0].second.rev == rev120,
+          "^1.0 应该挑 v1.2.0（" + rev120 + "），实际 " + manifest.deps[0].second.rev);
+
+  const fs::path major = appDir("major");
+  if (addWith(major, "^2.0").code != 0) fail("add --version ^2.0 失败");
+  require(thesis::parseManifest(major / "thesis.toml").deps[0].second.rev == rev200,
+          "^2.0 应该挑 v2.0.0");
+
+  const fs::path missing = appDir("missing");
+  const thesis::ProcResult none = addWith(missing, "^3.0");
+  require(none.code != 0, "没有满足的版本时 add 应该失败");
+  require(contains(none.stderrText, "没有满足"), "诊断应该说清是没有满足的版本:\n" + none.stderrText);
+  require(contains(none.stderrText, "v2.0.0"), "诊断应该列出已有的 tag:\n" + none.stderrText);
+
+  const fs::path tidy = appDir("tidy");
+  if (addWith(tidy, "~1.0").code != 0) fail("add --version ~1.0 失败");
+  require(thesis::parseManifest(tidy / "thesis.toml").deps[0].second.rev == rev100,
+          "~1.0 应该挑 v1.0.0（<1.1.0），实际 " +
+              thesis::parseManifest(tidy / "thesis.toml").deps[0].second.rev);
+}
+
 void a_plain_file_still_works_unchanged() {
   g_case = "e2e: 没有 #!dep 的文件走老路径";
   ++g_cases;
@@ -604,6 +671,7 @@ int main(int argc, char **argv) {
   a_broken_header_is_a_diagnostic_not_a_crash();
   offline_without_a_cache_reports_the_right_code();
   a_dependency_that_is_not_a_package_reports_t0474();
+  add_resolves_the_highest_matching_tag();
   a_plain_file_still_works_unchanged();
   help_mentions_the_script_path();
 
