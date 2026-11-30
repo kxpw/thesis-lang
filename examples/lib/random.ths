@@ -1,0 +1,88 @@
+# 随机数：在 `crypto_random_bytes` 之上的一层封装。
+#
+# 三条约定：
+#   1. **没有全局种子**。熵来自 OS（`crypto_random_bytes`），所以同一个程序两次
+#      运行的结果不同 —— 这是「不可复现」的诚实版本，而不是一个能被猜到的种子。
+#      需要可复现的测试就传假能力（`fake_foreign()`），它给的是确定的字节。
+#   2. 所有函数都要 `Foreign` 能力参数：随机性是碰外部世界的一种。
+#   3. 均匀分布按**拒绝采样**做：直接 `% bound` 在 2^32 不是 bound 整数倍时
+#      会让小的数偏多，这不是「差不多」，而是一个可测量的偏差。
+#
+# 取值范围的上界是 `2^32`（四个字节），所以 `bound` 必须 ≤ 2^32。
+#
+# **随机函数写不出「值」的例子**：`crypto_random_bytes` 即使拿到假能力也走 OS 熵
+# （它不看那个指针），所以每次结果不同。可写的只有退化情形（`bound <= 1`、区间只有一个
+# 值），那里结果确定。其余函数的规格由**形状**承担：签名写清范围，库内部用
+# `acceptance_limit` 这类可测的辅助函数钉住算法。
+
+const WORD_BYTES = 4
+const WORD_LIMIT = 4294967296
+
+fn build_word(ffi: Foreign, index: Int, acc: Int) -> Result<Int, CryptoError>
+  intent "把四个字节攒成一个 0..2^32-1 的整数。"
+  when index >= WORD_BYTES → Ok(acc)
+  otherwise                → match crypto_random_bytes(ffi, WORD_BYTES)
+    Result.Err(e) → Err(e)
+    Result.Ok(bytes) → match bytes_at(bytes, index)
+      Option.None → Ok(acc)
+      Option.Some(byte) → build_word(ffi, index + 1, acc * 256 + byte)
+
+pub fn random_word(ffi: Foreign) -> Result<Int, CryptoError>
+  intent "一个 0..2^32-1 的随机整数（四个熵字节）。"
+  otherwise → build_word(ffi, 0, 0)
+
+fn pick_word(ffi: Foreign, bound: Int, accept: Int, word: Int) -> Result<Int, CryptoError>
+  intent "抽到的字够小就取余，否则重抽 —— 这就是拒绝采样的那一步。"
+  when word >= accept → draw_below(ffi, bound, accept)
+  otherwise           → Ok(word % bound)
+
+fn draw_below(ffi: Foreign, bound: Int, accept: Int) -> Result<Int, CryptoError>
+  intent "拒绝采样：抽到 >= accept 就重抽。"
+  when bound <= 0 → Ok(0)
+  otherwise       → match random_word(ffi)
+    Result.Err(e) → Err(e)
+    Result.Ok(word) → pick_word(ffi, bound, accept, word)
+
+fn acceptance_limit(bound: Int) -> Int
+  intent "能被 bound 整除的最大下界：它以下的余数分布是均匀的。"
+  example acceptance_limit(1) => 4294967296
+  example acceptance_limit(2) => 4294967296
+  example acceptance_limit(3) => 4294967295
+  otherwise → (WORD_LIMIT / bound) * bound
+
+pub fn random_below(ffi: Foreign, bound: Int) -> Result<Int, CryptoError>
+  intent "0..bound-1 之间的均匀整数；bound <= 0 时给 0。"
+  # 只有退化情形是确定的：`bound <= 1` 时结果一定是 0。
+  example random_below(fake_foreign(), 0) => Ok(0)
+  example random_below(fake_foreign(), 1) => Ok(0)
+  when bound <= 0 → Ok(0)
+  otherwise       → draw_below(ffi, bound, acceptance_limit(bound))
+
+fn ordered(low: Int, high: Int) -> Int
+  intent "较小的那个。"
+  example ordered(3, 9) => 3
+  example ordered(9, 3) => 3
+  otherwise → when low <= high → low otherwise → high
+
+fn ordered_high(low: Int, high: Int) -> Int
+  intent "较大的那个。"
+  example ordered_high(3, 9) => 9
+  otherwise → when low <= high → high otherwise → low
+
+pub fn random_int(ffi: Foreign, low: Int, high: Int) -> Result<Int, CryptoError>
+  intent "闭区间 [low, high] 上的均匀整数；low > high 时两个交换。"
+  # 区间只有一个值时结果确定；其余情形依赖真熵，写不出可比的期望值。
+  example random_int(fake_foreign(), 5, 5) => Ok(5)
+  let lo = ordered(low, high)
+  let hi = ordered_high(low, high)
+  otherwise → match random_below(ffi, hi - lo + 1)
+    Result.Err(e) → Err(e)
+    Result.Ok(v) → Ok(lo + v)
+
+pub fn random_bool(ffi: Foreign) -> Result<Bool, CryptoError>
+  intent "五成真五成假。"
+  otherwise → match random_below(ffi, 2)
+    Result.Err(e) → Err(e)
+    Result.Ok(v) → Ok(v == 1)
+
+# ---------- 可测的形状 ----------
