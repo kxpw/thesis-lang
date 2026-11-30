@@ -264,7 +264,7 @@ llvm::Value *Emitter::emitCallRaw(const Expr &e) {
          name == "text_starts_with" || name == "text_ends_with" || name == "text_find" ||
          name == "text_replace" || name == "text_upper" || name == "text_lower" ||
          name == "text_chars" || name == "text_bytes" || name == "text_from_bytes" ||
-          name == "text_from_bytes_range")) {
+          name == "text_from_bytes_range" || name == "bytes_from_list")) {
       return emitTextOp(e, name);
     }
     if (!fns_.count(name) &&

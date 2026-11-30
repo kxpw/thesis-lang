@@ -1,0 +1,208 @@
+# 编解码小工具：十六进制与 base64。
+#
+# 为什么是**库**而不是内建：这两件事只用到 `bytes_at` / `bytes_from_list` /
+# `text_slice` / `text_from_codepoint` 这四样已经有的能力，没有任何一步需要
+# 碰编译器内部。库还带来一个好处——每一步都能写 example。
+#
+# 约定：
+#   * 十六进制一律小写输出；输入接受大写和小写。
+#   * base64 用标准字母表（`+` / `/`），补 `=`；解码时补位必须正确，否则给 `None`。
+#   * 解码失败一律是 `None`，不返回半个结果。
+
+const HEX_DIGITS = "0123456789abcdef"
+const B64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+# ---------- 十六进制 ----------
+
+fn hex_digit(value: Int) -> Text
+  intent "一个 0..15 的值写成两个字符里的一个。"
+  example hex_digit(0) => "0"
+  example hex_digit(15) => "f"
+  otherwise → text_slice(HEX_DIGITS, value, value + 1)
+
+fn hex_byte(value: Int) -> Text
+  intent "一个字节写成两位小写十六进制。"
+  example hex_byte(0) => "00"
+  example hex_byte(255) => "ff"
+  example hex_byte(10) => "0a"
+  otherwise → hex_digit(value / 16) + hex_digit(value % 16)
+
+fn hex_bytes_from(data: Bytes, index: Int) -> Text
+  intent "从 index 开始把余下的字节写成十六进制。"
+  example hex_bytes_from(text_bytes("A"), 1) => ""
+  when index >= len(data) → ""
+  otherwise               → match bytes_at(data, index)
+    Option.None → ""
+    Option.Some(byte) → hex_byte(byte) + hex_bytes_from(data, index + 1)
+
+pub fn hex_encode(data: Bytes) -> Text
+  intent "字节 → 小写十六进制。空字节给空串。"
+  example hex_encode(text_bytes("Hi")) => "4869"
+  example hex_encode(text_bytes("")) => ""
+  otherwise → hex_bytes_from(data, 0)
+
+fn index_in(text: Text, charset: Text) -> Int
+  intent "这段文本在字符集里的下标；不在里面给 -1。"
+  example index_in("a", "abcdef") => 0
+  example index_in("f", "abcdef") => 5
+  example index_in("g", "abcdef") => -1
+  otherwise → match text_find(charset, text)
+    Option.Some(at) → at
+    Option.None → -1
+
+fn hex_value(character: Text) -> Option<Int>
+  intent "一个十六进制字符的数值；不是十六进制字符给 None。"
+  example hex_value("0") => Some(0)
+  example hex_value("9") => Some(9)
+  example hex_value("a") => Some(10)
+  example hex_value("F") => Some(15)
+  example hex_value("g") => None
+  let lower = text_lower(character)
+  let digit = index_in(lower, "0123456789")
+  let letter = index_in(lower, "abcdef")
+  when digit >= 0  → Some(digit)
+  when letter >= 0 → Some(10 + letter)
+  otherwise        → None
+
+fn hex_step(text: Text, index: Int, acc: List<Int>, byte: Int) -> Option<List<Int>>
+  intent "收下一个字节，然后继续下一组。"
+  let next = list_append(acc, byte)
+  otherwise → hex_decode_into(text, index + 2, next)
+
+fn hex_decode_into(text: Text, index: Int, acc: List<Int>) -> Option<List<Int>>
+  intent "两个字符一组，解码到已经收好的字节列表里。"
+  example hex_decode_into("", 0, []) => Some([])
+  when index >= text_len(text)     → Some(acc)
+  when index + 1 >= text_len(text) → None
+  otherwise                        → match hex_value(text_slice(text, index, index + 1))
+    Option.None → None
+    Option.Some(high) → match hex_value(text_slice(text, index + 1, index + 2))
+      Option.None → None
+      Option.Some(low) → hex_step(text, index, acc, high * 16 + low)
+
+pub fn hex_decode(text: Text) -> Option<Bytes>
+  intent "小写或大写十六进制 → 字节。奇数个字符或非十六进制字符给 None。"
+  example hex_decode("abc") => None
+  example hex_decode("zz") => None
+  otherwise → match hex_decode_into(text, 0, [])
+    Option.None → None
+    Option.Some(values) → bytes_from_list(values)
+
+fn hex_roundtrip(text: Text) -> Option<Text>
+  intent "编码再解码回到原文 —— 正例走这条，因为 example 的期望值必须是常量，"
+  example hex_roundtrip("Hi") => Some("Hi")
+  example hex_roundtrip("") => Some("")
+  example hex_roundtrip("thesis") => Some("thesis")
+  otherwise → match hex_decode(hex_encode(text_bytes(text)))
+    Option.None → None
+    Option.Some(bytes) → match text_from_bytes(bytes)
+      Result.Err(_) → None
+      Result.Ok(decoded) → Some(decoded)
+
+# ---------- base64 ----------
+
+fn b64_char(value: Int) -> Text
+  intent "一个 0..63 的值写成 base64 的一个字符。"
+  example b64_char(0) => "A"
+  example b64_char(63) => "/"
+  otherwise → text_slice(B64_ALPHABET, value, value + 1)
+
+fn b64_byte(data: Bytes, index: Int) -> Int
+  intent "越界的位置当 0：末尾不足三个字节时补位就是用它的 0。"
+  example b64_byte(text_bytes("A"), 0) => 65
+  example b64_byte(text_bytes("A"), 5) => 0
+  otherwise → match bytes_at(data, index)
+    Option.None → 0
+    Option.Some(byte) → byte
+
+fn b64_group(data: Bytes, index: Int, acc: Text) -> Text
+  intent "每次吃三个字节，产出四个字符；不足三个时补 =。"
+  example b64_group(text_bytes(""), 0, "") => ""
+  let a = b64_byte(data, index)
+  let b = b64_byte(data, index + 1)
+  let c = b64_byte(data, index + 2)
+  let rest = len(data) - index
+  let four = (b64_char(a / 4)
+    + b64_char((a % 4) * 16 + b / 16)
+    + b64_char((b % 16) * 4 + c / 64)
+    + b64_char(c % 64))
+  when rest <= 0 → acc
+  when rest >= 3 → b64_group(data, index + 3, acc + four)
+  when rest == 2 → acc + text_slice(four, 0, 3) + "="
+  otherwise      → acc + text_slice(four, 0, 2) + "=="
+
+pub fn base64_encode(data: Bytes) -> Text
+  intent "字节 → 标准 base64（带 = 补位）。"
+  example base64_encode(text_bytes("")) => ""
+  example base64_encode(text_bytes("f")) => "Zg=="
+  example base64_encode(text_bytes("fo")) => "Zm8="
+  example base64_encode(text_bytes("foo")) => "Zm9v"
+  otherwise → b64_group(data, 0, "")
+
+fn b64_value(character: Text) -> Option<Int>
+  intent "base64 字符的数值；不属于字母表给 None。"
+  example b64_value("A") => Some(0)
+  example b64_value("/") => Some(63)
+  example b64_value("=") => None
+  otherwise → text_find(B64_ALPHABET, character)
+
+fn b64_decode_into(text: Text, index: Int, acc: List<Int>) -> Option<List<Int>>
+  intent "四个字符一组，解出最多三个字节；最后一组按 = 的个数决定产出几个。"
+  example b64_decode_into("", 0, []) => Some([])
+  let total = text_len(text)
+  let remaining = total - index
+  let group = text_slice(text, index, index + 4)
+  let last = text_slice(group, 3, 4)
+  let second = text_slice(group, 2, 3)
+  let pad = (when last == "=" → 1 otherwise → 0) + (when second == "=" → 1 otherwise → 0)
+  # pad == 2：第三、四个字符都是补位，用 "A"（值 0）占位；
+  # pad == 1：第三个字符仍是数据，只有第四个是补位。
+  let third = when pad == 2 → "A" otherwise → second
+  let fourth = when pad >= 1 → "A" otherwise → last
+  when remaining <= 0 → Some(acc)
+  when remaining < 4  → None
+  when pad > 2        → None
+  otherwise           → match b64_value(text_slice(group, 0, 1))
+    Option.None → None
+    Option.Some(v0) → match b64_value(text_slice(group, 1, 2))
+      Option.None → None
+      Option.Some(v1) → match b64_value(third)
+        Option.None → None
+        Option.Some(v2) → match b64_value(fourth)
+          Option.None → None
+          Option.Some(v3) → b64_push(text, index, acc, pad, v0, v1, v2, v3)
+
+fn b64_push(text: Text, index: Int, acc: List<Int>, pad: Int,
+  v0: Int, v1: Int, v2: Int, v3: Int) -> Option<List<Int>>
+  intent "把一组 sextet 拼回字节，按补位个数决定写两个还是三个。"
+  let first = v0 * 4 + v1 / 16
+  let second = (v1 % 16) * 16 + v2 / 4
+  let third = (v2 % 4) * 64 + v3
+  let one = list_append(acc, first)
+  let two = list_append(one, second)
+  let three = list_append(two, third)
+  when pad == 2 → b64_decode_into(text, index + 4, one)
+  when pad == 1 → b64_decode_into(text, index + 4, two)
+  otherwise     → b64_decode_into(text, index + 4, three)
+
+pub fn base64_decode(text: Text) -> Option<Bytes>
+  intent "标准 base64 → 字节。长度不是 4 的倍数、字符非法或补位不对都给 None。"
+  example base64_decode("Zm9") => None
+  example base64_decode("Zm9v!") => None
+  example base64_decode("Zg=") => None
+  otherwise → match b64_decode_into(text, 0, [])
+    Option.None → None
+    Option.Some(values) → bytes_from_list(values)
+
+fn base64_roundtrip(text: Text) -> Option<Text>
+  intent "编码再解码回到原文；正例走这条（期望值必须是常量）。"
+  example base64_roundtrip("f") => Some("f")
+  example base64_roundtrip("fo") => Some("fo")
+  example base64_roundtrip("foo") => Some("foo")
+  example base64_roundtrip("thesis") => Some("thesis")
+  example base64_roundtrip("") => Some("")
+  otherwise → match base64_decode(base64_encode(text_bytes(text)))
+    Option.None → None
+    Option.Some(bytes) → match text_from_bytes(bytes)
+      Result.Err(_) → None
+      Result.Ok(decoded) → Some(decoded)

@@ -32,6 +32,9 @@ void *thesis_bytes_from_raw(const char *data, int64_t length) noexcept;
 void *thesis_bytes_view(const char *data, int64_t length, void *owner) noexcept;
 /// 逐字节相等：1 = 相等。
 int64_t thesis_bytes_equal(const void *a, const void *b) noexcept;
+/// 把 `List<Int>` 的每个元素当成一个字节。任一元素不在 0..255 时返回 null
+/// （调用方折成 `None`）；不截断，也不跳过坏的项。
+void *thesis_bytes_from_list(const void *list) noexcept;
 /// 按字节内容算；逐字节相等的 `Bytes` 一定同值（Map / Set 的键）。
 uint64_t thesis_bytes_hash(const void *bytes) noexcept;
 /// 打印成 `b"\x61\x00"`：十六进制、逐字节稳定（跨平台输出必须相同）。

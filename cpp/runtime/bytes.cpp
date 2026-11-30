@@ -90,7 +90,24 @@ extern "C" void *thesis_bytes_view(const char *data, int64_t length, void *owner
   return view;
 }
 
-extern "C" int64_t thesis_bytes_equal(const void *a, const void *b) noexcept {
+extern "C" void *thesis_bytes_from_list(const void *list) noexcept {
+  if (list == nullptr) return nullptr;
+  // `List<Int>` 的运行期形状：`{ i64 长度, i64 保留, 元素[i64] … }`，
+  // 元素区从偏移 16 开始（见 emit_ownership.cpp 的 `listData`）。
+  const auto *header = static_cast<const char *>(list);
+  const int64_t count = *reinterpret_cast<const int64_t *>(header);
+  if (count < 0 || count > (1 << 24)) return nullptr;
+  const auto *items = reinterpret_cast<const int64_t *>(header + 16);
+  std::string bytes(static_cast<size_t>(count), '\0');
+  for (int64_t i = 0; i < count; ++i) {
+    const int64_t value = items[i];
+    if (value < 0 || value > 255) return nullptr;
+    bytes[static_cast<size_t>(i)] = static_cast<char>(static_cast<unsigned char>(value));
+  }
+  return thesis_bytes_from_raw(bytes.data(), count);
+}
+
+int64_t thesis_bytes_equal(const void *a, const void *b) noexcept {
   const int64_t na = thesis_bytes_length(a);
   const int64_t nb = thesis_bytes_length(b);
   if (na != nb) return 0;

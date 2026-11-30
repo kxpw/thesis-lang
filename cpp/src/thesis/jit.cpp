@@ -214,6 +214,7 @@ llvm::orc::SymbolMap runtimeSymbols(llvm::orc::ExecutionSession &es,
   add("thesis_text_bytes", reinterpret_cast<void *>(&thesis_text_bytes));
   add("thesis_text_from_bytes", reinterpret_cast<void *>(&thesis_text_from_bytes));
   add("thesis_text_from_bytes_range", reinterpret_cast<void *>(&thesis_text_from_bytes_range));
+  add("thesis_bytes_from_list", reinterpret_cast<void *>(&thesis_bytes_from_list));
   add("thesis_text_append_take", reinterpret_cast<void *>(&thesis_text_append_take));
   add("thesis_text_capacity", reinterpret_cast<void *>(&thesis_text_capacity));
   // `Bytes` 上的按字节访问（ROADMAP 2.6）。

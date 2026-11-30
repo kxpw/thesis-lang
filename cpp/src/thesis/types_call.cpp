@@ -686,7 +686,20 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
       name == "text_starts_with" || name == "text_ends_with" || name == "text_find" ||
       name == "text_replace" || name == "text_upper" || name == "text_lower" ||
       name == "text_chars" || name == "text_bytes" || name == "text_from_bytes" ||
-      name == "text_from_bytes_range") {
+      name == "text_from_bytes_range" || name == "bytes_from_list") {
+    if (name == "bytes_from_list") {
+      // `bytes_from_list(List<Int>) -> Option<Bytes>`：把这个列表的每个元素当成
+      // 一个字节。超出 0..255 给 `None`，不截断 —— 截断会让 `[256]` 静默变成 `[0]`。
+      if (argc != 1)
+        throw impl.err(DiagCode::WrongArgCount, "bytes_from_list 需要 1 个参数，给了 " +
+                           std::to_string(argc) + " 个", e.line);
+      const Ty listTy = implInfer(impl, e.argAt(0), scope);
+      if (listTy.kind != Ty::List || !listTy.element || listTy.element->kind != Ty::Int)
+        throw impl.err(DiagCode::ArgTypeMismatch, "bytes_from_list 需要 List<Int>", e.line)
+            .withHint("每个元素是 0..255 的一个字节；超出范围给 None");
+      result = Ty::option(Ty(Ty::Bytes));
+      return result;
+    }
     const size_t want = (name == "text_split" || name == "text_join" ||
                          name == "text_starts_with" || name == "text_ends_with" ||
                          name == "text_find") ? 2

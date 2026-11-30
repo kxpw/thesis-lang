@@ -912,6 +912,27 @@
       ]
     },
     {
+      "name": "bytes_from_list",
+      "signature": "bytes_from_list(values: List<Int>) -> Option<Bytes>",
+      "intent": "把一串 0..255 的整数当成字节拼起来；任一元素越界给 None（不截断）。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "bytes_from_list([65]) == bytes_from_list([65])",
+          "expected": "true"
+        },
+        {
+          "call": "bytes_from_list([65]) == bytes_from_list([66])",
+          "expected": "false"
+        },
+        {
+          "call": "bytes_from_list([256]) == bytes_from_list([65])",
+          "expected": "false"
+        }
+      ],
+      "example_type": "Bool"
+    },
+    {
       "name": "bytes_slice",
       "signature": "bytes_slice(bytes: Bytes, from: Int, to: Int) -> Bytes",
       "intent": "取字节区间 `[from, to)`；越界夹紧。",

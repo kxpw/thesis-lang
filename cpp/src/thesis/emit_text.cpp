@@ -109,6 +109,38 @@ llvm::Value *Emitter::emitTextOp(const Expr &e, const std::string &name) {
         {textArg(0), atSlot}, "text.from.bytes");
     return emitTextErrorResult(e, payload, atSlot, "text.bytes");
   }
+  if (name == "bytes_from_list") {
+    // `bytes_from_list(List<Int>) -> Option<Bytes>`。运行期在元素超出 0..255 时
+    // 返回 null（不截断），这里把它折成 `Option`。
+    llvm::Value *list = emitArgument(e.argAt(0)).ir;
+    llvm::Value *bytes = builder_.CreateCall(
+        runtimeFn("thesis_bytes_from_list",
+                  llvm::FunctionType::get(ptr_, {ptr_}, false)),
+        {list}, "bytes.from.list");
+    llvm::StructType *st = llvm::cast<llvm::StructType>(llvmType(e.ty));
+    llvm::Function *fn = builder_.GetInsertBlock()->getParent();
+    auto *someBlock = llvm::BasicBlock::Create(ctx_, "bytes.some", fn);
+    auto *noneBlock = llvm::BasicBlock::Create(ctx_, "bytes.none", fn);
+    auto *done = llvm::BasicBlock::Create(ctx_, "bytes.done", fn);
+    builder_.CreateCondBr(builder_.CreateIsNull(bytes, "bytes.invalid?"), noneBlock, someBlock);
+    builder_.SetInsertPoint(someBlock);
+    llvm::Value *some = llvm::Constant::getNullValue(st);
+    some = builder_.CreateInsertValue(some, llvm::ConstantInt::get(i8_, 1), 0, "some.tag");
+    some = builder_.CreateInsertValue(some, bytes, 1, "some.bytes");
+    builder_.CreateBr(done);
+    llvm::BasicBlock *someEnd = builder_.GetInsertBlock();
+    builder_.SetInsertPoint(noneBlock);
+    llvm::Value *none = llvm::Constant::getNullValue(st);
+    none = builder_.CreateInsertValue(none, llvm::ConstantInt::get(i8_, 0), 0, "none.tag");
+    builder_.CreateBr(done);
+    llvm::BasicBlock *noneEnd = builder_.GetInsertBlock();
+    builder_.SetInsertPoint(done);
+    auto *phi = builder_.CreatePHI(st, 2, "bytes.option");
+    phi->addIncoming(some, someEnd);
+    phi->addIncoming(none, noneEnd);
+    return ownedResult(phi, e.ty);
+  }
+
   bug("没有实现的文本内建 " + name);
 }
 
