@@ -1,0 +1,119 @@
+# 日期：从 Unix 秒（UTC）算出年月日、星期与 ISO-8601 文本。
+#
+# 为什么是**库**：`now_seconds` / `now_millis` 已经在标准库里，缺的是「把秒变成
+# 人能读的日期」这一步，而它全是整数运算 —— 不需要碰时钟，也就不需要新能力。
+#
+# 用的是 Howard Hinnant 的 `days_from_civil` / `civil_from_days`（public domain）：
+# 它把「闰年 2 月」这件事收进一个常数 `146097 / 4` 的除法里，没有 if 阶梯。
+#
+# 边界：UTC，不支持时区与闰秒。中国时区要自己加 8 小时再算 —— 这是**有意**的，
+# 时区数据库是另一件事（`specs/free-standards.md`）。
+
+enum Civil
+  On(year: Int, month: Int, day: Int)
+
+const SECONDS_PER_DAY = 86400
+
+fn floor_div(value: Int, divisor: Int) -> Int
+  intent "向下取整的除法：负数也要往更小的方向走（`-1 / 86400` 应该落在前一天）。"
+  example floor_div(7, 2) => 3
+  example floor_div(-1, 86400) => -1
+  example floor_div(-86400, 86400) => -1
+  let truncated = value / divisor
+  let remainder = value % divisor
+  when remainder == 0 → truncated
+  when value < 0      → truncated - 1
+  otherwise           → truncated
+
+# 1970-01-01 起的天数 → 年月日（前推格里高利历）。
+fn civil_from_days(days: Int) -> Civil
+  intent "天数 → 年月日。"
+  example civil_from_days(0) => Civil.On(1970, 1, 1)
+  example civil_from_days(1) => Civil.On(1970, 1, 2)
+  example civil_from_days(-1) => Civil.On(1969, 12, 31)
+  let z = days + 719468
+  let era = floor_div(z, 146097)
+  let doe = z - era * 146097
+  let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+  let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+  let mp = (5 * doy + 2) / 153
+  let day = doy - (153 * mp + 2) / 5 + 1
+  let month = when mp < 10 → mp + 3 otherwise → mp - 9
+  let year = yoe + era * 400 + (when month <= 2 → 1 otherwise → 0)
+  otherwise → Civil.On(year, month, day)
+
+# 年月日 → 1970-01-01 起的天数。
+pub fn days_from_civil(year: Int, month: Int, day: Int) -> Int
+  intent "年月日 → 距 1970-01-01 的天数。"
+  example days_from_civil(1970, 1, 1) => 0
+  example days_from_civil(1970, 1, 2) => 1
+  example days_from_civil(1969, 12, 31) => -1
+  let y = when month <= 2 → year - 1 otherwise → year
+  let era = floor_div(y, 400)
+  let yoe = y - era * 400
+  let shifted = when month > 2 → month - 3 otherwise → month + 9
+  let doy = (153 * shifted + 2) / 5 + day - 1
+  let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+  otherwise → era * 146097 + doe - 719468
+
+pub fn civil_from_seconds(seconds: Int) -> Civil
+  intent "Unix 秒 → UTC 年月日。"
+  example civil_from_seconds(0) => Civil.On(1970, 1, 1)
+  example civil_from_seconds(86400) => Civil.On(1970, 1, 2)
+  example civil_from_seconds(1700000000) => Civil.On(2023, 11, 14)
+  otherwise → civil_from_days(floor_div(seconds, SECONDS_PER_DAY))
+
+# 没有零填充的整数 → 两位文本。
+fn two_digits(value: Int) -> Text
+  intent "0..99 → 两位文本。"
+  example two_digits(0) => "00"
+  example two_digits(7) => "07"
+  example two_digits(42) => "42"
+  otherwise → when value < 10 → "0" + text_from_int(value) otherwise → text_from_int(value)
+
+# 年 → 至少四位的文本。
+fn four_digits(year: Int) -> Text
+  intent "年份补到四位；更长的年份原样给。"
+  example four_digits(1970) => "1970"
+  example four_digits(23) => "0023"
+  let text = text_from_int(year)
+  when text_len(text) >= 4 → text
+  when text_len(text) == 3 → "0" + text
+  when text_len(text) == 2 → "00" + text
+  otherwise                → "000" + text
+
+fn pad(value: Int) -> Text
+  intent "两位补零（给 `two_digits` 一个短名字，读起来更像格式化）。"
+  example pad(5) => "05"
+  otherwise → two_digits(value)
+
+pub fn iso_date(seconds: Int) -> Text
+  intent "UTC 日期，`YYYY-MM-DD`。"
+  example iso_date(0) => "1970-01-01"
+  example iso_date(1700000000) => "2023-11-14"
+  example iso_date(-86400) => "1969-12-31"
+  otherwise → match civil_from_seconds(seconds)
+    Civil.On(year, month, day) → four_digits(year) + "-" + pad(month) + "-" + pad(day)
+
+pub fn iso_datetime(seconds: Int) -> Text
+  intent "UTC 时间，`YYYY-MM-DDTHH:MM:SSZ`。"
+  example iso_datetime(0) => "1970-01-01T00:00:00Z"
+  example iso_datetime(1700000000) => "2023-11-14T22:13:20Z"
+  let day = floor_div(seconds, SECONDS_PER_DAY)
+  let rest = seconds - day * SECONDS_PER_DAY
+  let hour = rest / 3600
+  let minute = (rest - hour * 3600) / 60
+  let second = rest - hour * 3600 - minute * 60
+  otherwise → match civil_from_days(day)
+    Civil.On(year, month, date) → (four_digits(year) + "-" + pad(month) + "-" + pad(date) + "T"
+      + pad(hour) + ":" + pad(minute) + ":" + pad(second) + "Z")
+
+# 0 = 周日 … 6 = 周六。1970-01-01 是周四。
+pub fn weekday(seconds: Int) -> Int
+  intent "星期几：0 = 周日，1 = 周一，… 6 = 周六。"
+  example weekday(0) => 4
+  example weekday(86400) => 5
+  example weekday(-86400) => 3
+  let days = floor_div(seconds, SECONDS_PER_DAY)
+  let shifted = days + 4
+  otherwise → shifted - floor_div(shifted, 7) * 7

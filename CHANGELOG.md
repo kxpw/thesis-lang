@@ -40,6 +40,7 @@ D（诊断）、L（库）、I（导入）、T（工具链）。
 | 泛型 `impl<T> Trait for List<T>` | G5（新增产生式）、T3 | 旧程序一个字节不用改；新写法在 1.0 里本就不存在。同类型的具体 `impl` 仍优先，两条泛型 `impl` 重叠时报 `DuplicateName` |
 | 新诊断 `T0493` | D2（新增码） | 泛型 `impl` 的方法写了 `example`：例子必须钉住具体类型 |
 | 新内建 `bytes_from_list` | L1（加函数）、G5 | `List<Int>` → `Option<Bytes>`，元素必须在 0..255（越界给 `None`，不截断） |
+| 库 `examples/lib/dates.ths` | L1 | UTC 日期：`civil_from_seconds` / `iso_date` / `iso_datetime` / `days_from_civil` / `weekday`；用 Hinnant 的 civil-from-days 算法，纯整数运算，不需要新能力 |
 | 库 `examples/lib/random.ths` | L1 | 在 `crypto_random_bytes` 上的均匀抽样（拒绝采样避免取模偏差）：`random_word` / `random_below` / `random_int` / `random_bool`，都要 `Foreign` 能力 |
 | 库 `examples/lib/codec.ths` | L1 | 十六进制与 base64 的编码/解码，纯 thesis 实现，43 条 example |
 | `thesis add --version <区间>` | T5、L1 | 从远端 tag 里挑满足区间的最高稳定版本，再钉成提交号；单依赖选取，不是跨包求解。旧写法（`--rev` / 不带参数）不受影响 |
