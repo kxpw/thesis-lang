@@ -988,6 +988,42 @@ void version_command_reports_the_build() {
   }
 }
 
+/// 命名实参（1.0 之后）：名字对不上、重复、跳过中间参数都要有清楚的话。
+void named_arguments_are_checked() {
+  g_case = "named_arguments_are_checked";
+  const fs::path dir = fs::temp_directory_path() /
+      ("thesis-cli-named-" + std::to_string(thesis::currentProcessId()));
+  std::error_code ec;
+  fs::create_directories(dir, ec);
+  const std::string head =
+      "fn box(w: Int, h: Int) -> Int\n  intent \"fixture\"\n  example box(1, 2) => 2\n"
+      "  otherwise → w * h\n\n";
+  const auto expectFailure = [&](const std::string &body, const char *needle) {
+    const fs::path file = dir / "main.ths";
+    { std::ofstream out(file, std::ios::binary); out << head + body; }
+    const Run r = run({"check", "--error-format=short", file.string()});
+    if (r.code == 0 || !contains(r.stderrText, needle))
+      report(std::string("命名实参诊断 ") + needle + ": " + r.stderrText);
+  };
+  expectFailure("fn a() -> Int\n  intent \"x\"\n  otherwise → box(depth: 1)\n",
+                "没有名为 depth 的参数");
+  expectFailure("fn a() -> Int\n  intent \"x\"\n  otherwise → box(1, w: 2)\n",
+                "给了两次");
+  expectFailure("fn a() -> Int\n  intent \"x\"\n  otherwise → box(h: 2)\n",
+                "漏了 box 的参数 w");
+  // 位置实参不能跟在命名实参后面：这条由语法层拒绝。
+  expectFailure("fn a() -> Int\n  intent \"x\"\n  otherwise → box(w: 1, 2)\n",
+                "位置实参不能跟在命名实参后面");
+  // 正常写法必须通过。
+  const fs::path ok = dir / "ok.ths";
+  { std::ofstream out(ok, std::ios::binary);
+    out << head << "fn a() -> Int\n  intent \"x\"\n  example a() => 2\n"
+                    "  otherwise → box(h: 2, w: 1)\n"; }
+  const Run passed = run({"check", ok.string()});
+  if (passed.code != 0) report("合法命名实参被拒: " + passed.stderrText);
+  fs::remove_all(dir, ec);
+}
+
 void ast_command_emits_json() {
   g_case = "ast_command_emits_json";
   Run r = run({"ast", "../examples/greet.ths"});
@@ -1388,6 +1424,7 @@ int main(int argc, char **argv) {
   help_and_empty_invocation_succeed();
   version_command_reports_the_build();
   new_command_scaffolds_a_runnable_package();
+  named_arguments_are_checked();
   ast_command_emits_json();
   tokens_command_lists_indent_widths();
   codes_command_lists_the_table();

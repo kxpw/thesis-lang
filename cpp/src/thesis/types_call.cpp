@@ -221,6 +221,62 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
   }
   const std::string name = callee.text;
 
+  // 命名实参：按名字重排成位置顺序，之后整条链路（类型检查、发射、生成）都只见
+  // 位置实参。规则三条：名字必须存在、不能重复、不能跳过一个没有默认值的参数。
+  if (!e.argNames.empty()) {
+    const FnDecl *decl = nullptr;
+    for (const auto &d : impl.program.decls)
+      if (d.kind == Decl::Fn && d.fn.name == name) { decl = &d.fn; break; }
+    if (decl == nullptr)
+      throw impl.err(DiagCode::ArgTypeMismatch,
+                     "只有本文件声明的函数支持命名实参：" + name, e.line)
+          .withHint("内建函数和 extern fn 只按位置传参");
+    const size_t params = decl->params.size();
+    std::vector<Expr> ordered(params);
+    std::vector<bool> filled(params, false);
+    size_t positional = 0;
+    for (size_t i = 0; i < e.argNames.size(); ++i) {
+      size_t slot = params;
+      if (e.argNames[i].empty()) {
+        while (positional < params && filled[positional]) ++positional;
+        if (positional >= params)
+          throw impl.err(DiagCode::WrongArgCount,
+                         name + " 最多接受 " + std::to_string(params) + " 个实参", e.line);
+        slot = positional++;
+      } else {
+        for (size_t p = 0; p < params; ++p)
+          if (decl->params[p].name == e.argNames[i]) { slot = p; break; }
+        if (slot == params)
+          throw impl.err(DiagCode::WrongArgCount,
+                         name + " 没有名为 " + e.argNames[i] + " 的参数", e.line)
+              .withHint("参数名见函数声明；拼写要和声明一字不差");
+      }
+      if (filled[slot])
+        throw impl.err(DiagCode::WrongArgCount,
+                       name + " 的参数 " + decl->params[slot].name + " 给了两次", e.line)
+            .withHint("命名实参和位置实参不能指向同一个参数");
+      ordered[slot] = std::move(e.children[i + 1]);
+      filled[slot] = true;
+    }
+    size_t provided = 0;
+    for (size_t p = 0; p < params; ++p)
+      if (filled[p]) provided = p + 1;
+    for (size_t p = 0; p < provided; ++p)
+      if (!filled[p])
+        throw impl.err(DiagCode::WrongArgCount,
+                       "命名实参漏了 " + name + " 的参数 " + decl->params[p].name, e.line)
+            .withHint("没有默认值的参数必须给；命名实参不能跳过中间那个");
+    // 末尾只省略有默认值的参数：位置调用那边本来就是这么处理的。
+    for (size_t p = provided; p < params; ++p)
+      if (!decl->params[p].hasDefault)
+        throw impl.err(DiagCode::WrongArgCount,
+                       "命名实参漏了 " + name + " 的参数 " + decl->params[p].name, e.line)
+            .withHint("没有默认值的参数必须给");
+    e.children.resize(1 + provided);
+    for (size_t p = 0; p < provided; ++p) e.children[p + 1] = std::move(ordered[p]);
+    e.argNames.clear();
+  }
+
   // 并发 B 期切片：有界通道的四个内建（specs/concurrency-syntax-design.md
   // 规则七到九）。和 join 一样，它们不是关键字；用户自己声明同名函数时
   // 用户那个优先。

@@ -1,0 +1,37 @@
+# 命名实参：调用处按**参数名**给值，不必记住顺序。
+#
+# 三条规则：
+#   1. 位置实参写在前面，命名实参写在后面。混着写时 `f(1, 2, name: 3)` 合法，
+#      `f(name: 3, 1)` 被语法层拒绝。
+#   2. 名字必须和声明一字不差；同一个参数不能给两次（位置一次、命名一次也算）。
+#   3. 有默认值的参数可以省略——但**只能省末尾那几个**。中间空着不行：
+#      默认值可能引用前面的参数（`fn f(a: Int, b: Int = a)`），跳过中间那个就
+#      没法在调用处补出来。
+#
+# 命名只对**本文件声明的函数**成立：内建函数和 `extern fn` 只按位置传参
+# （它们的参数名在 C 侧，没有「名字」这层契约）。
+
+fn box(w: Int, h: Int, label: Text) -> Text
+  intent "把宽高和标签拼成一行；顺序容易记反，正好用命名实参。"
+  example box(2, 3, "a") => "a 2x3"
+  example box(h: 3, w: 2, label: "b") => "b 2x3"
+  otherwise → label + " " + text_from_int(w) + "x" + text_from_int(h)
+
+fn area(w: Int, h: Int = 1) -> Int
+  intent "面积；高度省略时按 1 算。"
+  example area(3) => 3
+  example area(w: 4) => 4
+  example area(w: 4, h: 5) => 20
+  example area(h: 6, w: 2) => 12
+  otherwise → w * h
+
+fn scale(value: Int, factor: Int = 2) -> Int
+  intent "末尾的默认值可以省略；命名写法让「谁被省略」一眼看得出来。"
+  example scale(5) => 10
+  example scale(value: 5) => 10
+  example scale(value: 5, factor: 3) => 15
+  otherwise → value * factor
+
+fn main(out: Console) -> Unit
+  intent "打印一个用人名参数拼出来的盒子。"
+  otherwise → println(out, box(h: 4, w: 3, label: "box"))

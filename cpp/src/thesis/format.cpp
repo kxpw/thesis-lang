@@ -163,7 +163,13 @@ std::string formatExpr(const Expr &e) {
       return "(" + formatExpr(e.childAt(0)) + " " + e.text + " " + formatExpr(e.childAt(1)) + ")";
     case ExprKind::Call: {
       std::vector<std::string> parts;
-      for (size_t i = 1; i < e.children.size(); ++i) parts.push_back(formatExpr(e.argAt(i - 1)));
+      for (size_t i = 1; i < e.children.size(); ++i) {
+        const size_t index = i - 1;
+        const std::string value = formatExpr(e.argAt(index));
+        // 命名实参保留名字：格式化器只动空白与排版，不动语义。
+        const bool named = index < e.argNames.size() && !e.argNames[index].empty();
+        parts.push_back(named ? e.argNames[index] + ": " + value : value);
+      }
       return formatExpr(e.callee()) + "(" + join(parts, ", ") + ")";
     }
     case ExprKind::Field:

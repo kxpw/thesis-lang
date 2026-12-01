@@ -164,6 +164,10 @@ struct Expr {
   std::vector<std::string> captures;
   std::vector<Ty> captureTypes;
 
+  /// Call 节点专用：与实参一一对应的名字；空串表示这个实参是位置的。
+  /// `f(a: 1, b: 2)` 存成 `{"a", "b"}`。类型检查阶段会把它重排成位置顺序并清空。
+  std::vector<std::string> argNames;
+
   /// Template 节点专用:交替的文本段和表达式段。
   /// 用 `std::vector<TemplatePart>` 而不是「文本 + 子节点」两张表,是因为
   /// 顺序就是语义:`"a{x}b{y}"` 和 `"a{y}b{x}"` 的拼接顺序不同。

@@ -1388,9 +1388,28 @@ Expr Parser::parsePostfix() {
     } else if (atOp("(")) {
       nextTok();
       std::vector<Expr> args;
+      std::vector<std::string> names;
+      bool sawNamed = false;
       if (!atOp(")")) {
         while (true) {
-          args.push_back(parseExpr(1));
+          // `名字: 值` 是命名实参。语法层只看形状；名字对不对由类型层判。
+          // 注意 `::` 是**两个** `:` token（turbofish 的 `Box::<Int>.V(…)`），
+          // 所以还要确认后面不是第二个 `:`。
+          const bool named = at(TokenKind::Ident, nullptr) && peek(1).isOp(":") &&
+                             !peek(2).isOp(":");
+          if (named) {
+            const std::string argName = nextTok().text();
+            nextTok();  // `:`
+            names.push_back(argName);
+            args.push_back(parseExpr(1));
+            sawNamed = true;
+          } else {
+            if (sawNamed)
+              throw failAt(DiagCode::TokenExpected, "位置实参不能跟在命名实参后面",
+                           "把位置实参写在前面：f(1, 2, name: 3)", peek(0));
+            names.emplace_back();
+            args.push_back(parseExpr(1));
+          }
           if (atOp(",")) {
             nextTok();
             continue;
@@ -1401,6 +1420,7 @@ Expr Parser::parsePostfix() {
       expect(TokenKind::Op, ")");
       const size_t line = e.line;
       e = mkCall(std::move(e), std::move(args), line);
+      if (sawNamed) e.argNames = std::move(names);
     } else if (atOp("?")) {
       // 语言没有 `?`(ROADMAP.md §2):它从表达式中间返回,把一条失败出口藏在一个字符里。
       // 词法层还认这个字符,只是为了在这里给一句能照着改的话,而不是「看不懂的字符」。
