@@ -711,9 +711,14 @@ endif()
 add_executable(tls_tests tests/tls.cpp)
 target_link_libraries(tls_tests PRIVATE thesis_lib)
 add_test(NAME tls_runtime COMMAND tls_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-# 外网那条有 30 s 的读超时兜底，握手本身几毫秒；60 s 足够，也不会因为一次
-# 抖动把整条 ctest 拖到全局超时。
-set_tests_properties(tls_runtime PROPERTIES TIMEOUT 60)
+# 这条用例要跑十几次真实握手（每次现生成密钥）。2026-12-01 实测：单独跑 8–42 s
+# 不等，60 s 的上限会被慢网络打穿 —— 那个值当初是照着「握手几毫秒」估的。
+# 240 s 留足余量，仍然能在真挂住时收场（用例内部还有 5 s 的等待兜底）。
+#
+# 另外：`tls.cpp` 里有两类**真实坏证书**的用例（badssl.com），受 `THESIS_TLS_ONLINE`
+# 控制。CI 把它设成 0（离线）；本机不设时会走真网络，遇到 TLS 拦截代理时那两条
+# 会「连上了」—— 那是代理用自己的证书接管了连接，不是校验失效。
+set_tests_properties(tls_runtime PROPERTIES TIMEOUT 240)
 
 # ---- 流式文件 I/O：文件句柄（`FileReader` / `FileWriter`）----
 #
