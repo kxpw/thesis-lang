@@ -51,6 +51,7 @@ set(THESIS_FRONTEND_SOURCES
   src/thesis/cmd_new.cpp
   src/thesis/cmd_docs.cpp
   src/thesis/builtin_enums.cpp
+  src/thesis/package_hash.cpp
   src/thesis/parser_decl.cpp
   src/thesis/semver.cpp
   src/thesis/types_bit.cpp
