@@ -126,7 +126,8 @@ namespace thesis {
   X(ChannelCloseNotOwner, "T0490", "只有创建通道的函数能关闭它", "`close(ch)` 让之后的所有 `send` 返回 `false`、阻塞中的 `recv` 立刻拿到剩余值或 `None`。多生产者时必须有**唯一**一个关的人，而那个人只能是创建通道的函数——它也是唯一知道「所有生产者都已经 join 完」的函数。所以在一个 `Channel<T>` 形参上调用 `close` 会被拒绝（specs/concurrency-syntax-design.md 规则九）。\n  改法：把关闭交回创建通道的那个函数；被调方只管 `send` / `recv`，不负责关闭。") \
   X(ChannelElementType, "T0491", "推不出通道的元素类型", "`Channel<T>` 和 `Map<K, V>` 是同一个问题：`channel(16)` 本身推不出元素类型，因为空通道里没有值可看。注解写全（`let jobs: Channel<Text> = channel(16)`）或者用类型实参（`channel::<Text>(16)`）都可以；两处都给且不一致会被类型检查拒绝。\n  改法：给那个 `let` 写注解，或者写成 `channel::<元素类型>(容量)`。") \
   X(ChannelRequiresChannel, "T0492", "通道操作的第一个参数不是 Channel", "`send(ch, v)` / `recv(ch)` / `close(ch)` 的第一个参数必须是一个 `Channel<T>`：它只能来自同一个函数里的 `let ... = channel(...)`，或者来自一个 `Channel<T>` 形参。`send` 返回 `Bool`（`false` 表示通道已关），`recv` 返回 `Option<T>`（`None` 表示通道已关且取空），`close` 返回 `Unit`（幂等）。\n  改法：检查第一个实参是不是通道句柄；要发普通值，先创建一个 `Channel<T>`。") \
-  X(GenericImplExample, "T0493", "泛型 impl 的方法不能写 example", "泛型 impl 的接收者类型是一个类型变量（`impl<T> Trait for List<T>` 里的 `T`），而 example 必须钉住一个**具体**类型才能跑：同一个方法在 `List<Int>` 和 `List<Text>` 上是两份代码。\n  改法：把 example 写在具体类型的 impl 上（`impl Trait for List<Int>`），或者写一个 `fn` 把那条调用包起来再给它写 example；泛型 impl 只留方法体。")
+  X(GenericImplExample, "T0493", "泛型 impl 的方法不能写 example", "泛型 impl 的接收者类型是一个类型变量（`impl<T> Trait for List<T>` 里的 `T`），而 example 必须钉住一个**具体**类型才能跑：同一个方法在 `List<Int>` 和 `List<Text>` 上是两份代码。\n  改法：把 example 写在具体类型的 impl 上（`impl Trait for List<Int>`），或者写一个 `fn` 把那条调用包起来再给它写 example；泛型 impl 只留方法体。") \
+  X(NamespaceDecl, "T0494", "namespace 声明的位置或数量不对", "`namespace` 是**文件级**的一行声明：一个文件最多一条，写在所有 `fn` / `enum` / `const` / `extern fn` / `trait` / `impl` 之前（`import` 写前面也可以）。它给模块起名，导入方写 `import lib/math` 就能用 `math.half()`；模块内部照旧直接调用。\n  改法：把 `namespace 甲.乙` 移到文件开头，并删掉重复的那条。见 specs/namespace-design.md。")
 enum class DiagCode : int {
   None = 0,
 #define THESIS_DIAG_CODE_ENUM(name_, id_, title_, text_) name_,

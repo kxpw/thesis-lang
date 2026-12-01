@@ -64,7 +64,7 @@
 | 平台 | 本机只有 **Windows**（2.7 已把 `build.cmd` 的写死路径换成 `vswhere` / `.llvm\*` / `llvm-config` 发现，并新增 `cpp/build.sh`）；CI 有 `windows.yml` 与三平台 `automation.yml`，**ubuntu / macOS 两格本机没跑过**，靠 CI 验 |
 | 性能 | `thesis run` **75–88 ms**（JIT，基线 3.96 s，约 45–50×）；5.3 把 8 个基准与 Go / Python 并排，已知差距是 `map_set` 比 Python 慢 2.76× |
 | 写不了的程序 | 剩余缺口集中在 [LANGUAGE.md](LANGUAGE.md) §3.5.16：独立 `namespace`、`match` 分支条件、远程 registry 与版本求解、JIT 的 IPC 边界；网络一侧还有 HTTP/2、代理/重定向/自动解压、mTLS、epoll/kqueue 的平台验证；安装与单文件发行（2.8 的 `thesis new` 与发行包）仍未开始 |
-| 规格 | [LANGUAGE.md](LANGUAGE.md) 已覆盖泛型、记录、`Float`、trait、能力参数、`extern`、数值与脚本；关键字与保留字以 [specs/reserved-words.md](specs/reserved-words.md) 为准（**29** 个真关键字 + 15 个外来写法 + 3 个保留） |
+| 规格 | [LANGUAGE.md](LANGUAGE.md) 已覆盖泛型、记录、`Float`、trait、能力参数、`extern`、数值与脚本；关键字与保留字以 [specs/reserved-words.md](specs/reserved-words.md) 为准（**30** 个真关键字 + 14 个外来写法 + 3 个保留） |
 | CI | **有**：`windows.yml`（缓存并校验 LLVM 23.1.5，构建 + 全量测试）与 `automation.yml`（同一份 `tools/build.ths` 在三个平台各跑一遍）——后者只有 Windows 格在本机验过 |
 | 许可证 | **MIT**（[LICENSE](LICENSE)）。1.0 工作包已把它放进仓库根目录 |
 
@@ -368,7 +368,7 @@ thesis 适合这条路，靠的是三个性质（第二个要等 1.8）：
 
 | # | 工作包 | 内容 |
 |---|---|---|
-| 5.1 | 规格冻结 | 语法、语义、诊断码、标准库各自的兼容承诺写成条文；之后诊断码的含义不再允许改（§9 的 `T0402` 是最后一次） | **完成（2026-11-19）**。四项全落地：[compatibility.md](specs/compatibility.md)（306 行 / 58 条：G/S/D/L/I/T）、[reserved-words.md](specs/reserved-words.md)（**29 个真关键字 + 15 个外来写法 + 3 个预留词**，与 `lexer.cpp` 双向断言，纠正了 ROADMAP-DETAIL §9 的过时计数）、[freeze-decisions.md](specs/freeze-decisions.md)（§10 十二条逐条决定）、[regression-corpus/](specs/regression-corpus/)（**47 份**现有公开代码，`ctest -R corpus` 全部编译）。**边界**：条文要等打 `1.0` 标签才正式生效；语料只保证「还编译」，不判行为（T4）。[验收](specs/verifications/PHASE-5.1.md) |
+| 5.1 | 规格冻结 | 语法、语义、诊断码、标准库各自的兼容承诺写成条文；之后诊断码的含义不再允许改（§9 的 `T0402` 是最后一次） | **完成（2026-11-19）**。四项全落地：[compatibility.md](specs/compatibility.md)（306 行 / 58 条：G/S/D/L/I/T）、[reserved-words.md](specs/reserved-words.md)（**30 个真关键字 + 14 个外来写法 + 3 个预留词**，与 `lexer.cpp` 双向断言，纠正了 ROADMAP-DETAIL §9 的过时计数）、[freeze-decisions.md](specs/freeze-decisions.md)（§10 十二条逐条决定）、[regression-corpus/](specs/regression-corpus/)（**47 份**现有公开代码，`ctest -R corpus` 全部编译）。**边界**：条文要等打 `1.0` 标签才正式生效；语料只保证「还编译」，不判行为（T4）。[验收](specs/verifications/PHASE-5.1.md) |
 | 5.2 | 提案流程 | §4 的两问做成模板；每条新语法一份设计稿，格式照 [const-design.md](const-design.md) | **完成（2026-11-19）**。[proposal-process.md](specs/proposal-process.md)（触发条件指向 compatibility.md 的 I 清单、七个步骤、状态机）、[TEMPLATE.md](specs/proposals/TEMPLATE.md)、真实提案 [0001-move-keyword.md](specs/proposals/0001-move-keyword.md)（`move x`，**结论：拒绝**，自动 last-use 已经够，不再加第二种写法）；[design-rulings.md](design-rulings.md) 新增 §10。[验收](specs/verifications/PHASE-5.2.md) |
 | 5.3 | 性能基线 | 与 Go、Python 的几个基准并排公布；做「唯一所有者免计」（[memory-design.md](memory-design.md) §3.4） | **完成（2026-11-19）**。**8 组**同算法基准（启动 / 整数循环 / 递归 / List / Map·Set / 文本 / JSON / CSV），seed 20261119 固定输入，三语言校验和一致才计时；首份基线 [baseline-2026-11-19.json](specs/perf/baseline-2026-11-19.json) + [并排表](specs/perf/README.md)。thesis 快于 Python 的 7 项（int_loop 0.06×、recursion 0.09×…），**慢的 1 项 `map_set` 2.76×**；`--compare/--threshold 5/--explain` 是 5% 回归门。② 由 `ctest -R ir_scalar` 钉住（6 个纯标量函数计数调用全 0）+ 2.10 的 D=0.00 次/追加。**边界**：只在本机 Windows；同提交重测有 17/24 项超 5%（三语言同向漂移），噪声下字面 0% 不可复现。[验收](specs/verifications/PHASE-5.3.md) |
 | 5.4 | 文档 | 教程、标准库参考、从 Python / Go 过来的对照指南；官网的例子可搜索 | **完成（2026-11-19）**。教程 / 从 Python / 从 Go 三份指南，仓库 **92** 个 `thesis` 代码块全部过 `check`（`docs_blocks`）；标准库参考由 `thesis docs` 从 `intent` + `example` 生成，编译器枚举 **106** 个内建名 = **91** 条正文 + **15** 条显式排除，**106** 条 example 过 `check` 与 `test`，`gen_stdlib_docs.py --check` 逐字节比对 6 页。**缺口**：官网例子搜索未做（没有站点）；按库页面只覆盖 json / tabular / matrix / traits / math。另发现 `Result<Bytes, E>` 的 example 会让 `check` 段错误——已在合流时修掉（`0b08675`：emit_runtime 漏声明 `thesis_format_bytes` + JIT 符号缺两项 + 正夹具）。[验收](specs/verifications/PHASE-5.4.md) |
@@ -618,7 +618,7 @@ Python 的地盘。Python 赢在「想到就能跑」，不赢在语言本身；
 | 4 | **包怎么命名** | `thesis.toml` / `thesis.lock` 与 git 依赖全名（4.2）；注册表索引那一半未做 | 从第一天就用带来源的全名（像 Go 的导入路径），不做全局的短名抢注 | **已定（4.2）** |
 | 5 | **能力的粒度** | 七种能力已落地：`Console`、`Fs`、`Env`、`Clock`、`Net`、`Process`、`Foreign`（`Net` 的 TCP / TLS / HTTP 服务端在 6.2 / 6.3 落地） | 少而粗：文件、网络、控制台、环境、时钟、子进程这一级。太细会让签名变长（原则 03），太粗没有审计价值 | **已定（2.1）** |
 | 6 | **语言怎么演进** | `thesis.toml` 从 4.2 起带 `edition`，当前唯一取值 `"2027"` | `thesis.toml` 从 4.2 起带 `edition` 字段，哪怕当时只有一个取值 | **已定（4.2）** |
-| 7 | **关键字** | **29** 个真关键字 + 15 个外来写法 + 3 个为将来保留；内建名不是关键字（[保留字表](specs/reserved-words.md)） | 把将来可能要用的词现在就保留下来，免得日后和用户的名字冲突 | **已定（5.1）** |
+| 7 | **关键字** | **30** 个真关键字 + 14 个外来写法 + 3 个为将来保留；内建名不是关键字（[保留字表](specs/reserved-words.md)） | 把将来可能要用的词现在就保留下来，免得日后和用户的名字冲突 | **已定（5.1）** |
 | 8 | **example 的形态** | 已定为唯一形态：「调用 ⇒ 期望值」；要先准备数据就用顶层 `const` 与假能力，不做表格 / `forall` | 需要设计稿：一组输入的表格写法、「对所有输入都成立」的性质写法、要先准备数据的例子。每加一种都要过 §4 | **已定（5.1）** |
 | 9 | **错误的上下文** | 约定已定；6.5 已补齐「调用栈第三行」（陷阱与 `main` 返回 `Err` 都带帧表），4.6 的调试信息已能经 `-g` / `--debug` 或 `THESIS_DEBUG_INFO=1` 发出；缺断点验收 | 约定用变体的字段带上原因（`Config.Read(cause: IoError)`）；调用栈由运行时在陷阱和 `main` 返回 `Err` 时给出，不进类型 | **已定（5.1）** |
 | 10 | **编译单元** | 类型推断仍整程序一次；6.8 起按包发射/出码并缓存（类型推断的拆分未做） | 以包为单元；包的接口是它的签名、`intent` 和 `example`——这三样本来就是给人看的接口 | **已定（5.1）** |

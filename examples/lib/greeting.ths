@@ -1,0 +1,6 @@
+namespace demo.greeting
+
+pub fn greet(name: Text) -> Text
+  intent "按名字打招呼；模块自己声明前缀，导入方不必写 as。"
+  example greet("world") => "hello, world"
+  otherwise → "hello, " + name

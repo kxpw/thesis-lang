@@ -490,14 +490,19 @@ struct Loader {
   std::vector<fs::path> chain;
   Names packages;
   size_t nextId = 0;
+  /// 每个模块声明的 `namespace`（完整路径，空表示没有）。导入方按它起默认前缀。
+  std::map<fs::path, std::string> nsOf;
 
   Names expandImports(const fs::path &file, bool packageEntry = false, bool executableEntry = false,
-                      size_t line = 0) {
+                      size_t line = 0, std::string *nsOut = nullptr) {
     std::error_code ec;
     const fs::path canon = fs::weakly_canonical(file, ec);
     if (ec) throw ThesisError("无法解析导入路径: " + file.string());
     auto cached = loaded.find(canon);
-    if (cached != loaded.end()) return cached->second;
+    if (cached != loaded.end()) {
+      if (nsOut != nullptr) *nsOut = nsOf[canon];
+      return cached->second;
+    }
     if (chain.size() >= 64 || nextId >= 256)
       throw ThesisError("模块导入超过限制（深度 64，模块数 256）")
           .withCode(DiagCode::ResourceLimit)
@@ -511,6 +516,8 @@ struct Loader {
     if (!in) throw ThesisError("读不了文件:打开 " + file.string() + " 失败").withFile(file.generic_string());
     std::ostringstream buf; buf << in.rdbuf();
     Compiled self = compileFrontend(buf.str(), file.generic_string());
+    nsOf[canon] = self.program.ns;
+    if (nsOut != nullptr) *nsOut = self.program.ns;
     warnings.insert(warnings.end(), self.warnings.begin(), self.warnings.end());
     const bool explicitExports = std::any_of(self.program.decls.begin(), self.program.decls.end(),
         [](const Decl &d) { return d.isPublic; });
@@ -551,7 +558,8 @@ struct Loader {
       if (std::find(chain.begin(), chain.end(), tcanon) != chain.end())
         throw error(DiagCode::ImportCycle, "模块循环导入:" + im.path, im.line, file.string())
             .withHint("把两边共用的部分抽到第三个模块里，让它们都导入它");
-      Names sub = expandImports(target, false, false, im.line), selected;
+      std::string subNs;
+      Names sub = expandImports(target, false, false, im.line, &subNs), selected;
       if (im.names.empty()) selected = sub;
       for (const auto &name : im.names) {
         auto it = sub.find(name);
@@ -560,10 +568,17 @@ struct Loader {
               .withHint(im.path + ".ths 里没有声明 " + name);
         selected.emplace(*it);
       }
-      if (!im.alias.empty()) {
-        if (visible.count(im.alias) || !aliases.emplace(im.alias, selected).second)
-          throw error(DiagCode::ImportDuplicate,
-                      "导入的别名 " + im.alias + " 和已有的名字冲突", im.line, file.string())
+      // 模块自己声明的 namespace 是导入方的默认前缀（specs/namespace-design.md §3）：
+      // `as` 优先；选择导入（`(a, b)`）一律平铺，不套前缀。
+      std::string bindAs = im.alias;
+      if (bindAs.empty() && im.names.empty() && !subNs.empty())
+        bindAs = subNs.substr(subNs.rfind('.') == std::string::npos ? 0 : subNs.rfind('.') + 1);
+      if (!bindAs.empty()) {
+        // 写没写 `as` 决定措辞：写了的叫别名，namespace 带出来的是模块自己的名字。
+        const std::string what = im.alias.empty() ? "导入的名字 " : "导入的别名 ";
+        if (visible.count(bindAs) || !aliases.emplace(bindAs, selected).second)
+          throw error(DiagCode::ImportDuplicate, what + bindAs + " 和已有的名字冲突", im.line,
+                      file.string())
               .withHint("换一个别名，或者删掉本文件里同名的声明");
       } else {
         for (const auto &s : selected) {

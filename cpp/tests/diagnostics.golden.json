@@ -547,9 +547,9 @@
     {
       "code": 1,
       "command": "check",
-      "diag_code": "T0205",
+      "diag_code": "T0494",
       "name": "err-namespace.ths",
-      "stderr": "fixtures/err-namespace.ths:1:1: thesis 没有 namespace 声明：模块不能给自己起名\n  namespace demo.lib\n  ^\n  hint: 名字由**导入方**起：`import lib/math as m`，之后写 `m.gcd()`\n",
+      "stderr": "fixtures/err-namespace.ths:2:1: 一个文件只能有一条 namespace 声明\n  namespace demo.math\n  ^\n  hint: 第二条想叫什么？合并成一条；导入方需要别的名字时用 `as`\n",
       "stdout": ""
     },
     {

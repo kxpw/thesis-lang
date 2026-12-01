@@ -543,6 +543,11 @@ struct Program {
   // Resolved executable entry identity; independent of whether main is exported.
   std::string entryFunction;
 
+  /// `namespace acme.math` 声明的**完整**路径（空表示没声明）。导入方绑定的是
+  /// 最后一段（`math`），完整路径只给工具和读者看归属。见 specs/namespace-design.md。
+  std::string ns;
+  size_t nsLine = 0;
+
   /// 这个文件导入的模块,已经**展开**进 `decls` 之后剩下的一份索引:
   /// 模块名 → 那个模块 `decls` 的区间。导入之后名字在顶层是平的
   /// (可见性靠符号前缀区分),所以检查层只看 `decls` 就够;

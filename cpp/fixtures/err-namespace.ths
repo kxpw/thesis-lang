@@ -1,6 +1,7 @@
 namespace demo.lib
+namespace demo.math
 
 fn twice(n: Int) -> Int
-  intent "namespace 声明还没开放，模块的名字由导入方起。"
+  intent "一个文件只能有一条 namespace 声明。"
   example twice(2) => 4
   otherwise → n + n

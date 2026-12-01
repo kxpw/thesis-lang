@@ -1,0 +1,12 @@
+import lib/greeting
+import lib/greeting as g
+
+fn welcome(name: Text) -> Text
+  intent "前缀来自模块自己的 namespace：导入处只写路径。"
+  example welcome("world") => "hello, world!"
+  otherwise → greeting.greet(name) + "!"
+
+fn renamed(name: Text) -> Text
+  intent "as 优先于模块自己起的名字。"
+  example renamed("world") => "hello, world?"
+  otherwise → g.greet(name) + "?"

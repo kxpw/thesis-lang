@@ -7,6 +7,15 @@
 编号的权威定义在 [compatibility.md](specs/compatibility.md) §1：G（语法）、S（语义）、
 D（诊断）、L（库）、I（导入）、T（工具链）。
 
+## 未发布
+
+### 兼容
+
+| 变更 | 判据 | 说明 |
+|---|---|---|
+| `namespace` 声明 | G（语法） | 文件级自我命名。`namespace acme.math` 之后，`import lib/math` 在导入方绑定前缀 `math`，不必再写 `as`；`as` 优先，选择导入 `(a, b)` 一律平铺。一个文件一条、写在所有声明之前，违反报 `T0494`。没有 `namespace` 的模块行为完全不变。见 [specs/namespace-design.md](specs/namespace-design.md) |
+| `namespace` 从外来写法升格为真关键字 | G8 | 30 个真关键字 + 14 个外来写法 + 3 个为将来保留。`namespace` 作标识符从「报 T0205」变成「语法角色」，仍不能当名字 |
+
 ## v1.0.0 — 2026-11-29
 
 首个冻结版本。语法、语义、诊断码与标准库签名从这一版起受 compatibility.md 约束。

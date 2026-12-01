@@ -5,7 +5,7 @@
 **状态**：草案 0.1 · 立场先行，实现是它的子集。这份文档不是语法手册，是**依据**——每一条语法存在的理由，以及我们刻意不做的事。
 
 已经落地的：`fn` / `intent` / `example` / `when` / `otherwise` / `enum`（含带字段的变体）/ `Result`（`Ok`、`Err`，独立类型）/ 默认参数 / 三引号 `intent` / 能力参数（`Console`、`Fs` 等，2.1）/ `main` 入口与退出码（2.2）。
-本文的示例都按**当前实现**写：每段 ```thesis 代码块都由 `check` 验证（1.13 起进 CI）。§3.5 列出实现现状；还没做的特性（`namespace` 声明、`match` 分支条件、远程 registry 与版本求解、JIT 的 IPC 边界）集中在 §3.5.16，正文只描述当前能跑的写法。
+本文的示例都按**当前实现**写：每段 ```thesis 代码块都由 `check` 验证（1.13 起进 CI）。§3.5 列出实现现状；还没做的特性（`match` 分支条件、远程 registry 与版本求解、JIT 的 IPC 边界）集中在 §3.5.16，正文只描述当前能跑的写法。
 
 ---
 
@@ -982,7 +982,6 @@ fn box(w: Int, h: Int, label: Text) -> Text
 | `var` / `mut` | `T0205` | `let`（本来就可赋值）或 `const` |
 | `class` / `struct` | `T0205` | 单变体 `enum` 当记录 |
 | `async` / `await` | `T0205` | 直接调用；并发在路线图里 |
-| `namespace` | `T0205` | 由导入方起名：`import lib/math as m` |
 | `select` / `type` / `where` | `T0206` | 换一个名字，这些词留给后面的语法 |
 | `match` 条件支（`Shape.Circle(r) when r > 10 → …`） | `T0202` | 条件写在分支体里：`Shape.Circle(r) → when r > 10 → …` |
 
@@ -991,6 +990,34 @@ fn box(w: Int, h: Int, label: Text) -> Text
 
 循环也不产生值（`let x = for …` 报 `T0446`）：找到就返回要写成「先 `let` 存住，
 跳出后读」，或者用递归。`return` 同样不在语法里。
+
+### 3.5.17 `namespace` 声明
+
+模块给自己起名，导入方不必再写 `as`：
+
+```thesis
+namespace acme.math
+
+pub fn half(n: Int) -> Int
+  intent "把整数折半，向下取整。"
+  example half(9) => 4
+  otherwise → n / 2
+```
+
+导入 `lib/math` 之后，调用处写 `math.half(9)`——前缀来自模块自己，不来自导入方。
+
+| 导入方写法 | 名字怎么进作用域 |
+|---|---|
+| `import lib/math` | 前缀 `math`（模块声明的最后一段） |
+| `import lib/math as m` | `as` 优先：`m.half(9)` |
+| `import lib/math (half)` | 选择导入一律平铺：`half(9)` |
+
+三条位置规则：只能出现在文件顶层；写在所有 `fn` / `enum` / `const` / `extern fn` /
+`trait` / `impl` 之前（`import` 可以在它上面）；一个文件最多一条。违反报 `T0494`。
+两个被导入模块的最后一段同名时报 `T0442`，提示给其中一个加 `as`。
+
+完整理由（为什么取最后一段、为什么不自动按目录推导、为什么选择导入不套前缀）
+见 [specs/namespace-design.md](specs/namespace-design.md)。
 
 ## 4. 类型与错误
 
@@ -1249,7 +1276,7 @@ otherwise → total
    两种意图都有写法了。两个关键字的分工与作用域规则见 [const-design.md](const-design.md)。
 3. **异步**：`async`/`await` 是语法还是普通函数？暂不引入。
 3. **副作用与 `example`**：已由能力参数回答（2.1）。碰外部世界的函数在签名里带能力，例子传假的（`fake_console()`、`fake_fs()`）；没有能力形参的函数由编译器保证是纯的，所以例子一定可重放。见 §3.5.7。
-4. **模块系统的下一步**：已有 `pub` 可见性、选择导入与 alias 命名空间；向上路径（`../`）已开放，但不能走出工作区根。独立 `namespace` 声明仍未开放 —— 现在由**导入方**起名（`import lib/math as m`），写 `namespace` 报 `T0205` 并给出这条替代写法。
+4. **模块系统**：`pub` 可见性、选择导入、alias 命名空间、文件级 `namespace` 声明（§3.5.17）都已落地；向上路径（`../`）在**包里**可用（根是 `thesis.toml` 所在目录），单文件脚本没有工作区，`..` 仍越界。下一步只剩跨包工作区（一个 `thesis.toml` 之外的同级包）。
 5. **性能模型**：已决定——**不做 GC，也不引进所有权/生命周期，回收用引用计数**。
    理由：语言里没有、也不打算有引用（`&`），所以没有别名，计数就是权威；被记账的只有
    `Text`、列表缓冲、闭包 env、集合对象四种值，签名一个字不改。已知边界：1.8 的值语义让集合

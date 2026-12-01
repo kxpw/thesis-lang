@@ -137,6 +137,27 @@ Program Parser::parseProgram() {
   program.emitFile = src_.file;
   skipNewlines();
   while (!at(TokenKind::Eof, nullptr)) {
+    if (atKw("namespace")) {
+      // 文件给自己起名：一条，写在所有声明之前（`import` 可以在它前面）。
+      // 规则与理由见 specs/namespace-design.md。
+      const Token kw = nextTok();
+      if (!program.ns.empty())
+        throw failAt(DiagCode::NamespaceDecl, "一个文件只能有一条 namespace 声明",
+                     "第二条想叫什么？合并成一条；导入方需要别的名字时用 `as`", kw);
+      for (const auto &earlier : program.decls)
+        if (earlier.kind != Decl::Import)
+          throw failAt(DiagCode::NamespaceDecl, "namespace 要写在所有声明之前",
+                       "把它移到文件开头；import 可以留在它上面", kw);
+      program.ns = expect(TokenKind::Ident, nullptr).text();
+      while (atOp(".")) {
+        nextTok();
+        program.ns += "." + expect(TokenKind::Ident, nullptr).text();
+      }
+      program.nsLine = kw.line;
+      expect(TokenKind::Newline, nullptr);
+      skipNewlines();
+      continue;
+    }
     Decl d;
     if (atKw("pub")) {
       nextTok();
