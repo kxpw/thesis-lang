@@ -63,7 +63,7 @@
 | 测试 | **85 个 CTest 测试**（`CMakeLists.txt` 的 `add_test` 计数；本轮未重跑全量）；**60 个示例文件、1880 条 example 全过**（`thesis.exe test ../examples`，2026-11-28 实测；新增 2 条 Json 派生示例）；回归语料 47 份 `ctest -R corpus` 编译；文档代码块与 `thesis docs` 的生成一致性另有测试 |
 | 平台 | 本机只有 **Windows**（2.7 已把 `build.cmd` 的写死路径换成 `vswhere` / `.llvm\*` / `llvm-config` 发现，并新增 `cpp/build.sh`）；CI 有 `windows.yml` 与三平台 `automation.yml`，**ubuntu / macOS 两格本机没跑过**，靠 CI 验 |
 | 性能 | `thesis run` **75–88 ms**（JIT，基线 3.96 s，约 45–50×）；5.3 把 8 个基准与 Go / Python 并排，已知差距是 `map_set` 比 Python 慢 2.76× |
-| 写不了的程序 | 剩余缺口集中在 [LANGUAGE.md](LANGUAGE.md) §3.5.13：独立 `namespace`、向上 `../` 导入、`match` 分支条件、命名实参、远程 registry 与版本求解、JIT 的 IPC 边界；网络一侧还有 HTTP/2、代理/重定向/自动解压、mTLS、epoll/kqueue 的平台验证；安装与单文件发行（2.8 的 `thesis new` 与发行包）仍未开始 |
+| 写不了的程序 | 剩余缺口集中在 [LANGUAGE.md](LANGUAGE.md) §3.5.14：独立 `namespace`、向上 `../` 导入、`match` 分支条件、命名实参、远程 registry 与版本求解、JIT 的 IPC 边界；网络一侧还有 HTTP/2、代理/重定向/自动解压、mTLS、epoll/kqueue 的平台验证；安装与单文件发行（2.8 的 `thesis new` 与发行包）仍未开始 |
 | 规格 | [LANGUAGE.md](LANGUAGE.md) 已覆盖泛型、记录、`Float`、trait、能力参数、`extern`、数值与脚本；关键字与保留字以 [specs/reserved-words.md](specs/reserved-words.md) 为准（**29** 个真关键字 + 14 个外来写法 + 3 个保留） |
 | CI | **有**：`windows.yml`（缓存并校验 LLVM 23.1.5，构建 + 全量测试）与 `automation.yml`（同一份 `tools/build.ths` 在三个平台各跑一遍）——后者只有 Windows 格在本机验过 |
 | 许可证 | **MIT**（[LICENSE](LICENSE)）。1.0 工作包已把它放进仓库根目录 |
@@ -239,7 +239,7 @@ thesis 适合这条路，靠的是三个性质（第二个要等 1.8）：
 | 2 | 第一个真实程序 | 三个 300 行以上的命令行工具，三个平台 | **完成（2026-11-29）**。2.1–2.11 全部有状态（2.7、2.8 于本轮补齐）；出口的三个工具 [tools/lines.ths](tools/lines.ths) 355 行 / [examples/json_tool.ths](examples/json_tool.ths) 451 行 / [examples/csv_tool.ths](examples/csv_tool.ths) 516 行，全部 ≥300 行，**三个平台都由 CTest `tool_lines` / `tool_json_tool` / `tool_csv_tool` 跑过**（Windows 本地、Ubuntu CI 76/76、macOS CI）。**出口已过** |
 | 3 | 验证卖点 | 公开一个对照数字；不更好就回头 | **已开工：5/6 完成（3.1–3.5）；3.6 未开始。3.3 代码完成但出口需人工（见 §7）；3.5 的「跑真模型」需要 API key，没有跑。**出口未过**（核心句「公开一个数字」还差 3.6）** |
 | 4 | 生态 | 外人发布了一个包 | **已开工：5/6 完成（4.1–4.5，4.4 为设计稿）；4.6 部分（`-g` 已落地，lldb 断点与变量已验收，缺 VS）。出口未过**（出口是「有外人用它写出并发布了一个包」，需要外部用户） |
-| 5 | 1.0 | 规格冻结，兼容承诺 | **完成（2026-11-29），出口已过**。① 阶段 2 的三个工具不改一行地通过 1.0 的编译器：`lines.ths` 355 行、`json_tool.ths` 451 行、`csv_tool.ths` 516 行，CTest `tool_*` 在 Windows / Ubuntu / macOS 全绿；② 规格里没有未实现的写法（`LANGUAGE.md` §3.5.13 只列「还没做」，六条各自带诊断码）；③ §10 十二条各有决定（[freeze-decisions.md](specs/freeze-decisions.md) §1–§12）。版本 `1.0.0`（`project(VERSION)`），[CHANGELOG.md](CHANGELOG.md) 按 [compatibility.md](specs/compatibility.md) §6 建立；兼容条文自此生效。[验收](specs/verifications/PHASE-5.6.md) |
+| 5 | 1.0 | 规格冻结，兼容承诺 | **完成（2026-11-29），出口已过**。① 阶段 2 的三个工具不改一行地通过 1.0 的编译器：`lines.ths` 355 行、`json_tool.ths` 451 行、`csv_tool.ths` 516 行，CTest `tool_*` 在 Windows / Ubuntu / macOS 全绿；② 规格里没有未实现的写法（`LANGUAGE.md` §3.5.14 只列「还没做」，六条各自带诊断码）；③ §10 十二条各有决定（[freeze-decisions.md](specs/freeze-decisions.md) §1–§12）。版本 `1.0.0`（`project(VERSION)`），[CHANGELOG.md](CHANGELOG.md) 按 [compatibility.md](specs/compatibility.md) §6 建立；兼容条文自此生效。[验收](specs/verifications/PHASE-5.6.md) |
 | 6 | 第二个战场：网络服务 | 注册表服务端用 thesis 写，连续运行 90 天内存走平 | **已开工：5/8 完成（6.2、6.4、6.5、6.7、6.8）+ 3 部分（6.1、6.3、6.6）；出口未过**（注册表服务端未写，90 天外部运行无法在本机验证） |
 | 7 | 第三个战场：脚本与数据 | 从零到跑起来不慢于 Python；有人用它换掉了现有脚本 | **工作包全部完成：6/6（7.1–7.6）；出口未过**。7.1 秒开（`thesis run` 75–88 ms，基线 3.96 s）、7.2 单文件脚本、7.3 交互（43.5 ms）、7.4 数值、7.5 表格数据（1 GB vs Python 2.72×）、7.6 自动化（`tools/build.ths` 真跑通，Windows）。**出口要的两件事都还没满足**：①「没装过 thesis 的人从零到跑出结果不比 Python 长」需要外部人实测；②「有作者之外的人用它换掉了一个在用的脚本」需要外部用户。另外 7.5 的 Parquet/Arrow 未实现（本机无 Arrow，且 4.1 白名单装不下 `ArrowArray`） |
 | 8 | 平台广度 | 同一份程序不改一行跑在三个桌面平台和 WebAssembly 上 | 未开始 |
