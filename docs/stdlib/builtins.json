@@ -933,6 +933,90 @@
       "example_type": "Bool"
     },
     {
+      "name": "int_and",
+      "signature": "int_and(a: Int, b: Int) -> Int",
+      "intent": "按位与。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "int_and(12, 10)",
+          "expected": "8"
+        }
+      ]
+    },
+    {
+      "name": "int_or",
+      "signature": "int_or(a: Int, b: Int) -> Int",
+      "intent": "按位或。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "int_or(12, 10)",
+          "expected": "14"
+        }
+      ]
+    },
+    {
+      "name": "int_xor",
+      "signature": "int_xor(a: Int, b: Int) -> Int",
+      "intent": "按位异或。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "int_xor(12, 10)",
+          "expected": "6"
+        }
+      ]
+    },
+    {
+      "name": "int_not",
+      "signature": "int_not(value: Int) -> Int",
+      "intent": "按位取反（结果仍是 i64 二补码）。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "int_not(0)",
+          "expected": "-1"
+        },
+        {
+          "call": "int_not(-1)",
+          "expected": "0"
+        }
+      ]
+    },
+    {
+      "name": "int_shl",
+      "signature": "int_shl(value: Int, bits: Int) -> Int",
+      "intent": "左移。移位数不在 0..63 时给 0（不是未定义）。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "int_shl(1, 4)",
+          "expected": "16"
+        },
+        {
+          "call": "int_shl(1, 64)",
+          "expected": "0"
+        }
+      ]
+    },
+    {
+      "name": "int_shr",
+      "signature": "int_shr(value: Int, bits: Int) -> Int",
+      "intent": "算术右移，符号位跟着走。移位数不在 0..63 时给移光的结果（负数 -1，非负 0）。",
+      "capability": null,
+      "examples": [
+        {
+          "call": "int_shr(-8, 1)",
+          "expected": "-4"
+        },
+        {
+          "call": "int_shr(-8, 64)",
+          "expected": "-1"
+        }
+      ]
+    },
+    {
       "name": "bytes_slice",
       "signature": "bytes_slice(bytes: Bytes, from: Int, to: Int) -> Bytes",
       "intent": "取字节区间 `[from, to)`；越界夹紧。",

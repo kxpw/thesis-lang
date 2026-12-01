@@ -242,6 +242,9 @@ inline bool containsForeignHandle(const Ty &type) {
 /// Infer an expression and write its type back to the AST node.
 Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected = nullptr);
 
+/// 位运算内建（`int_and` 等）的签名检查。实现在 `types_bit.cpp`。
+Ty inferBitBuiltin(Impl &impl, Expr &e, const Scope &scope, const std::string &name);
+
 Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected);
 /// Infer the fixed service codec/crypto signatures and entropy capability gate.
 Ty serviceBuiltinResult(Impl &impl, Expr &e, const Scope &scope, const std::string &name);

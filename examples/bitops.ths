@@ -1,0 +1,67 @@
+# 位运算：六个内建函数，没有运算符。
+#
+# 为什么是函数：语言层没有 `&` / `|` / `^` / `<<` / `>>` 这些记号。加运算符要动
+# 优先级表与兼容条文，而位运算在库里的用法几乎总是「把几个字节拼起来」这种
+# 固定形状 —— 写成函数反而让读者不用记优先级。
+#
+# 语义与 C 的 64 位整数一致（`Int` 就是 i64 的二补码）：
+#   int_and / int_or / int_xor   按位
+#   int_not                      按位取反
+#   int_shl / int_shr            左移 / **算术**右移（符号位跟着走）
+#
+# 移位数不在 0..63 时**不报错、不陷阱**：左移给 0，算术右移给「移光」的结果
+# （负数 -1，正数 0）。写按位扫的时候，`n` 走到 64 是常态。
+#
+# 没有十六进制字面量，所以例子里的字节值都写成十进制（18 = 0x12，52 = 0x34）。
+
+fn low_byte(value: Int) -> Int
+  intent "取最低的 8 位。"
+  example low_byte(4660) => 52
+  example low_byte(0) => 0
+  example low_byte(-1) => 255
+  otherwise → int_and(value, 255)
+
+fn high_byte(value: Int) -> Int
+  intent "取次低的 8 位（右移 8 位再掩掉高位）。"
+  example high_byte(4660) => 18
+  example high_byte(18) => 0
+  otherwise → int_and(int_shr(value, 8), 255)
+
+fn join_bytes(high: Int, low: Int) -> Int
+  intent "两个字节拼成一个 16 位值。"
+  example join_bytes(18, 52) => 4660
+  example join_bytes(0, 0) => 0
+  otherwise → int_or(int_shl(high, 8), int_and(low, 255))
+
+fn sign_of(value: Int) -> Int
+  intent "算术右移 63 位：负数得 -1，非负得 0 —— 符号位跟着走。"
+  example sign_of(-5) => -1
+  example sign_of(5) => 0
+  otherwise → int_shr(value, 63)
+
+fn bit_at(value: Int, index: Int) -> Bool
+  intent "第 index 位是不是 1。"
+  example bit_at(5, 0) => true
+  example bit_at(5, 1) => false
+  example bit_at(5, 2) => true
+  otherwise → int_and(int_shr(value, index), 1) == 1
+
+fn shift_left_past_width() -> Int
+  intent "左移 64 位给 0（不是未定义）。"
+  example shift_left_past_width() => 0
+  otherwise → int_shl(1, 64)
+
+fn shift_right_past_width_negative() -> Int
+  intent "负数右移 64 位给 -1：符号位铺满。"
+  example shift_right_past_width_negative() => -1
+  otherwise → int_shr(-8, 64)
+
+fn complement(value: Int) -> Int
+  intent "按位取反。"
+  example complement(0) => -1
+  example complement(-1) => 0
+  otherwise → int_not(value)
+
+fn main(out: Console) -> Unit
+  intent "打印一个拼好的 16 位值。"
+  otherwise → println(out, text_from_int(join_bytes(18, 52)))

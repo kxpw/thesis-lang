@@ -51,6 +51,8 @@ set(THESIS_FRONTEND_SOURCES
   src/thesis/cmd_new.cpp
   src/thesis/cmd_docs.cpp
   src/thesis/semver.cpp
+  src/thesis/types_bit.cpp
+  src/thesis/emit_bit.cpp
   src/thesis/codegen.cpp
   src/thesis/codes.cpp
   src/thesis/emit.cpp

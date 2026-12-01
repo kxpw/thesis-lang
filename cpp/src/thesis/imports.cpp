@@ -92,6 +92,8 @@ const std::set<std::string> &builtinNameSet() {
       "text_split", "text_join", "text_trim", "text_starts_with", "text_ends_with",
       "text_find", "text_replace", "text_upper", "text_lower", "text_chars",
       "text_bytes", "text_from_bytes", "text_from_bytes_range", "bytes_from_list",
+      // 位运算（没有运算符，见 `bit_builtins.h`）。
+      "int_and", "int_or", "int_xor", "int_not", "int_shl", "int_shr",
       // ROADMAP 2.6：Bytes 上的按字节访问。
       "bytes_at", "bytes_slice", "text_from_codepoint",
       // 正则三内建（**纯**内建，不进 `isIoBuiltinName`：它们只读两个 Text）。

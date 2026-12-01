@@ -1,3 +1,4 @@
+#include "thesis/bit_builtins.h"
 #include "thesis/types_internal.h"
 #include "thesis/collections.h"
 #include "thesis/numeric_builtins.h"
@@ -450,6 +451,11 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
     else { textAt(0, "参数"); result = Ty::option(Ty(Ty::Int)); }
     return result;
   }
+  // 位运算：没有运算符，只有这几个名字。实现在 `types_bit.cpp`。
+  // 和别的内建一样，**用户定义的同名函数优先**：`examples/tabular.ths` 自己就有
+  // 一个 `int_or(byte)`，标题要是被内建抢走，那个库整片例子都会挂。
+  if (isBitBuiltin(name) && !scope.count(name) && !impl.fnSig.count(name))
+    return inferBitBuiltin(impl, e, scope, name);
   if (name == "len" || name == "list_get" || name == "list_append" || name == "list_set") {
     if (isCollectionUpdate(name) && !impl.collectionUpdateRoots.count(&e))
       throw impl.err(DiagCode::CollectionUpdatePosition, "集合更新只能作为赋值右侧、绑定初值或分支值", e.line)

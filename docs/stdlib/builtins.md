@@ -6,7 +6,7 @@ thesis 内建函数的唯一事实来源。由 tools/gen_stdlib_docs.py 生成 b
 
 每条给出签名、能力、一句话说明，以及至少一条 `调用 => 期望`。例子里的 `=>` 右边是**跑出来的值**：`cpp/tests/stdlib_docs.cpp` 会把每条例子放进合成的 `.ths` 里过 `thesis check` 与 `thesis test`。能力函数用 `fake_*` 代替真实环境（`fake_console()` / `fake_fs()` / `fake_env()` / `fake_clock(0)` / `fake_process()` / `fake_net()`）。返回资源句柄（`Listener` / `Connection`）或 `Bytes` 的条目写成 `Ok(<Listener>)` / `Ok(<Bytes>)` 这种形状：它们没有可打印的字面量（`T0475`；`Bytes` 没有字面量语法），那一格只是它在类型上的样子，具体断言由条目的 `probe` 把 `Result` 折成可打印的值完成。
 
-共 142 条正文、29 个显式排除的名字。
+共 148 条正文、29 个显式排除的名字。
 
 ## println
 
@@ -985,6 +985,93 @@ bytes_at(text_bytes("A"), 9) => None
 bytes_from_list([65]) == bytes_from_list([65]) => true
 bytes_from_list([65]) == bytes_from_list([66]) => false
 bytes_from_list([256]) == bytes_from_list([65]) => false
+```
+
+## int_and
+
+**签名**：`int_and(a: Int, b: Int) -> Int`
+
+**能力**：无（纯函数）。
+
+**做什么**：按位与。
+
+**例子**：
+
+```text
+int_and(12, 10) => 8
+```
+
+## int_or
+
+**签名**：`int_or(a: Int, b: Int) -> Int`
+
+**能力**：无（纯函数）。
+
+**做什么**：按位或。
+
+**例子**：
+
+```text
+int_or(12, 10) => 14
+```
+
+## int_xor
+
+**签名**：`int_xor(a: Int, b: Int) -> Int`
+
+**能力**：无（纯函数）。
+
+**做什么**：按位异或。
+
+**例子**：
+
+```text
+int_xor(12, 10) => 6
+```
+
+## int_not
+
+**签名**：`int_not(value: Int) -> Int`
+
+**能力**：无（纯函数）。
+
+**做什么**：按位取反（结果仍是 i64 二补码）。
+
+**例子**：
+
+```text
+int_not(0) => -1
+int_not(-1) => 0
+```
+
+## int_shl
+
+**签名**：`int_shl(value: Int, bits: Int) -> Int`
+
+**能力**：无（纯函数）。
+
+**做什么**：左移。移位数不在 0..63 时给 0（不是未定义）。
+
+**例子**：
+
+```text
+int_shl(1, 4) => 16
+int_shl(1, 64) => 0
+```
+
+## int_shr
+
+**签名**：`int_shr(value: Int, bits: Int) -> Int`
+
+**能力**：无（纯函数）。
+
+**做什么**：算术右移，符号位跟着走。移位数不在 0..63 时给移光的结果（负数 -1，非负 0）。
+
+**例子**：
+
+```text
+int_shr(-8, 1) => -4
+int_shr(-8, 64) => -1
 ```
 
 ## bytes_slice
