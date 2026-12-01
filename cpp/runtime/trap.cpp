@@ -31,9 +31,37 @@ constexpr int64_t kStackBudget = 4 * 1024 * 1024;
 thread_local char *g_stack_base = nullptr;
 thread_local int64_t g_stack_budget = kStackBudget;
 
-bool g_can_recover = false;
-std::jmp_buf g_recover;
-char g_last_message[512] = {0};
+// ---- 恢复点（测试驱动与服务的每请求隔离共用）----
+//
+// 一个恢复点 = 一个可以 `longjmp` 回来的 `setjmp`。它是**线程局部**的：陷阱只会
+// 发生在触发它的那个线程上，`longjmp` 也必须回到同一块栈上的帧。
+//
+// 为什么是**栈**而不是一个槽：服务 handler 里再起一个服务是可能的，嵌套的恢复点
+// 必须各自独立 —— 内层先接住，外层只在它没接住时才有机会。LIFO 顺序天然满足。
+//
+// `allowInternal` 决定这个恢复点接不接「位置 运行时内部」的陷阱：
+// 测试驱动接（它要跑完剩下的 example），服务**不接** —— 没有源码位置的陷阱是
+// 运行时自己的缺陷，可能发生在持锁或半写入的结构里，继续跑等于假装没事。
+struct Recovery {
+#ifdef _WIN32
+  /// Windows 上不用 `setjmp`：MSVC 的 `longjmp` 在 x64 上走 SEH 展开，
+  /// 而 JIT 出来的帧没有 unwind 表（`RtlLookupFunctionEntry` 返回 null），
+  /// 展开到一半就是 `STATUS_UNWIND_CONSOLIDATE`。`RtlCaptureContext` /
+  /// `RtlRestoreContext` 只写/读寄存器与栈指针，压根不展开——这正是我们需要的
+  /// 语义：中间那些帧被**丢弃**，不是被清理。
+  CONTEXT context;
+#else
+  std::jmp_buf env;
+#endif
+  int64_t frames;      ///< 恢复时写回的帧表深度
+  int64_t errDepth, errCount, errHidden;
+  bool allowInternal;
+  bool recovered;      ///< 已经从这个恢复点回来过一次（第二次经过时不再 capture）
+};
+constexpr int kMaxRecoveries = 8;
+thread_local Recovery t_recovery[kMaxRecoveries];
+thread_local int t_recoveryDepth = 0;
+thread_local char t_last_message[512] = {0};
 
 // ---- 调用链（4.6 / 6.5）----
 //
@@ -129,8 +157,8 @@ LONG CALLBACK ffiCrashHandler(EXCEPTION_POINTERS *info) {
       ? info->ExceptionRecord->ExceptionCode
       : 0;
   std::fprintf(stderr, "thesis: 外部函数 %s 崩溃（异常 0x%08lX）\n", t_ffi_symbol, code);
-  write_location(g_last_message, sizeof g_last_message, t_ffi_file, t_ffi_line, t_ffi_caller);
-  std::fprintf(stderr, "%s", g_last_message);
+  write_location(t_last_message, sizeof t_last_message, t_ffi_file, t_ffi_line, t_ffi_caller);
+  std::fprintf(stderr, "%s", t_last_message);
   if (t_depth > 0) {
     Frame frames[kMaxFrames];
     int64_t count = 0, hidden = 0;
@@ -160,11 +188,22 @@ extern "C" void thesis_trap(const char *reason, const char *file, int64_t line, 
   }
   std::fflush(stderr);
 
-  if (g_can_recover) {
-    std::snprintf(g_last_message, sizeof g_last_message, "%s（%s:%lld）",
-                  reason != nullptr ? reason : "运行时内部错误",
-                  file != nullptr ? file : "运行时", static_cast<long long>(line));
-    longjmp(g_recover, 1);
+  if (t_recoveryDepth > 0) {
+    Recovery &slot = t_recovery[t_recoveryDepth - 1];
+    // 「位置 运行时内部」= 运行时自己的缺陷，只有显式允许的恢复点才接。
+    if (slot.allowInternal || (file != nullptr && line > 0)) {
+      std::snprintf(t_last_message, sizeof t_last_message, "%s（%s:%lld）",
+                    reason != nullptr ? reason : "运行时内部错误",
+                    file != nullptr ? file : "运行时", static_cast<long long>(line));
+      slot.recovered = true;
+#ifdef _WIN32
+      // 只恢复寄存器与栈指针：不展开、不调用析构、不碰 unwind 表。
+      RtlRestoreContext(&slot.context, nullptr);
+      std::_Exit(70);  // RtlRestoreContext 永不返回；写一行让编译器闭嘴。
+#else
+      longjmp(slot.env, 1);
+#endif
+    }
   }
   std::_Exit(70);
 }
@@ -204,32 +243,74 @@ extern "C" void thesis_ffi_guard_install() {
 #endif
 }
 
-extern "C" int thesis_test_protect(void (*body)(void *), void *ctx) {
-  // `longjmp` 把栈拉回这里，帧表却还停在陷阱深度上——不恢复的话下一个 example
-  // 的调用链会带着上一个 example 的死帧。两个值都要存/恢复。
-  volatile int64_t savedDepth = 0;
-  volatile int64_t savedErrDepth = -1;
-  volatile int64_t savedErrCount = 0;
-  volatile int64_t savedErrHidden = 0;
-  if (setjmp(g_recover) == 0) {
-    savedDepth = t_depth;
-    savedErrDepth = t_err_depth;
-    savedErrCount = t_err_count;
-    savedErrHidden = t_err_hidden;
-    g_can_recover = true;
+namespace {
+
+/// 有符号的 `recovered` 标志：`RtlRestoreContext` 之后要读的两个字段都必须是
+/// `thread_local` 或数组元素，不能是被丢弃的栈帧里的局部变量。
+///
+/// 恢复点落在**本函数体内**，不经过任何辅助函数的返回值：`setjmp` 的两次返回
+/// 必须由同一个函数直接观察，包一层之后 GCC/Clang 会把「非零」那条当成不可达，
+/// 恢复就被静默当成正常返回（实测踩过）。
+#ifdef _WIN32
+/// `RtlRestoreContext` 回到这里时 `slot.recovered` 已经是 true。
+///
+/// 关键：恢复点落在 `RtlCaptureContext` **之后**，所以回来时不会再经过上面那次
+/// 判断 —— 必须在这里重新读一次标志（`volatile` 读，防止编译器按「刚刚已经
+/// 判断过」把它折叠成常量 true，那样 body 会再跑一遍）。
+bool capture(Recovery &slot) {
+  if (slot.recovered) return false;
+  RtlCaptureContext(&slot.context);
+  return !*static_cast<volatile bool *>(&slot.recovered);
+}
+#endif
+
+/// 在 `body(ctx)` 外面架一个恢复点。返回 0 表示正常跑完，1 表示刚从一次陷阱
+/// 恢复过来。恢复点的簿记放在 thread_local 数组里，不依赖跨 `longjmp` 的局部变量。
+int protectBody(void (*body)(void *), void *ctx, bool allowInternal) {
+  if (t_recoveryDepth >= kMaxRecoveries) {
+    // 套得太深：宁可不隔离，也不越界写数组。
     body(ctx);
-    g_can_recover = false;
     return 0;
   }
-  g_can_recover = false;
-  t_depth = savedDepth;
-  t_err_depth = savedErrDepth;
-  t_err_count = savedErrCount;
-  t_err_hidden = savedErrHidden;
+  // `index` 在 setjmp 前后都不变，但 C 标准只保证 **volatile** 局部变量在
+  // longjmp 之后的值是确定的，所以两个都标上。
+  volatile int index = t_recoveryDepth;
+  Recovery &slot = t_recovery[index];
+  slot.frames = t_depth;
+  slot.errDepth = t_err_depth;
+  slot.errCount = t_err_count;
+  slot.errHidden = t_err_hidden;
+  slot.allowInternal = allowInternal;
+  slot.recovered = false;
+  // 恢复点**在这里**落地（寄存器与栈指针），所以恢复回来时会从这个函数继续。
+  // `slot` / `index` 是数组元素与 volatile 局部，跨过恢复点仍然有效。
+#ifdef _WIN32
+  const bool firstPass = capture(slot);
+#else
+  const bool firstPass = setjmp(slot.env) == 0;
+#endif
+  if (firstPass) {
+    ++t_recoveryDepth;
+    body(ctx);
+    --t_recoveryDepth;
+    return 0;
+  }
+  // 恢复：内层被跳过的恢复点要一起丢掉，深度直接回到本层之前。
+  t_recoveryDepth = index;
+  t_depth = slot.frames;
+  t_err_depth = slot.errDepth;
+  t_err_count = slot.errCount;
+  t_err_hidden = slot.errHidden;
   return 1;
 }
 
-extern "C" const char *thesis_trap_last_message(void) { return g_last_message; }
+}  // namespace
+
+extern "C" int thesis_trap_protect(void (*body)(void *), void *ctx) {
+  return protectBody(body, ctx, /*allowInternal=*/false);
+}
+
+extern "C" const char *thesis_trap_last_message(void) { return t_last_message; }
 
 // ---- 调用链（4.6 / 6.5）----
 

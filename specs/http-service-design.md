@@ -66,3 +66,34 @@ Verification covers fragmented binary requests, repeated headers, fake and real
 callbacks, closure captures, teardown, response framing, client ambiguity, and
 multiple requests reusing a single connection. Existing text client APIs remain
 source compatible.
+
+## Per-request trap isolation (ROADMAP 6.3)
+
+A trap raised by a handler — integer division by zero, an out-of-range index, a
+stack budget overrun — used to terminate the whole process. A long-lived service
+cannot afford that: one malformed request would take down every connection.
+
+`invoke()` now runs the handler inside `thesis_trap_protect`. A trap that carries
+a source location (`file != nullptr && line > 0`) is recorded and control returns
+to the recovery point; the request answers `500` with `Content-Type: text/plain`
+and the service keeps serving. The trap text and the number of leaked objects go
+to stderr; the client sees only the generic body.
+
+Only source-located traps are recovered. A trap with no location is a runtime
+defect (allocation failure, internal invariant) and may hold a lock or a
+half-written structure, so it still terminates the process with exit code 70.
+
+Recovery discards frames rather than unwinding them. On Windows the recovery
+point is `RtlCaptureContext` and the return is `RtlRestoreContext`: MSVC's
+`longjmp` performs SEH unwinding, and JIT-generated frames have no unwind table
+(`RtlLookupFunctionEntry` returns null), which ends in
+`STATUS_UNWIND_CONSOLIDATE`. POSIX keeps `setjmp`/`longjmp`; the SysV unwinder is
+not involved there.
+
+The consequence is a leak, not a crash: the abandoned frames never release the
+reference-counted values they held. Each recovery reports the delta, and the
+counters stay observable through `thesis_live_objects` / `thesis_live_bytes`.
+A service that traps repeatedly therefore grows; the reported delta makes that
+visible instead of silent. Recovery points nest (a handler may serve another
+service), and the call-chain table is restored to its entry depth so the next
+request starts with a clean chain.

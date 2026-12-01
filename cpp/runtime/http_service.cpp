@@ -7,6 +7,9 @@
 #include "net.h"
 #include "tls_engine.h"
 
+#include "trap.h"
+
+#include <cstdio>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -37,6 +40,22 @@ void *headers(const Headers &source, uint32_t heap) {
   return result;
 }
 
+/// 一次 handler 调用的全部出入参。做成 POD 是为了能穿过 C 恢复点：
+/// `thesis_trap_protect` 只接受 `void (*)(void *)`。
+struct HandlerCall {
+  ThesisHttpHandler handler;
+  void *context;
+  void *method, *target, *fields, *body;
+  int64_t status;
+  void *replyHeaders, *replyBody;
+};
+
+void runHandler(void *raw) {
+  auto *call = static_cast<HandlerCall *>(raw);
+  call->handler(call->context, call->method, call->target, call->fields, call->body,
+                &call->status, &call->replyHeaders, &call->replyBody);
+}
+
 Response invoke(const Request &request, ThesisHttpHandler handler, void *context, uint32_t heap) {
   References refs;
   refs.values.reserve(6);
@@ -44,9 +63,28 @@ Response invoke(const Request &request, ThesisHttpHandler handler, void *context
   void *target = refs.add(thesis_text_from_utf8(request.target.data(), request.target.size()));
   void *fields = refs.add(headers(request.headers, heap));
   void *body = refs.add(thesis_bytes_from_raw(request.body.data(), request.body.size()));
-  int64_t status = 0;
-  void *replyHeaders = nullptr, *replyBody = nullptr;
-  handler(context, method, target, fields, body, &status, &replyHeaders, &replyBody);
+  HandlerCall call{handler, context, method, target, fields, body, 0, nullptr, nullptr};
+  const int64_t objectsBefore = thesis_live_objects();
+  const uint64_t bytesBefore = thesis_live_bytes();
+  if (thesis_trap_protect(runHandler, &call) != 0) {
+    // 请求级隔离：这次请求触发了一个**有源码位置**的陷阱（除以零、越界、栈溢出），
+    // 进程继续服务下一个连接。被跳过的帧拥有的对象已经漏了——打出来，不假装没有。
+    const int64_t lostObjects = thesis_live_objects() - objectsBefore;
+    const auto lostBytes = thesis_live_bytes() - bytesBefore;
+    std::fflush(stdout);
+    std::fprintf(stderr, "thesis: 请求被隔离：%s\n", thesis_trap_last_message());
+    std::fprintf(stderr, "  泄漏 %lld 个对象 / %llu 字节\n",
+                 static_cast<long long>(lostObjects),
+                 static_cast<unsigned long long>(lostBytes));
+    std::fflush(stderr);
+    Response failed;
+    failed.status = 500;
+    failed.headers.emplace_back("Content-Type", "text/plain");
+    failed.body = "500\n";
+    return failed;
+  }
+  const int64_t status = call.status;
+  void *replyHeaders = call.replyHeaders, *replyBody = call.replyBody;
   refs.add(replyHeaders);
   refs.add(replyBody);
   if (status < 200 || status > 599 || !replyHeaders || !replyBody)

@@ -13,6 +13,7 @@ D（诊断）、L（库）、I（导入）、T（工具链）。
 
 | 变更 | 判据 | 说明 |
 |---|---|---|
+| HTTP 服务 per-request 陷阱隔离 | S（语义） | handler 内除以零、越界、栈溢出不再杀进程：这次请求回 500，服务继续跑后续连接。只接**带源码位置**的陷阱；运行时内部错误、内存耗尽照旧退出（70），因为它们可能发生在持锁或半写入的结构里。恢复是**丢弃帧**而不是展开：Windows 用 `RtlCaptureContext`/`RtlRestoreContext`（MSVC 的 `longjmp` 走 SEH，而 JIT 帧没有 unwind 表），POSIX 用 `setjmp`/`longjmp`。代价是被丢弃帧漏掉的引用计数对象，每次恢复都会在 stderr 打出泄漏量。见 [specs/http-service-design.md](specs/http-service-design.md) |
 | `namespace` 声明 | G（语法） | 文件级自我命名。`namespace acme.math` 之后，`import lib/math` 在导入方绑定前缀 `math`，不必再写 `as`；`as` 优先，选择导入 `(a, b)` 一律平铺。一个文件一条、写在所有声明之前，违反报 `T0494`。没有 `namespace` 的模块行为完全不变。见 [specs/namespace-design.md](specs/namespace-design.md) |
 | example 左边可以是调用链 | G（语法） | `example adder(1)(2) => 3`：左边仍从被测函数的一次调用开始，后面接对返回值的继续使用。返回闭包的函数因此写得出例子（以前只能靠 `T0411` 报「闭包不能比较」）。一般化到「值上的调用」：`f(1)(2)`、`compose(f, g)(0)` 都可写。见 [cpp/docs/closure-design.md](cpp/docs/closure-design.md) |
 | `namespace` 从外来写法升格为真关键字 | G8 | 30 个真关键字 + 14 个外来写法 + 3 个为将来保留。`namespace` 作标识符从「报 T0205」变成「语法角色」，仍不能当名字 |

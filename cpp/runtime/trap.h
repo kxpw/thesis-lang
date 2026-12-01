@@ -1,7 +1,12 @@
 // 运行时陷阱（ROADMAP 1.12）。
 //
-// 陷阱是程序缺陷，不是失败：它不进类型、不能被接住，发生时进程带着消息退出。
-// 四种：整数除以零（含 %）、内存耗尽、栈溢出、运行时内部错误。退出码固定 70。
+// 陷阱是程序缺陷，不是失败：它不进类型，**普通程序里也不能被接住**——发生时
+// 进程带着消息退出，退出码固定 70。四种：整数除以零（含 %）、内存耗尽、
+// 栈溢出、运行时内部错误。
+//
+// 唯一的例外是长命服务的**一次请求**（ROADMAP 6.3 的 per-request 隔离）：
+// 服务在 handler 外面架一个恢复点，带源码位置的陷阱（除以零 / 越界 / 栈溢出）
+// 只废掉这次请求，进程继续服务。代价见 `thesis_trap_protect` 的注释。
 //
 // 输出的前两行是契约：
 //
@@ -29,7 +34,7 @@ extern "C" {
 
 /// 报告一次陷阱并结束进程（退出码 70）。`file` 为 null 或 `line` 为 0 时
 /// 打印「位置 运行时内部」——运行时自己的错误没有源码位置。
-/// 在 thesis_test_protect 的恢复范围内时，改为记录消息并 longjmp 回去。
+/// 在 thesis_trap_protect 的恢复范围内时，改为记录消息并回到恢复点。
 [[noreturn]] void thesis_trap(const char *reason, const char *file, int64_t line, const char *fn);
 
 /// 程序入口调用一次，记下当前栈附近的位置，供 thesis_stack_check 比较。
@@ -49,9 +54,17 @@ void thesis_stack_bind(void *base, int64_t budget);
 /// 传进来的 file/line/fn 是**这个函数**的位置——溢出就发生在这一层。
 void thesis_stack_check(const char *file, int64_t line, const char *fn);
 
-/// 测试驱动用：在恢复点里跑一个 example 体。返回 0 表示正常跑完，
-/// 返回 1 表示刚从一次陷阱恢复过来（进程还活着，其余 example 继续报）。
-int thesis_test_protect(void (*body)(void *), void *ctx);
+/// 长命服务用：在恢复点里跑**一次请求**的 handler。返回 1 表示这次请求触发
+/// 了陷阱、已被隔离（服务继续跑），调用方负责回一个 500。
+///
+/// 只接**带源码位置**的陷阱（除以零、越界、栈溢出）：那是程序缺陷，能定位，
+/// 而且发生点不持有运行时的锁或半写入的结构。没有源码位置的陷阱（运行时内部
+/// 错误、内存耗尽）照旧终止整个进程 —— 继续跑等于假装没事。
+///
+/// 代价：被跳过的那些帧所拥有的引用计数对象不会再被释放（没有展开就没有
+/// 逐帧析构）。一次陷阱泄漏一次请求的分配，消息里会打出这次泄漏的大小。
+/// 见 specs/http-service-design.md §5。
+int thesis_trap_protect(void (*body)(void *), void *ctx);
 
 /// 最近一次被恢复的陷阱消息（没有则空串）。
 const char *thesis_trap_last_message(void);
