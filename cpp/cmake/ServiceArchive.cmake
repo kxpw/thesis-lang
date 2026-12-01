@@ -21,16 +21,22 @@ function(thesis_archive output url sha256)
   if(NOT EXISTS "${_file}")
     file(MAKE_DIRECTORY "${THESIS_SERVICE_ARCHIVE_DIR}")
     foreach(_attempt RANGE 1 3)
-      file(DOWNLOAD "${url}" "${_file}"
-        EXPECTED_HASH SHA256=${sha256}
-        STATUS _status
-        TLS_VERIFY ON)
+      # 这里**不能**用 `EXPECTED_HASH`：CMake 在下载失败时会直接报
+      # "file DOWNLOAD cannot compute hash on failed download" 并中止 configure，
+      # 根本不走 STATUS 分支 —— 重试逻辑等于没有（2026-12-01 的 CI 就是这么红掉的）。
+      # 所以先下载、再自己算哈希、不符就删掉重来。
+      file(DOWNLOAD "${url}" "${_file}" STATUS _status TLS_VERIFY ON)
       list(GET _status 0 _code)
       if(_code EQUAL 0)
-        break()
+        file(SHA256 "${_file}" _actual)
+        if(_actual STREQUAL sha256)
+          break()
+        endif()
+        message(STATUS "${_name} 校验不符（第 ${_attempt}/3 次）：${_actual}")
+      else()
+        message(STATUS "${_name} 下载失败（第 ${_attempt}/3 次）: ${_status}")
       endif()
       file(REMOVE "${_file}")
-      message(STATUS "${_name} 下载失败（第 ${_attempt}/3 次）: ${_status}")
     endforeach()
   endif()
   if(EXISTS "${_file}")
