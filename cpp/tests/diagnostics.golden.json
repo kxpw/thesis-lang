@@ -547,6 +547,14 @@
     {
       "code": 1,
       "command": "check",
+      "diag_code": "T0205",
+      "name": "err-namespace.ths",
+      "stderr": "fixtures/err-namespace.ths:1:1: thesis 没有 namespace 声明：模块不能给自己起名\n  namespace demo.lib\n  ^\n  hint: 名字由**导入方**起：`import lib/math as m`，之后写 `m.gcd()`\n",
+      "stdout": ""
+    },
+    {
+      "code": 1,
+      "command": "check",
       "diag_code": "T0462",
       "name": "err-net-impure.ths",
       "stderr": "fixtures/err-net-impure.ths:3:1: 纯函数 fetch 不能调用 net_connect：它要 Net\n  hint: 给 fetch 加一个 Net 形参（写 `fetch(…, net: Net)`），再把它传进来；没有能力形参的函数保持纯\n",

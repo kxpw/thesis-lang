@@ -57,6 +57,8 @@ namespace {
        "用单变体 enum 当记录"},
       {"struct", "thesis 没有 struct：数据用 `enum` 声明，只有一个变体时可以直接取字段",
        "用单变体 enum 当记录"},
+      {"namespace", "thesis 没有 namespace 声明：模块不能给自己起名",
+       "名字由**导入方**起：`import lib/math as m`，之后写 `m.gcd()`"},
       {"async", "thesis 的函数不分同步和异步", "直接调用函数；并发在路线图里"},
       {"await", "thesis 的函数不分同步和异步", "直接调用函数；并发在路线图里"},
   };

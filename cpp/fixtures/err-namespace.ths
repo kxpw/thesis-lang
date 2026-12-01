@@ -1,0 +1,6 @@
+namespace demo.lib
+
+fn twice(n: Int) -> Int
+  intent "namespace 声明还没开放，模块的名字由导入方起。"
+  example twice(2) => 4
+  otherwise → n + n
