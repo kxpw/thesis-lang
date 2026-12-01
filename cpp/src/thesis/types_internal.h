@@ -245,6 +245,9 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected = nullp
 /// 位运算内建（`int_and` 等）的签名检查。实现在 `types_bit.cpp`。
 Ty inferBitBuiltin(Impl &impl, Expr &e, const Scope &scope, const std::string &name);
 
+/// 定宽类型转换内建（`u8_from_int` 等）的签名检查。实现在 `types_sized.cpp`。
+Ty inferSizedConversion(Impl &impl, Expr &e, const Scope &scope, const std::string &name);
+
 Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected);
 /// Infer the fixed service codec/crypto signatures and entropy capability gate.
 Ty serviceBuiltinResult(Impl &impl, Expr &e, const Scope &scope, const std::string &name);

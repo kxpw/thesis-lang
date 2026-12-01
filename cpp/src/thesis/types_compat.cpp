@@ -1,11 +1,24 @@
 #include "thesis/types_internal.h"
 #include "thesis/collections.h"
+#include "thesis/sized_types.h"
 #include <algorithm>
 
 namespace thesis::types_detail {
 
 /// `a + b` 之类:两个分支的类型必须能共用一个表示。
 std::optional<Ty> binaryResult(const std::string &op, const Ty &lt, const Ty &rt) {
+  // 定宽标量：**同类型**才能运算（`U8` + `I32` 不混用），结果还是那个类型。
+  // 溢出在宽度内回绕（发射层先扩到 i64 再截回）。
+  if (lt.kind == Ty::Sized && rt.kind == Ty::Sized) {
+    if (lt.enumName != rt.enumName) return std::nullopt;
+    const SizedTypeInfo *info = findSizedType(lt.enumName);
+    if (info == nullptr) return std::nullopt;
+    if (op == "<" || op == "<=" || op == ">" || op == ">=") return Ty(Ty::Bool);
+    if (op == "+" || op == "-" || op == "*") return lt;
+    if (op == "/") return lt;
+    if (op == "%" && !info->floating) return lt;
+    return std::nullopt;
+  }
   if (lt.kind == Ty::Float && rt.kind == Ty::Float) {
     if (op == "+" || op == "-" || op == "*" || op == "/") return Ty(Ty::Float);
     if (op == "<" || op == "<=" || op == ">" || op == ">=") return Ty(Ty::Bool);

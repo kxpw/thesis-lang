@@ -1,5 +1,6 @@
 // Typed structural equality. Helpers borrow their operands and never change ownership.
 #include "thesis/emit_internal.h"
+#include "thesis/sized_types.h"
 
 #include <functional>
 #include <utility>
@@ -25,6 +26,7 @@ std::string Emitter::valueTypeKey(const Ty &type) const {
   }
   if (type.kind == Ty::Tuple)
     for (const Ty &field : type.fields) key += part(valueTypeKey(field));
+  if (type.kind == Ty::Sized) key += part(type.enumName);
   if (type.kind == Ty::Closure) {
     for (const Ty &parameter : type.params) key += part(valueTypeKey(parameter));
     key += type.ret ? part(valueTypeKey(*type.ret)) : "?";
@@ -48,6 +50,9 @@ bool Emitter::valueComparable(const Ty &type) {
         return false;
       case Ty::Closure:
         return false;
+      // 定宽标量全都可比：整数按值，`F32` 沿用 `Float` 的精确比较。
+      case Ty::Sized:
+        return true;
       // 元组可比当且仅当每个字段可比：`(Int, Text)` 可以，`(Int, Fn<…>)` 不行。
       case Ty::Tuple:
         for (const Ty &field : t.fields)
@@ -134,6 +139,16 @@ llvm::Function *Emitter::equalityFor(const Ty &type) {
           llvm::FunctionType::get(i64_, {ptr_, ptr_}, false));
       auto *same = out.CreateCall(runtime, {left, right});
       out.CreateCondBr(out.CreateICmpNE(same, llvm::ConstantInt::get(i64_, 0)), yes, no);
+      break;
+    }
+    case Ty::Sized: {
+      const SizedTypeInfo *info = findSizedType(type.enumName);
+      if (info == nullptr) bug("unregistered sized type " + type.enumName);
+      if (info->floating) {
+        out.CreateCondBr(out.CreateFCmpOEQ(left, right), yes, no);
+      } else {
+        out.CreateCondBr(out.CreateICmpEQ(left, right), yes, no);
+      }
       break;
     }
     case Ty::Tuple: {

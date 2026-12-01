@@ -1,5 +1,6 @@
 // LLVM type layouts and value/slot conversions.
 #include "thesis/emit_internal.h"
+#include "thesis/sized_types.h"
 #include "thesis/generics.h"
 
 #include <algorithm>
@@ -94,6 +95,7 @@ Ty Emitter::resolveTypeRef(const TypeRef &t) {
   if (t.name == "BigInt") return Ty(Ty::BigInt);
   if (t.name == "FloatArray") return Ty(Ty::FloatArray);
 
+  if (findSizedType(t.name) != nullptr) return Ty::sized(t.name);
   if (t.name == "Tuple") {
     // 空元组就是 Unit `()`；单元素元组在语法层已经退化成括号，不会到这里。
     if (t.args.empty()) return Ty(Ty::Unit);
@@ -146,6 +148,14 @@ llvm::Type *Emitter::llvmType(const Ty &t) {
     case Ty::Variant:
     case Ty::Payload:
       return layoutOf(t.enumName).type;
+    case Ty::Sized: {
+      const SizedTypeInfo *info = findSizedType(t.enumName);
+      if (info == nullptr) throw ThesisError("不认识的定宽类型: " + t.enumName);
+      if (info->floating) return info->bits == 32 ? llvm::Type::getFloatTy(ctx_) : doubleTy_;
+      if (info->bits == 8) return i8_;
+      if (info->bits == 32) return i32_;
+      return i64_;
+    }
     case Ty::Tuple: {
       // 不带标签的结构体：字段顺序就是书写顺序。`StructType::get` 会按布局
       // 唯一化，所以同形状的元组共享同一个类型对象，相等/访问代码可以缓存。

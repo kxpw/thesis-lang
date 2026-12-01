@@ -93,7 +93,7 @@ fn value() -> Int
   intent "tuple keys are rejected"
   let m: Map<(Int, Int), Text> = map_new()
   otherwise → println(out, "x")
-)THS", "元组暂不能作为 Map 的键", false);
+)THS", "暂不能作为 Map 的键", false);
 
   test("destructuring arity must match", R"THS(fn f(t: (Int, Int, Int)) -> Int
   intent "too few names"

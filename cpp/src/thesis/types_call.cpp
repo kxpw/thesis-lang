@@ -1,4 +1,5 @@
 #include "thesis/bit_builtins.h"
+#include "thesis/sized_types.h"
 #include "thesis/types_internal.h"
 #include "thesis/collections.h"
 #include "thesis/numeric_builtins.h"
@@ -456,6 +457,11 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
   // 一个 `int_or(byte)`，标题要是被内建抢走，那个库整片例子都会挂。
   if (isBitBuiltin(name) && !scope.count(name) && !impl.fnSig.count(name))
     return inferBitBuiltin(impl, e, scope, name);
+  {
+    SizedConversion probe{nullptr, false};
+    if (sizedConversion(name, probe) && !scope.count(name) && !impl.fnSig.count(name))
+      return inferSizedConversion(impl, e, scope, name);
+  }
   if (name == "len" || name == "list_get" || name == "list_append" || name == "list_set") {
     if (isCollectionUpdate(name) && !impl.collectionUpdateRoots.count(&e))
       throw impl.err(DiagCode::CollectionUpdatePosition, "集合更新只能作为赋值右侧、绑定初值或分支值", e.line)

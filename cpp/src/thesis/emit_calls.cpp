@@ -1,5 +1,6 @@
 // Constructors, function calls and builtins.
 #include "thesis/bit_builtins.h"
+#include "thesis/sized_types.h"
 #include "thesis/emit_internal.h"
 #include "thesis/types_internal.h"
 #include "thesis/generics.h"
@@ -239,6 +240,10 @@ llvm::Value *Emitter::emitCallRaw(const Expr &e) {
           {fs, path, content}, "fake.fs.bytes");
     }
     if (!fns_.count(name) && isBitBuiltin(name)) return emitBitOp(e, name);
+    {
+      SizedConversion probe{nullptr, false};
+      if (!fns_.count(name) && sizedConversion(name, probe)) return emitSizedConversion(e, name);
+    }
     if (!fns_.count(name) && (name == "bytes_at" || name == "bytes_slice" || name == "text_from_codepoint"))
       return emitTextOp(e, name);
     if (!fns_.count(name) && callee.ty.kind != Ty::Closure && isServiceBuiltinName(name))

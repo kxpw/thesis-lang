@@ -32,6 +32,9 @@ struct Ty {
     Result,  ///< Result<Ok, Err>,运行期用一个 tag 加一个值(见 llvmName)
     Option,  ///< Option<T>: explicit presence tag and a typed payload
     Payload, ///< 带字段的变体实例:编号 + 字段({ i64, … })
+    Sized,   ///< 定宽标量（`U8` / `I32` / `F32` …）。名字在 `enumName` 里，
+                ///< 位宽与有无符号查 `sized_types.h` 的那张表。运行期就是一个
+                ///< 对应宽度的标量（i8 / i32 / i64 / float），没有对象头。
     Tuple,   ///< 元组 `(Int, Text)`：运行期是**不带标签**的结构体 `{ i64, ptr }`。
                 ///< 字段类型在 `fields` 里，顺序就是书写顺序。和 `Payload` 的区别
                 ///< 只在「有没有变体编号」——所以相等、打印、所有权都能走同一套
@@ -142,6 +145,7 @@ struct Ty {
   /// 资源句柄类型。名字存在 `enumName` 里（和能力同一处）。
   static Ty resource(std::string name);
 
+  static Ty sized(std::string name);
   static Ty tuple(std::vector<Ty> fields);
   static Ty variant(std::string enumName, std::string variantName);
   /// 带字段的变体实例。字段为空时退化成 `variant`(不带字段的变体就是一个编号),

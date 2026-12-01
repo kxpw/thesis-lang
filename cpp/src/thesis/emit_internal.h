@@ -195,6 +195,11 @@ class Emitter {
   llvm::Value *emitTextOp(const Expr &e, const std::string &name);
   /// 位运算内建（`int_and` 等）。实现在 `emit_bit.cpp`。
   llvm::Value *emitBitOp(const Expr &e, const std::string &name);
+  /// 定宽类型的转换内建（`u8_from_int` 等）。实现在 `emit_sized.cpp`。
+  llvm::Value *emitSizedConversion(const Expr &e, const std::string &name);
+  /// `Some(载荷)` / `None` 组成 `Option<T>`。
+  llvm::Value *wrapOptionValue(llvm::Value *condition, llvm::Value *payload,
+                               const Ty &resultType, const char *label);
   /// ROADMAP 2.5 的列表与映射算法（`emit_list_ops.cpp`）。
   llvm::Value *emitListOp(const Expr &e, const std::string &name);
   /// 线性时间正则的三个内建（`emit_regex.cpp`）。

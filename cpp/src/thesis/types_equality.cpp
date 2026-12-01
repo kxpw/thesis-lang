@@ -188,6 +188,8 @@ void requireCollectionKey(Impl &impl, const Ty &type, size_t line,
   // 与其在发射期报「后端 bug」，不如在这里说清楚，并给出能用的替代写法。
   std::function<bool(const Ty &)> hasTuple = [&](const Ty &t) {
     if (t.kind == Ty::Tuple) return true;
+    // 定宽标量也还没有哈希路径（`emit_hash` 只认 `Int` / `Bool` / `Float` / …）。
+    if (t.kind == Ty::Sized) return true;
     for (const Ty &field : t.fields) if (hasTuple(field)) return true;
     if (t.element && hasTuple(*t.element)) return true;
     if (t.ok && hasTuple(*t.ok)) return true;
@@ -198,8 +200,8 @@ void requireCollectionKey(Impl &impl, const Ty &type, size_t line,
   };
   if (hasTuple(type))
     throw impl.err(DiagCode::BinaryNotApplicable,
-                   "元组暂不能作为 Map 的键或 Set 的元素：" + type.displayName(), line)
-        .withHint("把元组换成一个单变体枚举（记录），或者拆成两个独立的键");
+                   "元组与定宽标量暂不能作为 Map 的键或 Set 的元素：" + type.displayName(), line)
+        .withHint("换成一个单变体枚举（记录）作键，或者转成 Int / Text 再当键");
   std::set<std::string> seen;
   bool floatKey = false;
   const auto bad = incomparable(impl, type, path, seen, allowUnknown, true, &floatKey);

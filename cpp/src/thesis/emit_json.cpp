@@ -14,6 +14,7 @@
 //    `{"Variant":{}}`。不输出空格、不排序（按声明顺序），所以同一份值永远
 //    得到同一串字节 —— `example` 才能拿它当期望值。
 #include "thesis/emit_internal.h"
+#include "thesis/sized_types.h"
 
 #include <algorithm>
 
@@ -105,6 +106,21 @@ void Emitter::emitJsonEncodeValue(const Ty &type, llvm::Value *slot, llvm::Value
       builder_.CreateCall(runtimeFn("thesis_json_sink_text", sinkPtr),
                           {sink, builder_.CreateLoad(ptr_, slot)});
       return;
+    case Ty::Sized: {
+      // 定宽标量在 JSON 里就是数字：整数按符号性扩展成 i64，`F32` 升成 double。
+      const SizedTypeInfo *info = findSizedType(type.enumName);
+      if (info == nullptr) bug("unregistered sized type " + type.enumName);
+      llvm::Value *raw = builder_.CreateLoad(llvmType(type), slot);
+      if (info->floating) {
+        builder_.CreateCall(runtimeFn("thesis_json_sink_double", sinkDbl),
+                            {sink, builder_.CreateFPExt(raw, doubleTy_)});
+      } else {
+        llvm::Value *wide = info->isSigned ? builder_.CreateSExt(raw, i64_)
+                                           : builder_.CreateZExt(raw, i64_);
+        builder_.CreateCall(runtimeFn("thesis_json_sink_int", sinkInt), {sink, wide});
+      }
+      return;
+    }
     default:
       // 复合类型（Option / List / 枚举）走各自那份函数。
       builder_.CreateCall(jsonEncodeFor(type), {slot, sink});
@@ -123,6 +139,7 @@ void Emitter::emitJsonEncodeBody(const Ty &type, llvm::Value *slot, llvm::Value 
     case Ty::Bool:
     case Ty::Float:
     case Ty::Text:
+    case Ty::Sized:
       emitJsonEncodeValue(type, slot, sink);
       return;
     case Ty::Option: {

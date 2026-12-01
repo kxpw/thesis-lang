@@ -476,6 +476,8 @@ Ty implInfer(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {  Ty 
       const Ty t = implInfer(impl, e.childAt(0), scope);
       if (e.text == "-" && (t.kind == Ty::Int || t.kind == Ty::Float || t.kind == Ty::Decimal)) {
         result = Ty(t.kind);
+      } else if (e.text == "-" && t.kind == Ty::Sized) {
+        result = t;
       } else if (e.text == "not" && t.kind == Ty::Bool) {
         result = Ty(Ty::Bool);
       } else {

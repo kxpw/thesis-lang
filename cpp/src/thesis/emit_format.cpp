@@ -1,6 +1,7 @@
 // Type-directed display into the test runtime's opaque string builder.
 // These thunks only borrow values and never affect source-program stdout.
 #include "thesis/emit_internal.h"
+#include "thesis/sized_types.h"
 #include <cstdio>
 
 #include "llvm/IR/Constants.h"
@@ -111,6 +112,22 @@ llvm::Function *Emitter::valuePrinterFor(const Ty &type) {
     case Ty::ForeignHandle:
       // C 句柄更不能打印：指针值暴露的是对象身份（T0481）。
       bug("C 句柄进入打印器（type checker 必须先报 T0481）");
+    case Ty::Sized: {
+      // 整数先扩展成 i64 再交给同一个格式化器（打印只有一套，避免两种宽度
+      // 出现两份小数/负零规则）；`F32` 升成 double 同理。
+      const SizedTypeInfo *info = findSizedType(type.enumName);
+      if (info == nullptr) bug("unregistered sized type " + type.enumName);
+      if (info->floating) {
+        out.CreateCall(mod_.getFunction("thesis_format_float"),
+                       {sink, out.CreateFPExt(out.CreateLoad(llvm::Type::getFloatTy(ctx_), address), doubleTy_)});
+      } else {
+        llvm::Value *raw = out.CreateLoad(llvmType(type), address);
+        llvm::Value *wide = info->isSigned ? out.CreateSExt(raw, i64_) : out.CreateZExt(raw, i64_);
+        out.CreateCall(mod_.getFunction("thesis_format_int"), {sink, wide});
+      }
+      out.CreateBr(done);
+      break;
+    }
     case Ty::Tuple: {
       // 打印成 `(A, B)`，和源码写法一致 —— example 的失败报告里读的就是这个。
       auto *structure = llvm::cast<llvm::StructType>(llvmType(type));

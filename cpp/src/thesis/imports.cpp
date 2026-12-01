@@ -1,4 +1,5 @@
 #include "thesis/imports.h"
+#include "thesis/sized_types.h"
 
 #include "thesis/numeric_builtins.h"
 #include "thesis/service_builtins.h"
@@ -29,7 +30,9 @@ const std::vector<std::string> &builtinTypeNames() {
       // specs/foreign-handle-design.md：C 侧不透明句柄。
       "ForeignHandle",
       // 流式文件 I/O 的两个文件句柄（和 `Listener` / `Connection` 同属资源）。
-      "FileReader", "FileWriter"};
+      "FileReader", "FileWriter",
+      // 定宽的整数与浮点（`sized_types.h` 是它们的唯一来源）。
+      "I8", "U8", "I32", "U32", "I64", "U64", "F32"};
   return names;
 }
 
@@ -77,7 +80,8 @@ void bindImported(Names &names, const std::string &name, const Symbol &symbol, s
 }
 
 const std::set<std::string> &builtinNameSet() {
-  static const std::set<std::string> names = {"println", "fs_read", "fs_read_bytes", "fs_write", "fs_append",
+  static const std::set<std::string> names = [] {
+    std::set<std::string> all = {"println", "fs_read", "fs_read_bytes", "fs_write", "fs_append",
       "fs_list", "fs_exists", "read_line", "eprintln",
       // 流式文件 I/O（文件句柄）：打开/读块/读行/写块/关闭 + 三个文件系统变更。
       "fs_open_read", "fs_open_write", "fs_open_append", "fs_read_chunk", "fs_read_line",
@@ -135,6 +139,10 @@ const std::set<std::string> &builtinNameSet() {
       // 并发 B 期切片：有界通道的四个内建（specs/concurrency-syntax-design.md
       // §1.2 / §1.3 规则七到九）。它们不是关键字，用户同名函数优先。
       "channel", "send", "recv", "close"};
+    // 定宽类型的 14 个转换内建：名字由 `sized_types.h` 生成，不在这里手写。
+    for (const std::string &name : sizedConversionNames()) all.insert(name);
+    return all;
+  }();
   return names;
 }
 

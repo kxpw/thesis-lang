@@ -1,5 +1,6 @@
 // Expression dispatch, scalar values and conditional expressions.
 #include "thesis/emit_internal.h"
+#include "thesis/sized_types.h"
 #include "thesis/generics.h"
 
 #include <algorithm>
@@ -196,6 +197,68 @@ llvm::Value *Emitter::emitBinary(const Expr &e) {
     if (op == ">=") return builder_.CreateFCmpOGE(l, r, "float.ge");
     bug("unsupported Float binary operator " + op);
   }
+  if (lt.kind == Ty::Sized) {
+    // 定宽标量：**先在 i64 / double 里算，再截回原宽度**。
+    // 截断就是回绕，和 `Int` 的 wrapping 语义一致；这样加、减、乘、除都只有一条
+    // 实现路径，不必为每个宽度各写一遍。比较用扩展后的值（`sext` / `zext`
+    // 都保序），所以有符号/无符号各自正确。
+    const SizedTypeInfo *info = findSizedType(lt.enumName);
+    if (info == nullptr) bug("unregistered sized type " + lt.enumName);
+    llvm::Type *narrow = llvmType(lt);
+    if (info->floating) {
+      if (op == "+") return builder_.CreateFAdd(l, r, "f32.add");
+      if (op == "-") return builder_.CreateFSub(l, r, "f32.sub");
+      if (op == "*") return builder_.CreateFMul(l, r, "f32.mul");
+      if (op == "/") return builder_.CreateFDiv(l, r, "f32.div");
+      if (op == "<") return builder_.CreateFCmpOLT(l, r, "f32.lt");
+      if (op == "<=") return builder_.CreateFCmpOLE(l, r, "f32.le");
+      if (op == ">") return builder_.CreateFCmpOGT(l, r, "f32.gt");
+      if (op == ">=") return builder_.CreateFCmpOGE(l, r, "f32.ge");
+      bug("unsupported F32 binary operator " + op);
+    }
+    const bool signedValue = info->isSigned;
+    llvm::Value *pl = signedValue ? builder_.CreateSExt(l, i64_, "sized.sext.l")
+                                  : builder_.CreateZExt(l, i64_, "sized.zext.l");
+    llvm::Value *pr = signedValue ? builder_.CreateSExt(r, i64_, "sized.sext.r")
+                                  : builder_.CreateZExt(r, i64_, "sized.zext.r");
+    if (op == "<" || op == "<=" || op == ">" || op == ">=") {
+      llvm::CmpInst::Predicate p =
+          signedValue ? (op == "<" ? llvm::CmpInst::ICMP_SLT : op == "<=" ? llvm::CmpInst::ICMP_SLE
+                                    : op == ">" ? llvm::CmpInst::ICMP_SGT : llvm::CmpInst::ICMP_SGE)
+                      : (op == "<" ? llvm::CmpInst::ICMP_ULT : op == "<=" ? llvm::CmpInst::ICMP_ULE
+                                    : op == ">" ? llvm::CmpInst::ICMP_UGT : llvm::CmpInst::ICMP_UGE);
+      return builder_.CreateICmp(p, pl, pr, "sized.cmp");
+    }
+    if (op == "/" || op == "%") {
+      // 除以零仍然是陷阱（和 `Int` 同一条）；`MIN / -1` 在扩展后的 i64 里不会溢出，
+      // 截回去自然回绕，所以不需要额外守卫。
+      llvm::Function *fn = builder_.GetInsertBlock()->getParent();
+      auto *failed = llvm::BasicBlock::Create(ctx_, "sized.div0", fn);
+      auto *ok = llvm::BasicBlock::Create(ctx_, "sized.div.ok", fn);
+      builder_.CreateCondBr(builder_.CreateICmpEQ(pr, llvm::ConstantInt::get(i64_, 0)), failed, ok);
+      builder_.SetInsertPoint(failed);
+      if (llvm::Function *trap = mod_.getFunction("thesis_trap")) {
+        builder_.CreateCall(trap, {rawStringConstant("除以零"), rawStringConstant(embeddedFile()),
+            llvm::ConstantInt::get(i64_, static_cast<long long>(e.line)),
+            rawStringConstant(currentFunction_.empty() ? std::string("main") : currentFunction_)});
+      } else {
+        builder_.CreateCall(llvm::Intrinsic::getOrInsertDeclaration(&mod_, llvm::Intrinsic::trap));
+      }
+      builder_.CreateUnreachable();
+      builder_.SetInsertPoint(ok);
+      llvm::Value *quotient = signedValue ? (op == "/" ? builder_.CreateSDiv(pl, pr, "sized.div")
+                                                       : builder_.CreateSRem(pl, pr, "sized.rem"))
+                                          : (op == "/" ? builder_.CreateUDiv(pl, pr, "sized.div")
+                                                       : builder_.CreateURem(pl, pr, "sized.rem"));
+      return builder_.CreateTrunc(quotient, narrow, "sized.wrap");
+    }
+    llvm::Value *computed = op == "+" ? builder_.CreateAdd(pl, pr, "sized.add")
+                           : op == "-" ? builder_.CreateSub(pl, pr, "sized.sub")
+                           : op == "*" ? builder_.CreateMul(pl, pr, "sized.mul")
+                                       : nullptr;
+    if (computed == nullptr) bug("unsupported sized integer operator " + op);
+    return builder_.CreateTrunc(computed, narrow, "sized.wrap");
+  }
   if (lt.kind == Ty::Decimal) {
     // 四则与比较全部走运行期的原语：算数在 `runtime/numeric_ops.h`，前端常量求值
     // 用的是同一份。溢出和除零都是**运行期陷阱**。
@@ -297,6 +360,15 @@ llvm::Value *Emitter::emitUnary(const Expr &e) {
   // `nsw` 会把溢出变成 poison/UB,`-INT64_MIN` 在 -O2 下可能被折叠成任意值。
   if (e.text == "-") {
     if (e.ty.kind == Ty::Float) return builder_.CreateFNeg(v, "float.neg");
+    if (e.ty.kind == Ty::Sized) {
+      const SizedTypeInfo *info = findSizedType(e.ty.enumName);
+      if (info == nullptr) bug("unregistered sized type " + e.ty.enumName);
+      if (info->floating) return builder_.CreateFNeg(v, "f32.neg");
+      // 取负同样「扩展、取负、截回」：`-INT8_MIN` 截回 8 位之后仍是 INT8_MIN。
+      llvm::Value *wide = info->isSigned ? builder_.CreateSExt(v, i64_, "sized.neg.sext")
+                                         : builder_.CreateZExt(v, i64_, "sized.neg.zext");
+      return builder_.CreateTrunc(builder_.CreateNeg(wide, "sized.neg"), llvmType(e.ty), "sized.neg.wrap");
+    }
     if (e.ty.kind == Ty::Decimal) {
       // 取负走运行期原语，理由同二元算术：`Decimal` 的 16 字节返回值必须走指针。
       auto *slot = createEntryAlloca(decimalTy_, "decimal.neg.arg");

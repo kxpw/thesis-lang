@@ -34,6 +34,12 @@ bool finite(const Ty &type, const std::set<std::string> &productive) {
     // A closure's code can have a recursive signature without evaluating it.
     case Ty::Closure: case Ty::Unit: case Ty::Int: case Ty::Float: case Ty::Bool: case Ty::Text: case Ty::Path: case Ty::Bytes:
       return true;
+    // 定宽标量是没有字段的标量；元组当且仅当每个字段都有限。
+    case Ty::Sized: return true;
+    case Ty::Tuple:
+      for (const Ty &field : type.fields)
+        if (!finite(field, productive)) return false;
+      return true;
     default: return false;
   }
 }

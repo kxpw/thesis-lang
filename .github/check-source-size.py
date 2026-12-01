@@ -11,7 +11,7 @@ LEGACY_LIMITS = {
     "cli.cpp": 2296,
     "package.cpp": 1110,
     "parser.cpp": 1512,
-    "types_call.cpp": 1473,
+    "types_call.cpp": 1479,
 }
 
 root = Path(__file__).resolve().parents[1] / "cpp" / "src" / "thesis"

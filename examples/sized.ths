@@ -1,0 +1,60 @@
+# 定宽类型：8 / 32 / 64 位的整数，以及 32 位浮点。
+#
+# 名字就是类型：`I8` `U8` `I32` `U32` `I64` `U64` `F32`。
+# `Int`（i64）与 `Float`（binary64）保留原名 —— 所以 `I64` 与 `Int` 是**两个**
+# 类型，值域相同；`F32` 是新类型，`Float` 就是 binary64。
+#
+# 三条规则：
+#   1. **没有隐式转换**。`U8` 与 `Int` 之间只能走显式转换（`u8_from_int` 等）。
+#      收窄会检查范围，越界给 `None`；`I64` / `F32` 这种同宽或扩展方向的给值。
+#   2. 运算**在宽度内回绕**：`U8` 的 200 + 100 = 44。这和 `Int` 的 wrapping
+#      语义一致 —— 溢出不是错误，也不是陷阱。
+#   3. 比较按类型的有符号性：`U8` 的 200 > 100 为真（有符号会被当成负数）。
+#      除法仍然遵循「除以零是陷阱」。
+
+fn add_as_u8(a: Int, b: Int) -> Int
+  intent "两个 U8 相加并回绕回 U8，再转回 Int；越界输入给 -1。"
+  otherwise → match u8_from_int(a)
+    Option.None → -1
+    Option.Some(x) → match u8_from_int(b)
+      Option.None → -1
+      Option.Some(y) → int_from_u8(x + y)
+
+fn wrap_example() -> Int
+  intent "200 + 100 在 U8 里是 44。"
+  example wrap_example() => 44
+  otherwise → add_as_u8(200, 100)
+
+fn unsigned_compare() -> Bool
+  intent "U8 的 200 大于 100：无符号比较。"
+  example unsigned_compare() => true
+  otherwise → match u8_from_int(200)
+    Option.None → false
+    Option.Some(a) → match u8_from_int(100)
+      Option.None → false
+      Option.Some(b) → a > b
+
+fn i8_negate_min() -> Int
+  intent "I8 的 -128 取负回绕，仍是 -128。"
+  example i8_negate_min() => -128
+  otherwise → match i8_from_int(-128)
+    Option.None → 0
+    Option.Some(v) → int_from_i8(-v)
+
+fn i32_limits() -> Bool
+  intent "I32 的上界放得下，超出界给 None。"
+  example i32_limits() => true
+  otherwise → match i32_from_int(2147483647)
+    Option.None → false
+    Option.Some(_) → match i32_from_int(2147483648)
+      Option.None → true
+      Option.Some(_) → false
+
+fn f32_quarter() -> Float
+  intent "F32 上的除法：1.0 / 4.0。"
+  example f32_quarter() => 0.25
+  otherwise → float_from_f32(f32_from_float(1.0) / f32_from_float(4.0))
+
+fn main(out: Console) -> Unit
+  intent "打印一个回绕结果。"
+  otherwise → println(out, text_from_int(wrap_example()))

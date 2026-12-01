@@ -2160,6 +2160,62 @@
     {
       "name": "close",
       "reason": "语言级并发原语（并发 B 期切片）：`close(通道) -> Unit` 返回 Unit，不是可以放进 example 尾表达式的值；规则见 specs/concurrency-syntax-design.md 规则九。"
+    },
+    {
+      "name": "i8_from_int",
+      "reason": "定宽类型的转换。需要一个定宽字面量才能写 example，而语言里没有这种字面量（只能从 `Int` / `Float` 显式转过来，且收窄是 `Option`）。用法见 LANGUAGE.md §3.5.14 与 examples/sized.ths"
+    },
+    {
+      "name": "int_from_i8",
+      "reason": "定宽类型的转换。需要一个定宽字面量才能写 example，而语言里没有这种字面量（只能从 `Int` / `Float` 显式转过来，且收窄是 `Option`）。用法见 LANGUAGE.md §3.5.14 与 examples/sized.ths"
+    },
+    {
+      "name": "u8_from_int",
+      "reason": "定宽类型的转换。需要一个定宽字面量才能写 example，而语言里没有这种字面量（只能从 `Int` / `Float` 显式转过来，且收窄是 `Option`）。用法见 LANGUAGE.md §3.5.14 与 examples/sized.ths"
+    },
+    {
+      "name": "int_from_u8",
+      "reason": "定宽类型的转换。需要一个定宽字面量才能写 example，而语言里没有这种字面量（只能从 `Int` / `Float` 显式转过来，且收窄是 `Option`）。用法见 LANGUAGE.md §3.5.14 与 examples/sized.ths"
+    },
+    {
+      "name": "i32_from_int",
+      "reason": "定宽类型的转换。需要一个定宽字面量才能写 example，而语言里没有这种字面量（只能从 `Int` / `Float` 显式转过来，且收窄是 `Option`）。用法见 LANGUAGE.md §3.5.14 与 examples/sized.ths"
+    },
+    {
+      "name": "int_from_i32",
+      "reason": "定宽类型的转换。需要一个定宽字面量才能写 example，而语言里没有这种字面量（只能从 `Int` / `Float` 显式转过来，且收窄是 `Option`）。用法见 LANGUAGE.md §3.5.14 与 examples/sized.ths"
+    },
+    {
+      "name": "u32_from_int",
+      "reason": "定宽类型的转换。需要一个定宽字面量才能写 example，而语言里没有这种字面量（只能从 `Int` / `Float` 显式转过来，且收窄是 `Option`）。用法见 LANGUAGE.md §3.5.14 与 examples/sized.ths"
+    },
+    {
+      "name": "int_from_u32",
+      "reason": "定宽类型的转换。需要一个定宽字面量才能写 example，而语言里没有这种字面量（只能从 `Int` / `Float` 显式转过来，且收窄是 `Option`）。用法见 LANGUAGE.md §3.5.14 与 examples/sized.ths"
+    },
+    {
+      "name": "i64_from_int",
+      "reason": "定宽类型的转换。需要一个定宽字面量才能写 example，而语言里没有这种字面量（只能从 `Int` / `Float` 显式转过来，且收窄是 `Option`）。用法见 LANGUAGE.md §3.5.14 与 examples/sized.ths"
+    },
+    {
+      "name": "int_from_i64",
+      "reason": "定宽类型的转换。需要一个定宽字面量才能写 example，而语言里没有这种字面量（只能从 `Int` / `Float` 显式转过来，且收窄是 `Option`）。用法见 LANGUAGE.md §3.5.14 与 examples/sized.ths"
+    },
+    {
+      "name": "u64_from_int",
+      "reason": "定宽类型的转换。需要一个定宽字面量才能写 example，而语言里没有这种字面量（只能从 `Int` / `Float` 显式转过来，且收窄是 `Option`）。用法见 LANGUAGE.md §3.5.14 与 examples/sized.ths"
+    },
+    {
+      "name": "int_from_u64",
+      "reason": "定宽类型的转换。需要一个定宽字面量才能写 example，而语言里没有这种字面量（只能从 `Int` / `Float` 显式转过来，且收窄是 `Option`）。用法见 LANGUAGE.md §3.5.14 与 examples/sized.ths"
+    },
+    {
+      "name": "f32_from_float",
+      "reason": "定宽类型的转换。需要一个定宽字面量才能写 example，而语言里没有这种字面量（只能从 `Int` / `Float` 显式转过来，且收窄是 `Option`）。用法见 LANGUAGE.md §3.5.14 与 examples/sized.ths"
+    },
+    {
+      "name": "float_from_f32",
+      "reason": "定宽类型的转换。需要一个定宽字面量才能写 example，而语言里没有这种字面量（只能从 `Int` / `Float` 显式转过来，且收窄是 `Option`）。用法见 LANGUAGE.md §3.5.14 与 examples/sized.ths"
     }
   ]
 }

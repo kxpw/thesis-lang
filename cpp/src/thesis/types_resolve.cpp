@@ -1,5 +1,6 @@
 #include "thesis/types_internal.h"
 #include "thesis/collections.h"
+#include "thesis/sized_types.h"
 #include <functional>
 
 namespace thesis::types_detail {
@@ -297,6 +298,13 @@ Ty Impl::resolve(const TypeRef &t) {
           .withHint("闭包只交出普通数据值；句柄由普通函数返回，再显式传回释放函数");
     requireNoTaskNesting(*this, closureRet, t.line, "Fn 的返回类型");
     return Ty::closure(std::move(ps), std::move(closureRet));
+  }
+  if (findSizedType(t.name) != nullptr) {
+    // 定宽标量不带类型实参：`U8` 就是 U8，没有 `U8<…>`。
+    if (!t.args.empty() || !t.ret.empty())
+      throw err(DiagCode::ArgTypeMismatch, "定宽类型不接受类型实参: " + t.name, t.line)
+          .withHint("写成 " + t.name + "；位宽已经写在名字里");
+    return Ty::sized(t.name);
   }
   if (t.name == "Tuple") {
     std::vector<Ty> fields;
