@@ -242,6 +242,17 @@ fn two_adders() -> Int
 fn apply(f: Fn<Int> -> Int, n: Int) -> Int
 ```
 
+**返回值也是值，所以返回值也能接着被调用。** 返回闭包的函数因此一样写得出例子：
+`example adder(1)(2) => 3` —— 左边从被测函数的一次调用开始，后面接的是对返回值的
+继续使用，规则和函数体里 `f(1)(2)` 完全一样。
+
+```thesis
+fn make_adder(n: Int) -> Fn<Int> -> Int
+  intent "返回一个给 x 加 n 的函数，n 被扣在闭包的环境里。"
+  example make_adder(1)(2) => 3
+  otherwise → |x: Int| → x + n
+```
+
 **`match`：把带字段的变体拆开。** 带字段的变体只能**造**（`Shape.Circle(2)`），
 不能猜（`s.radius` 是编译错误 `T0440`）—— 你凭什么知道手里那个是圆的还是方的？
 要取字段就得在一张表里把每一种可能都写出来：

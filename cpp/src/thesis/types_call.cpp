@@ -188,13 +188,18 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
       return result;
     }
   }
-  if (callee.kind == ExprKind::Closure) {
-    // 立刻调用一个刚写出来的闭包:`(|x: Int| → x + 1)(2)`。
+  if (callee.kind == ExprKind::Closure || callee.kind == ExprKind::Call) {
+    // **值**上的调用：`(|x: Int| → x + 1)(2)`、`adder(1)(2)`、`list_get(fns, 0)(3)`。
+    // 返回闭包的函数只有这样才用得上——`adder(1)` 是个值，值能继续被调用。
     // 注意用非 const 的 e.callee() —— 推断要把类型写回闭包节点本身。
     const Ty sig = implInfer(impl, e.callee(), scope);
+    if (sig.kind != Ty::Closure)
+      throw impl.err(DiagCode::CallMustBeNamed,
+                     "只能直接调用函数名，或者作用域里的一个闭包值", e.line);
+    const std::string what = callee.kind == ExprKind::Closure ? "闭包" : "函数值";
     if (argc != sig.params.size()) {
       throw impl.err(DiagCode::WrongArgCount,
-                     "这个闭包需要 " + std::to_string(sig.params.size()) + " 个参数，给了 " +
+                     "这个" + what + "需要 " + std::to_string(sig.params.size()) + " 个参数，给了 " +
                          std::to_string(argc) + " 个",
                      e.line);
     }
@@ -202,12 +207,12 @@ Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected) {
       const Ty at = implInfer(impl, e.argAt(i), scope, &sig.params[i]);
       if (!resultCompatible(at, sig.params[i])) {
         throw impl.err(DiagCode::ArgTypeMismatch,
-                       "这个闭包的第 " + std::to_string(i + 1) + " 个参数应该是 " +
+                       "这个" + what + "的第 " + std::to_string(i + 1) + " 个参数应该是 " +
                            sig.params[i].displayName() + "，给的是 " + at.displayName(),
                        e.line);
       }
     }
-    requireCallerCapabilities(impl, sig.params, "闭包", e.line);
+    requireCallerCapabilities(impl, sig.params, what, e.line);
     result = sig.ret ? *sig.ret : Ty(Ty::Unit);
     return result;
   }

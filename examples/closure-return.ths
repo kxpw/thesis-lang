@@ -1,0 +1,11 @@
+fn make_adder(n: Int) -> Fn<Int> -> Int
+  intent "返回一个给 x 加 n 的函数，n 被扣在闭包的环境里。"
+  example make_adder(1)(2) => 3
+  example make_adder(10)(-5) => 5
+  otherwise → |x: Int| → x + n
+
+fn compose(f: Fn<Int> -> Int, g: Fn<Int> -> Int) -> Fn<Int> -> Int
+  intent "先做 g，再把结果交给 f。"
+  example compose(make_adder(1), make_adder(2))(0) => 3
+  example compose(make_adder(100), make_adder(10))(5) => 115
+  otherwise → |x: Int| → f(g(x))

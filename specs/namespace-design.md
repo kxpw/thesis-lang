@@ -11,10 +11,11 @@
 今天模块名**完全由导入方决定**：
 
 ```thesis
-import lib/math        // 平铺：直接写 half(9)
-import lib/math as m   // 加前缀：m.half(9)
+import lib/math
+import lib/math as m
 ```
 
+第一行平铺，调用处直接写 `half(9)`；第二行加前缀，写 `m.half(9)`。
 同一份模块，被三个文件导入可以有三个名字（`m`、`math`、`mm`）。这意味着：
 
 - 读 `import lib/math` 的人，看不出调用处 `half(9)` 是从哪来的；

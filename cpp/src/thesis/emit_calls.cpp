@@ -433,8 +433,10 @@ llvm::Value *Emitter::emitCallRaw(const Expr &e) {
     if (extIt != externalFns_.end()) return emitExternalCall(e, extIt->second);
     bug("没有定义的函数 " + name);
   }
-  if (callee.kind == ExprKind::Closure) {
-    // 立刻调用一个刚写出来的闭包:`(|x: Int| → x + 1)(2)`。
+  if (callee.kind == ExprKind::Closure || callee.kind == ExprKind::Call) {
+    // **值**上的调用:刚写出来的闭包 `(|x: Int| → x + 1)(2)`,或者别的调用
+    // 返回的闭包 `adder(1)(2)`。两者的发射完全一样:先把这个值算出来,再从
+    // `{ 函数指针, 环境指针 }` 里取两半,环境当第一个实参传进去。
     llvm::Value *closureValue = emitValue(callee).ir;
     llvm::Value *fnPtr = builder_.CreateExtractValue(closureValue, 0, "closure.call.fn");
     llvm::Value *envPtr = builder_.CreateExtractValue(closureValue, 1, "closure.call.env");

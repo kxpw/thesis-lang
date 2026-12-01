@@ -45,10 +45,22 @@ bool isBlank(const std::string &text) {
 }
 
 /// example 左边是不是 `名字(...)`;是的话返回那个名字。
-const std::string *exampleCalleeName(const Expr &call) {
-  if (call.kind != ExprKind::Call) return nullptr;
-  if (call.callee().kind != ExprKind::Ident) return nullptr;
-  return &call.callee().text;
+/// example 左边**最内层**的那次调用：`adder(1)(2)` 取 `adder(1)`。
+///
+/// 例子必须从被测函数的一次调用开始，但后面可以接着用它的返回值 —— 返回闭包的
+/// 函数只有这样才写得出例子（`adder(1)(2)`），否则 `example adder(1) => …`
+/// 的期望值会是一个无法比较的闭包（`T0411`）。
+const Expr *exampleRootCall(const Expr &call) {
+  const Expr *at = &call;
+  while (at->kind == ExprKind::Call && at->callee().kind == ExprKind::Call)
+    at = &at->callee();
+  return at;
+}
+
+const std::string *exampleCalleeName(const Expr &root) {
+  if (root.kind != ExprKind::Call) return nullptr;
+  if (root.callee().kind != ExprKind::Ident) return nullptr;
+  return &root.callee().text;
 }
 
 /// 「——」:诊断文本的一部分,用字节写出来,免得源码编码把它换掉。
@@ -112,7 +124,8 @@ Checked check(const Program &program, const Source &src) {
     }
     const size_t total = f.params.size();
     for (const Example &ex : f.examples) {
-      const std::string *calleeName = exampleCalleeName(ex.call);
+      const Expr &root = *exampleRootCall(ex.call);
+      const std::string *calleeName = exampleCalleeName(root);
       if (calleeName == nullptr) {
         throw err(DiagCode::ExampleNotCall, "example 左边必须是一次函数调用",
                   "例如 " + f.name + "(…)", ex.call.line, src);
@@ -121,7 +134,7 @@ Checked check(const Program &program, const Source &src) {
         throw err(DiagCode::ExampleWrongCallee, "example 必须调用 " + f.name,
                   "例子的作用就是固定这个函数的输入输出", ex.call.line, src);
       }
-      const size_t n = ex.call.argCount();
+      const size_t n = root.argCount();
       if (n < required || n > total) {
         // 参数个数区间的连接号是 en dash(U+2013),写成字节以免源码编码改动它。
         const std::string dash = "\xE2\x80\x93";
