@@ -357,7 +357,7 @@
       "command": "check",
       "diag_code": "T0440",
       "name": "err-import-not-found.ths",
-      "stderr": "fixtures/err-import-not-found.ths:3:1: 导入的模块不存在:nope\n  hint: `import build` 读的是同目录的 build.ths\n",
+      "stderr": "fixtures/err-import-not-found.ths:3:1: 导入的模块不存在:nope\n  hint: `import build` 读的是同目录的 build.ths；向上写 import ../shared/lib\n",
       "stdout": ""
     },
     {

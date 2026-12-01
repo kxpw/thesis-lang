@@ -471,8 +471,20 @@ std::string emittedSourcePath(const fs::path &entry, const fs::path &root) {
   return entry.filename().string();
 }
 
+/// `target` 是不是在 `root` 里面（含 root 本身）。两边都应当是 canonical 路径。
+bool insideRoot(const fs::path &target, const fs::path &root) {
+  if (root.empty()) return true;  // 没有工作区概念：单文件脚本，交给调用点决定
+  const fs::path relative = target.lexically_relative(root);
+  if (relative.empty() || relative.has_root_path()) return false;
+  for (const fs::path &part : relative)
+    if (part == "..") return false;
+  return true;
+}
+
 struct Loader {
   Program program;
+  /// 工作区根：`..` 只能在这个范围里向上走。空表示没有任何根（单文件脚本）。
+  fs::path root;
   std::vector<Warning> warnings;
   std::map<fs::path, Names> loaded;
   std::vector<fs::path> chain;
@@ -519,18 +531,23 @@ struct Loader {
       if (d.kind != Decl::Import) continue;
       const auto &im = d.im;
       const fs::path importPath(im.path);
-      if (importPath.has_root_path() || im.path.find(':') != std::string::npos ||
-          std::any_of(importPath.begin(), importPath.end(), [](const fs::path &p) { return p == ".."; }))
+      // 绝对路径与盘符一律拒绝；`..` 允许，但要由下面的工作区检查兜住。
+      if (importPath.has_root_path() || im.path.find(':') != std::string::npos)
         throw ThesisError("导入路径越界: " + im.path).at(im.line, 1).withFile(file.string());
       const fs::path target = file.parent_path() / (im.path + ".ths");
-      if (!fs::exists(target))
-        throw error(DiagCode::ImportNotFound, "导入的模块不存在:" + im.path, im.line, file.string())
-            .withHint("`import build` 读的是同目录的 build.ths");
       const fs::path tcanon = fs::weakly_canonical(target, ec);
       if (ec) throw ThesisError("无法解析导入路径: " + target.string());
-      const fs::path relative = tcanon.lexically_relative(canon.parent_path());
-      if (relative.empty() || relative.has_root_path() || relative.begin()->string() == "..")
-        throw ThesisError("导入路径越界: " + im.path).at(im.line, 1).withFile(file.string());
+      // 越界判据从「不能离开当前目录」放宽成「不能离开工作区根」：包内
+      // `src/main.ths` 引用 `../lib/util` 是正常的布局，离开包根才是越界。
+      std::error_code rootEc;
+      const fs::path canonicalRoot = root.empty() ? fs::path() : fs::weakly_canonical(root, rootEc);
+      if (rootEc) throw ThesisError("无法解析工作区根: " + root.string());
+      if (!insideRoot(tcanon, canonicalRoot))
+        throw ThesisError("导入路径越界: " + im.path).at(im.line, 1).withFile(file.string())
+            .withHint("`..` 只能在工作区根内部向上走；跨出包的根是越界");
+      if (!fs::exists(tcanon))
+        throw error(DiagCode::ImportNotFound, "导入的模块不存在:" + im.path, im.line, file.string())
+            .withHint("`import build` 读的是同目录的 build.ths；向上写 import ../shared/lib");
       if (std::find(chain.begin(), chain.end(), tcanon) != chain.end())
         throw error(DiagCode::ImportCycle, "模块循环导入:" + im.path, im.line, file.string())
             .withHint("把两边共用的部分抽到第三个模块里，让它们都导入它");
@@ -604,6 +621,7 @@ bool sameFile(const fs::path &a, const fs::path &b) {
 Compiled loadImports(const std::vector<fs::path> &entries, const fs::path &entry,
                      const fs::path &root) {
   Loader loader;
+  loader.root = root;
   for (const auto &file : entries) {
     Names exports = loader.expandImports(file, true, sameFile(file, entry));
     for (const auto &s : exports) bindName(loader.packages, s.first, s.second, 1, file.string());

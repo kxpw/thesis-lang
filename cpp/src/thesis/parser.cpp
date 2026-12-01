@@ -806,18 +806,26 @@ ImportDecl Parser::parseImport() {
   ImportDecl im;
   im.line = expect(TokenKind::Kw, "import").line;
 
-  const Token first = expect(TokenKind::Ident, nullptr);
-  im.path = first.text();
-  // 路径的后续段:`/` 后接名字,可以是 `lib/math/helpers` 这种多层。
+  // 路径段：名字，或者 `..`（向上走一层）。`..` 只写到语法层为止 —— 能不能真的
+  // 越过当前目录由导入层按「工作区根」判定（见 imports.cpp）。
+  const auto segment = [&]() -> std::string {
+    if (atOp("..")) {
+      nextTok();
+      return "..";
+    }
+    return expect(TokenKind::Ident, nullptr).text();
+  };
+  im.path = segment();
+  // 路径的后续段:`/` 后接名字,可以是 `lib/math/helpers`、`../shared/lib` 这种多层。
   while (atOp("/")) {
     nextTok();
     im.path += "/";
-    if (at(TokenKind::Ident, nullptr)) {
-      im.path += nextTok().text();
+    if (at(TokenKind::Ident, nullptr) || atOp("..")) {
+      im.path += segment();
     } else {
       throw failAt(DiagCode::TokenExpected,
                    "import 的路径里应该还有一个名字，但读到了" + describe(peek(0)),
-                   "例如 import lib/math", peek(0));
+                   "例如 import lib/math；向上引用写 import ../shared/lib", peek(0));
     }
   }
 

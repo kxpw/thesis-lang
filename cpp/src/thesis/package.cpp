@@ -870,8 +870,17 @@ namespace thesis {
 
 PackageGraph resolvePackage(const fs::path &target) {
   std::error_code ec;
-  if (fs::is_regular_file(target, ec) && target.extension() == ".ths")
-    return {target.parent_path(), target, {target}, {target.parent_path()}};
+  if (fs::is_regular_file(target, ec) && target.extension() == ".ths") {
+    // 单文件也是「可能在包里」：往上找 `thesis.toml`，找到就用包根当工作区，
+    // 这样包内 `src/main.ths` 能写 `import ../lib/util`。找不到才退回文件所在目录
+    // （独立脚本没有工作区，`..` 依旧越界）。
+    fs::path root = target.parent_path();
+    for (fs::path at = fs::absolute(target, ec).parent_path(); !at.empty(); at = at.parent_path()) {
+      if (fs::is_regular_file(at / "thesis.toml", ec)) { root = at; break; }
+      if (at.parent_path() == at) break;
+    }
+    return {root, target, {target}, {root}};
+  }
   fs::path manifest = target;
   if (fs::is_directory(target, ec)) manifest /= "thesis.toml";
   if (manifest.filename() != "thesis.toml")

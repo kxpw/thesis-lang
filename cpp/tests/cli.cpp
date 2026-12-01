@@ -1116,6 +1116,19 @@ void package_and_import_boundaries_are_enforced() {
   put(manifest, base);
   const Run checked = run({"check", app.string()});
   if (checked.code != 0) report("valid package check: " + checked.stderrText);
+  // 向上导入（1.0 之后）：包**内部**的 `src/main.ths` 引用 `../lib/util` 合法；
+  // 跨出包根才越界。工作区根是包根，不是导入文件所在目录。
+  put(app / "lib/util.ths",
+      "pub fn twice(n: Int) -> Int\n  intent \"fixture\"\n  example twice(1) => 2\n  otherwise → n * 2\n");
+  put(app / "src/main.ths",
+      "import ../lib/util\n\nfn value() -> Int\n  intent \"fixture\"\n  example value() => 2\n  otherwise → twice(1)\n");
+  const Run upward = run({"check", app.string()});
+  if (upward.code != 0) report("包内向上导入应该通过: " + upward.stderrText);
+  put(app / "src/main.ths", "import ../../outside/src/main\n\n" + source);
+  const Run escaped = run({"check", app.string()});
+  if (escaped.code == 0 || !contains(escaped.stderrText, "越界"))
+    report("跨出包根的导入应该报越界: " + escaped.stderrText);
+  put(app / "src/main.ths", source);
   const Run emitted = run({"emit", manifest.string()});
   if (emitted.code != 0) report("manifest emit: " + emitted.stderrText);
   std::string bin;

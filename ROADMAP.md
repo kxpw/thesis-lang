@@ -63,7 +63,7 @@
 | 测试 | **85 个 CTest 测试**（`CMakeLists.txt` 的 `add_test` 计数；本轮未重跑全量）；**60 个示例文件、1880 条 example 全过**（`thesis.exe test ../examples`，2026-11-28 实测；新增 2 条 Json 派生示例）；回归语料 47 份 `ctest -R corpus` 编译；文档代码块与 `thesis docs` 的生成一致性另有测试 |
 | 平台 | 本机只有 **Windows**（2.7 已把 `build.cmd` 的写死路径换成 `vswhere` / `.llvm\*` / `llvm-config` 发现，并新增 `cpp/build.sh`）；CI 有 `windows.yml` 与三平台 `automation.yml`，**ubuntu / macOS 两格本机没跑过**，靠 CI 验 |
 | 性能 | `thesis run` **75–88 ms**（JIT，基线 3.96 s，约 45–50×）；5.3 把 8 个基准与 Go / Python 并排，已知差距是 `map_set` 比 Python 慢 2.76× |
-| 写不了的程序 | 剩余缺口集中在 [LANGUAGE.md](LANGUAGE.md) §3.5.15：独立 `namespace`、向上 `../` 导入、`match` 分支条件、命名实参、远程 registry 与版本求解、JIT 的 IPC 边界；网络一侧还有 HTTP/2、代理/重定向/自动解压、mTLS、epoll/kqueue 的平台验证；安装与单文件发行（2.8 的 `thesis new` 与发行包）仍未开始 |
+| 写不了的程序 | 剩余缺口集中在 [LANGUAGE.md](LANGUAGE.md) §3.5.15：独立 `namespace`、`match` 分支条件、命名实参、远程 registry 与版本求解、JIT 的 IPC 边界；网络一侧还有 HTTP/2、代理/重定向/自动解压、mTLS、epoll/kqueue 的平台验证；安装与单文件发行（2.8 的 `thesis new` 与发行包）仍未开始 |
 | 规格 | [LANGUAGE.md](LANGUAGE.md) 已覆盖泛型、记录、`Float`、trait、能力参数、`extern`、数值与脚本；关键字与保留字以 [specs/reserved-words.md](specs/reserved-words.md) 为准（**29** 个真关键字 + 14 个外来写法 + 3 个保留） |
 | CI | **有**：`windows.yml`（缓存并校验 LLVM 23.1.5，构建 + 全量测试）与 `automation.yml`（同一份 `tools/build.ths` 在三个平台各跑一遍）——后者只有 Windows 格在本机验过 |
 | 许可证 | **MIT**（[LICENSE](LICENSE)）。1.0 工作包已把它放进仓库根目录 |
