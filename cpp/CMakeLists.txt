@@ -53,6 +53,7 @@ set(THESIS_FRONTEND_SOURCES
   src/thesis/semver.cpp
   src/thesis/types_bit.cpp
   src/thesis/types_sized.cpp
+  src/thesis/types_io_call.cpp
   src/thesis/emit_bit.cpp
   src/thesis/emit_sized.cpp
   src/thesis/codegen.cpp

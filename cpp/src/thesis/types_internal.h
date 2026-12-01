@@ -248,6 +248,21 @@ Ty inferBitBuiltin(Impl &impl, Expr &e, const Scope &scope, const std::string &n
 /// 定宽类型转换内建（`u8_from_int` 等）的签名检查。实现在 `types_sized.cpp`。
 Ty inferSizedConversion(Impl &impl, Expr &e, const Scope &scope, const std::string &name);
 
+/// 内建签名表共用的小工具（定义在 `types_call.cpp`，`types_io_call.cpp` 也用）。
+bool capabilityIs(const Ty &type, const char *name);
+bool resourceIs(const Ty &type, const char *name);
+void requireCallerCapabilities(Impl &impl, const std::vector<Ty> &parameters,
+                               const std::string &callee, size_t line);
+void rejectPrintedResource(Impl &impl, const Ty &type, size_t line);
+void rejectPrintedHandle(Impl &impl, const Ty &type, size_t line);
+/// 预置错误枚举在本模块里的名字（带 `$mN$` 前缀）。
+std::string builtinEnumName(Impl &impl, const char *base);
+
+/// 碰外部世界的那一片内建（fs / net / http / process / clock / env / println …）。
+/// 返回 true 表示名字归它管，`result` 已写好。实现在 `types_io_call.cpp`。
+bool inferIoBuiltin(Impl &impl, Expr &e, const Scope &scope, const std::string &name,
+                    size_t argc, Ty &result);
+
 Ty inferCall(Impl &impl, Expr &e, const Scope &scope, const Ty *expected);
 /// Infer the fixed service codec/crypto signatures and entropy capability gate.
 Ty serviceBuiltinResult(Impl &impl, Expr &e, const Scope &scope, const std::string &name);
