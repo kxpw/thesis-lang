@@ -41,6 +41,7 @@ D（诊断）、L（库）、I（导入）、T（工具链）。
 | 新诊断 `T0493` | D2（新增码） | 泛型 `impl` 的方法写了 `example`：例子必须钉住具体类型 |
 | 新内建 `bytes_from_list` | L1（加函数）、G5 | `List<Int>` → `Option<Bytes>`，元素必须在 0..255（越界给 `None`，不截断） |
 | 6 个位运算内建 | L1（加函数）、G5 | `int_and` / `int_or` / `int_xor` / `int_not` / `int_shl` / `int_shr`（算术右移）。移位数不在 0..63 时按「移光」给结果，不是未定义；用户定义的同名函数优先 |
+| 库 `examples/lib/binary.ths` | L1 | 定长大端/小端整数的读写：`read_u16_be/le`、`read_u32_be/le`、`write_u16_be/le`、`write_u32_be/le`；越界读给 `None`，写只保留低位 |
 | 库 `examples/lib/cli.ths` | L1 | `has_flag` / `option` / `int_option` / `positionals`；认 `--name=值` 与 `--name 值` 两种写法，不合并短名，`valued` 名单由调用者给 |
 | 库 `examples/lib/dates.ths` | L1 | UTC 日期：`civil_from_seconds` / `iso_date` / `iso_datetime` / `days_from_civil` / `weekday`；用 Hinnant 的 civil-from-days 算法，纯整数运算，不需要新能力 |
 | 库 `examples/lib/random.ths` | L1 | 在 `crypto_random_bytes` 上的均匀抽样（拒绝采样避免取模偏差）：`random_word` / `random_below` / `random_int` / `random_bool`，都要 `Foreign` 能力 |

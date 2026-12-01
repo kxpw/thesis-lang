@@ -48,6 +48,7 @@ LIBRARIES = [
     ("random", "examples/lib/random.ths"),
     ("dates", "examples/lib/dates.ths"),
     ("cli", "examples/lib/cli.ths"),
+    ("binary", "examples/lib/binary.ths"),
 ]
 
 CAPABILITY_PARAMETERS = {

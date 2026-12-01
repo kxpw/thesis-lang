@@ -1,0 +1,95 @@
+# 二进制读写：定长大端 / 小端整数的取与写。
+#
+# 位运算内建（`int_shl` / `int_shr` / `int_and` / `int_or`）加上 `bytes_at` /
+# `bytes_from_list`，足够把二进制协议里最常见的那几样写出来：
+#
+#   read_u16_be / read_u16_le    两个字节 → 0..65535
+#   read_u32_be / read_u32_le    四个字节 → 0..2^32-1
+#   write_u16_be / write_u16_le  反过来
+#   write_u32_be / write_u32_le
+#
+# 越界一律 `None`（不读半个整数，也不返回 0 冒充成功）。写的时候值超出范围
+# 只保留低位 —— 调用方要断言范围就自己写 `when v <= 65535`。
+#
+# 为什么没有 `U8` / `U16` 这些类型：语言里的整数就是 i64，定宽要靠调用方自己守。
+# 这一层把「读出来一定在范围内」写成了 `Option` 的语义，是能做到的最强保证。
+
+fn byte_at(bytes: Bytes, at: Int) -> Option<Int>
+  intent "一个字节；越界给 None。"
+  example byte_at(text_bytes("A"), 0) => Some(65)
+  example byte_at(text_bytes("A"), 1) => None
+  otherwise → bytes_at(bytes, at)
+
+pub fn read_u16_be(bytes: Bytes, at: Int) -> Option<Int>
+  intent "两个字节的大端整数。"
+  example read_u16_be(text_bytes("AB"), 0) => Some(16706)
+  example read_u16_be(text_bytes("A"), 0) => None
+  example read_u16_be(write_u16_be(258), 0) => Some(258)
+  otherwise → match byte_at(bytes, at)
+    Option.None → None
+    Option.Some(high) → match byte_at(bytes, at + 1)
+      Option.None → None
+      Option.Some(low) → Some(int_or(int_shl(high, 8), low))
+
+pub fn read_u16_le(bytes: Bytes, at: Int) -> Option<Int>
+  intent "两个字节的小端整数。"
+  example read_u16_le(text_bytes("AB"), 0) => Some(16961)
+  example read_u16_le(write_u16_le(258), 0) => Some(258)
+  otherwise → match byte_at(bytes, at + 1)
+    Option.None → None
+    Option.Some(high) → match byte_at(bytes, at)
+      Option.None → None
+      Option.Some(low) → Some(int_or(int_shl(high, 8), low))
+
+fn assemble_be(bytes: Bytes, at: Int, index: Int, acc: Int) -> Option<Int>
+  intent "从高位往低位拼一个大端 32 位整数。"
+  when index >= 4 → Some(acc)
+  otherwise       → match byte_at(bytes, at + index)
+    Option.None → None
+    Option.Some(byte) → assemble_be(bytes, at, index + 1, int_or(acc, int_shl(byte, (3 - index) * 8)))
+
+fn assemble_le(bytes: Bytes, at: Int, index: Int, acc: Int) -> Option<Int>
+  intent "从低位往高位拼一个小端 32 位整数。"
+  when index >= 4 → Some(acc)
+  otherwise       → match byte_at(bytes, at + index)
+    Option.None → None
+    Option.Some(byte) → assemble_le(bytes, at, index + 1, int_or(acc, int_shl(byte, index * 8)))
+
+pub fn read_u32_be(bytes: Bytes, at: Int) -> Option<Int>
+  intent "四个字节的大端整数。"
+  example read_u32_be(text_bytes("ABCD"), 0) => Some(1094861636)
+  example read_u32_be(write_u32_be(258), 0) => Some(258)
+  otherwise → assemble_be(bytes, at, 0, 0)
+
+pub fn read_u32_le(bytes: Bytes, at: Int) -> Option<Int>
+  intent "四个字节的小端整数。"
+  example read_u32_le(text_bytes("ABCD"), 0) => Some(1145258561)
+  example read_u32_le(write_u32_le(258), 0) => Some(258)
+  otherwise → assemble_le(bytes, at, 0, 0)
+
+fn byte_of(value: Int, shift: Int) -> Int
+  intent "取 value 在 shift 处的那个字节。"
+  example byte_of(258, 8) => 1
+  otherwise → int_and(int_shr(value, shift), 255)
+
+pub fn write_u16_be(value: Int) -> Bytes
+  intent "两个字节的大端写法。"
+  otherwise → write_bytes([byte_of(value, 8), byte_of(value, 0)])
+
+pub fn write_u16_le(value: Int) -> Bytes
+  intent "两个字节的小端写法。"
+  otherwise → write_bytes([byte_of(value, 0), byte_of(value, 8)])
+
+pub fn write_u32_be(value: Int) -> Bytes
+  intent "四个字节的大端写法。"
+  otherwise → write_bytes([byte_of(value, 24), byte_of(value, 16), byte_of(value, 8), byte_of(value, 0)])
+
+pub fn write_u32_le(value: Int) -> Bytes
+  intent "四个字节的小端写法。"
+  otherwise → write_bytes([byte_of(value, 0), byte_of(value, 8), byte_of(value, 16), byte_of(value, 24)])
+
+fn write_bytes(values: List<Int>) -> Bytes
+  intent "字节列表 → Bytes；越界时给空（写侧不该失败）。"
+  otherwise → match bytes_from_list(values)
+    Option.None → text_bytes("")
+    Option.Some(bytes) → bytes
