@@ -13,6 +13,8 @@
 #include <vector>
 
 #include "error.h"  // `error.h` 带进 `codes.h`（DiagnosticCode）
+#include "thesis/imports.h"  // `ScriptHeader`（`ResolvedScript` 的字段）
+#include "thesis/run.h"        // `Compiled`
 #ifdef _WIN32
 #include <io.h>
 #else
@@ -52,7 +54,47 @@ struct Style {
   std::string bold(const std::string &text) const { return paint("1", text); }
 };
 
-/* ---------- 包相关命令（`cmd_docs.cpp`）---------- */
+/* ---------- 脚本与依赖（`cli.cpp` / `cmd_package.cpp` 共用）---------- */
+
+/// 脚本 + 它的依赖解析结果。
+struct ResolvedScript {
+  std::filesystem::path file;            ///< 脚本自己的绝对路径
+  ScriptHeader header;                   ///< 头部里读出来的声明
+  std::vector<std::filesystem::path> depEntries;  ///< 每个依赖的 src/main.ths（顺序同 header.deps）
+  std::vector<std::string> depKeys;      ///< 对应的键名（= import 的别名）
+};
+
+std::filesystem::path scriptCacheRoot(const std::filesystem::path &file);
+std::filesystem::path dependencyEntry(const std::filesystem::path &dir,
+                                      const ScriptDependency &dep, const std::string &scriptFile);
+std::vector<std::filesystem::path> fetchScriptDependencies(const ResolvedScript &script,
+                                                           bool offline);
+bool hasScriptDependencies(const std::filesystem::path &file);
+
+/* ---------- 目标展开（`cli.cpp`）---------- */
+
+std::vector<std::filesystem::path> filesFor(const std::vector<std::string> &targets);
+std::string label(const std::filesystem::path &file);
+std::filesystem::path normalizedPath(std::filesystem::path path);
+bool isScript(const std::filesystem::path &file);
+Compiled load(const std::filesystem::path &target);
+Compiled loadTarget(const std::filesystem::path &file, bool offline);
+
+/* ---------- 编译与例子命令（`cmd_test.cpp`）---------- */
+
+int cmdCheck(const std::vector<std::string> &targets, bool offline, const Style &st,
+             std::ostream &out, ErrorFormat format);
+int cmdTest(const std::vector<std::string> &targets, const Style &st, std::ostream &out,
+            ErrorFormat format, bool leakCheck);
+int cmdWorkbench(const std::vector<std::string> &args, const Style &st, std::ostream &out);
+int cmdExampleAdd(const std::vector<std::string> &args, const Style &st, std::ostream &out);
+
+/* ---------- 包相关命令（`cmd_docs.cpp` / `cmd_package.cpp`）---------- */
+
+int cmdAdd(const std::vector<std::string> &argvIn, const Style &st, std::ostream &out);
+int cmdFetch(const std::vector<std::string> &argvIn, const Style &st, std::ostream &out);
+int cmdScripts(const std::vector<std::string> &targets, const Style &st, std::ostream &out,
+               ErrorFormat format);
 
 int cmdApiDiff(const std::vector<std::string> &args, const Style &st, std::ostream &out,
                ErrorFormat format);

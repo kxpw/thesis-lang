@@ -1,14 +1,14 @@
-"""Keep new compiler sources below 1000 lines; do not grow existing exceptions.
+"""Keep every compiler source below 1000 lines.
 
-The four legacy files are over the budget. Their limits are pinned to the
-current size so this gate still catches new growth; splitting them is tracked
-separately from feature work.
+The last four legacy exceptions (`types_call.cpp`, `parser.cpp`, `package.cpp`,
+`cli.cpp`) were split during 2026-12-01; the table stays as the mechanism for
+pinning a limit should one ever be needed again, but it is empty on purpose:
+a new over-budget file fails here rather than being pinned.
 """
 from pathlib import Path
 
 
 LEGACY_LIMITS = {
-    "cli.cpp": 2296,
 }
 
 root = Path(__file__).resolve().parents[1] / "cpp" / "src" / "thesis"

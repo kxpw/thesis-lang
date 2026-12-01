@@ -50,6 +50,8 @@ set(THESIS_FRONTEND_SOURCES
   src/thesis/cli.cpp
   src/thesis/cmd_new.cpp
   src/thesis/cmd_docs.cpp
+  src/thesis/cmd_package.cpp
+  src/thesis/cmd_test.cpp
   src/thesis/builtin_enums.cpp
   src/thesis/package_hash.cpp
   src/thesis/parser_decl.cpp
