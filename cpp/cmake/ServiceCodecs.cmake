@@ -5,19 +5,16 @@ if(POLICY CMP0135)
   cmake_policy(SET CMP0135 NEW)
 endif()
 enable_language(C)
-set(THESIS_SERVICE_ARCHIVE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../.scratch/service-deps/archives"
-  CACHE PATH "Optional cache of SHA-256-verified upstream service archives")
-function(thesis_service_archive output url)
-  get_filename_component(_filename "${url}" NAME)
-  if(EXISTS "${THESIS_SERVICE_ARCHIVE_DIR}/${_filename}")
-    set(${output} "${THESIS_SERVICE_ARCHIVE_DIR}/${_filename}" PARENT_SCOPE)
-  else()
-    set(${output} "${url}" PARENT_SCOPE)
-  endif()
-endfunction()
-thesis_service_archive(_zlib_url https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.gz)
-thesis_service_archive(_zstd_url https://github.com/meta/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz)
-thesis_service_archive(_sodium_url https://github.com/jedisct1/libsodium/releases/download/1.0.22-RELEASE/libsodium-1.0.22.tar.gz)
+include(${CMAKE_CURRENT_LIST_DIR}/ServiceArchive.cmake)
+thesis_archive(_zlib_url
+  https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.gz
+  02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584)
+thesis_archive(_zstd_url
+  https://github.com/meta/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz
+  eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3)
+thesis_archive(_sodium_url
+  https://github.com/jedisct1/libsodium/releases/download/1.0.22-RELEASE/libsodium-1.0.22.tar.gz
+  adbdd8f16149e81ac6078a03aca6fc03b592b89ef7b5ed83841c086191be3349)
 FetchContent_Declare(thesis_zlib_source
   URL ${_zlib_url}
   URL_HASH SHA256=02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584

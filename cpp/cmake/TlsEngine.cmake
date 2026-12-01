@@ -4,17 +4,14 @@ if(POLICY CMP0135)
   cmake_policy(SET CMP0135 NEW)
 endif()
 enable_language(C)
-if(NOT DEFINED THESIS_SERVICE_ARCHIVE_DIR)
-  set(THESIS_SERVICE_ARCHIVE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../.scratch/service-deps/archives"
-    CACHE PATH "Optional verified service-provider archive cache")
-endif()
-set(_thesis_mbed_url https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.8/mbedtls-3.6.8.tar.bz2)
-if(EXISTS "${THESIS_SERVICE_ARCHIVE_DIR}/mbedtls-3.6.8.tar.bz2")
-  set(_thesis_mbed_url "${THESIS_SERVICE_ARCHIVE_DIR}/mbedtls-3.6.8.tar.bz2")
-endif()
+include(${CMAKE_CURRENT_LIST_DIR}/ServiceArchive.cmake)
+set(_thesis_mbed_sha bc54b818e87f49c0b3281dd85d24adaede0e63b4e822e3fbd49c005a38b9595b)
+thesis_archive(_thesis_mbed_url
+  https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.8/mbedtls-3.6.8.tar.bz2
+  ${_thesis_mbed_sha})
 FetchContent_Declare(thesis_mbed_source
   URL ${_thesis_mbed_url}
-  URL_HASH SHA256=bc54b818e87f49c0b3281dd85d24adaede0e63b4e822e3fbd49c005a38b9595b
+  URL_HASH SHA256=${_thesis_mbed_sha}
   SOURCE_SUBDIR thesis-no-upstream-cmake)
 FetchContent_MakeAvailable(thesis_mbed_source)
 file(GLOB _thesis_mbed_sources CONFIGURE_DEPENDS ${thesis_mbed_source_SOURCE_DIR}/library/*.c)
