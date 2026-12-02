@@ -201,13 +201,17 @@ llvm::Value *Emitter::emitClockFormat(const Expr &e) {
   llvm::Value *clock = emitArgument(e.argAt(0)).ir;
   llvm::Value *seconds = emitArgument(e.argAt(1)).ir;
   llvm::Value *pattern = take(emitArgument(e.argAt(2)));
+  // 第四个别是**可选**的时区偏移（东正西负）；不给就是 0 = 沿用默认规则。
+  llvm::Value *offset = e.argCount() > 3
+                            ? emitArgument(e.argAt(3)).ir
+                            : llvm::ConstantInt::get(i64_, 0);
 
   auto *reasonSlot = createEntryAlloca(i64_, "time.reason");
   builder_.CreateStore(llvm::ConstantInt::get(i64_, -1), reasonSlot);
   llvm::Value *payload = builder_.CreateCall(
       runtimeFn("thesis_clock_format_raw",
-                llvm::FunctionType::get(ptr_, {ptr_, i64_, ptr_, ptr_}, false)),
-      {clock, seconds, pattern, reasonSlot}, "time.text");
+                llvm::FunctionType::get(ptr_, {ptr_, i64_, ptr_, i64_, ptr_}, false)),
+      {clock, seconds, pattern, offset, reasonSlot}, "time.text");
 
   const Ty &resultTy = e.ty;
   llvm::StructType *st = resultStruct(resultTy);

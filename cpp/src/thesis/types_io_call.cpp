@@ -498,12 +498,20 @@ bool inferIoBuiltin(Impl &impl, Expr &e, const Scope &scope, const std::string &
     if (name == "now_seconds" || name == "now_millis" || name == "sleep_seconds" ||
         name == "format_time") {
       // ROADMAP 4.5 的时钟：第一个形参一律是 `Clock` 能力（specs/stdlib2-design.md §3）。
+      // `format_time` 的第 4 个参数是**可选**的时区偏移（东正西负），
+      // 不给就用默认规则（真时钟本机时区、假时钟 UTC）。
       const size_t want = name == "sleep_seconds" ? 2 : (name == "format_time" ? 3 : 1);
-      if (argc != want)
+      const bool optionalTail = name == "format_time" && argc == want + 1;
+      if (argc != want && !optionalTail) {
+        // `format_time` 有一个可选尾参，提示要写清「3 或 4」，不能只说 3。
+        const std::string expect = name == "format_time"
+            ? std::to_string(want) + " 或 " + std::to_string(want + 1)
+            : std::to_string(want);
         throw impl.err(DiagCode::WrongArgCount,
-                       name + " 需要 " + std::to_string(want) + " 个参数，给了 " +
+                       name + " 需要 " + expect + " 个参数，给了 " +
                            std::to_string(argc) + " 个",
                        e.line);
+      }
       const Ty clockType = implInfer(impl, e.argAt(0), scope);
       if (!clockType.isCapability() || clockType.displayName() != "Clock")
         throw impl.err(DiagCode::ArgTypeMismatch,
@@ -524,6 +532,9 @@ bool inferIoBuiltin(Impl &impl, Expr &e, const Scope &scope, const std::string &
         const Ty textType(Ty::Text);
         if (implInfer(impl, e.argAt(2), scope, &textType).kind != Ty::Text)
           throw impl.err(DiagCode::ArgTypeMismatch, "format_time 的格式串需要 Text", e.line);
+        if (argc > 3 && implInfer(impl, e.argAt(3), scope).kind != Ty::Int)
+          throw impl.err(DiagCode::ArgTypeMismatch,
+                         "format_time 的时区偏移需要 Int（秒，东正西负）", e.line);
         result = Ty::result(Ty(Ty::Text), Ty::variant(builtinEnumName(impl, "TimeError"), ""));
       } else {
         result = Ty(Ty::Int);

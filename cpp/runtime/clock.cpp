@@ -103,11 +103,15 @@ int64_t thesis_clock_sleep_seconds(void *clock, int64_t seconds) noexcept {
 }
 
 void *thesis_clock_format_raw(void *clock, int64_t seconds, const void *format,
-                              int64_t *reason) noexcept {
+                              int64_t offset_seconds, int64_t *reason) noexcept {
   if (reason != nullptr) *reason = -1;
   const std::string pattern = borrowedText(format);
   std::tm parts{};
-  if (!breakDown(/*utc=*/clock != nullptr, seconds, parts)) {
+  // 偏移非 0 时按「挪过去再用 gmtime 看」，与机器时区无关；0 保持旧语义
+  // （真时钟本机时区、假时钟 UTC），所以现有程序的答案一个字节都不变。
+  const bool utc = clock != nullptr || offset_seconds != 0;
+  const int64_t shifted = offset_seconds != 0 ? seconds + offset_seconds : seconds;
+  if (!breakDown(utc, shifted, parts)) {
     if (reason != nullptr) *reason = 0;  // InvalidInstant
     return nullptr;
   }

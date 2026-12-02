@@ -7,7 +7,7 @@
 | 模块 | 状态 |
 |---|---|
 | 子进程（`Process`） | **可用**，`run_process(proc, command)`；跑完一次性读回，边界见 §4 |
-| 时间（`Clock`） | **可用**，`now_seconds` / `now_millis` / `sleep_seconds` / `format_time`；没有文本解析与时区参数，边界见 §4 |
+| 时间（`Clock`） | **可用**，`now_seconds` / `now_millis` / `sleep_seconds` / `format_time`（含时区偏移）；没有文本解析，边界见 §4 |
 | HTTP 客户端 | **可用（HTTP/1.1，`http` 与 `https`）**：`http_get` / `http_post`；单次响应上限 8 MiB、总截止 30 秒；进程内有界 keep-alive 连接池（空闲上限 32，只复用「完整、自界定」的响应；GET 在复用连接上失败且还没收到响应时重试一次）；`chunked` 响应会解码。`https` 在 Windows 走 SChannel、在 POSIX 走运行期内置的 Mbed TLS 引擎，证书/主机名校验默认开启（握手/证书失败是 `HttpError.Tls`，不假装成功）；服务端 TLS 见 `http_serve_tls` / `http_serve_tls_with_fs`。**边界**：不跟随重定向（3xx 原样返回）、不自动解压（gzip/zstd 响应体原样交回，可自己调 `gzip_decompress`）、无 HTTP/2、无代理、无 cookie 管理；POSIX 的 TLS 路径还没在本机实跑（靠 CI）。详见 [标准库参考](../../docs/stdlib/builtins.md) 与 [examples/http-client.ths](../../examples/http-client.ths) |
 | 正则 | **可用**：`regex_match` / `regex_find` / `regex_replace`，引擎是自带的 Thompson 构造 + Pike VM（最坏 O(n·m)，无回溯，不会 ReDoS）；下标按码点。支持的语法子集见 §4 |
 
@@ -82,7 +82,7 @@ fn at(clock: Clock) -> Int
 | `now_seconds` | `(clock: Clock) -> Int` | Unix 秒 |
 | `now_millis` | `(clock: Clock) -> Int` | Unix 毫秒 |
 | `sleep_seconds` | `(clock: Clock, seconds: Int) -> Int` | 睡 `seconds` 秒，**返回睡醒之后的读数** |
-| `format_time` | `(clock: Clock, epoch_seconds: Int, format: Text) -> Result<Text, TimeError>` | 按 `strftime` 的格式串打印 |
+| `format_time` | `(clock: Clock, epoch_seconds: Int, format: Text, offset_seconds: Int = 0) -> Result<Text, TimeError>` | 按 `strftime` 的格式串打印；可选第四参是时区偏移 |
 
 **`sleep_seconds` 返回 `Int` 而不是 `Unit`**，这是有意的：语言里语句位置只接受
 `Unit` 类型的调用，返回 `Unit` 的话 `sleep_seconds` 只能当尾部表达式用。
@@ -93,11 +93,27 @@ fn at(clock: Clock) -> Int
 `format_time(fake_clock(0), 0, "%Y-%m-%d")` 在任何机器上都给 `Ok("1970-01-01")`。
 让例子依赖机器时区，例子就不再是规格。
 
+**时区靠第四参的偏移，不做 IANA 数据库。** 第四参是秒数，东正西负
+（UTC+8 是 `28800`）。给了它，这一刻就按 `gmtime` 看「挪过去之后」的墙上时间，
+与机器时区无关：
+
+```thesis
+fn shanghai_clock(clock: Clock) -> Result<Text, TimeError>
+  intent "同一时刻按 UTC+8 看是早上八点。"
+  example shanghai_clock(fake_clock(0)) => Ok("08:00")
+  otherwise → format_time(clock, 0, "%H:%M", 28800)
+```
+
+不给（或给 `0`）时保持原样：真时钟按本机时区、假时钟按 UTC。**为什么不做
+IANA 名字**：那要一整套历史规则表（每年几次立法变更、闰秒、缩写歧义），
+而语言里没有「包数据文件」的通道；偏移是调用方确实知道的那个量。夏令时如果
+要正确处理，调用方按自己的规则算好偏移再传。
+
 **四个函数全部要 `Clock` 能力**：读时间和睡觉都是碰外部世界，纯函数里调它们是 `T0462`。
 
 ## 4. 已知不做
 
 - **HTTP 的这几项**：跟随重定向、自动 gzip/zstd 解压、HTTP/2、代理、cookie 管理。3xx 原样返回；压缩体原样交回（用 `gzip_decompress` / `zstd_decompress` 自己解）；协议只有 HTTP/1.1。连接复用与 TLS 已经可用，见上表。
 - **子进程**：流式读输出（现在是跑完一次性读回）、给子进程喂 stdin、信号与超时。
-- **时区与时间解析**：`format_time` 走本机时区，没有「指定时区」参数，也没有把文本解析成时刻的内建（假 `Clock` 固定 UTC，与它无关）。
+- **时区数据库与时间解析**：`format_time` 只接受秒级偏移，不认 `"Asia/Shanghai"` 这类名字（理由见 §3）；也没有把文本解析成时刻的内建（假 `Clock` 固定 UTC，与它无关）。
 - **正则的语法子集**：支持字面量、`.`（不含 `\n`）、字符类 `[abc]` / `[a-z]` / `[^…]`、转义 `\d \w \s \n \t \r \\` 与任意 ASCII 标点的转义、锚点 `^ $`（只匹配整个文本的首尾）、分组 `(…)`、选择 `|`、量词 `* + ?`、有界重复 `{m}` / `{m,}` / `{m,n}`（`m ≤ n ≤ 1000`）。**不支持**反向引用、lookaround / 非捕获组 / 命名组（任何 `(?`）、`\b` / `\B` 等边界断言、`\A` / `\z` / `\G`、`\uXXXX`、递归与条件组——一律报 `RegexError.InvalidPattern(pattern, at)`，`at` 是第一个看不懂的码点下标。`regex_replace` 的替换串里 `$0` 是整串、`$1`–`$9` 是捕获组、`$$` 是字面 `$`。

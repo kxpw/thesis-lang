@@ -100,6 +100,21 @@ fn stamp(clock: Clock) -> Result<Text, TimeError>
   example stamp(fake_clock(0)) => Ok("1970-01-01")
   otherwise → format_time(clock, 0, "%Y-%m-%d")
 
+fn shanghai(clock: Clock) -> Result<Text, TimeError>
+  intent "同一时刻按 UTC+8 看：第四参是秒级偏移，东正西负。"
+  example shanghai(fake_clock(0)) => Ok("1970-01-01 08:00")
+  otherwise → format_time(clock, 0, "%Y-%m-%d %H:%M", 28800)
+
+fn new_york(clock: Clock) -> Result<Text, TimeError>
+  intent "西五区在 UTC 零点时还是前一天晚上七点。"
+  example new_york(fake_clock(0)) => Ok("1969-12-31 19:00")
+  otherwise → format_time(clock, 0, "%Y-%m-%d %H:%M", -18000)
+
+fn no_offset(clock: Clock) -> Result<Text, TimeError>
+  intent "不给偏移时保持原样：假时钟按 UTC，和机器时区无关。"
+  example no_offset(fake_clock(0)) => Ok("1970-01-01 00:00")
+  otherwise → format_time(clock, 0, "%Y-%m-%d %H:%M")
+
 fn main(out: Console) -> Unit
   intent "只打印一句话：入口刻意不带 Process，所以这个文件跑起来也起不了进程。"
   otherwise → println(out, "stdlib2: 子进程的 example 全部走假 Process")

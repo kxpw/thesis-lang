@@ -46,7 +46,13 @@ int64_t thesis_clock_sleep_seconds(void *clock, int64_t seconds) noexcept;
 ///
 /// 真时钟按**本机时区**解释（`localtime_s`），假时钟按 **UTC** 解释（`gmtime_s`）：
 /// 例子的答案因此和运行机器的时区无关（设计稿 §3.2）。
+///
+/// `offset_seconds` 指定时区偏移（东正西负，例如 UTC+8 是 28800）。`0` 表示
+/// **用上面那条默认规则**（真时钟本机时区、假时钟 UTC）—— 因此它不是一个
+/// 「时区」参数，而是「把这一刻挪到哪个时区去看」的偏移，`0` 与旧行为完全一致。
+/// 非 0 时一律按 `gmtime` 解释 `seconds + offset_seconds`，与机器时区无关。
+///
 /// 结果缓冲上限 8192 字节；写不下就是 `InvalidFormat`，不静默截断。
 void *thesis_clock_format_raw(void *clock, int64_t seconds, const void *format,
-                              int64_t *reason) noexcept;
+                              int64_t offset_seconds, int64_t *reason) noexcept;
 }
