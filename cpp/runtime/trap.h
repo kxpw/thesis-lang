@@ -63,7 +63,11 @@ void thesis_stack_check(const char *file, int64_t line, const char *fn);
 ///
 /// 代价：被跳过的那些帧所拥有的引用计数对象不会再被释放（没有展开就没有
 /// 逐帧析构）。一次陷阱泄漏一次请求的分配，消息里会打出这次泄漏的大小。
-/// 见 specs/http-service-design.md §5。
+/// 见 specs/http-service-design.md §「Per-request trap isolation」。
+///
+/// 跨 JIT 帧的 `longjmp` 要能工作，JIT 产物必须把自己的 `.pdata` 注册给系统
+/// （见 `jit.cpp` 的 `PdataMemoryManager`）；没有那张表，MSVC 的展开会死在
+/// `STATUS_UNWIND_CONSOLIDATE`。
 int thesis_trap_protect(void (*body)(void *), void *ctx);
 
 /// 最近一次被恢复的陷阱消息（没有则空串）。

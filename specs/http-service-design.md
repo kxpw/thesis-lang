@@ -83,12 +83,8 @@ Only source-located traps are recovered. A trap with no location is a runtime
 defect (allocation failure, internal invariant) and may hold a lock or a
 half-written structure, so it still terminates the process with exit code 70.
 
-Recovery discards frames rather than unwinding them. On Windows the recovery
-point is `RtlCaptureContext` and the return is `RtlRestoreContext`: MSVC's
-`longjmp` performs SEH unwinding, and JIT-generated frames have no unwind table
-(`RtlLookupFunctionEntry` returns null), which ends in
-`STATUS_UNWIND_CONSOLIDATE`. POSIX keeps `setjmp`/`longjmp`; the SysV unwinder is
-not involved there.
+Recovery discards frames rather than unwinding them; §"Why Windows
+discards frames instead of unwinding" below says why and what would change it.
 
 The consequence is a leak, not a crash: the abandoned frames never release the
 reference-counted values they held. Each recovery reports the delta, and the
@@ -97,3 +93,22 @@ A service that traps repeatedly therefore grows; the reported delta makes that
 visible instead of silent. Recovery points nest (a handler may serve another
 service), and the call-chain table is restored to its entry depth so the next
 request starts with a clean chain.
+
+### Why Windows discards frames instead of unwinding
+
+MSVC's `longjmp` performs SEH unwinding on x64, which walks the function table.
+JIT-generated frames have no entry there — `RtlLookupFunctionEntry` returns null —
+so the walk dies with `STATUS_UNWIND_CONSOLIDATE` (0xC00000FF). Recovery therefore
+uses `RtlCaptureContext` / `RtlRestoreContext` on Windows, which restore registers
+and the stack pointer without consulting any table. The abandoned frames leak, as
+documented above; nothing tries to unwind them.
+
+Registering the JIT's `.pdata` with `RtlAddFunctionTable` would make ordinary
+`longjmp` work on both platforms and remove the frame-discarding difference. It is
+not done yet: the only route that delivers `.pdata` to the memory manager
+(`setProcessAllSections(true)`) also makes the JIT resolve that section's symbol
+references before the runtime symbols are defined, and `thesis` then fails to
+materialize with `Symbols not found: [thesis_text_from_int, …]`. The base address
+is additionally awkward: `.pdata` entries carry RVA-relative addresses while JIT
+code and data live in separately allocated blocks. Tracked as follow-up work, not
+assumed present.

@@ -44,11 +44,11 @@ thread_local int64_t g_stack_budget = kStackBudget;
 // 运行时自己的缺陷，可能发生在持锁或半写入的结构里，继续跑等于假装没事。
 struct Recovery {
 #ifdef _WIN32
-  /// Windows 上不用 `setjmp`：MSVC 的 `longjmp` 在 x64 上走 SEH 展开，
-  /// 而 JIT 出来的帧没有 unwind 表（`RtlLookupFunctionEntry` 返回 null），
-  /// 展开到一半就是 `STATUS_UNWIND_CONSOLIDATE`。`RtlCaptureContext` /
-  /// `RtlRestoreContext` 只写/读寄存器与栈指针，压根不展开——这正是我们需要的
-  /// 语义：中间那些帧被**丢弃**，不是被清理。
+  /// Windows 上不用 `setjmp`：MSVC 的 `longjmp` 在 x64 上走 SEH 展开，而 JIT
+  /// 出来的帧没有注册 unwind 表（`RtlLookupFunctionEntry` 返回 null），展开到
+  /// 一半就是 `STATUS_UNWIND_CONSOLIDATE`。`RtlCaptureContext` /
+  /// `RtlRestoreContext` 只写/读寄存器与栈指针，压根不展开——这正是要的语义：
+  /// 中间那些帧被**丢弃**，不是被清理。
   CONTEXT context;
 #else
   std::jmp_buf env;
@@ -56,7 +56,7 @@ struct Recovery {
   int64_t frames;      ///< 恢复时写回的帧表深度
   int64_t errDepth, errCount, errHidden;
   bool allowInternal;
-  bool recovered;      ///< 已经从这个恢复点回来过一次（第二次经过时不再 capture）
+  bool recovered;      ///< 已经回到过这个恢复点（第二次经过时不再 capture）
 };
 constexpr int kMaxRecoveries = 8;
 thread_local Recovery t_recovery[kMaxRecoveries];
@@ -197,7 +197,6 @@ extern "C" void thesis_trap(const char *reason, const char *file, int64_t line, 
                     file != nullptr ? file : "运行时", static_cast<long long>(line));
       slot.recovered = true;
 #ifdef _WIN32
-      // 只恢复寄存器与栈指针：不展开、不调用析构、不碰 unwind 表。
       RtlRestoreContext(&slot.context, nullptr);
       std::_Exit(70);  // RtlRestoreContext 永不返回；写一行让编译器闭嘴。
 #else
@@ -245,19 +244,13 @@ extern "C" void thesis_ffi_guard_install() {
 
 namespace {
 
-/// 有符号的 `recovered` 标志：`RtlRestoreContext` 之后要读的两个字段都必须是
-/// `thread_local` 或数组元素，不能是被丢弃的栈帧里的局部变量。
-///
-/// 恢复点落在**本函数体内**，不经过任何辅助函数的返回值：`setjmp` 的两次返回
-/// 必须由同一个函数直接观察，包一层之后 GCC/Clang 会把「非零」那条当成不可达，
-/// 恢复就被静默当成正常返回（实测踩过）。
 #ifdef _WIN32
 /// `RtlRestoreContext` 回到这里时 `slot.recovered` 已经是 true。
 ///
 /// 关键：恢复点落在 `RtlCaptureContext` **之后**，所以回来时不会再经过上面那次
 /// 判断 —— 必须在这里重新读一次标志（`volatile` 读，防止编译器按「刚刚已经
 /// 判断过」把它折叠成常量 true，那样 body 会再跑一遍）。
-bool capture(Recovery &slot) {
+bool captureWindows(Recovery &slot) {
   if (slot.recovered) return false;
   RtlCaptureContext(&slot.context);
   return !*static_cast<volatile bool *>(&slot.recovered);
@@ -266,6 +259,10 @@ bool capture(Recovery &slot) {
 
 /// 在 `body(ctx)` 外面架一个恢复点。返回 0 表示正常跑完，1 表示刚从一次陷阱
 /// 恢复过来。恢复点的簿记放在 thread_local 数组里，不依赖跨 `longjmp` 的局部变量。
+///
+/// 恢复点必须落在**本函数体内**，不经过任何辅助函数的返回值：`setjmp` 的两次返回
+/// 必须由同一个函数直接观察，包一层之后 GCC/Clang 会把「非零」那条当成不可达，
+/// 恢复就被静默当成正常返回（实测踩过）。
 int protectBody(void (*body)(void *), void *ctx, bool allowInternal) {
   if (t_recoveryDepth >= kMaxRecoveries) {
     // 套得太深：宁可不隔离，也不越界写数组。
@@ -285,7 +282,7 @@ int protectBody(void (*body)(void *), void *ctx, bool allowInternal) {
   // 恢复点**在这里**落地（寄存器与栈指针），所以恢复回来时会从这个函数继续。
   // `slot` / `index` 是数组元素与 volatile 局部，跨过恢复点仍然有效。
 #ifdef _WIN32
-  const bool firstPass = capture(slot);
+  const bool firstPass = captureWindows(slot);
 #else
   const bool firstPass = setjmp(slot.env) == 0;
 #endif
