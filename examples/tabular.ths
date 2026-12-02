@@ -344,6 +344,127 @@ fn row_error(got: Result<RowScan, TabularError>) -> TabularError
     Result.Ok(scan) → TabularError.NotUtf8(0)
     Result.Err(cause) → cause
 
+# ---------- 流式读取 ----------
+#
+# 为什么能流式：`read_row` 本来就是「给一段字节，读出一行」的纯函数，
+# 它不知道文件有多大。这里只做一件事——**保证喂给它的那段字节里有一整行**。
+# 引号字段可以跨行（`"a\nb"` 是一个字段），所以「按 \n 切」是错的：
+# 切点必须由扫描器自己说了算，判据就是它报不报 UnterminatedQuote。
+#
+# 内存是 O(单行 + 一块读缓冲)，不是 O(文件)。
+
+enum RowStream
+  Stream(rest: Text, done: Bool)
+
+fn row_complete(src: Bytes, want: Bool) -> Bool
+  intent "这段字节里已经有一整行了吗（引号闭合与否由扫描器判断）。"
+  example row_complete(text_bytes("a,b\n"), true) => true
+  example row_complete(text_bytes("a,b"), true) => true
+  example row_complete(text_bytes("\"a,b"), true) => false
+  example row_complete(text_bytes("\"a\nb\",c\n"), true) => true
+  example row_complete(text_bytes("\"a\nb\""), true) => true
+  let got = read_row(src, 0, want)
+  when is_unterminated(got) → false
+  otherwise                 → true
+
+fn step_rest(step: RowStream) -> Text
+  intent "这一条剩下的缓冲。"
+  otherwise → match step
+    RowStream.Stream(rest, done) → rest
+
+fn step_done(step: RowStream) -> Bool
+  intent "是不是已经读到 EOF。"
+  otherwise → match step
+    RowStream.Stream(rest, done) → done
+
+fn more_bytes(fs: Fs, rd: FileReader, buffered: Text, maxBytes: Int, chunk: Bytes) -> Result<RowStream, IoError>
+  intent "这一块是空的就到此为止；否则解成文本拼上，继续读。"
+  when len(chunk) == 0 → Ok(RowStream.Stream(buffered, true))
+  otherwise            → match text_from_bytes(chunk)
+    Result.Err(_) → Err(IoError.Invalid("csv"))
+    Result.Ok(part) → next_line(fs, rd, buffered + part, maxBytes)
+
+fn is_unterminated(got: Result<RowScan, TabularError>) -> Bool
+  intent "扫描器是不是报「引号没闭合」（说明这一行还没读完）。"
+  example is_unterminated(Err(TabularError.UnterminatedQuote(3))) => true
+  example is_unterminated(Err(TabularError.NotUtf8(3))) => false
+  otherwise → match got
+    Result.Ok(scan) → false
+    Result.Err(cause) → match cause
+      TabularError.UnterminatedQuote(at) → true
+      otherwise → false
+
+fn next_line(fs: Fs, rd: FileReader, buffered: Text, maxBytes: Int) -> Result<RowStream, IoError>
+  intent "继续读，直到缓冲里有一整行（或 EOF）。读到的字节直接拼到缓冲末尾。"
+  otherwise → match fs_read_chunk(fs, rd, maxBytes)
+    Result.Err(e) → Err(e)
+    Result.Ok(chunk) → more_bytes(fs, rd, buffered, maxBytes, chunk)
+
+enum Split
+  Split(line: Text, rest: Text, done: Bool)
+
+fn split_row(buffered: Text, want: Bool) -> Split
+  intent "切出第一条完整行，剩下的留给下一次。切点由扫描器给；扫描失败就整段当最后一行。"
+  example split_row("a,b\nc,d\n", false) => Split.Split("a,b\n", "c,d\n", false)
+  example split_row("a,b", false) => Split.Split("a,b", "", false)
+  example split_row("", false) => Split.Split("", "", false)
+  otherwise → match read_row(text_bytes(buffered), 0, want)
+    Result.Err(_) → Split.Split(buffered, "", true)
+    Result.Ok(scan) → match scan
+      RowScan.Row(values, next) → Split.Split(text_slice(buffered, 0, next), text_slice(buffered, next, text_len(buffered)), false)
+
+enum Fill
+  Filled(line: Text, rest: Text, eof: Bool)
+
+fn after_read(fs: Fs, rd: FileReader, maxBytes: Int, want: Bool, step: RowStream) -> Fill
+  intent "读到 EOF 就把缓冲里剩下的当成最后一行；否则继续填。"
+  let rest = step_rest(step)
+  let done = step_done(step)
+  when done → finish(rest, want)
+  otherwise → fill_row(fs, rd, rest, maxBytes, want)
+
+fn finish(buffered: Text, want: Bool) -> Fill
+  intent "没有更多字节了：缓冲里剩下的就是最后一行（可能是空的）。"
+  when buffered == "" → Fill.Filled("", "", true)
+  otherwise           → match split_row(buffered, want)
+    Split.Split(line, rest, done) → Fill.Filled(line, rest, true)
+
+fn fill_row(fs: Fs, rd: FileReader, buffered: Text, maxBytes: Int, want: Bool) -> Fill
+  intent "缓冲里还不完整就继续读，直到有一整行或 EOF。"
+  when buffered != "" and row_complete(text_bytes(buffered), want) → match split_row(buffered, want)
+    Split.Split(line, rest, done) → Fill.Filled(line, rest, false)
+  otherwise → match next_line(fs, rd, buffered, maxBytes)
+    Result.Err(e) → Fill.Filled("", "", true)
+    Result.Ok(step) → after_read(fs, rd, maxBytes, want, step)
+
+fn row_line(fill: Fill) -> Text
+  intent "这一次读到的完整行。"
+  otherwise → match fill
+    Fill.Filled(line, rest, eof) → line
+
+fn row_rest(fill: Fill) -> Text
+  intent "留给下一次的缓冲。"
+  otherwise → match fill
+    Fill.Filled(line, rest, eof) → rest
+
+fn row_eof(fill: Fill) -> Bool
+  intent "是不是已经没有更多字节了。"
+  otherwise → match fill
+    Fill.Filled(line, rest, eof) → eof
+
+enum Cursor
+  Cursor(line: Option<Text>, rest: Text)
+
+fn csv_stream_reader(fs: Fs, rd: FileReader, buffered: Text, maxBytes: Int) -> Result<Cursor, IoError>
+  intent "读下一条完整行（原始文本，未解析）；EOF 是 Cursor(None, \"\")。引号字段跨行时会把需要的行拼进来。第二个返回值是还没消费的缓冲，下一次要带回来。"
+  otherwise → match fill_row(fs, rd, buffered, maxBytes, false)
+    Fill.Filled(line, rest, eof) → cursor_of(line, rest)
+
+fn cursor_of(line: Text, rest: Text) -> Result<Cursor, IoError>
+  intent "空行且没有剩余 = EOF；否则交回这一行与剩余缓冲。"
+  when line == "" → Ok(Cursor.Cursor(None, rest))
+  otherwise       → Ok(Cursor.Cursor(Some(line), rest))
+
 # ---------- csv_parse ----------
 
 fn csv_parse(source: Bytes) -> Result<DataFrame, TabularError>

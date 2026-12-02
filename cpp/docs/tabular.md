@@ -1,7 +1,7 @@
 # 表格数据：`DataFrame` / CSV / 分组汇总（工作包 7.5）
 
 状态：2026-11-18 完成 **`DataFrame`（列式）、CSV 读写、类型提升、分组汇总、
-大文件的一趟扫描**。**Arrow / Parquet 未接**，理由与接入计划见 §7。
+大文件的一趟扫描**；2026-12-02 补上 **流式逐行读取**（§6.2）。**Arrow / Parquet 未接**，理由与接入计划见 §7。
 验收记录见 [工作包证据](../../specs/verifications/PHASE-7.5.md)。
 
 整个库是一个 thesis 文件：[examples/tabular.ths](../../examples/tabular.ths) ——
@@ -16,6 +16,7 @@
 | 写给人打开的 CSV | `csv_text(frame)`，RFC 4180 的引号规则 |
 | 「按地区汇总销售额」 | `frame_promote_decimal` + `frame_group_decimal(frame, "region", "amount", 0)` |
 | 1 GB 的导出文件 | `scan_table_decimal(bytes, 1, 3, 0)` —— 一趟扫描，不建整表 |
+| 文件大到读不进内存 | `csv_stream_reader(fs, reader, buffered, maxBytes)` —— 逐行读，内存 O(单行) |
 
 ---
 
@@ -229,19 +230,61 @@ fn case_sum_decimal() -> List<Text>
 那是**表**的事，而这一条路径的存在理由就是**不建表**。下标越界报
 `ColumnOutOfRange(index, count)`。
 
-### 6.2 为什么这不是「流式读取」
+### 6.2 流式读取（`csv_stream_reader`）
 
-| | 流式读取（**不做**） | 本节的扫描（做） |
-|---|---|---|
-| 输入 | 文件句柄 + `Read` 接口 | 已经在内存里的 `Bytes` |
-| API | 每次取一行 / 回调 | 一个函数调一次，返回结果 |
-| 状态 | 调用方持有游标 | 没有游标、没有句柄、没有生命周期 |
-| 内存 | O(1) 输入 | **O(文件大小)**，和 `fs_read_bytes` 一样 |
+`csv_parse` 要整个文件在内存里。`csv_stream_reader` 不用：
 
-它是**一个纯函数**：`Bytes → Result`。省掉的是**中间表**，不是**输入**。真正的
-流式读取（10 GB 不读进内存）要等「资源是二等值」的设计。
+```text
+pub fn csv_stream_reader(fs: Fs, rd: FileReader, buffered: Text, maxBytes: Int) -> Result<Cursor, IoError>
+pub enum Cursor
+  Cursor(line: Option<Text>, rest: Text)
+```
 
-### 6.3 两条路必须给出同一个答案
+每次调用返回**一条完整行**（原始文本，未解析）和**还没消费的缓冲**。下一次把
+`rest` 传回去。`line` 是 `None` 表示 EOF。
+
+**为什么缓冲要由调用方拿着**：引号字段可以跨行（`"a\nb"` 是一个字段），所以
+「按 `\n` 切」是错的 —— 切点必须由扫描器说了算。切点判据就是它报不报
+`UnterminatedQuote`：报了说明这一行还没读完，继续读；没报就切。
+
+**内存是 O(单行 + 一块读缓冲)**，不是 O(文件)。`maxBytes` 是每次 `fs_read_chunk`
+的上限；1 字节也能工作，只是调用次数多。
+
+```text
+fn collect(fs: Fs, rd: FileReader, buffered: Text, acc: List<Text>) -> List<Text>
+  intent "把剩下的完整行都收进来；读到失败或 EOF 就停。"
+  otherwise → match csv_stream_reader(fs, rd, buffered, 4096)
+    Result.Err(_) → acc
+    Result.Ok(cursor) → on_cursor(fs, rd, acc, cursor)
+
+fn on_cursor(fs: Fs, rd: FileReader, acc: List<Text>, cursor: Cursor) -> List<Text>
+  intent "有行就接上，None 就收尾。"
+  otherwise → match cursor
+    Cursor.Cursor(None, rest) → acc
+    Cursor.Cursor(line, rest) → on_line(fs, rd, rest, acc, line)
+
+fn on_line(fs: Fs, rd: FileReader, rest: Text, acc: List<Text>, line: Option<Text>) -> List<Text>
+  intent "Some 接上再读，None 收尾。"
+  otherwise → match line
+    Option.Some(text) → more(fs, rd, rest, acc, text)
+    Option.None → acc
+
+fn more(fs: Fs, rd: FileReader, rest: Text, acc: List<Text>, text: Text) -> List<Text>
+  intent "接上这一行，带着剩余缓冲继续。"
+  let next = list_append(acc, text)
+  otherwise → collect(fs, rd, rest, next)
+```
+
+**它不解析**：返回的是这一行的原始文本。要字段就再交给 `read_row`（同一个扫描器），
+要整表就交给 `csv_parse`。这样流式与非流式共用一套引号规则，不会出现两份实现。
+
+### 6.3 为什么 `csv_parse` 本身不是流式的
+
+`csv_parse` 是**一个纯函数**：`Bytes → Result`。省掉的是**中间表**，不是**输入**
+——它要整个文件在内存里。要常数内存就读 §6.2 的 `csv_stream_reader`，两者共用同一个
+扫描器（`read_row`），所以引号规则只有一份实现。
+
+### 6.4 两条路必须给出同一个答案
 
 这不是口头保证，是三条可执行的断言：
 
@@ -254,7 +297,7 @@ fn case_sum_decimal() -> List<Text>
 实现 `decimal_from_bytes` 时这条断言抓到一个真差别：`decimal_from_text` 接受前导
 `+`（`"+1.5"`），字节版一开始不认 —— 已修。
 
-### 6.4 实测（与 Python 的 `csv` 模块对比）
+### 6.5 实测（与 Python 的 `csv` 模块对比）
 
 两个规模，同一份数据形状（`id,region,note,amount`），同一台机器，同一块 SSD。
 

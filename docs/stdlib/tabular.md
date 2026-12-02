@@ -294,6 +294,101 @@ example row_next(Err(TabularError.NotUtf8(0))) => (-1)
 example row_error(Err(TabularError.NotUtf8(3))) => TabularError.NotUtf8(3)
 ```
 
+## enum RowStream
+
+Stream(Text, Bool)
+
+## fn row_complete(src: Bytes, want: Bool) -> Bool
+
+这段字节里已经有一整行了吗（引号闭合与否由扫描器判断）。
+
+```text
+example row_complete(text_bytes("a,b\n"), true) => true
+example row_complete(text_bytes("a,b"), true) => true
+example row_complete(text_bytes("\"a,b"), true) => false
+example row_complete(text_bytes("\"a\nb\",c\n"), true) => true
+example row_complete(text_bytes("\"a\nb\""), true) => true
+```
+
+## fn step_rest(step: RowStream) -> Text
+
+这一条剩下的缓冲。
+
+## fn step_done(step: RowStream) -> Bool
+
+是不是已经读到 EOF。
+
+## fn more_bytes(fs: Fs, rd: FileReader, buffered: Text, maxBytes: Int, chunk: Bytes) -> Result<RowStream, IoError>
+
+这一块是空的就到此为止；否则解成文本拼上，继续读。
+
+## fn is_unterminated(got: Result<RowScan, TabularError>) -> Bool
+
+扫描器是不是报「引号没闭合」（说明这一行还没读完）。
+
+```text
+example is_unterminated(Err(TabularError.UnterminatedQuote(3))) => true
+example is_unterminated(Err(TabularError.NotUtf8(3))) => false
+```
+
+## fn next_line(fs: Fs, rd: FileReader, buffered: Text, maxBytes: Int) -> Result<RowStream, IoError>
+
+继续读，直到缓冲里有一整行（或 EOF）。读到的字节直接拼到缓冲末尾。
+
+## enum Split
+
+Split(Text, Text, Bool)
+
+## fn split_row(buffered: Text, want: Bool) -> Split
+
+切出第一条完整行，剩下的留给下一次。切点由扫描器给；扫描失败就整段当最后一行。
+
+```text
+example split_row("a,b\nc,d\n", false) => Split.Split("a,b\n", "c,d\n", false)
+example split_row("a,b", false) => Split.Split("a,b", "", false)
+example split_row("", false) => Split.Split("", "", false)
+```
+
+## enum Fill
+
+Filled(Text, Text, Bool)
+
+## fn after_read(fs: Fs, rd: FileReader, maxBytes: Int, want: Bool, step: RowStream) -> Fill
+
+读到 EOF 就把缓冲里剩下的当成最后一行；否则继续填。
+
+## fn finish(buffered: Text, want: Bool) -> Fill
+
+没有更多字节了：缓冲里剩下的就是最后一行（可能是空的）。
+
+## fn fill_row(fs: Fs, rd: FileReader, buffered: Text, maxBytes: Int, want: Bool) -> Fill
+
+缓冲里还不完整就继续读，直到有一整行或 EOF。
+
+## fn row_line(fill: Fill) -> Text
+
+这一次读到的完整行。
+
+## fn row_rest(fill: Fill) -> Text
+
+留给下一次的缓冲。
+
+## fn row_eof(fill: Fill) -> Bool
+
+是不是已经没有更多字节了。
+
+## enum Cursor
+
+Cursor(Option<Text>, Text)
+
+## fn csv_stream_reader(fs: Fs, rd: FileReader, buffered: Text, maxBytes: Int) -> Result<Cursor, IoError>
+
+读下一条完整行（原始文本，未解析）；EOF 是 Cursor(None, "")。引号字段跨行时会把需要的行拼进来。第二个返回值是还没消费的缓冲，下一次要带回来。
+
+## fn cursor_of(line: Text, rest: Text) -> Result<Cursor, IoError>
+
+空行且没有剩余 = EOF；否则交回这一行与剩余缓冲。
+
 ## fn csv_parse(source: Bytes) -> Result<DataFrame, TabularError>
 
 解析 CSV：RFC 4180 的引号规则，另加 BOM 与 CRLF/LF/CR 三种行尾。表头是第一行，每列都是 Texts。
@@ -1205,6 +1300,10 @@ example error_of_parse(text_bytes("a,b\n1,2\n")) => "ok"
 example error_of_parse(text_bytes("\"a")) => "第 0 个字节开始的引号没有闭合"
 example error_of_parse(text_bytes("a,b\n1\n")) => "第 1 行的列数不齐：表头有 2 列，这一行 1 列"
 ```
+
+## enum IoError
+
+NotFound(Text), Denied(Text), Invalid(Text), Other(Text)
 
 ## enum TextError
 

@@ -13,6 +13,7 @@ D（诊断）、L（库）、I（导入）、T（工具链）。
 
 | 变更 | 判据 | 说明 |
 |---|---|---|
+| `csv_stream_reader` 流式逐行读 CSV | L（库） | `csv_stream_reader(fs, reader, buffered, max_bytes) -> Result<Cursor, IoError>`，返回一条完整行与未消费的缓冲。引号字段跨行时继续读，切点由扫描器判定（报不报 `UnterminatedQuote`），所以与 `csv_parse` 共用一套引号规则。内存 O(单行)。见 [cpp/docs/tabular.md](cpp/docs/tabular.md) §6.2 |
 | `format_time` 增加可选时区偏移 | L（库） | 第四参 `offset_seconds: Int = 0`，秒级、东正西负（UTC+8 是 `28800`）。给了它按 `gmtime` 看「挪过去之后」的墙上时间，与机器时区无关；不给或给 `0` 时保持原语义（真时钟本机时区、假时钟 UTC），现有程序行为不变。不认 IANA 名字。见 [cpp/docs/stdlib2.md](cpp/docs/stdlib2.md) §3 |
 | JIT 代码注册 Win64 unwind 表 | T（工具链） | `thesis run` / `test` 的 JIT 产物把 `.pdata` 交给 `RtlAddFunctionTable`。之前 JIT 帧在系统里没有 unwind 条目，任何展开跨过它就死在 `STATUS_UNWIND_CONSOLIDATE`。现在两个平台共用 `setjmp`/`longjmp` 的恢复路径。见 [specs/http-service-design.md](specs/http-service-design.md) |
 | HTTP 服务 per-request 陷阱隔离 | S（语义） | handler 内除以零、越界、栈溢出不再杀进程：这次请求回 500，服务继续跑后续连接。只接**带源码位置**的陷阱；运行时内部错误、内存耗尽照旧退出（70），因为它们可能发生在持锁或半写入的结构里。恢复是**丢弃帧**而不是展开：Windows 用 `RtlCaptureContext`/`RtlRestoreContext`（MSVC 的 `longjmp` 走 SEH，而 JIT 帧没有 unwind 表），POSIX 用 `setjmp`/`longjmp`。代价是被丢弃帧漏掉的引用计数对象，每次恢复都会在 stderr 打出泄漏量。见 [specs/http-service-design.md](specs/http-service-design.md) |
