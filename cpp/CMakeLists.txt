@@ -93,6 +93,7 @@ src/thesis/emit_json.cpp
   src/thesis/source_format.cpp
   src/thesis/host.cpp
   src/thesis/jit.cpp
+  src/thesis/jit_unwind.cpp
   src/thesis/imports.cpp
   src/thesis/last_use.cpp
   src/thesis/lexer.cpp
@@ -183,6 +184,12 @@ add_test(NAME service_codecs COMMAND service_codecs_tests)
 set_tests_properties(service_codecs PROPERTIES TIMEOUT 120)
 
 add_library(thesis_lib STATIC ${THESIS_FRONTEND_SOURCES} ${THESIS_COMPAT_SOURCES})
+# LLVM 是 `-fno-rtti` 构建的：继承它的 `SectionMemoryManager` 会引用一个没人导出的 `typeinfo`。这个文件只做适配，不碰 `llvm::cast`，所以单独关掉 RTTI；别的文件保持开启。
+if(MSVC)
+  set_source_files_properties(src/thesis/jit_unwind.cpp PROPERTIES COMPILE_OPTIONS "/GR-")
+else()
+  set_source_files_properties(src/thesis/jit_unwind.cpp PROPERTIES COMPILE_OPTIONS "-fno-rtti")
+endif()
 target_compile_definitions(thesis_lib PUBLIC THESIS_VERSION="${PROJECT_VERSION}")
 add_dependencies(thesis_lib thesis_collections)
 # 独立工作包：三个正则内建的 `Result<…, RegexError>` 组装（见上文注释）。

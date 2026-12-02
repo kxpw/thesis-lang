@@ -94,21 +94,33 @@ visible instead of silent. Recovery points nest (a handler may serve another
 service), and the call-chain table is restored to its entry depth so the next
 request starts with a clean chain.
 
-### Why Windows discards frames instead of unwinding
+### Recovery crosses JIT frames
 
-MSVC's `longjmp` performs SEH unwinding on x64, which walks the function table.
-JIT-generated frames have no entry there — `RtlLookupFunctionEntry` returns null —
-so the walk dies with `STATUS_UNWIND_CONSOLIDATE` (0xC00000FF). Recovery therefore
-uses `RtlCaptureContext` / `RtlRestoreContext` on Windows, which restore registers
-and the stack pointer without consulting any table. The abandoned frames leak, as
-documented above; nothing tries to unwind them.
+`longjmp` must cross JIT-compiled frames to reach the recovery point. On POSIX it
+does: the saved context is restored without consulting any table. On Win64 it
+needs a function-table entry, and JIT'd code had none — `RtlLookupFunctionEntry`
+returned null, and MSVC's `longjmp` died with `STATUS_UNWIND_CONSOLIDATE`
+(0xC00000FF).
 
-Registering the JIT's `.pdata` with `RtlAddFunctionTable` would make ordinary
-`longjmp` work on both platforms and remove the frame-discarding difference. It is
-not done yet: the only route that delivers `.pdata` to the memory manager
-(`setProcessAllSections(true)`) also makes the JIT resolve that section's symbol
-references before the runtime symbols are defined, and `thesis` then fails to
-materialize with `Symbols not found: [thesis_text_from_int, …]`. The base address
-is additionally awkward: `.pdata` entries carry RVA-relative addresses while JIT
-code and data live in separately allocated blocks. Tracked as follow-up work, not
-assumed present.
+`thesis` now registers the JIT's `.pdata` with `RtlAddFunctionTable`, so both
+platforms use the same `setjmp`/`longjmp` recovery. The abandoned frames are still
+not unwound (that is the leak documented above), but the stack walk itself is now
+well-formed, which also matters for SEH and C++ exceptions raised through JIT code.
+
+Three constraints, each found by breaking something (see `cpp/src/thesis/jit_unwind.cpp`):
+
+* The layer is replaced, not patched, and the replacement must restate the default's
+  `setAutoClaimResponsibilityForObjectSymbols` and
+  `setOverrideObjectFlagsWithResponsibilityFlags`. Without them `.rdata` constants
+  (`__ymm@…`) are unclaimed and materialization fails with `Failed to materialize
+  symbols`.
+* `setProcessAllSections(true)` is required: `.pdata` has no symbol pointing at it,
+  so RTDyld does not allocate it and `registerEHFrames` is never called.
+  `SectionRef::getContents()` in `notifyLoaded` returns size 0 for the same reason.
+* The table base cannot be a section address. `.pdata` entries are RVA-relative to
+  an image base, while JIT code and data live in separately allocated blocks; the
+  base is the code block start minus the first entry's RVA.
+
+JITLink was tried first and rejected: this LLVM's COFF backend reports
+`out of range of Pointer32 fixup` on `.pdata`, i.e. it cannot yet relocate the
+self-relative RVAs there.

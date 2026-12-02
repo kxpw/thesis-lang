@@ -42,6 +42,8 @@
 #include "llvm/ExecutionEngine/Orc/Core.h"
 #include "llvm/ExecutionEngine/Orc/ExecutionUtils.h"
 #include "llvm/ExecutionEngine/Orc/LLJIT.h"
+#include "llvm/ExecutionEngine/Orc/RTDyldObjectLinkingLayer.h"
+#include "thesis/jit_unwind.h"
 #include "llvm/ExecutionEngine/Orc/ThreadSafeModule.h"
 #include "llvm/ExecutionEngine/JITSymbol.h"
 #include "llvm/IR/Module.h"
@@ -562,7 +564,24 @@ int JitSession::runModule(std::unique_ptr<llvm::LLVMContext> contextArgument,
   }
 
   if (!impl_->jit) {
-    auto built = llvm::orc::LLJITBuilder().create();
+    // JIT 代码的 unwind 表注册：见 `jit_unwind.h`。注册之后 `longjmp` 才能跨过
+    // JIT 帧；不注册时 MSVC 的展开会死在 `STATUS_UNWIND_CONSOLIDATE`。
+    //
+    // 自己造层时必须把 LLJIT 默认层的两项配置补齐，否则 `.rdata` 里的常量
+    // （`__ymm@…`）不会被认领，JIT 报 `Failed to materialize symbols`。
+    // `setProcessAllSections` 也要开：`.pdata` 没有符号指向它，不开就不分配，
+    // `registerEHFrames` 也就不会被调用。
+    llvm::orc::LLJITBuilder builder;
+    builder.setObjectLinkingLayerCreator(
+        [](llvm::orc::ExecutionSession &ES, llvm::jitlink::JITLinkMemoryManager &) {
+          auto layer = std::make_unique<llvm::orc::RTDyldObjectLinkingLayer>(
+              ES, [](const llvm::MemoryBuffer &) { return thesis::makeUnwindAwareMemoryManager(); });
+          layer->setProcessAllSections(true);
+          layer->setAutoClaimResponsibilityForObjectSymbols(true);
+          layer->setOverrideObjectFlagsWithResponsibilityFlags(true);
+          return llvm::Expected<std::unique_ptr<llvm::orc::ObjectLayer>>(std::move(layer));
+        });
+    auto built = builder.create();
     if (!built) {
       lastError_ = takeMessage(built.takeError());
       throw ThesisError("无法创建 JIT:\n" + lastError_);
