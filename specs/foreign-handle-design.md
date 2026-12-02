@@ -162,3 +162,39 @@ fn measure(ffi: Foreign, s: Text) -> Int
   CTest `ffi_handle`、三个反例夹具、`examples/foreign_handle.ths`。
 
 未落地（见 §7）：回调、句柄池、自动释放、泄漏/悬垂检测、句柄方法语法。
+
+## 8. 用它撑起一个数据库驱动（2026-12-03）
+
+`examples/db.ths` 是这条口子的实战检验：一个内存表引擎，C 侧在
+`cpp/tests/support/db_support.cpp`。它能做的事是「建表 → 插行 → 按列查 → 排序 →
+计数」，以及一条完整的错误路径（表已存在、表不存在、值解释不了）。
+
+三个形状上的结论：
+
+* **游标也是句柄。** thesis 没有「从 C 拿回一个字符串数组」的 ABI 形状（`Text` 是
+  运行时对象，C 侧造不出来），所以查询返回一个结果集句柄，逐条取值 —— 与
+  `sqlite3_stmt` 同构。取值用 `cursor_has_next` 判结束，而不是返回 null：语言层
+  表达不出「可能为空的 `Text`」。
+* **判空要在 C 侧做。** 句柄不能比较、不能解引用，所以「这一开成功了吗」必须由库
+  再暴露一个 `handle_is_null`。SQLite 用返回码而不是让人判指针，理由相同。
+* **`extern fn … -> Text` 曾经是坏的**（本次修掉，见下）。
+
+### 顺带修掉的两个真缺陷
+
+1. **`extern fn` 返回 `Text` 会段错误。** 白名单允许它，但发射器把 C 的
+   `const char*` 原样当成有引用计数的 `Text` 用 —— 它的头部不是按运行时布局写的。
+   修法是新增 `thesis_text_from_c_str`（复制成运行时对象），在
+   `emitExternalCall` 里接上。这也是「C 的指针归 C 库」这条规则第一次被真正执行。
+2. **一个文件里出现任意 `pub` 会把它的 `extern fn` 也加上 `$mN$` 前缀。**
+   `imports.cpp` 的 `exported` 判断没把 `Decl::External` 算进去，于是 `pub` 触发
+   `explicitExports` 后，`extern fn` 变成「非导出」，其名字被前缀改写；而
+   `externalFns_` 用的是同一份名字，调用点随即报「没有定义的函数 `$m0$db_create`」。
+   `extern fn` 永远不该被导入层改名前缀 —— C 符号由链接器解析。
+
+### 还没有的（明确不在本次范围）
+
+* **真正的 SQL 解析**：现在的 `db_create` / `db_insert` 收的是「逗号分隔的原文」，
+  不是 `INSERT INTO …` 语句。要接 SQLite，这一层才是需要重写的地方。
+* **连接池、事务、预编译语句的生命周期**：都需要「资源」那一套（`Resource` 由运行时
+  关闭），而句柄刻意不进那套模型。
+* **行映射派生**：`derive` 目前只覆盖枚举，把查询结果装配成结构体还没有通道。

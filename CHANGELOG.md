@@ -13,6 +13,9 @@ D（诊断）、L（库）、I（导入）、T（工具链）。
 
 | 变更 | 判据 | 说明 |
 |---|---|---|
+| `extern fn … -> Text` 修正返回值转换 | B（缺陷） | 以前把 C 的 `const char*` 原样当成有引用计数的 `Text`，任何 `extern fn` 返回 `Text` 都会段错误。现在走 `thesis_text_from_c_str` **复制**成运行时对象。见 [specs/foreign-handle-design.md](specs/foreign-handle-design.md) §8 |
+| `extern fn` 不再被模块前缀改写 | B（缺陷） | 一个文件里出现任意 `pub` 会触发 `explicitExports`，`extern fn` 随之被当成「非导出」并改名为 `$mN$名字`，调用点报「没有定义的函数」。C 符号由链接器解析，不该经过导入层 |
+| 数据库驱动：内存表引擎 | L（库） | `examples/db.ths` + `cpp/tests/support/db_support.cpp`：建表、插行、按列查、排序、计数、错误码 → `Result`。游标是句柄，逐条取；判空由 C 侧提供 `handle_is_null`。见 [specs/foreign-handle-design.md](specs/foreign-handle-design.md) §8 |
 | `csv_stream_reader` 流式逐行读 CSV | L（库） | `csv_stream_reader(fs, reader, buffered, max_bytes) -> Result<Cursor, IoError>`，返回一条完整行与未消费的缓冲。引号字段跨行时继续读，切点由扫描器判定（报不报 `UnterminatedQuote`），所以与 `csv_parse` 共用一套引号规则。内存 O(单行)。见 [cpp/docs/tabular.md](cpp/docs/tabular.md) §6.2 |
 | `format_time` 增加可选时区偏移 | L（库） | 第四参 `offset_seconds: Int = 0`，秒级、东正西负（UTC+8 是 `28800`）。给了它按 `gmtime` 看「挪过去之后」的墙上时间，与机器时区无关；不给或给 `0` 时保持原语义（真时钟本机时区、假时钟 UTC），现有程序行为不变。不认 IANA 名字。见 [cpp/docs/stdlib2.md](cpp/docs/stdlib2.md) §3 |
 | JIT 代码注册 Win64 unwind 表 | T（工具链） | `thesis run` / `test` 的 JIT 产物把 `.pdata` 交给 `RtlAddFunctionTable`。之前 JIT 帧在系统里没有 unwind 条目，任何展开跨过它就死在 `STATUS_UNWIND_CONSOLIDATE`。现在两个平台共用 `setjmp`/`longjmp` 的恢复路径。见 [specs/http-service-design.md](specs/http-service-design.md) |

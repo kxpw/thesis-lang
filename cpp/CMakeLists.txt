@@ -462,6 +462,16 @@ add_dependencies(ffi_handle_tests ffi_handle_support)
 add_test(NAME ffi_handle COMMAND ffi_handle_tests $<TARGET_FILE:thesis>
          WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
+# 数据库驱动的最小形状：内存表引擎，走 thesis 自己的 extern fn + ForeignHandle。
+# 库是 `tests/support/db_support.cpp`；例子在 `examples/db.ths`，测试把库路径注入进去。
+add_library(db_support STATIC tests/support/db_support.cpp)
+add_executable(db_tests tests/db.cpp)
+target_link_libraries(db_tests PRIVATE thesis_lib)
+add_dependencies(db_tests db_support thesis)
+add_test(NAME db COMMAND db_tests $<TARGET_FILE:thesis>
+         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
+
 # 4.2 包管理：内容哈希的规范化口径、thesis.toml / thesis.lock 的解析与生成，
 # 以及 add / fetch / api-diff / docs 四条命令的端到端行为。
 #

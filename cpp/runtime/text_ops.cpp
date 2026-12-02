@@ -482,6 +482,21 @@ extern "C" void *thesis_text_from_bytes(const void *b, int64_t *at) noexcept {
   return validatedText(thesis_bytes_data(b), thesis_bytes_length(b), at);
 }
 
+/// `extern fn … -> Text` 的返回值转换：把 C 的 `const char*` **复制**成运行时
+/// 对象。
+///
+/// 为什么必须复制：C 库返回的指针归它自己（静态区、或者下次调用就失效的缓冲），
+/// 而 thesis 的 `Text` 是有引用计数的运行时对象，可能活过这次调用。不复制就等于
+/// 借用一块随时会变的内存（实测：直接把 `const char*` 当 `Text` 用会立刻段错误，
+/// 因为它的头部不是按运行时布局写的）。
+///
+/// 非法 UTF-8 返回 nullptr 并把 `*at` 置成第一个坏字节的位置 —— 与其它
+/// `text_from_*` 一致，由发射层决定这是不是一个可观察的错误。
+extern "C" void *thesis_text_from_c_str(const char *text, int64_t *at) noexcept {
+  if (text == nullptr) return validatedText("", 0, at);
+  return validatedText(text, static_cast<int64_t>(std::strlen(text)), at);
+}
+
 extern "C" void *thesis_text_from_bytes_range(const void *b, int64_t begin,
                                                 int64_t end, int64_t *at) noexcept {
   const int64_t length = thesis_bytes_length(b);

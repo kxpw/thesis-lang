@@ -526,7 +526,13 @@ struct Loader {
     for (auto &d : self.program.decls) {
       if (d.kind == Decl::Import) continue;
       const std::string name = d.name();
-      const bool exported = d.kind != Decl::Implementation && (!explicitExports || d.isPublic);
+      // `extern fn` 永远算「导出」：它不可能被别的模块 import（C 符号由链接器
+      // 解析，不经过导入层），所以它不需要模块前缀。漏掉这一条时，一个文件里
+      // 只要出现任意一个 `pub`，它自己的 `extern fn` 就会被加上 `$mN$` 前缀，
+      // 而发射层的 `externalFns_` 用的是同一个名字 —— 调用点随即报
+      // 「没有定义的函数 $m0$db_create」。实测踩过（examples/db.ths）。
+      const bool exported = d.kind != Decl::Implementation &&
+          (d.kind == Decl::External || !explicitExports || d.isPublic);
       // ponytail: keep package-entry exports' legacy LLVM names; local imports use canonical IDs.
       const Symbol s{packageEntry && exported ? name : prefix + name, d.kind, moduleId};
       bindName(visible, name, s, d.line(), file.string());

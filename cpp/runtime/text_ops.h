@@ -69,6 +69,11 @@ void *thesis_text_from_codepoint(int64_t cp, int64_t *at) noexcept;
 /// 并把 `*at` 置成第一个非法字节的下标。
 void *thesis_text_from_bytes(const void *b, int64_t *at) noexcept;
 
+/// C 的 `const char*` → 运行时 `Text`（**复制**）。`extern fn … -> Text` 的返回
+/// 转换用它：C 库的指针归 C 库，不能直接当成有引用计数的 Text 对象。
+/// 非法 UTF-8 返回 nullptr，`*at` 是第一个坏字节的位置。
+void *thesis_text_from_c_str(const char *text, int64_t *at) noexcept;
+
 /// Like text_from_bytes(bytes_slice(b, begin, end)), without allocating the slice.
 /// Invalid UTF-8 offsets are relative to the clamped slice, not to b.
 void *thesis_text_from_bytes_range(const void *b, int64_t begin, int64_t end,

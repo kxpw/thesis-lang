@@ -1,0 +1,285 @@
+# 数据库：一个内存表引擎，用 thesis 自己的 `extern fn` + `ForeignHandle` 接。
+#
+# 这个文件是**驱动层**，不是语言内建：引擎在 C 侧（`cpp/tests/support/db_support.cpp`），
+# thesis 只持有不透明句柄。接真 SQLite 时这一层的形状不变，把 `library` 换成
+# `sqlite3`、`symbol` 换成 `sqlite3_open` 等即可 —— 这正是 4.1 的
+# `ForeignHandle` 想证明的事（specs/foreign-handle-design.md §0 把 `sqlite3*`
+# 直接列成了目标场景）。
+#
+# 为什么游标也是一个句柄：thesis 侧没有「从 C 拿回一个字符串数组」的 ABI 形状
+# （`Text` 是运行时对象，C 侧造不出来）。所以要「一次一条」，与 `sqlite3_stmt` 同理。
+#
+# 内存规则（库自己的，不是语言的）：
+#   * `db_open` / `db_cursor` 返回的句柄必须显式关（`db_close` / `cursor_close`）；
+#   * `cursor_next` 返回的 `Text` 由运行时**复制**，调用方不需要也不该释放它；
+#   * 忘了关句柄就是泄漏，**不是**编译器能查出来的东西 —— 句柄不进所有权模型。
+
+extern fn db_open(ffi: Foreign) -> ForeignHandle
+  library "db_support"
+  symbol "thesis_db_open"
+
+extern fn db_close(ffi: Foreign, db: ForeignHandle) -> Unit
+  library "db_support"
+  symbol "thesis_db_close"
+
+extern fn db_create(ffi: Foreign, db: ForeignHandle, name: Text, columns: Text, kinds: Text) -> Int
+  library "db_support"
+  symbol "thesis_db_create"
+
+extern fn db_insert(ffi: Foreign, db: ForeignHandle, name: Text, values: Text) -> Int
+  library "db_support"
+  symbol "thesis_db_insert"
+
+extern fn db_count(ffi: Foreign, db: ForeignHandle, name: Text) -> Int
+  library "db_support"
+  symbol "thesis_db_count"
+
+extern fn db_cursor(ffi: Foreign, db: ForeignHandle, name: Text, column: Text, orderColumn: Text, descending: Int) -> ForeignHandle
+  library "db_support"
+  symbol "thesis_db_cursor"
+
+extern fn cursor_has_next(ffi: Foreign, cursor: ForeignHandle) -> Int
+  library "db_support"
+  symbol "thesis_cursor_has_next"
+
+extern fn cursor_next(ffi: Foreign, cursor: ForeignHandle) -> Text
+  library "db_support"
+  symbol "thesis_cursor_next"
+
+extern fn cursor_remaining(ffi: Foreign, cursor: ForeignHandle) -> Int
+  library "db_support"
+  symbol "thesis_cursor_remaining"
+
+extern fn cursor_close(ffi: Foreign, cursor: ForeignHandle) -> Unit
+  library "db_support"
+  symbol "thesis_cursor_close"
+
+# ---------- 一层薄封装：把错误码变成 Result ----------
+
+enum DbError
+  OpenFailed
+  TableExists(name: Text)
+  TableMissing(name: Text)
+  BadColumn(name: Text)
+  BadValue(name: Text)
+  BadSchema(name: Text)
+
+fn create_ok(code: Int, name: Text) -> Result<Unit, DbError>
+  intent "建表错误码 → Result。0 是成功，2 是表已存在，其余归到 BadSchema。"
+  example create_ok(0, "t") => Ok(())
+  example create_ok(2, "t") => Err(DbError.TableExists("t"))
+  example create_ok(4, "t") => Err(DbError.BadSchema("t"))
+  when code == 0 → Ok(())
+  when code == 2 → Err(DbError.TableExists(name))
+  otherwise      → Err(DbError.BadSchema(name))
+
+fn insert_ok(code: Int, name: Text) -> Result<Unit, DbError>
+  intent "插入错误码 → Result。3 是列数不符，4 是值解释不了。"
+  example insert_ok(0, "t") => Ok(())
+  example insert_ok(2, "t") => Err(DbError.TableMissing("t"))
+  example insert_ok(3, "t") => Err(DbError.BadSchema("t"))
+  example insert_ok(4, "t") => Err(DbError.BadValue("t"))
+  when code == 0 → Ok(())
+  when code == 2 → Err(DbError.TableMissing(name))
+  when code == 4 → Err(DbError.BadValue(name))
+  otherwise      → Err(DbError.BadSchema(name))
+
+pub fn db_create_table(ffi: Foreign, db: ForeignHandle, name: Text, columns: Text, kinds: Text) -> Result<Unit, DbError>
+  intent "建表。columns 与 kinds 都是逗号分隔、一样长（t 文本 / i 整数 / r 实数）。"
+  otherwise → create_ok(db_create(ffi, db, name, columns, kinds), name)
+
+pub fn db_add(ffi: Foreign, db: ForeignHandle, name: Text, values: Text) -> Result<Unit, DbError>
+  intent "插一行。values 是逗号分隔的原文，按建表时的列类型解释；任何一格不懂就整行不插。"
+  otherwise → insert_ok(db_insert(ffi, db, name, values), name)
+
+pub fn db_rows(ffi: Foreign, db: ForeignHandle, name: Text) -> Int
+  intent "行数；表不存在给 -1（调用方自己判，不在这里猜）。"
+  otherwise → db_count(ffi, db, name)
+
+# ---------- 游标：把结果读成 List<Text> ----------
+
+fn drain_cursor(ffi: Foreign, cursor: ForeignHandle, acc: List<Text>) -> List<Text>
+  intent "还有就取一条，取完立刻释放 C 侧那份。"
+  when cursor_has_next(ffi, cursor) == 0 → acc
+  otherwise                              → drain_step(ffi, cursor, acc)
+
+fn drain_step(ffi: Foreign, cursor: ForeignHandle, acc: List<Text>) -> List<Text>
+  intent "取一条、放掉、继续。"
+  let value = cursor_next(ffi, cursor)
+  otherwise → take_value(ffi, cursor, acc, value)
+
+fn take_value(ffi: Foreign, cursor: ForeignHandle, acc: List<Text>, value: Text) -> List<Text>
+  intent "复制一份进列表，再放掉 C 侧那份。"
+  let next = list_append(acc, value)
+  otherwise → drain_cursor(ffi, cursor, next)
+
+pub fn db_column(ffi: Foreign, db: ForeignHandle, name: Text, column: Text, orderColumn: Text, descending: Bool) -> Result<List<Text>, DbError>
+  intent "查一列。orderColumn 是空串表示保持插入序；descending 只在有 orderColumn 时有意义。"
+  otherwise → open_cursor(ffi, db, name, column, orderColumn, descending)
+
+pub fn db_column_ordered(ffi: Foreign, db: ForeignHandle, name: Text, column: Text, orderColumn: Text) -> Result<List<Text>, DbError>
+  intent "升序查一列。"
+  otherwise → open_cursor(ffi, db, name, column, orderColumn, false)
+
+fn open_cursor(ffi: Foreign, db: ForeignHandle, name: Text, column: Text, orderColumn: Text, descending: Bool) -> Result<List<Text>, DbError>
+  intent "开游标、读完、关掉。游标开不出来就是表或列不存在。"
+  let direction = when descending → 1 otherwise → 0
+  let cursor = db_cursor(ffi, db, name, column, orderColumn, direction)
+  otherwise → drain_open(ffi, cursor, column)
+
+fn drain_open(ffi: Foreign, cursor: ForeignHandle, column: Text) -> Result<List<Text>, DbError>
+  intent "读完关游标；游标为空说明表或列不存在。"
+  when handle_is_null(ffi, cursor) == 1 → Err(DbError.BadColumn(column))
+  otherwise                             → finish_cursor(ffi, cursor, column)
+
+extern fn handle_is_null(ffi: Foreign, h: ForeignHandle) -> Int
+  library "db_support"
+  symbol "thesis_db_handle_is_null"
+
+fn text_is_null(column: Text) -> Bool
+  intent "空列名不可能存在（建表时拒绝空列名），所以空串就是「没开出来」的哨兵。"
+  example text_is_null("") => true
+  example text_is_null("a") => false
+  otherwise → text_len(column) == 0
+
+fn finish_cursor(ffi: Foreign, cursor: ForeignHandle, column: Text) -> Result<List<Text>, DbError>
+  intent "读完就关，交回结果。"
+  let values = drain_cursor(ffi, cursor, [])
+  cursor_close(ffi, cursor)
+  otherwise → Ok(values)
+
+# ---------- 例子：一张真实的小表 ----------
+
+fn seed(ffi: Foreign, db: ForeignHandle) -> Result<Unit, DbError>
+  intent "建 n 与 name 两列，插三行：b/2、a/3、c/1。"
+  otherwise → match db_create_table(ffi, db, "t", "name,n", "ti")
+    Result.Err(e) → Err(e)
+    Result.Ok(_) → fill(ffi, db)
+
+fn fill(ffi: Foreign, db: ForeignHandle) -> Result<Unit, DbError>
+  intent "三行按 b、a、c 的顺序插入，这样按 n 排序与插入序不同。"
+  otherwise → match db_add(ffi, db, "t", "b,2")
+    Result.Err(e) → Err(e)
+    Result.Ok(_) → more_rows(ffi, db)
+
+fn more_rows(ffi: Foreign, db: ForeignHandle) -> Result<Unit, DbError>
+  intent "再插两行。"
+  otherwise → match db_add(ffi, db, "t", "a,3")
+    Result.Err(e) → Err(e)
+    Result.Ok(_) → match db_add(ffi, db, "t", "c,1")
+      Result.Err(e) → Err(e)
+      Result.Ok(_) → Ok(())
+
+fn names_by_number(ffi: Foreign, db: ForeignHandle) -> List<Text>
+  intent "按 n 升序取 name。"
+  otherwise → match db_column_ordered(ffi, db, "t", "name", "n")
+    Result.Ok(values) → values
+    Result.Err(e) → []
+
+fn numbers_by_number_desc(ffi: Foreign, db: ForeignHandle) -> List<Text>
+  intent "按 n 降序取 n。"
+  otherwise → match db_column(ffi, db, "t", "n", "n", true)
+    Result.Ok(values) → values
+    Result.Err(e) → []
+
+fn names_in_insert_order(ffi: Foreign, db: ForeignHandle) -> List<Text>
+  intent "不给排序列时保持插入序：b、a、c。"
+  otherwise → match db_column(ffi, db, "t", "name", "", false)
+    Result.Ok(values) → values
+    Result.Err(e) → []
+
+# 每个 demo 都是「开库 → 填数 → 取结果 → 关库」四步。分开写是因为闭包形参
+# 不能带 `ForeignHandle`（T0480）：句柄只能往下传给普通函数。
+
+fn demo_sorted(ffi: Foreign) -> List<Text>
+  intent "按 n 升序的 name 是 c、b、a（n 分别是 1、2、3）。"
+  example demo_sorted(fake_foreign()) => ["c", "b", "a"]
+  otherwise → sorted_of(ffi, db_open(ffi))
+
+fn sorted_of(ffi: Foreign, db: ForeignHandle) -> List<Text>
+  intent "填好数再按 n 升序取 name。"
+  otherwise → match seed(ffi, db)
+    Result.Err(e) → []
+    Result.Ok(_) → close_with(ffi, db, names_by_number(ffi, db))
+
+fn demo_desc(ffi: Foreign) -> List<Text>
+  intent "降序是 3、2、1。"
+  example demo_desc(fake_foreign()) => ["3", "2", "1"]
+  otherwise → desc_of(ffi, db_open(ffi))
+
+fn desc_of(ffi: Foreign, db: ForeignHandle) -> List<Text>
+  intent "填好数再按 n 降序取 n。"
+  otherwise → match seed(ffi, db)
+    Result.Err(e) → []
+    Result.Ok(_) → close_with(ffi, db, numbers_by_number_desc(ffi, db))
+
+fn demo_insert_order(ffi: Foreign) -> List<Text>
+  intent "不排序时是插入序 b、a、c —— 与按 n 排序不同，所以上面两个例子确实在测排序。"
+  example demo_insert_order(fake_foreign()) => ["b", "a", "c"]
+  otherwise → plain_of(ffi, db_open(ffi))
+
+fn plain_of(ffi: Foreign, db: ForeignHandle) -> List<Text>
+  intent "填好数再按插入序取 name。"
+  otherwise → match seed(ffi, db)
+    Result.Err(e) → []
+    Result.Ok(_) → close_with(ffi, db, names_in_insert_order(ffi, db))
+
+fn close_with(ffi: Foreign, db: ForeignHandle, values: List<Text>) -> List<Text>
+  intent "结果先算出来，再关库；句柄不逃出这个函数。"
+  db_close(ffi, db)
+  otherwise → values
+
+fn demo_count(ffi: Foreign) -> Int
+  intent "插三行，数出来是 3。"
+  example demo_count(fake_foreign()) => 3
+  otherwise → count_table(ffi, db_open(ffi))
+
+fn count_table(ffi: Foreign, db: ForeignHandle) -> Int
+  intent "填好数再数，然后关库。"
+  otherwise → match seed(ffi, db)
+    Result.Err(e) → -1
+    Result.Ok(_) → tally(ffi, db)
+
+fn tally(ffi: Foreign, db: ForeignHandle) -> Int
+  intent "数行数，再关库。"
+  let n = db_rows(ffi, db, "t")
+  db_close(ffi, db)
+  otherwise → n
+
+fn demo_missing(ffi: Foreign) -> Result<List<Text>, DbError>
+  intent "查不存在的表：游标开不出来，是 Err 不是空列表。"
+  example demo_missing(fake_foreign()) => Err(DbError.BadColumn("name"))
+  otherwise → missing_of(ffi, db_open(ffi))
+
+fn missing_of(ffi: Foreign, db: ForeignHandle) -> Result<List<Text>, DbError>
+  intent "空表上查一列。"
+  otherwise → match db_create_table(ffi, db, "t", "name,name", "tt")
+    Result.Err(e) → Err(e)
+    Result.Ok(_) → bad_table(ffi, db)
+
+fn bad_table(ffi: Foreign, db: ForeignHandle) -> Result<List<Text>, DbError>
+  intent "表存在但不是要的那个名字 → TableMissing。"
+  otherwise → match db_column(ffi, db, "nope", "name", "", false)
+    Result.Err(e) → Err(e)
+    Result.Ok(values) → Ok(values)
+
+fn demo_bad_value(ffi: Foreign) -> Result<Unit, DbError>
+  intent "整数列收到 `abc`：整行不插，报 BadValue。"
+  example demo_bad_value(fake_foreign()) => Err(DbError.BadValue("t"))
+  otherwise → bad_value_of(ffi, db_open(ffi))
+
+fn bad_value_of(ffi: Foreign, db: ForeignHandle) -> Result<Unit, DbError>
+  intent "建表再插一个解释不了的值。"
+  otherwise → match db_create_table(ffi, db, "t", "n", "i")
+    Result.Err(e) → Err(e)
+    Result.Ok(_) → try_bad(ffi, db)
+
+fn try_bad(ffi: Foreign, db: ForeignHandle) -> Result<Unit, DbError>
+  intent "插错值之后关库，交回错误。"
+  let outcome = db_add(ffi, db, "t", "abc")
+  db_close(ffi, db)
+  otherwise → outcome
+
+fn main(ffi: Foreign, out: Console) -> Unit
+  intent "例子就是这些；main 只打一行，说明这个文件是库。"
+  otherwise → println(out, "db: 内存表引擎，见上面的 example")

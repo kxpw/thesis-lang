@@ -587,6 +587,21 @@ llvm::Value *Emitter::emitExternalCall(const Expr &e, const ExternalFn &ext) {
   builder_.CreateCall(leave, {});
   const Ty retTy = typed_.fnRet.at(functionIndex(decl->name));
   if (retTy.kind == Ty::Bool) return builder_.CreateTrunc(result, i1_, "ffi.bool.ret");
+  if (retTy.kind == Ty::Text) {
+    // C 的 `const char*` 归 C 库，不能直接当成有引用计数的 `Text` 用 —— 必须
+    // 复制成运行时对象。非法 UTF-8 会给出 null，那种情况按空串处理：FFI 的返回
+    // 位置没有「错误」这一档（白名单里也没有 Result），静默给空串比崩更好，
+    // 而调用方本来就需要校验外部数据。
+    auto *at = createEntryAlloca(i64_, "ffi.text.at");
+    builder_.CreateStore(llvm::ConstantInt::get(i64_, 0), at);
+    auto *converted = builder_.CreateCall(
+        runtimeFn("thesis_text_from_c_str", llvm::FunctionType::get(ptr_, {ptr_, ptr_}, false)),
+        {result, at}, "ffi.text");
+    auto *empty = stringConstant("");
+    return builder_.CreateSelect(
+        builder_.CreateICmpEQ(converted, llvm::ConstantPointerNull::get(ptr_)), empty, converted,
+        "ffi.text.ok");
+  }
   return result;
 }
 
