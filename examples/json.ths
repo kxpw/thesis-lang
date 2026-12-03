@@ -673,6 +673,26 @@ fn accepts(source: Text) -> Bool
     Result.Ok(value) → true
     Result.Err(cause) → false
 
+enum JsonLine
+  JsonLine(value: Json, error: Option<JsonError>, rest: Text, eof: Bool)
+
+fn json_line_parse(line: Text) -> Option<JsonError>
+  intent "这一行能解析吗？空白行不算错（JSONL 允许空行）。"
+  example json_line_parse("null") => None
+  example json_line_parse("  ") => None
+  example json_line_parse("x") => Some(JsonError.UnexpectedChar(0, "x"))
+  when is_blank(line) → None
+  otherwise           → match json_parse(line)
+    Result.Ok(value) → None
+    Result.Err(cause) → Some(cause)
+
+fn is_blank(line: Text) -> Bool
+  intent "整行只有空白。"
+  example is_blank("") => true
+  example is_blank(" \t\r") => true
+  example is_blank(" x") => false
+  otherwise → text_len(text_trim(line)) == 0
+
 fn main(out: Console) -> Unit
   intent "跑一遍 JSON，看实际输出。"
   otherwise → println(out, json_text(Json.Array([Json.Null, Json.String("hi"), Json.Number(1.5)])))

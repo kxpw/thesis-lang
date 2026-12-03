@@ -1,0 +1,174 @@
+# 流式 JSONL 读取（ROADMAP §9 的「流式 JSON」缺口）。
+#
+# 形状借自 `examples/tabular.ths` 的 `csv_stream_reader`：每次交回**一条完整行**
+# 和**还没消费的缓冲**，下一次把缓冲带回来。内存是 O(单行)，不是 O(文件)。
+#
+# 为什么是「一行一个文档」（JSON Lines）而不是「一个大数组里逐个元素」：
+#   * JSONL 是既有格式，不需要解析器支持「读一半给我」；
+#   * 大数组形态要求解析器在任意位置暂停并把递归栈交给调用方 —— 这门语言没有
+#     生成器，做不到。代价是「一个 4 GB 的单个数组」仍要一次读进内存，这条与
+#     tabular.md 里「资源是二等值」是同一处取舍，不是遗漏。
+#
+# 解析**复用** `json.json_line_parse`：一行就是一个完整文档，规则不会分叉成两份。
+import json as j
+
+# 一次读取的结果：**要么**有一整行（`line` 非空），**要么**没有更多字节。
+# 两个字段同时存在是为了让调用方能区分「空行」与「EOF」—— 前者是一条合法的
+# JSONL 记录（解析成 Null），后者表示流结束。
+enum Read
+  Read(line: Text, rest: Text, eof: Bool)
+
+fn find_newline(rest: Text, at: Int) -> Int
+  intent "第一个换行的位置；没有给 -1。"
+  example find_newline("ab\ncd", 0) => 2
+  example find_newline("abc", 0) => -1
+  example find_newline("\n", 0) => 0
+  when at >= text_len(rest)                 → -1
+  when text_slice(rest, at, at + 1) == "\n" → at
+  otherwise                                 → find_newline(rest, at + 1)
+
+fn take_line(buffered: Text, eof: Bool) -> Option<Read>
+  intent "缓冲里有换行就切出来；没有换行时，EOF 表示剩下的就是最后一行。"
+  example take_line("a\nb", false) => Some(Read.Read("a", "b", false))
+  example take_line("ab", true) => Some(Read.Read("ab", "", true))
+  example take_line("ab", false) => None
+  example take_line("", true) => None
+  when text_len(buffered) == 0 → None
+  otherwise                    → cut_at_newline(buffered, find_newline(buffered, 0), eof)
+
+fn cut_at_newline(buffered: Text, at: Int, eof: Bool) -> Option<Read>
+  intent "在换行处切开（换行本身不在行内容里）。"
+  example cut_at_newline("a\nb", 1, false) => Some(Read.Read("a", "b", false))
+  example cut_at_newline("ab", -1, true) => Some(Read.Read("ab", "", true))
+  example cut_at_newline("ab", -1, false) => None
+  when at < 0 → no_newline(buffered, eof)
+  otherwise   → Some(Read.Read(text_slice(buffered, 0, at),
+    text_slice(buffered, at + 1, text_len(buffered)), false))
+
+fn no_newline(buffered: Text, eof: Bool) -> Option<Read>
+  intent "没找到换行：EOF 就把剩下的当最后一行，否则等更多字节。"
+  example no_newline("ab", true) => Some(Read.Read("ab", "", true))
+  example no_newline("ab", false) => None
+  when eof  → Some(Read.Read(buffered, "", true))
+  otherwise → None
+
+# ---------- 读满一行 ----------
+
+fn fill(fs: Fs, reader: FileReader, buffered: Text, maxBytes: Int) -> Result<Read, IoError>
+  intent "保证缓冲里有一整行（或 EOF），然后切出来。"
+  otherwise → match take_line(buffered, false)
+    Option.Some(hit) → Ok(hit)
+    Option.None → pull(fs, reader, buffered, maxBytes)
+
+fn pull(fs: Fs, reader: FileReader, buffered: Text, maxBytes: Int) -> Result<Read, IoError>
+  intent "缓冲里还没有换行就继续读。"
+  otherwise → match fs_read_chunk(fs, reader, maxBytes)
+    Result.Err(e) → Err(e)
+    Result.Ok(chunk) → append(fs, reader, buffered, maxBytes, chunk)
+
+fn append(fs: Fs, reader: FileReader, buffered: Text, maxBytes: Int, chunk: Bytes) -> Result<Read, IoError>
+  intent "空块就是 EOF；否则解码拼上再试。"
+  when len(chunk) == 0 → eof_at(buffered)
+  otherwise            → match text_from_bytes(chunk)
+    Result.Err(_) → Err(IoError.Invalid("jsonl"))
+    Result.Ok(part) → fill(fs, reader, buffered + part, maxBytes)
+
+fn eof_at(buffered: Text) -> Result<Read, IoError>
+  intent "到 EOF 了：缓冲里剩下的就是最后一行（可能为空）。"
+  otherwise → match take_line(buffered, true)
+    Option.Some(hit) → Ok(hit)
+    Option.None → Ok(Read.Read("", "", true))
+
+# ---------- 解析 ----------
+
+fn parse_line(line: Text) -> Option<j.JsonError>
+  intent "空白行不算错（JSONL 允许空行）。"
+  example parse_line("null") => None
+  example parse_line("  ") => None
+  example parse_line("x") => Some(j.JsonError.UnexpectedChar(0, "x"))
+  otherwise → j.json_line_parse(line)
+
+fn value_of(line: Text) -> j.Json
+  intent "这一行解析出来的值；解析失败时给占位（调用方先看 error）。"
+  example value_of("1") => j.Json.Number(1.0)
+  example value_of("  ") => j.Json.Null
+  example value_of("x") => j.Json.Null
+  when j.is_blank(line) → j.Json.Null
+  otherwise             → match j.json_parse(line)
+    Result.Ok(value) → value
+    Result.Err(cause) → j.Json.Null
+
+pub enum JsonLine
+  JsonLine(value: j.Json, error: Option<j.JsonError>, rest: Text, eof: Bool)
+
+pub fn json_stream_line(fs: Fs, reader: FileReader, buffered: Text, maxBytes: Int) -> Result<JsonLine, IoError>
+  intent "读下一条完整行并解析；`rest` 是还没消费的缓冲，下一次带回来。流结束时 `value = Json.Null`、`error = None`、`rest = \"\"`、`eof = true`。"
+  otherwise → match fill(fs, reader, buffered, maxBytes)
+    Result.Err(e) → Err(e)
+    Result.Ok(read) → assemble(read)
+
+fn first_of(fs: Fs) -> Result<Text, IoError>
+  intent "第一条记录渲染成文本：开文件→读一行→关文件。"
+  example first_of(fake_fs_file(fake_fs(), "a.jsonl", "1\n2\n")) => Ok("1")
+  otherwise → match fs_open_read(fs, "a.jsonl")
+    Result.Err(e) → Err(e)
+    Result.Ok(reader) → read_first(fs, reader)
+
+fn read_first(fs: Fs, reader: FileReader) -> Result<Text, IoError>
+  intent "读一行再关句柄。"
+  let read = json_stream_line(fs, reader, "", 4096)
+  fs_close(fs, reader)
+  otherwise → render(read)
+
+fn render(read: Result<JsonLine, IoError>) -> Result<Text, IoError>
+  intent "成功就渲染值；失败就交回原错误。"
+  otherwise → match read
+    Result.Err(e) → Err(e)
+    Result.Ok(line) → Ok(line_text(line))
+
+fn line_text(line: JsonLine) -> Text
+  intent "一条记录渲染成 JSON 文本。"
+  otherwise → match line
+    JsonLine.JsonLine(value, error, rest, eof) → j.json_text(value)
+
+fn count_of(fs: Fs) -> Result<Int, IoError>
+  intent "所有记录条数（含中间空行，空行算一条 Null）。"
+  example count_of(fake_fs_file(fake_fs(), "a.jsonl", "1\n\n3\n")) => Ok(3)
+  otherwise → match fs_open_read(fs, "a.jsonl")
+    Result.Err(e) → Err(e)
+    Result.Ok(reader) → count_all(fs, reader, "", 0)
+
+fn count_all(fs: Fs, reader: FileReader, buffered: Text, seen: Int) -> Result<Int, IoError>
+  intent "一行一条，直到 eof。"
+  otherwise → match json_stream_line(fs, reader, buffered, 4096)
+    Result.Err(e) → Err(e)
+    Result.Ok(line) → count_step(fs, reader, seen, line)
+
+fn count_step(fs: Fs, reader: FileReader, seen: Int, line: JsonLine) -> Result<Int, IoError>
+  intent "eof 就关句柄收尾，否则 +1 继续。"
+  otherwise → match line
+    JsonLine.JsonLine(value, error, rest, eof) → at_end(fs, reader, rest, seen, eof)
+
+fn at_end(fs: Fs, reader: FileReader, rest: Text, seen: Int, eof: Bool) -> Result<Int, IoError>
+  intent "eof 就收尾，否则继续数。"
+  when eof  → close_count(fs, reader, seen)
+  otherwise → count_all(fs, reader, rest, seen + 1)
+
+fn close_count(fs: Fs, reader: FileReader, seen: Int) -> Result<Int, IoError>
+  intent "关句柄再交回条数。"
+  fs_close(fs, reader)
+  otherwise → Ok(seen)
+
+fn assemble(read: Read) -> Result<JsonLine, IoError>
+  intent "把一行变成结果：空行给 Null 且不算错。"
+  otherwise → match read
+    Read.Read(line, rest, eof) → closed_line(line, rest, eof)
+
+fn closed_line(line: Text, rest: Text, eof: Bool) -> Result<JsonLine, IoError>
+  intent "空行且已到流尾 = 结束；否则交回这一条。"
+  when text_len(line) == 0 and eof → Ok(JsonLine.JsonLine(j.Json.Null, None, "", true))
+  otherwise                        → Ok(JsonLine.JsonLine(value_of(line), parse_line(line), rest, eof))
+
+fn main(out: Console) -> Unit
+  intent "打一行；这个文件是库，例子就是规格。"
+  otherwise → println(out, "jsonl: 流式逐行读取，见上面的 example")

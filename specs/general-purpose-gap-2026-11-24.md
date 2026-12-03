@@ -311,7 +311,7 @@ lldb 侧已实测停住并读出变量)。`net_http` 的偶发挂起已定位并
 | 6 | 模块系统：`../` 导入、`namespace` | 包布局刚需（`tools/` 看不见 `examples/` 就是活例） |
 | 7 | **服务可靠性**：per-request 陷阱隔离，或明确写成「进程级快速失败 + 外部 supervisor」的部署契约 | 长命服务的底线 |
 | 8 | 包注册表 + 版本求解 | 生态 0→1 的唯一通道 |
-| 9 | 标准库日常补齐：CLI 解析、日期解析/时区、数学函数、位运算与定宽整数、base64/hex、随机 | 让「随便写个工具」不需要 vendor。**2026-11-30：数学函数完成**（11 个 `float_*`，见 `examples/math.ths`）、**位运算完成**（6 个 `int_*`，无运算符，见 `examples/bitops.ths`）、**日期/随机/编解码/命令行解析以库的形式补齐**（`examples/lib/`）。**2026-12-01：定宽类型完成**（`I8`/`U8`/`I32`/`U32`/`I64`/`U64`/`F32`，显式转换 + 宽度内回绕 + 符号正确的比较，见 `examples/sized.ths`）。**2026-12-02：时区完成**（`format_time` 增加可选第四参 `offset_seconds`，秒级偏移、东正西负，`0` 保持原语义；不认 IANA 名字，理由见 `cpp/docs/stdlib2.md` §3）。**2026-12-02：流式 CSV 完成**（`csv_stream_reader`，逐行、内存 O(单行)，与 `csv_parse` 共用扫描器）。**2026-12-03：数据库驱动落地**（内存表引擎 + `ForeignHandle` 游标），顺带修掉 `extern fn -> Text` 的返回值转换与「`pub` 会改写 `extern fn` 名字」两个缺陷。仍缺：流式 JSON |
+| 9 | 标准库日常补齐：CLI 解析、日期解析/时区、数学函数、位运算与定宽整数、base64/hex、随机 | 让「随便写个工具」不需要 vendor。**2026-11-30：数学函数完成**（11 个 `float_*`，见 `examples/math.ths`）、**位运算完成**（6 个 `int_*`，无运算符，见 `examples/bitops.ths`）、**日期/随机/编解码/命令行解析以库的形式补齐**（`examples/lib/`）。**2026-12-01：定宽类型完成**（`I8`/`U8`/`I32`/`U32`/`I64`/`U64`/`F32`，显式转换 + 宽度内回绕 + 符号正确的比较，见 `examples/sized.ths`）。**2026-12-02：时区完成**（`format_time` 增加可选第四参 `offset_seconds`，秒级偏移、东正西负，`0` 保持原语义；不认 IANA 名字，理由见 `cpp/docs/stdlib2.md` §3）。**2026-12-02：流式 CSV 完成**（`csv_stream_reader`，逐行、内存 O(单行)，与 `csv_parse` 共用扫描器）。**2026-12-03：数据库驱动落地**（内存表引擎 + `ForeignHandle` 游标），顺带修掉 `extern fn -> Text` 的返回值转换与「`pub` 会改写 `extern fn` 名字」两个缺陷。**2026-12-03：流式 JSON 完成**（JSONL，逐行、内存 O(单行)，解析复用 `json_parse`）。P1 #9 全部落地 |
 | 10 | 大输入路径：流式 JSON/CSV、启动时间 | 数据战场的验收数字 |
 
 ### P2 —— 广度和可持续（季级）

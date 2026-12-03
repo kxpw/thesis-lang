@@ -13,6 +13,7 @@ D（诊断）、L（库）、I（导入）、T（工具链）。
 
 | 变更 | 判据 | 说明 |
 |---|---|---|
+| 流式 JSONL 读取 | L（库） | `examples/jsonl.ths`：`json_stream_line(fs, reader, buffered, max_bytes)` 逐行读并解析，内存 O(单行)；缓冲由调用方持有，与 `csv_stream_reader` 同一形状。一行一个文档，解析复用 `json_parse`，空白行合法。见 [cpp/docs/stdlib-stage2.md](cpp/docs/stdlib-stage2.md) |
 | `extern fn … -> Text` 修正返回值转换 | B（缺陷） | 以前把 C 的 `const char*` 原样当成有引用计数的 `Text`，任何 `extern fn` 返回 `Text` 都会段错误。现在走 `thesis_text_from_c_str` **复制**成运行时对象。见 [specs/foreign-handle-design.md](specs/foreign-handle-design.md) §8 |
 | `extern fn` 不再被模块前缀改写 | B（缺陷） | 一个文件里出现任意 `pub` 会触发 `explicitExports`，`extern fn` 随之被当成「非导出」并改名为 `$mN$名字`，调用点报「没有定义的函数」。C 符号由链接器解析，不该经过导入层 |
 | 数据库驱动：内存表引擎 | L（库） | `examples/db.ths` + `cpp/tests/support/db_support.cpp`：建表、插行、按列查、排序、计数、错误码 → `Result`。游标是句柄，逐条取；判空由 C 侧提供 `handle_is_null`。见 [specs/foreign-handle-design.md](specs/foreign-handle-design.md) §8 |

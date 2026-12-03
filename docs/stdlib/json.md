@@ -535,6 +535,31 @@ example accepts("\"\\uD83D\\uDE00\"") => false
 example accepts("  [ ]  ") => true
 ```
 
+## enum JsonLine
+
+JsonLine(Json, Option<JsonError>, Text, Bool)
+
+## fn json_line_parse(line: Text) -> Option<JsonError>
+
+这一行能解析吗？空白行不算错（JSONL 允许空行）。
+
+```text
+example json_line_parse("null") => None
+example json_line_parse("  ") => None
+example json_line_parse("x") => Some(JsonError.UnexpectedChar(0, "x"))
+```
+
+## fn is_blank(line: Text) -> Bool
+
+整行只有空白。
+
+```text
+example is_blank("") => true
+example is_blank(" \t
+") => true
+example is_blank(" x") => false
+```
+
 ## fn main(out: Console) -> Unit
 
 跑一遍 JSON，看实际输出。

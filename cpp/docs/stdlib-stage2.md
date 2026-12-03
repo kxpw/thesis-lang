@@ -143,3 +143,24 @@ JSON 支持。
 边界：前导零（`01`）非法；`1.`、`1e`、`-` 非法；`\"` `\\` `\/` `\b` `\f` `\n`
 `\r` `\t` `\uXXXX` 全部支持；代理对（`\uD83D\uDE00`）**不支持**，按 `BadEscape`
 处理；深度超过 1000 返回 `TooDeep`，不是栈溢出。
+
+### 流式读取：JSON Lines（2026-12-03）
+
+[examples/jsonl.ths](../../examples/jsonl.ths) 逐行读，内存 O(单行)：
+
+```text
+pub fn json_stream_line(fs: Fs, reader: FileReader, buffered: Text, maxBytes: Int) -> Result<JsonLine, IoError>
+pub enum JsonLine
+  JsonLine(value: Json, error: Option<JsonError>, rest: Text, eof: Bool)
+```
+
+每次调用读**一条完整行**并解析，交回值、错误、还没消费的缓冲。下一次把 `rest`
+传回去。缓冲由调用方持有 —— 和 `csv_stream_reader` 同一个理由（`FileReader` 的
+游标记不住「已读过头」的字节）。
+
+**为什么是一行一个文档，不是「大数组逐个元素」**：后者要求解析器在任意位置暂停并
+把递归栈交给调用方，而这门语言没有生成器。代价是单个 4 GB 的数组仍要一次读进
+内存 —— 与 `tabular.md` 里「资源是二等值」是同一处取舍。
+
+**解析复用 `json_parse`**：一行就是一个完整文档，所以引号/转义/数字的规则不会
+分叉成两份。空白行合法（解析成 `Null`），这与 JSON Lines 的通行约定一致。
