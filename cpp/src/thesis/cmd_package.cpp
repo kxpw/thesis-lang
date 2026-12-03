@@ -145,6 +145,25 @@ std::string dependencyKey(const std::string &url) {
   return key;
 }
 
+/// 包全名的最后一段，并清成合法标识符：`github.com/test/textkit` -> `textkit`。
+///
+/// 与 `dependencyKey` 分开：那个函数按「最后一段目录名」切，而包全名里的
+/// `github.com` 带点、不带协议头，切出来的东西不可用（实测得到 `dep_`）。
+std::string packageShortName(const std::string &package) {
+  std::string last = package;
+  while (!last.empty() && last.back() == '/') last.pop_back();
+  const size_t slash = last.rfind('/');
+  if (slash != std::string::npos) last = last.substr(slash + 1);
+  std::string key;
+  for (const char c : last) {
+    const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                    c == '_' || c == '-';
+    key.push_back(ok ? c : '_');
+  }
+  if (key.empty() || (key[0] >= '0' && key[0] <= '9')) key = "dep_" + key;
+  return key;
+}
+
 /// `--rev <提交>` / `--rev=<提交>` 的取值。没给返回空串（= HEAD）。
 std::string takeRev(std::vector<std::string> &args) {
   for (size_t i = 0; i < args.size(); ++i) {
@@ -487,25 +506,81 @@ int cmdAdd(const std::vector<std::string> &argvIn, const Style &st, std::ostream
       break;
     }
   }
+  // `--registry <包全名>`：从注册表索引里挑版本（specs/registry-design.md §5）。
+  // 与 <git 地址> 互斥 —— 一个是「我知道仓库」，一个是「我知道名字」。
+  std::string registryPackage;
+  // 索引里声明的包名，用于推依赖键；索引没写时退回命令行给的名字。
+  std::string registryKey;
+  for (size_t i = 0; i < args.size(); ++i) {
+    if (args[i] == "--registry" || args[i].rfind("--registry=", 0) == 0) {
+      if (args[i] == "--registry") {
+        if (i + 1 >= args.size())
+          throw ThesisError("--registry 后面要跟一个包全名")
+              .withHint("例子：--registry github.com/kxpw/textkit --version '^1.2'");
+        registryPackage = args[i + 1];
+        args.erase(args.begin() + i, args.begin() + i + 2);
+      } else {
+        registryPackage = args[i].substr(11);
+        args.erase(args.begin() + i);
+      }
+      break;
+    }
+  }
+  if (!registryPackage.empty() && versionRange.empty())
+    throw ThesisError("--registry 必须配一个 --version 区间")
+        .withCode(DiagCode::ManifestField)
+        .withHint("例子：thesis add --registry github.com/kxpw/textkit --version '^1.2'；"
+                  "没有区间就不知道该挑哪个版本");
   if (!rev.empty() && !versionRange.empty())
     throw ThesisError("--rev 和 --version 只能给一个")
         .withHint("--rev 钉一个提交，--version 从 tag 里挑最高版本；两者互斥");
-  if (args.size() != 1)
+  if (!registryPackage.empty()) {
+    if (!args.empty())
+      throw ThesisError("--registry 和 <git 地址> 只能给一个")
+          .withCode(DiagCode::ManifestField)
+          .withHint("--registry 给包名、由索引找到仓库；<git 地址> 直接给仓库");
+  } else if (args.size() != 1) {
     throw ThesisError("用法: thesis add <git 地址> [--rev <提交> | --version <区间>]")
         .withHint("例子：thesis add https://github.com/kxpw/thesis-json --version '^1.2'");
-  std::string url = args[0];
+  }
+  std::string url = registryPackage.empty() ? args[0] : std::string();
   // Windows 路径当 git 地址时先转成正斜杠：`C:\Users\x\dep` 写进 thesis.toml
   // 之后 `\U` 会被当成转义（写文件那一侧也会转义，但**存下来的形式**里不该
   // 有反斜杠 —— 一份 `thesis.toml` 在三个平台上应该是同一个样子）。
   for (char &c : url) {
     if (c == '\\') c = '/';
   }
+  std::string pinned;
+  std::string expectedHash;
+  if (!registryPackage.empty()) {
+    const std::string indexUrl = registryUrlFor(registryPackage);
+    const std::string json = fetchTextResource(indexUrl);
+    const RegistryIndex index = parseRegistryIndex(json, indexUrl);
+    const RegistryVersion picked = selectFromIndex(index, versionRange, registryPackage, indexUrl);
+    url = picked.git;
+    pinned = picked.rev;
+    expectedHash = picked.hash;
+    registryKey = index.name.empty() ? registryPackage : index.name;
+    // 索引是不可信输入：它给的 git 地址也要过与命令行同一个检查。
+    for (char &c : url) {
+      if (c == '\\') c = '/';
+    }
+    if (url.empty() || url.find(' ') != std::string::npos)
+      throw ThesisError("索引里 " + registryPackage + " 的 git 地址不合法: " + url)
+          .withCode(DiagCode::ManifestField);
+  } else {
+    pinned = versionRange.empty() ? rev : resolveVersionTag(url, versionRange);
+  }
+
+  // 索引给的 git 地址在解析块里已经验过；命令行给的在这里验。
   if (url.empty() || url.find(' ') != std::string::npos)
     throw ThesisError("git 地址不合法: " + url).withCode(DiagCode::GitUnavailable);
 
   const fs::path root = projectRoot("");
   Manifest manifest = parseManifest(root / "thesis.toml");
-  const std::string key = dependencyKey(url);
+  // `--registry` 时键取**索引里的包名**最后一段（`github.com/kxpw/textkit` →
+  // `textkit`）。不能拿索引文件名去推 —— 那是 `index.json`，会写出 `index_json`。
+  const std::string key = registryKey.empty() ? dependencyKey(url) : packageShortName(registryKey);
   const Dependency *existing = manifest.find(key);
   if (existing != nullptr) {
     if (existing->source != DependencySource::Git || existing->git != url)
@@ -525,9 +600,19 @@ int cmdAdd(const std::vector<std::string> &argvIn, const Style &st, std::ostream
   // 否则写进锁文件的是会动的东西，「钉死」就不成立（设计稿 §2.2）。
   // `--version` 只决定「挑哪个 tag」；之后仍然走「ref → 提交号」同一条路，
   // 所以写进 thesis.toml 的永远是钉死的提交号，不是会动的 tag 名。
-  const std::string pinned = versionRange.empty() ? rev : resolveVersionTag(url, versionRange);
+  // 注册表形态（specs/registry-design.md §5）：先按包名取索引、挑版本，拿到
+  // git/rev/hash 之后**走完形态 B 的同一条路** —— 取件、核对、写回都是一个字节
+  // 不变的东西。索引只是「发现」，不是构建时的依赖来源。
   const std::string resolvedRev = resolveGitRev(url, pinned);
   const FetchedDependency fetched = fetchGitVerifyOnly(url, resolvedRev, scratchTarget);
+
+  // 索引是**不可信输入**：哈希是作者对自己那份字节的承诺，这里只负责核对
+  // （设计稿 §4）。不符就停，不降级、不警告后继续。
+  if (!expectedHash.empty() && fetched.hash != expectedHash)
+    throw ThesisError("注册表里 " + registryPackage + " 的内容哈希不符")
+        .withCode(DiagCode::ManifestField)
+        .withHint("索引说 " + expectedHash + "，取到的是 " + fetched.hash +
+                  "；换一个镜像（THESIS_REGISTRY），或者用 --rev 直接钉提交");
 
   // ---- 5.5 升级提示：在覆盖缓存 / 写文件之前比一次能力 ----
   //

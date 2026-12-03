@@ -587,6 +587,13 @@ std::vector<std::string> stripFlags(const std::vector<std::string> &argv, ErrorF
       rest.push_back(a);
       continue;
     }
+    // `thesis add … --registry <包全名>`：属于 add，不是全局选项
+    // （specs/registry-design.md §5）。
+    if (!rest.empty() && rest[0] == "add" &&
+        (a == "--registry" || a.rfind("--registry=", 0) == 0)) {
+      rest.push_back(a);
+      continue;
+    }
     if (a.rfind("--", 0) == 0 && a != "--help" &&
         !(a == "--check" && !rest.empty() && rest[0] == "format")) {
       throw ThesisError("未知选项 " + a).withHint("thesis --help 看全部选项");

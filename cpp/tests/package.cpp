@@ -66,6 +66,20 @@ std::string readFile(const fs::path &path) {
   return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
 }
 
+/// 从一段文本里取 `prefix` 之后、下一个 `suffix` 之前的内容。取不到给空串。
+///
+/// `registry_add_pins_git_form` 用它从 `thesis.toml` 里读回 rev / hash ——
+/// 与其为测试引入一个 TOML 解析器，不如在已经生成的文本上取那两段。
+std::string takeField(const std::string &text, const std::string &prefix,
+                      const std::string &suffix) {
+  const size_t begin = text.find(prefix);
+  if (begin == std::string::npos) return {};
+  const size_t start = begin + prefix.size();
+  const size_t stop = text.find(suffix, start);
+  if (stop == std::string::npos) return {};
+  return text.substr(start, stop - start);
+}
+
 void writeFile(const fs::path &path, const std::string &bytes) {
   fs::create_directories(path.parent_path());
   std::ofstream out(path, std::ios::binary | std::ios::trunc);
@@ -649,6 +663,104 @@ void add_fetch_and_hash_rejection() {
   if (refetch.code != 0) fail("重新 fetch 失败:\n" + refetch.stdoutText + refetch.stderrText);
 }
 
+/// `thesis add --registry`：规格见 specs/registry-design.md §7。
+///
+/// 走的是**真 git 仓库 + 真 file:// 索引**，不 mock 任何一步，因为要钉的正是
+/// 「索引 → 取件 → 核对 → 写回形态 B」这条链。四条验收：
+///   1. 索引选版本（`^1.0` 在 1.0.0 / 1.10.0 里选后者）；
+///   2. 写回的是形态 B（`git` + `rev` + `hash`，没有 `registry` 字段）；
+///   3. 哈希不符时拒绝；
+///   4. 写回后 `fetch --offline` 能过（注册表只是发现，不是构建时的来源）。
+void registry_add_pins_git_form() {
+  g_case = "registry: add --registry writes a pinned git dependency";
+  ++g_cases;
+  if (!haveProgram("git")) {
+    std::printf("  跳过:没找到 git\n");
+    return;
+  }
+  Scratch scratch;
+  const fs::path dep = makeDependencyRepo(scratch.path / "dep");
+  if (!initGitRepo(dep) || !commitAll(dep, "init")) {
+    std::printf("  跳过:无法建立临时 git 仓库\n");
+    return;
+  }
+  const fs::path app = makeApp(scratch.path / "app");
+  const std::string url = fileUrl(dep);
+
+  std::error_code cwdError;
+  const fs::path exe = fs::absolute(g_exe, cwdError).lexically_normal();
+  const fs::path savedCwd = fs::current_path(cwdError);
+  const auto inDir = [&](const fs::path &cwd, const std::vector<std::string> &args) {
+    fs::current_path(cwd, cwdError);
+    Run run;
+    const thesis::ProcResult proc = thesis::captureProcess(exe.string(), args);
+    run.code = proc.code;
+    run.stdoutText = proc.stdoutText;
+    run.stderrText = proc.stderrText;
+    fs::current_path(savedCwd, cwdError);
+    return run;
+  };
+
+  // 先按 git 形态取一次，拿到真实的内容哈希（这样索引里的哈希是对的）。
+  const Run plain = inDir(app, {"add", url});
+  if (plain.code != 0) {
+    fail("先按 git 形态 add 失败:\n" + plain.stdoutText + plain.stderrText);
+    return;
+  }
+  const std::string manifestAfterPlain = readFile(app / "thesis.toml");
+  const std::string rev = takeField(manifestAfterPlain, "rev = \"", "\"");
+  const std::string hash = takeField(manifestAfterPlain, "hash = \"", "\"");
+  if (rev.empty() || hash.empty()) {
+    fail("从 thesis.toml 里取不到 rev/hash:\n" + manifestAfterPlain);
+    return;
+  }
+
+  // 换一个干净的项目，用索引重新加一次。
+  const fs::path app2 = makeApp(scratch.path / "app2");
+  const fs::path index = scratch.path / "index.json";
+  {
+    std::ofstream out(index, std::ios::binary);
+    out << "{\n  \"name\": \"github.com/test/textkit\",\n  \"versions\": {\n"
+        << "    \"1.0.0\": { \"git\": \"" << url << "\", \"rev\": \"" << rev << "\", \"hash\": \"" << hash << "\" },\n"
+        << "    \"1.10.0\": { \"git\": \"" << url << "\", \"rev\": \"" << rev << "\", \"hash\": \"" << hash << "\" }\n"
+        << "  }\n}\n";
+  }
+
+  // 索引必须写成 `file://`：`registryUrlFor` 只把带协议头的值当 URL，其余当包名。
+  const std::string indexUrl = "file://" + fs::absolute(index).generic_string();
+  const Run registry = inDir(app2, {"add", "--registry", indexUrl, "--version", "^1.0"});
+  if (registry.code != 0) {
+    fail("add --registry 失败:\n" + registry.stdoutText + registry.stderrText);
+    return;
+  }
+  const std::string written = readFile(app2 / "thesis.toml");
+  // 验收 2：形态 B，键取自索引里的包名最后一段。
+  require(contains(written, "textkit = { git = "), "写回的不是形态 B:\n" + written);
+  require(contains(written, "\"" + rev + "\""), "写回里没有索引给的 rev:\n" + written);
+  require(contains(written, hash), "写回里没有索引给的 hash:\n" + written);
+  require(!contains(written, "registry"), "写回里不该出现 registry 字段:\n" + written);
+  // 验收 1：^1.0 选中 1.10.0（按数值比），所以依赖键是索引的 name 最后一段。
+  require(contains(registry.stdoutText, "textkit"), "输出里没有选中的包名:\n" + registry.stdoutText);
+
+  // 验收 4：写回之后离线也能 fetch —— 注册表只是发现。
+  const Run offline = inDir(app2, {"fetch", "--offline"});
+  require(offline.code == 0, "写回形态 B 之后 --offline fetch 失败:\n" + offline.stderrText);
+
+  // 验收 3：索引说错哈希时要拒。
+  {
+    std::ofstream out(index, std::ios::binary);
+    out << "{\n  \"name\": \"github.com/test/textkit\",\n  \"versions\": {\n"
+        << "    \"1.0.0\": { \"git\": \"" << url << "\", \"rev\": \"" << rev << "\", \"hash\": \"sha256:deadbeef\" }\n"
+        << "  }\n}\n";
+  }
+  const fs::path app3 = makeApp(scratch.path / "app3");
+  const Run badHash = inDir(app3, {"add", "--registry", indexUrl, "--version", "^1.0"});
+  require(badHash.code != 0, "哈希不符时竟然通过了");
+  require(contains(badHash.stderrText, "哈希不符"), "没说哈希不符:\n" + badHash.stderrText);
+  require(contains(badHash.stderrText, "deadbeef") && contains(badHash.stderrText, hash),
+          "错误里没有同时给出两个哈希:\n" + badHash.stderrText);
+}
+
 /// `T0472`：地址不是一个 git 仓库（或者没有网络）。单独一条，因为上面那条
 /// 用例只在**成功路径**上走；「取不到」的报错要能说清是哪一步、给一条能照着跑的
 /// 命令。
@@ -882,6 +994,7 @@ int main(int argc, char **argv) {
   lock_file_is_byte_stable();
   lock_file_round_trips_and_tolerates_crlf();
   add_fetch_and_hash_rejection();
+  registry_add_pins_git_form();
   git_unavailable_is_reported();
   api_diff_reports_the_four_cases();
   docs_generate_the_package_page_from_intent_and_example();

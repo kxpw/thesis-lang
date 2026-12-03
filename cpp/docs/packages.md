@@ -76,8 +76,23 @@ json   = { git = "…", rev = "…", hash = "sha256:…" }  # ③ git + 钉死�
 - **③ git 依赖。** `rev` 是 **40 位小写十六进制提交号**（不是分支、不是 tag），
   `hash` 是内容哈希。两个都是 `thesis add` 自动填的，**不要手写**。
   `git` 可以是 `https://…`、`file:///…`、或者一个本地路径。
-- **注册表形态**（`registry = "…"`）认得但这一版不做，报 `T0468`。它是
-  ROADMAP-DETAIL §4.2 里 4.2 **之后**的一半。
+- **注册表形态**：`thesis add --registry <包全名> --version '<区间>'` 从索引里
+  挑版本，**写回的永远是形态 ③**（`git` + `rev` + `hash`），不是 `registry`。
+  注册表只是「发现依赖」的方式，不是构建时的来源 —— 所以写回之后 `fetch --offline`
+  照样能过。直接手写 `registry = "…"` 在 `thesis.toml` 里仍然报 `T0468`：
+  那份字段只有 `add` 会消费，构建不读它。见 [specs/registry-design.md](../specs/registry-design.md)。
+
+```bash
+thesis add --registry github.com/kxpw/textkit --version '^1.2'
+# → textkit = { git = "https://github.com/kxpw/thesis-textkit", rev = "8b1d0c…", hash = "sha256:1a2b…" }
+```
+
+索引就是一个 JSON 文件（`https://…`、`http://…`、`file://…` 都行）：
+
+```json
+{ "name": "github.com/kxpw/textkit",
+  "versions": { "1.2.0": { "git": "…", "rev": "…", "hash": "sha256:…" } } }
+```
 
 ### 2.2 为什么没有版本号约束
 
@@ -277,7 +292,7 @@ MANIFEST = 每个文件一条，按相对路径的字节序：
 
 | 码 | 什么时候 |
 |---|---|
-| `T0468` `ManifestField` | `thesis.toml` 的字段不合法（edition 多取值、缺 rev/hash、未知键…），或用了这一版不做的 `registry` |
+| `T0468` `ManifestField` | `thesis.toml` 的字段不合法（edition 多取值、缺 rev/hash、未知键…），或手写了 `registry`（只有 `thesis add --registry` 消费它） |
 | `T0469` `LockFileInvalid` | `thesis.lock` 读不懂、版本不对、或者和 `thesis.toml` 说的不一样 |
 | `T0470` `HashMismatch` | 取到的源码（或缓存里的）与锁文件里的哈希不符 —— **拒绝**，不是警告 |
 | `T0471` `OfflineCacheMiss` | `--offline` 且缓存里没有这个依赖 |

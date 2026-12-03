@@ -6,6 +6,8 @@
 #include <string>
 #include <vector>
 
+#include "semver.h"
+
 namespace thesis {
 
 struct PackageGraph {
@@ -147,6 +149,64 @@ std::string readTextFile(const std::filesystem::path &file);
 
 /// 二进制写入，行尾由调用方负责（`lockFileText` / `manifestText` 已经定死）。
 void writeTextFile(const std::filesystem::path &file, const std::string &text);
+
+/* ---------- 远程注册表索引（specs/registry-design.md） ----------
+ *
+ * 注册表就是一个**静态文件**：一次 HTTP（或 `file://`）GET，拿回一段 JSON。
+ * 这里只做「JSON → 结构」与「结构里挑版本」，不碰网络、不碰 git、不写文件。
+ * 取件与核对哈希归 `cmd_package.cpp`（复用形态 B 那条路，一个字节都不变）。
+ *
+ * 三条硬规则（设计稿 §1）：
+ *   1. 每个版本都带 `rev` 与 `hash` —— 索引不给分支、不给 tag、不给「最新」；
+ *   2. `versions` 的键必须是可解析的版本号，坏的**跳过并计数**，不让整个索引失效；
+ *   3. `git` 可省略，省略时按「索引地址对应的仓库」推导（设计稿 §1.1）。
+ */
+struct RegistryVersion {
+  SemVer version;
+  std::string git;
+  std::string rev;
+  std::string hash;
+};
+
+struct RegistryIndex {
+  std::string name;
+  /// 按版本升序。坏的版本键被丢掉，数量记在 `skipped` 里。
+  std::vector<RegistryVersion> versions;
+  size_t skipped = 0;
+  /// 磁盘上看到的全部版本键（含坏的），报错时列给作者看。
+  std::vector<std::string> seenKeys;
+};
+
+/// 解析一段索引 JSON。`origin` 只用于错误消息（索引地址或文件名）。
+///
+/// 失败是硬错误：`versions` 不是对象、某个版本条目缺 `rev`/`hash`、字段类型不对。
+/// 单个**版本键**解析不了不算失败（规则 2），只计数。
+RegistryIndex parseRegistryIndex(const std::string &json, const std::string &origin);
+
+/// 包全名 → 索引地址。
+///
+/// `github.com/kxpw/textkit` → `<默认注册表>/github.com/kxpw/textkit`；
+/// 自带协议头（`https://` / `http://` / `file://`）的原样使用。
+/// 默认注册表可被环境变量 `THESIS_REGISTRY` 覆盖（设计稿 §2）。
+std::string registryUrlFor(const std::string &package);
+
+/// 取一段索引字节。`file://` 直接读文件；`http://` 走一个最小的明文 GET；
+/// `https://` **不支持**（这一层没有 TLS 客户端，见 specs/registry-design.md §6：
+/// 认证与传输归传输层，CLI 不内建）。
+std::string fetchTextResource(const std::string &url);
+
+/// 把索引里选中的版本变成一条 git 依赖（形态 B），供 `thesis add` 写回。
+std::string describeRegistryPick(const RegistryVersion &picked, const std::string &package);
+
+/// 从索引里挑版本。没有满足的就抛 `ThesisError`，消息里列出索引里有的版本。
+///
+/// 与 `thesis add --version` 用同一个 `highestSatisfying`，所以「挑哪个」只有
+/// 一份规则（设计稿 §3.1）。
+///
+/// `indexUrl` 是索引的地址：条目里没写 `git` 时，按设计稿 §1.1 从它推导仓库地址
+/// （`https://<索引地址去掉注册表主机>/<包名>`）。
+RegistryVersion selectFromIndex(const RegistryIndex &index, const std::string &range,
+                                const std::string &package, const std::string &indexUrl);
 
 /* ---------- manifest 的生成 ---------- */
 

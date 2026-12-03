@@ -13,6 +13,7 @@ D（诊断）、L（库）、I（导入）、T（工具链）。
 
 | 变更 | 判据 | 说明 |
 |---|---|---|
+| `thesis add --registry` 从索引挑版本 | L（工具） | 给包全名 + 版本区间，取注册表索引（JSON）、按 `semver` 选最高满足版本、走形态 ③ 取件并核对内容哈希，**写回钉死的 git 依赖**。注册表只做发现，构建不读它 —— 写回后 `fetch --offline` 照常通过。哈希不符时拒绝并给出两个哈希。`https://` 索引这一版不支持（CLI 不带 TLS 客户端），用 `http://` 镜像或 `file://`。见 [specs/registry-design.md](specs/registry-design.md) |
 | 流式 JSONL 读取 | L（库） | `examples/jsonl.ths`：`json_stream_line(fs, reader, buffered, max_bytes)` 逐行读并解析，内存 O(单行)；缓冲由调用方持有，与 `csv_stream_reader` 同一形状。一行一个文档，解析复用 `json_parse`，空白行合法。见 [cpp/docs/stdlib-stage2.md](cpp/docs/stdlib-stage2.md) |
 | `extern fn … -> Text` 修正返回值转换 | B（缺陷） | 以前把 C 的 `const char*` 原样当成有引用计数的 `Text`，任何 `extern fn` 返回 `Text` 都会段错误。现在走 `thesis_text_from_c_str` **复制**成运行时对象。见 [specs/foreign-handle-design.md](specs/foreign-handle-design.md) §8 |
 | `extern fn` 不再被模块前缀改写 | B（缺陷） | 一个文件里出现任意 `pub` 会触发 `explicitExports`，`extern fn` 随之被当成「非导出」并改名为 `$mN$名字`，调用点报「没有定义的函数」。C 符号由链接器解析，不该经过导入层 |

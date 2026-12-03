@@ -56,6 +56,7 @@ set(THESIS_FRONTEND_SOURCES
   src/thesis/package_hash.cpp
   src/thesis/parser_decl.cpp
   src/thesis/semver.cpp
+  src/thesis/registry.cpp
   src/thesis/types_bit.cpp
   src/thesis/types_sized.cpp
   src/thesis/types_io_call.cpp
@@ -470,6 +471,11 @@ add_library(db_support STATIC tests/support/db_support.cpp)
 add_executable(semver_tests tests/semver.cpp)
 target_link_libraries(semver_tests PRIVATE thesis_lib)
 add_test(NAME semver COMMAND semver_tests)
+
+# 注册表索引：解析、版本选择、地址推导（specs/registry-design.md §7）。
+add_executable(registry_tests tests/registry.cpp)
+target_link_libraries(registry_tests PRIVATE thesis_lib)
+add_test(NAME registry COMMAND registry_tests)
 
 add_executable(db_tests tests/db.cpp)
 target_link_libraries(db_tests PRIVATE thesis_lib)

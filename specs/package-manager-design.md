@@ -69,7 +69,7 @@ shared = "../shared"
 | `dependencies.<键>.git` | 字符串 | 三选一 | git 地址；`https://`、`file://`、本地路径都行 |
 | `dependencies.<键>.rev` | 40 位小写十六进制 | `git` 时必填 | **钉死的提交**，不是分支、不是 tag |
 | `dependencies.<键>.hash` | `sha256:` + 64 位小写十六进制 | `git` 时必填 | 内容哈希，口径见 §3 |
-| `dependencies.<键>.registry` | 字符串 | 三选一 | **保留但未实现**（`T0468`）。写下来是为了让注册表索引那一半知道自己插在哪 |
+| `dependencies.<键>.registry` | 字符串 | 三选一 | **由 `thesis add --registry` 消费**，不写进构建用的 `thesis.toml`（手写仍报 `T0468`）。见 [registry-design.md](registry-design.md) |
 
 ### 1.1 为什么 `edition` 现在就要有
 
@@ -472,7 +472,7 @@ fn half(n: Int) -> Int
 - **版本求解。** 没有版本号区间、没有回溯、没有 `^1.2` 这种约束。依赖钉在提交上
   （ROADMAP-DETAIL §4.2 原文）。这意味着一个包只能有一个版本的自己 —— 菱形依赖里
   两个包要求不同版本时，现在只有「两份都装、看谁先撞名字」这一种可能，而那是下一包的活。
-- **注册表索引。** `registry` 是**保留但未实现**的形态（`T0468`）。注册表服务端是
+- **注册表服务端。** 客户端已在 [registry-design.md](registry-design.md) 落地；服务端是
   阶段 6 的出口，4.2 只把「插在哪」写下来。**明确划出去**：这一包不写任何网络协议的
   客户端，`fetch` 只会调 `git`。
 - **私有认证 / SSH / token。** `thesis add` 只调 `git` 本身，认证归 git 的配置管。
