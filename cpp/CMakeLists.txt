@@ -465,6 +465,12 @@ add_test(NAME ffi_handle COMMAND ffi_handle_tests $<TARGET_FILE:thesis>
 # 数据库驱动的最小形状：内存表引擎，走 thesis 自己的 extern fn + ForeignHandle。
 # 库是 `tests/support/db_support.cpp`；例子在 `examples/db.ths`，测试把库路径注入进去。
 add_library(db_support STATIC tests/support/db_support.cpp)
+
+# 版本号与区间（`semver.h`）：`thesis add --version` 挑 tag 的唯一依据，此前零测试。
+add_executable(semver_tests tests/semver.cpp)
+target_link_libraries(semver_tests PRIVATE thesis_lib)
+add_test(NAME semver COMMAND semver_tests)
+
 add_executable(db_tests tests/db.cpp)
 target_link_libraries(db_tests PRIVATE thesis_lib)
 add_dependencies(db_tests db_support thesis)
