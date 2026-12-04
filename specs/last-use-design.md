@@ -190,6 +190,46 @@ fn array_separator(src: Bytes, at: Int, depth: Int, value: Json, acc: List<Json>
 **B 路（让编译器识别「形参在函数内被无条件重新绑定成累加结果」）不做。** 形参不可赋值，
 这个模式在语言里压根不存在。写在这里是为了记录它被排除的原因。
 
+### 3.1 还没做到的：`match` 解构出来的集合（2026-12-04 实测记录）
+
+§3 那两行覆盖「局部 `let` 累加」与「递归形参累加」，但还有第三种形状没被覆盖：
+
+```text
+enum Box
+  Box(fields: Map<Text, Int>)
+
+fn grow(box: Box, i: Int, key: Text) -> Box
+  otherwise → match box
+    Box.Box(fields) → Box.Box(put(fields, key, i))
+```
+
+解构出来的 `fields` 每轮被深拷贝一次 —— 这一份拷贝就是 O(n²) 的来源。
+
+同一形状的两种写法实测差两个数量级（16000 轮）：
+
+| 写法 | 耗时 | 量级 |
+|---|---|---|
+| 局部 `let` + `map_put`（§3 第一行） | 0.10 s | O(n) |
+| 枚举解构 + `map_put`（本节） | 3.10 s | O(n²) |
+
+**根因不在 `donorRoot`，在解构本身。** `emitMatch` 给每个绑定做
+`registerOwnedSlot` + `storeOwned(…, Ownership::Borrowed, …)`，而 `storeOwned`
+对 `Borrowed` 走的是 `take()` → `copyValue()`，也就是**每一轮深拷贝整张 map**。
+不管分支里是就地更新还是转手调用，代价都一样（都测过）。
+
+**为什么现在不修。** 要修就得让 `match` 的主体会员在「最后一次使用」时移交，
+也就是把 last-use 的分析面从「`Ident` 读」扩到「`match` 主体的读」。这会动到：
+
+* `last_use.cpp` 的 `Scanner::match`（分支汇合点）；
+* `emit_expr.cpp` 的 `emitMatch`（主体与绑定的所有权登记）；
+* `donorRoot` 的查询顺序（`slots_` 里那是借来的槽，`ownedSlots_` 永远查不到）。
+
+三处都在所有权系统的核心，而判错的后果是双重释放或悬空 —— 这不是「跑一遍测试
+看看」能收敛的改动。记在这里，等有真实用户在这条形状上撞到再说，而不是现在猜。
+
+**规避办法（今天就能用）**：把集合放在**可写 `let`** 里直接更新，别过枚举解构。
+那走 §3 第一行，O(1) 摊销。
+
 ## 4. 为什么不做别的写法
 
 **为什么不是借用检查器（borrow checker）。** Rust 的借用分析是为了在没有 GC 的前提下证明
