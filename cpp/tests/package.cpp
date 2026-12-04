@@ -761,6 +761,62 @@ void registry_add_pins_git_form() {
           "错误里没有同时给出两个哈希:\n" + badHash.stderrText);
 }
 
+/// 依赖包根也是允许 import 的范围（`imports.h` 的 `sharedRoots`）。
+///
+/// 之前 `import` 的 `..` 只能走到入口包根，而依赖的源码在另一个目录里 ——
+/// 于是「取到了依赖」和「能 import 它」之间有一条断掉的接线：`[dependencies]`
+/// 解析出来的包根没有被算进允许范围，任何指向它的相对路径都报「导入路径越界」。
+///
+/// 这条用真实的两包布局钉住它：`app` 依赖 `textkit`，`import` 写相对路径。
+void dependency_roots_are_importable() {
+  g_case = "package: a dependency's root is importable";
+  ++g_cases;
+  Scratch scratch;
+
+  // 依赖放在**另一个分支**下，而不是入口包的兄弟目录：兄弟目录靠
+  // `insideRoot(root)` 就够，测不出 `sharedRoots`。
+  //
+  // 而且必须 import 依赖里的**非入口文件**：依赖的入口（`src/main.ths`）会作为
+  // 独立包入口预先加载，它的导出本来就可见，那条路不需要 `sharedRoots`。
+  // 只有「依赖包里的另一个文件」才要求「依赖的包根也算允许范围」这条判据。
+  const fs::path dep = scratch.path / "libs" / "textkit";
+  fs::create_directories(dep / "src");
+  writeFile(dep / "thesis.toml", "[package]\nname = \"textkit\"\nedition = \"2027\"\n");
+  // 入口只留一个占位，避免它的导出和 util 的重名。
+  writeFile(dep / "src" / "main.ths",
+            "pub fn placeholder() -> Unit\n"
+            "  intent \"依赖的入口；这里只用来占位。\"\n"
+            "  example placeholder() => ()\n"
+            "  otherwise → ()\n");
+  writeFile(dep / "src" / "util.ths",
+            "pub fn whisper(text: Text) -> Text\n"
+            "  intent \"小写。\"\n"
+            "  example whisper(\"HI\") => \"hi\"\n"
+            "  otherwise → text_lower(text)\n");
+
+  const fs::path app = scratch.path / "app";
+  fs::create_directories(app / "src");
+  writeFile(app / "thesis.toml",
+            "[package]\nname = \"app\"\nedition = \"2027\"\n\n[dependencies]\n"
+            "textkit = \"../libs/textkit\"\n");
+  writeFile(app / "src" / "main.ths",
+            "import ../../libs/textkit/src/util (whisper)\n\n"
+            "fn main(out: Console) -> Unit\n"
+            "  intent \"用依赖包里的非入口文件。\"\n"
+            "  otherwise → println(out, whisper(\"HEY\"))\n");
+
+  std::error_code cwdError;
+  const fs::path exe = fs::absolute(g_exe, cwdError).lexically_normal();
+  const fs::path savedCwd = fs::current_path(cwdError);
+  fs::current_path(app, cwdError);
+  const thesis::ProcResult run = thesis::captureProcess(exe.string(), {"run", "."});
+  fs::current_path(savedCwd, cwdError);
+
+  require(run.code == 0, "run 依赖包失败:\n" + run.stdoutText + run.stderrText);
+  require(contains(run.stdoutText, "hey"), "没有看到依赖函数的输出:\n" + run.stdoutText);
+  require(!contains(run.stderrText, "导入路径越界"), "依赖根仍被当成越界:\n" + run.stderrText);
+}
+
 /// `T0472`：地址不是一个 git 仓库（或者没有网络）。单独一条，因为上面那条
 /// 用例只在**成功路径**上走；「取不到」的报错要能说清是哪一步、给一条能照着跑的
 /// 命令。
@@ -995,6 +1051,7 @@ int main(int argc, char **argv) {
   lock_file_round_trips_and_tolerates_crlf();
   add_fetch_and_hash_rejection();
   registry_add_pins_git_form();
+  dependency_roots_are_importable();
   git_unavailable_is_reported();
   api_diff_reports_the_four_cases();
   docs_generate_the_package_page_from_intent_and_example();

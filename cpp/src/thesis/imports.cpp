@@ -481,10 +481,25 @@ bool insideRoot(const fs::path &target, const fs::path &root) {
   return true;
 }
 
+/// 在入口包根**或任一**依赖包根里面。
+///
+/// 依赖包的源码是从 `.thesis/packages/<hash>/` 取出来的，与入口包不在同一棵树里，
+/// 所以「不能离开入口包根」这条判据会把它们全挡掉。放开到「不能离开某个已知的
+/// 包根」既保住越界检查（仍然到不了 `/etc`），又让依赖可被 import。
+bool insideAnyRoot(const fs::path &target, const fs::path &root,
+                   const std::vector<fs::path> &shared) {
+  if (insideRoot(target, root)) return true;
+  for (const fs::path &extra : shared)
+    if (!extra.empty() && insideRoot(target, extra)) return true;
+  return false;
+}
+
 struct Loader {
   Program program;
   /// 工作区根：`..` 只能在这个范围里向上走。空表示没有任何根（单文件脚本）。
   fs::path root;
+  /// 额外的允许范围：`[dependencies]` 解析出来的包根（见 `insideAnyRoot`）。
+  std::vector<fs::path> sharedRoots;
   std::vector<Warning> warnings;
   std::map<fs::path, Names> loaded;
   std::vector<fs::path> chain;
@@ -555,7 +570,7 @@ struct Loader {
       std::error_code rootEc;
       const fs::path canonicalRoot = root.empty() ? fs::path() : fs::weakly_canonical(root, rootEc);
       if (rootEc) throw ThesisError("无法解析工作区根: " + root.string());
-      if (!insideRoot(tcanon, canonicalRoot))
+      if (!insideAnyRoot(tcanon, canonicalRoot, sharedRoots))
         throw ThesisError("导入路径越界: " + im.path).at(im.line, 1).withFile(file.string())
             .withHint("`..` 只能在工作区根内部向上走；跨出包的根是越界");
       if (!fs::exists(tcanon))
@@ -640,9 +655,14 @@ bool sameFile(const fs::path &a, const fs::path &b) {
 }  // namespace
 
 Compiled loadImports(const std::vector<fs::path> &entries, const fs::path &entry,
-                     const fs::path &root) {
+                     const fs::path &root, const std::vector<fs::path> &sharedRoots) {
   Loader loader;
   loader.root = root;
+  for (const fs::path &extra : sharedRoots) {
+    std::error_code canonEc;
+    const fs::path canon = fs::weakly_canonical(extra, canonEc);
+    if (!canonEc) loader.sharedRoots.push_back(canon);
+  }
   for (const auto &file : entries) {
     Names exports = loader.expandImports(file, true, sameFile(file, entry));
     for (const auto &s : exports) bindName(loader.packages, s.first, s.second, 1, file.string());

@@ -87,6 +87,26 @@ thesis add --registry github.com/kxpw/textkit --version '^1.2'
 # → textkit = { git = "https://github.com/kxpw/thesis-textkit", rev = "8b1d0c…", hash = "sha256:1a2b…" }
 ```
 
+**依赖取到之后怎么写 `import`**：依赖包的根也算允许范围，所以从入口包出发
+写相对路径就能到达依赖里的文件 —— 不必先 fetch 到 `.thesis/packages/` 再算哈希路径。
+
+入口包是 `app`、依赖 `textkit` 在 `../libs/textkit` 时，`app/src/main.ths` 里写：
+
+```text
+import ../../libs/textkit/src/util (whisper)
+
+fn main(out: Console) -> Unit
+  intent "用依赖里的非入口文件。"
+  otherwise → println(out, whisper("HEY"))
+```
+
+注意两件事：
+
+* **依赖入口的导出本来就可见**，不用再 `import` 它；`import` 依赖里的**另一个
+  文件**才需要上面那条路径。对入口再写一次 `import` 会报「名字冲突」。
+* 依赖必须与入口包在**同一个工作区**（顶层包的父目录）内。跨工作区仍然报
+  `包依赖越界` —— 那需要一个显式的工作区 manifest，见 `package.cpp` 的注释。
+
 索引就是一个 JSON 文件（`https://…`、`http://…`、`file://…` 都行）：
 
 ```json

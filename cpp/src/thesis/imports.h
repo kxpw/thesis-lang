@@ -19,9 +19,18 @@ const std::vector<std::string> &builtinTypeNames();
 /// 所在的目录）。它**只影响产物里嵌的源路径**：`Program::emitFile` 取
 /// `entry` 相对 `root` 的形式，这样同一份源码在不同 checkout 路径下链出的 exe
 /// 逐字节相同。缺省（空）时退回文件名 basename。
+/// `sharedRoots` 是**额外的**允许导入范围：依赖包的根（`[dependencies]` 解析出来
+/// 的那些目录）。`..` 不再只能走到入口包根为止 —— 走到任何一个 sharedRoot 也算
+/// 合法。这是「依赖取到之后怎么 import 它」那条接线：`import` 仍然写相对路径，
+/// 但相对路径可以指向依赖包的根。
+///
+/// 为什么不按包名映射：包名里可以有 `.` 和 `/`，而 import 的语法只认路径；
+/// 造一套名字解析要同时改词法、导入解析和诊断三处。在这条语言还没有「工作区」
+/// 概念之前，相对路径 + 多个根是最小的形状。
 Compiled loadImports(const std::vector<std::filesystem::path> &entries,
                      const std::filesystem::path &entry,
-                     const std::filesystem::path &root = {});
+                     const std::filesystem::path &root = {},
+                     const std::vector<std::filesystem::path> &sharedRoots = {});
 
 /// 编译器认识的全部内建名字（排序、去重）：导入判定的名单，加上
 /// `numeric_builtins.h` 与 `collections.h` 两张子表。

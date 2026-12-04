@@ -130,7 +130,9 @@ std::string label(const fs::path &file) {
 
 Compiled load(const fs::path &target) {
   PackageGraph graph = resolvePackage(target);
-  Compiled compiled = loadImports(graph.entries, graph.entry, graph.root);
+  // 依赖包的根也算「允许导入的范围」：它们与入口包不在同一棵树里，但
+  // `import` 仍写相对路径。见 `imports.h` 的 `sharedRoots`。
+  Compiled compiled = loadImports(graph.entries, graph.entry, graph.root, graph.roots);
   // 编译缓存（7.1）的输入清单：包入口；`cacheKeyFor` 再把每个入口的传递
   // import 展开。放在这里是因为只有 `load` 看得见包解析的结果。
   compiled.inputFiles = graph.entries;

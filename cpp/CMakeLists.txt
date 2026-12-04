@@ -809,6 +809,13 @@ foreach(tool tools/lines.ths examples/json_tool.ths examples/csv_tool.ths)
   set_tests_properties(tool_${tool_name} PROPERTIES TIMEOUT 300)
 endforeach()
 
+# 2.6 / 2.11 的残留：数组与对象解析曾经是元素级的函数互递归，2000 项就撞栈溢出。
+# 这条钉住「几千项必须正常结束」，不带性能断言（那是 last-use-design §3 的另一件事）。
+add_test(NAME json_scale
+         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/json_scale.py $<TARGET_FILE:thesis>
+         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..)
+set_tests_properties(json_scale PROPERTIES TIMEOUT 900)
+
 # 6.3 B 期：安全点的发射门（有 `spawn` 才有调用；回边按 256 采样）。
 add_executable(safepoint_ir_tests tests/safepoint_ir.cpp)
 target_link_libraries(safepoint_ir_tests PRIVATE thesis_lib)

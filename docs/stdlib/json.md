@@ -345,20 +345,67 @@ example parse_array(text_bytes("[ 1, \t2 ]"), 0, 0) => Ok(Step.At(Json.Array([Js
 
 ## fn array_items(src: Bytes, at: Int, depth: Int, acc: List<Json>) -> Result<Step, JsonError>
 
-解析数组的一个元素，再交给 array_separator（带着已经收下的 acc）。
+解析数组的元素，循环到闭方括号。栈深只跟嵌套深度有关，跟元素个数无关。
 
 ```text
 example array_items(text_bytes("1"), 0, 0, []) => Err(JsonError.UnexpectedEnd)
+example array_items(text_bytes("[1,2]"), 1, 0, []) => Ok(Step.At(Json.Array([Json.Number(1.0), Json.Number(2.0)]), 5))
+example array_items(text_bytes("[1]"), 1, 0, []) => Ok(Step.At(Json.Array([Json.Number(1.0)]), 3))
+example array_items(text_bytes("[1"), 1, 0, []) => Err(JsonError.UnexpectedEnd)
+example array_items(text_bytes("[1 x"), 1, 0, []) => Err(JsonError.UnexpectedChar(3, "x"))
 ```
 
-## fn array_separator(src: Bytes, at: Int, depth: Int, value: Json, acc: List<Json>) -> Result<Step, JsonError>
+## enum Loop
 
-元素之后：逗号继续，闭方括号收尾。
+Loop(Int, List<Json>, Int, Result<Step, JsonError>)
+
+## fn pending(elements: List<Json>, at: Int) -> Loop
+
+还没开始：继续。
+
+## fn advance(src: Bytes, state: Loop, depth: Int) -> Loop
+
+读一个元素，再决定是继续、收尾还是失败。
+
+## fn settle(src: Bytes, at: Int, elements: List<Json>, value: Json) -> Loop
+
+元素之后：逗号继续、闭方括号收尾、别的失败。
+
+## fn match_separator(src: Bytes, at: Int, kept: List<Json>, marker: Int) -> Loop
+
+逗号、闭方括号、EOF、别的。
 
 ```text
-example array_separator(text_bytes("]"), 0, 0, Json.Null, []) => Ok(Step.At(Json.Array([Json.Null]), 1))
-example array_separator(text_bytes(",1]"), 0, 0, Json.Null, []) => Ok(Step.At(Json.Array([Json.Null, Json.Number(1.0)]), 3))
+example match_separator(text_bytes("]"), 0, [], 93) => Loop.Loop(1, [], 1, Ok(Step.At(Json.Array([]), 1)))
 ```
+
+## fn is_final(state: Loop) -> Bool
+
+收尾或失败就不再来一轮。
+
+## fn result_of(state: Loop) -> Result<Step, JsonError>
+
+循环结束后的结果。
+
+## fn error_of(stepped: Result<Step, JsonError>) -> JsonError
+
+错误原因；成功时给一个占位。
+
+## fn value_of(stepped: Result<Step, JsonError>) -> Option<Json>
+
+解析出来的值；失败给 None。
+
+## fn next_of(stepped: Result<Step, JsonError>) -> Int
+
+下一个下标；失败给 0。
+
+## fn unwrap(found: Option<Json>) -> Json
+
+已经判过 Some，取出值。
+
+## fn after_marker(src: Bytes, at: Int, elements: List<Json>, marker: Int) -> Result<Step, JsonError>
+
+元素之后：逗号给 Ok（循环再走一轮），闭方括号收尾，别的报错。
 
 ## fn parse_object(src: Bytes, at: Int, depth: Int) -> Result<Step, JsonError>
 
@@ -366,11 +413,57 @@ example array_separator(text_bytes(",1]"), 0, 0, Json.Null, []) => Ok(Step.At(Js
 
 ## fn object_member(src: Bytes, at: Int, depth: Int, fields: Map<Text, Json>) -> Result<Step, JsonError>
 
-对象的键必须带引号。
+解析对象的成员，循环到闭花括号。栈深只跟嵌套深度有关，跟成员个数无关。
 
 ```text
 example object_member(text_bytes("x"), 0, 0, map_new()) => Err(JsonError.UnexpectedChar(0, "x"))
+example object_member(text_bytes("\"a\":1}"), 0, 0, map_new()) => Ok(Step.At(Json.Object(map_new("a", Json.Number(1.0))), 6))
 ```
+
+## enum ObjectLoop
+
+ObjectLoop(Int, Map<Text, Json>, Int, Result<Step, JsonError>)
+
+## fn object_start(fields: Map<Text, Json>, at: Int) -> ObjectLoop
+
+从「读一个成员」开始。
+
+## fn object_step(src: Bytes, state: ObjectLoop, depth: Int) -> ObjectLoop
+
+读一个成员：键、冒号、值，再看到的是逗号还是闭花括号。
+
+## fn read_key(src: Bytes, at: Int, fields: Map<Text, Json>, depth: Int) -> ObjectLoop
+
+键必须是字符串；别的东西在这里就说清楚。
+
+```text
+example read_key(text_bytes("x"), 0, map_new(), 0) => ObjectLoop.ObjectLoop(2, map_new(), 0, Err(JsonError.UnexpectedChar(0, "x")))
+example read_key(text_bytes(""), 0, map_new(), 0) => ObjectLoop.ObjectLoop(2, map_new(), 0, Err(JsonError.UnexpectedEnd))
+```
+
+## fn member_after_key(src: Bytes, at: Int, depth: Int, fields: Map<Text, Json>, keyValue: Json) -> ObjectLoop
+
+键必须是一个字符串，后面必须跟冒号。
+
+## fn member_after_colon(src: Bytes, at: Int, depth: Int, fields: Map<Text, Json>, key: Text) -> ObjectLoop
+
+冒号之后是一个值。
+
+## fn member_value(src: Bytes, at: Int, depth: Int, fields: Map<Text, Json>, key: Text) -> ObjectLoop
+
+值解析完之后看分隔符。
+
+## fn member_after_value(src: Bytes, at: Int, fields: Map<Text, Json>, key: Text, value: Json) -> ObjectLoop
+
+成员之后：逗号继续、闭花括号收尾、别的失败。
+
+## fn object_final(state: ObjectLoop) -> Bool
+
+收尾或失败就不再来一轮。
+
+## fn object_result(state: ObjectLoop) -> Result<Step, JsonError>
+
+循环结束后的结果。
 
 ## fn object_has_a(source: Text) -> Bool
 
@@ -379,39 +472,6 @@ example object_member(text_bytes("x"), 0, 0, map_new()) => Err(JsonError.Unexpec
 ```text
 example object_has_a("{\"a\":1}") => true
 example object_has_a("{}") => false
-```
-
-## fn object_key_text(src: Bytes, at: Int, depth: Int, fields: Map<Text, Json>, keyValue: Json) -> Result<Step, JsonError>
-
-键解析出来的是一段 Json（字符串变体），这里把它的文本取出来。
-
-```text
-example object_key_text(text_bytes(""), 0, 0, map_new(), Json.String("k")) => Err(JsonError.UnexpectedEnd)
-```
-
-## fn object_colon(src: Bytes, at: Int, depth: Int, fields: Map<Text, Json>, key: Text) -> Result<Step, JsonError>
-
-键之后必须是冒号。
-
-```text
-example object_colon(text_bytes(":"), 0, 0, map_new(), "k") => Err(JsonError.UnexpectedEnd)
-example object_colon(text_bytes("x"), 0, 0, map_new(), "k") => Err(JsonError.UnexpectedChar(0, "x"))
-```
-
-## fn object_value(src: Bytes, at: Int, depth: Int, fields: Map<Text, Json>, key: Text) -> Result<Step, JsonError>
-
-冒号之后是一个值。
-
-```text
-example object_value(text_bytes(""), 0, 0, map_new(), "k") => Err(JsonError.UnexpectedEnd)
-```
-
-## fn object_separator(src: Bytes, at: Int, depth: Int, fields: Map<Text, Json>, key: Text, value: Json) -> Result<Step, JsonError>
-
-成员之后：逗号继续，闭花括号收尾。
-
-```text
-example object_separator(text_bytes("x"), 0, 0, map_new(), "k", Json.Null) => Err(JsonError.UnexpectedChar(0, "x"))
 ```
 
 ## fn json_text(value: Json) -> Text

@@ -461,22 +461,92 @@ fn parse_array(src: Bytes, at: Int, depth: Int) -> Result<Step, JsonError>
   otherwise                  → array_items(src, i, depth, [])
 
 fn array_items(src: Bytes, at: Int, depth: Int, acc: List<Json>) -> Result<Step, JsonError>
-  intent "解析数组的一个元素，再交给 array_separator（带着已经收下的 acc）。"
+  intent "解析数组的元素，循环到闭方括号。栈深只跟嵌套深度有关，跟元素个数无关。"
   example array_items(text_bytes("1"), 0, 0, []) => Err(JsonError.UnexpectedEnd)
-  otherwise → match parse_value(src, at, depth)
-    Result.Err(cause) → Err(cause)
-    Result.Ok(hit) → array_separator(src, skip_space(src, hit.next), depth, hit.value, acc)
+  example array_items(text_bytes("[1,2]"), 1, 0, []) => Ok(Step.At(Json.Array([Json.Number(1.0), Json.Number(2.0)]), 5))
+  example array_items(text_bytes("[1]"), 1, 0, []) => Ok(Step.At(Json.Array([Json.Number(1.0)]), 3))
+  example array_items(text_bytes("[1"), 1, 0, []) => Err(JsonError.UnexpectedEnd)
+  example array_items(text_bytes("[1 x"), 1, 0, []) => Err(JsonError.UnexpectedChar(3, "x"))
+  let state = pending(acc, at)
+  let finished = false
+  while finished == false
+    let next = advance(src, state, depth)
+    state = next
+    finished = is_final(next)
+  otherwise → result_of(state)
 
-fn array_separator(src: Bytes, at: Int, depth: Int, value: Json, acc: List<Json>) -> Result<Step, JsonError>
-  intent "元素之后：逗号继续，闭方括号收尾。"
-  example array_separator(text_bytes("]"), 0, 0, Json.Null, []) => Ok(Step.At(Json.Array([Json.Null]), 1))
-  example array_separator(text_bytes(",1]"), 0, 0, Json.Null, []) => Ok(Step.At(Json.Array([Json.Null, Json.Number(1.0)]), 3))
-  let kept: List<Json> = list_append(acc, value)
+# 一轮循环的全部状态。`mode` 三选一：继续、收尾、失败。
+enum Loop
+  Loop(mode: Int, elements: List<Json>, at: Int, status: Result<Step, JsonError>)
+
+fn pending(elements: List<Json>, at: Int) -> Loop
+  intent "还没开始：继续。"
+  otherwise → Loop.Loop(0, elements, at, Err(JsonError.UnexpectedEnd))
+
+fn advance(src: Bytes, state: Loop, depth: Int) -> Loop
+  intent "读一个元素，再决定是继续、收尾还是失败。"
+  otherwise → match state
+    Loop.Loop(mode, elements, at, status) → match parse_value(src, at, depth)
+      Result.Err(why) → Loop.Loop(2, elements, at, Err(why))
+      Result.Ok(hit) → match hit
+        Step.At(value, next) → settle(src, skip_space(src, next), elements, value)
+
+fn settle(src: Bytes, at: Int, elements: List<Json>, value: Json) -> Loop
+  intent "元素之后：逗号继续、闭方括号收尾、别的失败。"
+  let kept = list_append(elements, value)
   let marker = byte_at(src, at)
-  when marker == 44           → array_items(src, at + 1, depth, kept)
-  when marker == 93           → Ok(Step.At(Json.Array(kept), at + 1))
-  when marker == -1           → Err(JsonError.UnexpectedEnd)
-  otherwise                   → Err(JsonError.UnexpectedChar(at, char_text(src, at)))
+  otherwise → match_separator(src, at, kept, marker)
+
+fn match_separator(src: Bytes, at: Int, kept: List<Json>, marker: Int) -> Loop
+  intent "逗号、闭方括号、EOF、别的。"
+  example match_separator(text_bytes("]"), 0, [], 93) => Loop.Loop(1, [], 1, Ok(Step.At(Json.Array([]), 1)))
+  when marker == 44 → Loop.Loop(0, kept, at + 1, Err(JsonError.UnexpectedEnd))
+  when marker == 93 → Loop.Loop(1, kept, at + 1, Ok(Step.At(Json.Array(kept), at + 1)))
+  when marker == -1 → Loop.Loop(2, kept, at, Err(JsonError.UnexpectedEnd))
+  otherwise         → Loop.Loop(2, kept, at, Err(JsonError.UnexpectedChar(at, char_text(src, at))))
+
+fn is_final(state: Loop) -> Bool
+  intent "收尾或失败就不再来一轮。"
+  otherwise → match state
+    Loop.Loop(mode, elements, at, status) → mode != 0
+
+fn result_of(state: Loop) -> Result<Step, JsonError>
+  intent "循环结束后的结果。"
+  otherwise → match state
+    Loop.Loop(mode, elements, at, status) → status
+
+fn error_of(stepped: Result<Step, JsonError>) -> JsonError
+  intent "错误原因；成功时给一个占位。"
+  otherwise → match stepped
+    Result.Err(why) → why
+    Result.Ok(hit) → JsonError.UnexpectedEnd
+
+fn value_of(stepped: Result<Step, JsonError>) -> Option<Json>
+  intent "解析出来的值；失败给 None。"
+  otherwise → match stepped
+    Result.Err(why) → None
+    Result.Ok(hit) → match hit
+      Step.At(value, next) → Some(value)
+
+fn next_of(stepped: Result<Step, JsonError>) -> Int
+  intent "下一个下标；失败给 0。"
+  otherwise → match stepped
+    Result.Err(why) → 0
+    Result.Ok(hit) → match hit
+      Step.At(value, next) → next
+
+fn unwrap(found: Option<Json>) -> Json
+  intent "已经判过 Some，取出值。"
+  otherwise → match found
+    Option.Some(value) → value
+    Option.None → Json.Null
+
+fn after_marker(src: Bytes, at: Int, elements: List<Json>, marker: Int) -> Result<Step, JsonError>
+  intent "元素之后：逗号给 Ok（循环再走一轮），闭方括号收尾，别的报错。"
+  when marker == 44 → Ok(Step.At(Json.Null, at + 1))
+  when marker == 93 → Ok(Step.At(Json.Array(elements), at + 1))
+  when marker == -1 → Err(JsonError.UnexpectedEnd)
+  otherwise         → Err(JsonError.UnexpectedChar(at, char_text(src, at)))
 
 # ---------- 对象 ----------
 
@@ -487,15 +557,80 @@ fn parse_object(src: Bytes, at: Int, depth: Int) -> Result<Step, JsonError>
   otherwise                   → object_member(src, i, depth, map_new())
 
 fn object_member(src: Bytes, at: Int, depth: Int, fields: Map<Text, Json>) -> Result<Step, JsonError>
-  intent "对象的键必须带引号。"
+  intent "解析对象的成员，循环到闭花括号。栈深只跟嵌套深度有关，跟成员个数无关。"
   example object_member(text_bytes("x"), 0, 0, map_new()) => Err(JsonError.UnexpectedChar(0, "x"))
+  example object_member(text_bytes("\"a\":1}"), 0, 0, map_new()) => Ok(Step.At(Json.Object(map_new("a", Json.Number(1.0))), 6))
+  let state = object_start(fields, at)
+  let finished = false
+  while finished == false
+    let next = object_step(src, state, depth)
+    state = next
+    finished = object_final(next)
+  otherwise → object_result(state)
+
+# 一条成员解析到哪一步。`mode`：0 = 需要读下一个成员，1 = 收尾，2 = 失败。
+enum ObjectLoop
+  ObjectLoop(mode: Int, fields: Map<Text, Json>, at: Int, status: Result<Step, JsonError>)
+
+fn object_start(fields: Map<Text, Json>, at: Int) -> ObjectLoop
+  intent "从「读一个成员」开始。"
+  otherwise → ObjectLoop.ObjectLoop(0, fields, at, Err(JsonError.UnexpectedEnd))
+
+fn object_step(src: Bytes, state: ObjectLoop, depth: Int) -> ObjectLoop
+  intent "读一个成员：键、冒号、值，再看到的是逗号还是闭花括号。"
+  otherwise → match state
+    ObjectLoop.ObjectLoop(mode, fields, at, status) → read_key(src, skip_space(src, at), fields, depth)
+
+fn read_key(src: Bytes, at: Int, fields: Map<Text, Json>, depth: Int) -> ObjectLoop
+  intent "键必须是字符串；别的东西在这里就说清楚。"
+  example read_key(text_bytes("x"), 0, map_new(), 0) => ObjectLoop.ObjectLoop(2, map_new(), 0, Err(JsonError.UnexpectedChar(0, "x")))
+  example read_key(text_bytes(""), 0, map_new(), 0) => ObjectLoop.ObjectLoop(2, map_new(), 0, Err(JsonError.UnexpectedEnd))
   let marker = byte_at(src, at)
-  when marker == 34 → match parse_string(src, at)
-    Result.Err(cause) → Err(cause)
+  when marker == -1 → ObjectLoop.ObjectLoop(2, fields, at, Err(JsonError.UnexpectedEnd))
+  when marker != 34 → ObjectLoop.ObjectLoop(2, fields, at, Err(JsonError.UnexpectedChar(at, char_text(src, at))))
+  otherwise         → match parse_string(src, at)
+    Result.Err(cause) → ObjectLoop.ObjectLoop(2, fields, at, Err(cause))
     Result.Ok(hit) → match hit
-      Step.At(keyValue, next) → object_key_text(src, skip_space(src, next), depth, fields, keyValue)
-  when marker == -1           → Err(JsonError.UnexpectedEnd)
-  otherwise                   → Err(JsonError.UnexpectedChar(at, char_text(src, at)))
+      Step.At(keyValue, next) → member_after_key(src, skip_space(src, next), depth, fields, keyValue)
+
+fn member_after_key(src: Bytes, at: Int, depth: Int, fields: Map<Text, Json>, keyValue: Json) -> ObjectLoop
+  intent "键必须是一个字符串，后面必须跟冒号。"
+  otherwise → match keyValue
+    Json.String(key) → member_after_colon(src, at, depth, fields, key)
+    otherwise → ObjectLoop.ObjectLoop(2, fields, at, Err(JsonError.UnexpectedChar(at, "\"")))
+
+fn member_after_colon(src: Bytes, at: Int, depth: Int, fields: Map<Text, Json>, key: Text) -> ObjectLoop
+  intent "冒号之后是一个值。"
+  let marker = byte_at(src, at)
+  when marker == 58 → member_value(src, at + 1, depth, fields, key)
+  when marker == -1 → ObjectLoop.ObjectLoop(2, fields, at, Err(JsonError.UnexpectedEnd))
+  otherwise         → ObjectLoop.ObjectLoop(2, fields, at, Err(JsonError.UnexpectedChar(at, char_text(src, at))))
+
+fn member_value(src: Bytes, at: Int, depth: Int, fields: Map<Text, Json>, key: Text) -> ObjectLoop
+  intent "值解析完之后看分隔符。"
+  otherwise → match parse_value(src, at, depth)
+    Result.Err(cause) → ObjectLoop.ObjectLoop(2, fields, at, Err(cause))
+    Result.Ok(hit) → match hit
+      Step.At(value, next) → member_after_value(src, skip_space(src, next), fields, key, value)
+
+fn member_after_value(src: Bytes, at: Int, fields: Map<Text, Json>, key: Text, value: Json) -> ObjectLoop
+  intent "成员之后：逗号继续、闭花括号收尾、别的失败。"
+  let kept = map_put(fields, key, value)
+  let marker = byte_at(src, at)
+  when marker == 44  → ObjectLoop.ObjectLoop(0, kept, at + 1, Err(JsonError.UnexpectedEnd))
+  when marker == 125 → ObjectLoop.ObjectLoop(1, kept, at + 1, Ok(Step.At(Json.Object(kept), at + 1)))
+  when marker == -1  → ObjectLoop.ObjectLoop(2, kept, at, Err(JsonError.UnexpectedEnd))
+  otherwise          → ObjectLoop.ObjectLoop(2, kept, at, Err(JsonError.UnexpectedChar(at, char_text(src, at))))
+
+fn object_final(state: ObjectLoop) -> Bool
+  intent "收尾或失败就不再来一轮。"
+  otherwise → match state
+    ObjectLoop.ObjectLoop(mode, fields, at, status) → mode != 0
+
+fn object_result(state: ObjectLoop) -> Result<Step, JsonError>
+  intent "循环结束后的结果。"
+  otherwise → match state
+    ObjectLoop.ObjectLoop(mode, fields, at, status) → status
 
 fn object_has_a(source: Text) -> Bool
   intent "解析一个对象之后，里面确实有成员 a。"
@@ -506,40 +641,6 @@ fn object_has_a(source: Text) -> Bool
       Json.Object(fields) → map_has(fields, "a")
       otherwise → false
     Result.Err(cause) → false
-
-fn object_key_text(src: Bytes, at: Int, depth: Int, fields: Map<Text, Json>, keyValue: Json) -> Result<Step, JsonError>
-  intent "键解析出来的是一段 Json（字符串变体），这里把它的文本取出来。"
-  example object_key_text(text_bytes(""), 0, 0, map_new(), Json.String("k")) => Err(JsonError.UnexpectedEnd)
-  otherwise → match keyValue
-    Json.String(key) → object_colon(src, at, depth, fields, key)
-    otherwise → Err(JsonError.UnexpectedChar(at, "\""))
-
-fn object_colon(src: Bytes, at: Int, depth: Int, fields: Map<Text, Json>, key: Text) -> Result<Step, JsonError>
-  intent "键之后必须是冒号。"
-  example object_colon(text_bytes(":"), 0, 0, map_new(), "k") => Err(JsonError.UnexpectedEnd)
-  example object_colon(text_bytes("x"), 0, 0, map_new(), "k") => Err(JsonError.UnexpectedChar(0, "x"))
-  let marker = byte_at(src, at)
-  when marker == 58           → object_value(src, at + 1, depth, fields, key)
-  when marker == -1           → Err(JsonError.UnexpectedEnd)
-  otherwise                   → Err(JsonError.UnexpectedChar(at, char_text(src, at)))
-
-fn object_value(src: Bytes, at: Int, depth: Int, fields: Map<Text, Json>, key: Text) -> Result<Step, JsonError>
-  intent "冒号之后是一个值。"
-  example object_value(text_bytes(""), 0, 0, map_new(), "k") => Err(JsonError.UnexpectedEnd)
-  otherwise → match parse_value(src, at, depth)
-    Result.Err(cause) → Err(cause)
-    Result.Ok(hit) → match hit
-      Step.At(value, next) → object_separator(src, skip_space(src, next), depth, fields, key, value)
-
-fn object_separator(src: Bytes, at: Int, depth: Int, fields: Map<Text, Json>, key: Text, value: Json) -> Result<Step, JsonError>
-  intent "成员之后：逗号继续，闭花括号收尾。"
-  example object_separator(text_bytes("x"), 0, 0, map_new(), "k", Json.Null) => Err(JsonError.UnexpectedChar(0, "x"))
-  let kept: Map<Text, Json> = map_put(fields, key, value)
-  let marker = byte_at(src, at)
-  when marker == 44            → object_member(src, skip_space(src, at + 1), depth, kept)
-  when marker == 125           → Ok(Step.At(Json.Object(kept), at + 1))
-  when marker == -1            → Err(JsonError.UnexpectedEnd)
-  otherwise                    → Err(JsonError.UnexpectedChar(at, char_text(src, at)))
 
 # ---------- 打印 ----------
 

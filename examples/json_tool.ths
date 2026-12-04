@@ -149,10 +149,20 @@ fn array_body(items: List<Json>, depth: Int, i: Int) -> Text
   intent "逐项写出；depth 是项自己的缩进。"
   example array_body([], 1, 0) => ""
   example array_body([Json.Null, Json.Boolean(true)], 1, 0) => "  null,\n  true"
-  when i >= len(items) → ""
-  otherwise            → match list_get(items, i)
+  let pieces: List<Text> = []
+  let at = i
+  while at < len(items)
+    let piece = item_piece(items, at, depth)
+    pieces = list_append(pieces, piece)
+    at = at + 1
+  otherwise → text_join(pieces, "")
+
+fn item_piece(items: List<Json>, at: Int, depth: Int) -> Text
+  intent "第 at 项：逗号前缀 + 缩进 + 值。"
+  example item_piece([Json.Null], 0, 1) => "  null"
+  otherwise → match list_get(items, at)
     Option.None → ""
-    Option.Some(value) → lead(i) + pad(depth) + pretty(value, depth) + array_body(items, depth, i + 1)
+    Option.Some(value) → lead(at) + pad(depth) + pretty(value, depth)
 
 fn pretty_object(fields: Map<Text, Json>, depth: Int) -> Text
   intent "对象按键排序后一项一行；空对象写 \{\}。"
@@ -170,17 +180,22 @@ fn object_body(keys: List<Text>, fields: Map<Text, Json>, depth: Int, i: Int) ->
   intent "逐键写成员；depth 是成员自己的缩进。"
   example object_body([], empty_fields(), 1, 0) => ""
   example object_body(["a"], map_new("a", Json.Null), 1, 0) => "  \"a\": null"
-  when i >= len(keys) → ""
-  otherwise           → match list_get(keys, i)
-    Option.None → ""
-    Option.Some(key) → member_text(keys, fields, depth, i, key)
+  let pieces: List<Text> = []
+  let at = i
+  while at < len(keys)
+    let piece = member_piece(keys, fields, depth, at)
+    pieces = list_append(pieces, piece)
+    at = at + 1
+  otherwise → text_join(pieces, "")
 
-fn member_text(keys: List<Text>, fields: Map<Text, Json>, depth: Int, i: Int, key: Text) -> Text
-  intent "一个成员：键、冒号、值，再接下一项。"
-  example member_text(["a"], map_new("a", Json.Null), 1, 0, "a") => "  \"a\": null"
-  otherwise → match map_get(fields, key)
+fn member_piece(keys: List<Text>, fields: Map<Text, Json>, depth: Int, at: Int) -> Text
+  intent "第 at 个成员：逗号前缀 + 缩进 + 键 + 值。"
+  example member_piece(["a"], map_new("a", Json.Null), 1, 0) => "  \"a\": null"
+  otherwise → match list_get(keys, at)
     Option.None → ""
-    Option.Some(value) → lead(i) + pad(depth) + quoted(key) + ": " + pretty(value, depth) + object_body(keys, fields, depth, i + 1)
+    Option.Some(key) → match map_get(fields, key)
+      Option.None → ""
+      Option.Some(value) → lead(at) + pad(depth) + quoted(key) + ": " + pretty(value, depth)
 
 fn select_in_object(fields: Map<Text, Json>, seg: Segment, at: Text) -> Result<List<Json>, ToolError>
   intent "对象上：字段取值、`*` 取全部值；下标不适用。"
